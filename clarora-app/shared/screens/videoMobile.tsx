@@ -1,5 +1,6 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
+  Alert,
   Platform,
   Pressable,
   ScrollView,
@@ -13,15 +14,29 @@ import { learningDesign } from "../ui/learningDesign";
 import { useAppTheme } from "../ui/ThemeContext";
 import { MobileVideoPlayer, type MobileVideoHandle } from "../ui/MobileVideoPlayer";
 import {
+  deleteLocalVideo,
   getLocalVideo,
   listLocalVideos,
+  localVideoClipCount,
   saveLocalVideo,
   setLocalVideoSubtitle,
   touchLocalVideo,
   type LocalVideo,
 } from "../data/database";
 import { cueLanguages, parseSubtitleCues, serializeSubtitleCues, type SubtitleCue } from "../data/subtitles";
-import { DocumentPicker, FileSystem } from "../services/platform";
+import { DocumentPicker, FileSystem, nativePath } from "../services/platform";
+import {
+  beginSubtitleImport,
+  beginVideoRemoval,
+  endSubtitleImport,
+  endVideoRemoval,
+  isRemovingVideo,
+  notifyVideoRemoved,
+  notifyVideoSubtitleSaved,
+  subscribeVideoRemoval,
+  subscribeVideoSubtitleSaved,
+  waitForSubtitleImport,
+} from "../services/videoMediaCoordinator";
 import RNFS from "../services/rnfs";
 
 const RATES = [0.6, 0.8, 1.0, 1.25, 1.5];
@@ -55,6 +70,32 @@ function videoName(path: string): string {
   }
 }
 
+/** Remove only files that belong to the app's document storage. */
+async function removeManagedVideoFile(uri: string | null | undefined): Promise<boolean> {
+  if (!uri) return true;
+  const root = nativePath(await FileSystem.getDocumentDirectoryAsync()).replace(/[\\/]+$/, "");
+  const path = nativePath(uri);
+  const managed = [`${root}/videos/`, `${root}/Clarora/Imports/`];
+  if (!managed.some((prefix) => path.startsWith(prefix))) return true;
+  // Check first so a missing attachment is already considered clean. Android
+  // reports a missing unlink target as "File does not exist", not ENOENT.
+  try {
+    if (!(await RNFS.exists(path))) return true;
+  } catch {
+    return false;
+  }
+  try {
+    await RNFS.unlink(path);
+  } catch {
+    // Some bridges throw after deleting; verify the result below.
+  }
+  try {
+    return !(await RNFS.exists(path));
+  } catch {
+    return false;
+  }
+}
+
 export default function MobileVideoScreen({
   initialVideoId,
   initialPositionMs,
@@ -65,6 +106,8 @@ export default function MobileVideoScreen({
   const playerRef = useRef<MobileVideoHandle>(null);
   const pendingSeekRef = useRef<number | null>(null);
   const barWidthRef = useRef(0);
+  const currentIdRef = useRef<string | null>(null);
+  const removedVideoIdsRef = useRef<Set<string>>(new Set());
 
   const [videos, setVideos] = useState<LocalVideo[]>([]);
   const [current, setCurrent] = useState<LocalVideo | null>(null);
@@ -79,7 +122,16 @@ export default function MobileVideoScreen({
   const [rangeLoop, setRangeLoop] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [initialLoadError, setInitialLoadError] = useState<string | null>(null);
+  const [listError, setListError] = useState<string | null>(null);
+  const [subtitleError, setSubtitleError] = useState<string | null>(null);
+  const [recentOpenError, setRecentOpenError] = useState<{ videoId: string; message: string } | null>(null);
+  const [loadAttempt, setLoadAttempt] = useState(0);
   const [notice, setNotice] = useState<string | null>(null);
+
+  useEffect(() => {
+    currentIdRef.current = current?.id ?? null;
+  }, [current?.id]);
 
   const showNotice = useCallback((message: string) => {
     setNotice(message);
@@ -87,22 +139,133 @@ export default function MobileVideoScreen({
   }, []);
 
   const refresh = useCallback(async () => {
-    const rows = await listLocalVideos();
+    const rows = (await listLocalVideos()).filter(
+      (row) => !removedVideoIdsRef.current.has(row.id)
+    );
     setVideos(rows);
     return rows;
   }, []);
+
+  const reloadVideos = useCallback(async () => {
+    try {
+      await refresh();
+      setListError(null);
+    } catch (e: any) {
+      setListError(`刷新视频列表失败：${e?.message ?? e}`);
+    }
+  }, [refresh]);
+
+  const clearRemovedVideo = useCallback((videoId: string) => {
+    if (currentIdRef.current !== videoId) return;
+    currentIdRef.current = null;
+    setPlaying(false);
+    setCurrent(null);
+    setCues([]);
+    setPositionMs(0);
+    setDurationMs(0);
+    setRangeStartMs(null);
+    setRangeEndMs(null);
+    setRangeLoop(false);
+    pendingSeekRef.current = null;
+  }, []);
+
+  const retryInitialLoad = useCallback(() => {
+    setInitialLoadError(null);
+    setLoadAttempt((attempt) => attempt + 1);
+  }, []);
+
+  const retryRecentOpen = useCallback(async () => {
+    const entry = recentOpenError;
+    if (!entry) return;
+    try {
+      await touchLocalVideo(entry.videoId);
+      if (currentIdRef.current === entry.videoId) setRecentOpenError(null);
+      await reloadVideos();
+    } catch (e: any) {
+      if (currentIdRef.current === entry.videoId) {
+        setRecentOpenError({
+          videoId: entry.videoId,
+          message: `保存最近打开记录失败：${e?.message ?? e}`,
+        });
+      }
+    }
+  }, [recentOpenError, reloadVideos]);
+
+  const retrySubtitle = useCallback(async () => {
+    const id = currentIdRef.current;
+    if (!id) {
+      setSubtitleError(null);
+      return;
+    }
+    try {
+      const latest = await getLocalVideo(id);
+      if (currentIdRef.current !== id) return;
+      if (!latest) {
+        clearRemovedVideo(id);
+        setSubtitleError(null);
+        await reloadVideos();
+        return;
+      }
+      setCurrent(latest);
+      setSubtitleError(null);
+      await reloadVideos();
+    } catch (e: any) {
+      if (currentIdRef.current === id) {
+        setSubtitleError(`刷新当前字幕失败：${e?.message ?? e}`);
+      }
+    }
+  }, [clearRemovedVideo, reloadVideos]);
+
+  useEffect(() => subscribeVideoRemoval((videoId) => {
+    removedVideoIdsRef.current.add(videoId);
+    setVideos((rows) => rows.filter((row) => row.id !== videoId));
+    if (currentIdRef.current === videoId) {
+      setSubtitleError(null);
+      setRecentOpenError(null);
+    }
+    clearRemovedVideo(videoId);
+    void reloadVideos();
+  }), [clearRemovedVideo, reloadVideos]);
+
+  useEffect(() => subscribeVideoSubtitleSaved((videoId) => {
+    void (async () => {
+      try {
+        if (currentIdRef.current === videoId && !removedVideoIdsRef.current.has(videoId)) {
+          const latest = await getLocalVideo(videoId);
+          if (latest && currentIdRef.current === videoId && !removedVideoIdsRef.current.has(videoId)) {
+            setCurrent(latest);
+            setSubtitleError(null);
+          }
+        }
+      } catch (e: any) {
+        // The user may have switched away while this query was pending.
+        if (currentIdRef.current === videoId && !removedVideoIdsRef.current.has(videoId)) {
+          setSubtitleError(`刷新字幕失败：${e?.message ?? e}`);
+        }
+      }
+      await reloadVideos();
+    })();
+  }), [reloadVideos]);
 
   useEffect(() => {
     let active = true;
     void (async () => {
       try {
-        const rows = await listLocalVideos();
+        const rows = (await listLocalVideos()).filter(
+          (row) => !removedVideoIdsRef.current.has(row.id)
+        );
         if (!active) return;
         setVideos(rows);
+        setListError(null);
         const target = initialVideoId
           ? await getLocalVideo(initialVideoId)
           : rows[0] ?? null;
-        if (!active || !target) return;
+        if (!active) return;
+        setInitialLoadError(null);
+        setRecentOpenError(null);
+        if (!target || removedVideoIdsRef.current.has(target.id)) return;
+        setSubtitleError(null);
+        currentIdRef.current = target.id;
         setCurrent(target);
         if (initialVideoId) {
           // Wait for onReady so playback starts at the searched sentence
@@ -110,15 +273,24 @@ export default function MobileVideoScreen({
           pendingSeekRef.current = initialPositionMs ?? 0;
           setPlaying(false);
         }
-        await touchLocalVideo(target.id);
+        try {
+          await touchLocalVideo(target.id);
+        } catch (e: any) {
+          if (active && currentIdRef.current === target.id) {
+            setRecentOpenError({
+              videoId: target.id,
+              message: `保存最近打开记录失败：${e?.message ?? e}`,
+            });
+          }
+        }
       } catch (e: any) {
-        if (active) setError(`读取视频失败：${e?.message ?? e}`);
+        if (active) setInitialLoadError(`读取视频列表失败：${e?.message ?? e}`);
       }
     })();
     return () => {
       active = false;
     };
-  }, [initialVideoId, initialPositionMs]);
+  }, [initialVideoId, initialPositionMs, loadAttempt]);
 
   useEffect(() => {
     let active = true;
@@ -145,14 +317,8 @@ export default function MobileVideoScreen({
       const result = await DocumentPicker.getDocumentAsync({ type: "video/*" });
       const file = result.assets?.[0];
       if (result.canceled || !file) return;
-      const rawPath = file.uri.replace(/^file:\/\//, "");
-      let nativePath = rawPath;
-      try {
-        nativePath = decodeURIComponent(rawPath);
-      } catch {
-        // Keep the undecoded path when it contains a literal percent sign.
-      }
-      const stat = await RNFS.stat(nativePath).catch(() => null);
+      const filePath = nativePath(file.uri);
+      const stat = await RNFS.stat(filePath).catch(() => null);
       if (!stat || Number(stat.size) <= 0) {
         throw new Error("导入的视频文件为空或不可读");
       }
@@ -171,6 +337,10 @@ export default function MobileVideoScreen({
         videoUri = `file://${target.split("/").map(encodeURIComponent).join("/")}`;
       }
       const saved = await saveLocalVideo(name, videoUri);
+      currentIdRef.current = saved.id;
+      setInitialLoadError(null);
+      setSubtitleError(null);
+      setRecentOpenError(null);
       setCurrent(saved);
       setCues([]);
       setPositionMs(0);
@@ -180,15 +350,23 @@ export default function MobileVideoScreen({
       setRangeLoop(false);
       setPlaying(true);
       pendingSeekRef.current = 0;
-      await refresh();
+      await reloadVideos();
     } catch (e: any) {
       setError(`打开视频失败：${e?.message ?? e}`);
     }
-  }, [refresh]);
+  }, [reloadVideos]);
 
   const openVideo = useCallback(
     (video: LocalVideo) => {
+      if (removedVideoIdsRef.current.has(video.id)) {
+        void reloadVideos();
+        return;
+      }
       setError(null);
+      setInitialLoadError(null);
+      setSubtitleError(null);
+      setRecentOpenError(null);
+      currentIdRef.current = video.id;
       setCurrent(video);
       setPositionMs(0);
       setDurationMs(0);
@@ -197,16 +375,105 @@ export default function MobileVideoScreen({
       setRangeEndMs(null);
       setRangeLoop(false);
       setPlaying(true);
-      void touchLocalVideo(video.id).then(refresh).catch(() => {});
+      // The list row can predate a subtitle written by another screen.
+      void getLocalVideo(video.id)
+        .then((latest) => {
+          if (latest && currentIdRef.current === latest.id) setCurrent(latest);
+        })
+        .catch((e) => {
+          if (currentIdRef.current === video.id) {
+            setSubtitleError(`刷新当前字幕失败：${e?.message ?? e}`);
+          }
+        });
+      void touchLocalVideo(video.id).then(() => reloadVideos()).catch(() => {});
     },
-    [refresh]
+    [reloadVideos]
   );
 
+  const removeVideo = useCallback(async (video: LocalVideo) => {
+    if (!beginVideoRemoval(video.id)) {
+      Alert.alert("正在移除视频", "请等待当前移除完成。");
+      return;
+    }
+    setError(null);
+    try {
+      // A subtitle write may belong to a previous screen instance; the
+      // module-level registry lets this instance wait for it.
+      await waitForSubtitleImport(video.id);
+      const latest = await getLocalVideo(video.id);
+      if (!latest) {
+        await reloadVideos();
+        return;
+      }
+      const target = latest;
+      const clips = await localVideoClipCount(target.video_uri);
+      if (clips > 0) {
+        Alert.alert(
+          "视频仍被引用",
+          `该视频仍有 ${clips} 个片段。请先在视频片段或复习中删除这些片段，再移除视频。`
+        );
+        return;
+      }
+      const rows = await listLocalVideos();
+      const sharedVideo = rows.some((row) => row.id !== target.id && row.video_uri === target.video_uri);
+      const sharedSubtitle = !!target.subtitle_uri
+        && rows.some((row) => row.id !== target.id && row.subtitle_uri === target.subtitle_uri);
+      let cleaned = true;
+      if (!sharedVideo) cleaned = (await removeManagedVideoFile(target.video_uri)) && cleaned;
+      if (!sharedSubtitle) cleaned = (await removeManagedVideoFile(target.subtitle_uri)) && cleaned;
+      if (!cleaned) {
+        setError("移除失败：视频或字幕文件仍存在。请关闭占用它的播放器或应用后重试。");
+        return;
+      }
+      await deleteLocalVideo(target.id);
+      clearRemovedVideo(target.id);
+      notifyVideoRemoved(target.id);
+      await reloadVideos();
+      showNotice(`已移除「${target.name}」`);
+    } catch (e: any) {
+      setError(`移除视频失败：${e?.message ?? e}`);
+    } finally {
+      endVideoRemoval(video.id);
+    }
+  }, [clearRemovedVideo, reloadVideos, showNotice]);
+
+  const confirmRemoveVideo = useCallback((video: LocalVideo) => {
+    Alert.alert(
+      "移除视频？",
+      `将删除「${video.name}」在应用内的副本和字幕，无法恢复。`,
+      [
+        { text: "取消", style: "cancel" },
+        { text: "移除", style: "destructive", onPress: () => void removeVideo(video) },
+      ]
+    );
+  }, [removeVideo]);
+
   const importSubtitle = useCallback(async () => {
-    if (!current) return;
+    const video = current;
+    if (!video) return;
+    if (isRemovingVideo(video.id)) {
+      setError("视频正在移除，无法导入字幕");
+      return;
+    }
+    const job = beginSubtitleImport(video.id);
+    if (!job) {
+      setError("字幕正在导入或视频正在移除，请稍候");
+      return;
+    }
     setError(null);
     setBusy(true);
+    let target: string | null = null;
+    let committed = false;
+    let previousSubtitle = "";
     try {
+      // Use the database value after acquiring the import slot; this screen's
+      // cached video may predate a subtitle written by another instance.
+      const currentRecord = await getLocalVideo(video.id);
+      if (!currentRecord) {
+        setError("视频已不存在");
+        return;
+      }
+      previousSubtitle = currentRecord.subtitle_uri;
       const result = await DocumentPicker.getDocumentAsync({ type: "text/*", copyToCacheDirectory: true });
       const file = result.assets?.[0];
       if (result.canceled || !file) return;
@@ -214,20 +481,47 @@ export default function MobileVideoScreen({
       if (!parsed.length) throw new Error("没有找到带时间轴的字幕，请选择 SRT 或 VTT 文件。");
       const dir = `${await FileSystem.getDocumentDirectoryAsync()}videos/`;
       await FileSystem.makeDirectoryAsync(dir).catch(() => {});
-      const target = `${dir}${Date.now()}_${current.id}.srt`;
+      target = `${dir}${Date.now()}_${video.id}.srt`;
       await FileSystem.writeFileAsync(target, serializeSubtitleCues(parsed));
-      await setLocalVideoSubtitle(current.id, target);
-      const updated = { ...current, subtitle_uri: target };
-      setCurrent(updated);
-      setCues(parsed);
-      await refresh();
+      // The video may have been removed through another path while writing.
+      if (!(await getLocalVideo(video.id))) {
+        await removeManagedVideoFile(target);
+        return;
+      }
+      await setLocalVideoSubtitle(video.id, target);
+      committed = true;
+      const latest = await getLocalVideo(video.id);
+      if (!latest) {
+        committed = false;
+        await removeManagedVideoFile(target);
+        return;
+      }
+      if (previousSubtitle && previousSubtitle !== target) {
+        try {
+          const rows = await listLocalVideos();
+          const shared = rows.some(
+            (row) => row.id !== video.id && row.subtitle_uri === previousSubtitle
+          );
+          if (!shared) await removeManagedVideoFile(previousSubtitle);
+        } catch {
+          // Keep the newly saved subtitle if the old attachment cannot be checked.
+        }
+      }
+      if (currentIdRef.current === video.id) {
+        setCurrent({ ...latest, subtitle_uri: target });
+        setCues(parsed);
+      }
+      notifyVideoSubtitleSaved(video.id);
+      await reloadVideos();
       showNotice(`已导入 ${parsed.length} 句字幕`);
     } catch (e: any) {
       setError(`导入字幕失败：${e?.message ?? e}`);
     } finally {
+      if (target && !committed) await removeManagedVideoFile(target);
+      endSubtitleImport(job);
       setBusy(false);
     }
-  }, [current, refresh, showNotice]);
+  }, [current, reloadVideos, showNotice]);
 
   const seekTo = useCallback((ms: number) => {
     const clamped = Math.min(Math.max(0, ms), durationMs > 0 ? durationMs : ms);
@@ -248,20 +542,32 @@ export default function MobileVideoScreen({
   const activeCue = activeCueIndex >= 0 ? cues[activeCueIndex] : null;
   const loopReady = rangeStartMs != null && rangeEndMs != null && rangeEndMs > rangeStartMs;
 
+  const restartRange = useCallback(() => {
+    if (!rangeLoop || !loopReady || rangeStartMs == null) return false;
+    playerRef.current?.seek(rangeStartMs / 1000);
+    setPositionMs(rangeStartMs);
+    setPlaying(true);
+    return true;
+  }, [loopReady, rangeStartMs, rangeLoop]);
+
   const onProgress = useCallback(
     (nextMs: number, nextDurationMs: number) => {
       if (nextDurationMs > 0 && Math.abs(nextDurationMs - durationMs) > 1) {
         setDurationMs(nextDurationMs);
       }
-      if (rangeLoop && loopReady && rangeEndMs != null && rangeStartMs != null && nextMs >= rangeEndMs) {
-        playerRef.current?.seek(rangeStartMs / 1000);
-        setPositionMs(rangeStartMs);
-        return;
-      }
+      if (rangeEndMs != null && nextMs >= rangeEndMs && restartRange()) return;
       setPositionMs(nextMs);
     },
-    [durationMs, loopReady, rangeEndMs, rangeLoop, rangeStartMs]
+    [durationMs, rangeEndMs, restartRange]
   );
+
+  const onEnd = useCallback(() => {
+    // A range whose B is the file duration may not produce a progress callback
+    // at B; restart from A before falling through to the ended state.
+    if (restartRange()) return;
+    setPlaying(false);
+    if (durationMs > 0) setPositionMs(durationMs);
+  }, [durationMs, restartRange]);
 
   const currentCue = activeCue ? cueLanguages(activeCue.text) : null;
 
@@ -289,6 +595,50 @@ export default function MobileVideoScreen({
           ) : null}
         </View>
 
+        {initialLoadError ? (
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="重试打开视频"
+            onPress={retryInitialLoad}
+            style={({ pressed }) => [styles.refreshErrorRow, pressed && styles.pressed]}
+          >
+            <Text style={styles.refreshErrorText}>{initialLoadError}</Text>
+            <Text style={styles.retryText}>重试</Text>
+          </Pressable>
+        ) : null}
+        {listError ? (
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="重试刷新视频列表"
+            onPress={() => void reloadVideos()}
+            style={({ pressed }) => [styles.refreshErrorRow, pressed && styles.pressed]}
+          >
+            <Text style={styles.refreshErrorText}>{listError}</Text>
+            <Text style={styles.retryText}>重试</Text>
+          </Pressable>
+        ) : null}
+        {subtitleError ? (
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="重试刷新字幕"
+            onPress={() => void retrySubtitle()}
+            style={({ pressed }) => [styles.refreshErrorRow, pressed && styles.pressed]}
+          >
+            <Text style={styles.refreshErrorText}>{subtitleError}</Text>
+            <Text style={styles.retryText}>重试</Text>
+          </Pressable>
+        ) : null}
+        {recentOpenError ? (
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="重试保存最近打开记录"
+            onPress={() => void retryRecentOpen()}
+            style={({ pressed }) => [styles.refreshErrorRow, pressed && styles.pressed]}
+          >
+            <Text style={styles.refreshErrorText}>{recentOpenError.message}</Text>
+            <Text style={styles.retryText}>重试</Text>
+          </Pressable>
+        ) : null}
         {error ? <Text style={styles.error}>{error}</Text> : null}
         {notice ? <Text style={styles.notice}>{notice}</Text> : null}
 
@@ -330,10 +680,7 @@ export default function MobileVideoScreen({
                   }
                 }}
                 onProgress={onProgress}
-                onEnd={() => {
-                  setPlaying(false);
-                  if (durationMs > 0) setPositionMs(durationMs);
-                }}
+                onEnd={onEnd}
                 onError={(message) => {
                   setPlaying(false);
                   setError(message);
@@ -467,17 +814,26 @@ export default function MobileVideoScreen({
           <Details title="最近打开">
             <View style={styles.panel}>
               {videos.map((video) => (
-                <Pressable
-                  key={video.id}
-                  accessibilityRole="button"
-                  onPress={() => openVideo(video)}
-                  style={({ pressed }) => [styles.recentRow, pressed && styles.pressed]}
-                >
-                  <Text style={[styles.recentName, current?.id === video.id && styles.recentNameActive]} numberOfLines={1}>
-                    {video.name}
-                  </Text>
-                  <Text style={styles.caption}>{video.subtitle_uri ? "有字幕" : "无字幕"}</Text>
-                </Pressable>
+                <View key={video.id} style={styles.recentRow}>
+                  <Pressable
+                    accessibilityRole="button"
+                    onPress={() => openVideo(video)}
+                    style={({ pressed }) => [styles.recentMain, pressed && styles.pressed]}
+                  >
+                    <Text style={[styles.recentName, current?.id === video.id && styles.recentNameActive]} numberOfLines={1}>
+                      {video.name}
+                    </Text>
+                    <Text style={styles.caption}>{video.subtitle_uri ? "有字幕" : "无字幕"}</Text>
+                  </Pressable>
+                  <Pressable
+                    accessibilityRole="button"
+                    accessibilityLabel={`移除 ${video.name}`}
+                    onPress={() => confirmRemoveVideo(video)}
+                    style={({ pressed }) => [styles.recentRemove, pressed && styles.pressed]}
+                  >
+                    <Text style={styles.recentRemoveText}>移除</Text>
+                  </Pressable>
+                </View>
               ))}
             </View>
           </Details>
@@ -564,6 +920,18 @@ function makeStyles(theme: ReturnType<typeof useAppTheme>["theme"]) {
       padding: 12,
       fontSize: 13,
     },
+    refreshErrorRow: {
+      flexDirection: "row",
+      alignItems: "center",
+      gap: 10,
+      backgroundColor: theme.surface,
+      borderColor: theme.border,
+      borderWidth: 1,
+      borderRadius: 12,
+      padding: 12,
+    },
+    refreshErrorText: { flex: 1, color: theme.danger, fontSize: 13 },
+    retryText: { color: theme.accent, fontSize: 13, fontWeight: "600" },
     notice: {
       color: theme.text,
       backgroundColor: theme.surfaceHover,
@@ -689,11 +1057,26 @@ function makeStyles(theme: ReturnType<typeof useAppTheme>["theme"]) {
       flexDirection: "row",
       alignItems: "center",
       justifyContent: "space-between",
-      gap: 10,
+      gap: 6,
       paddingHorizontal: 10,
       borderRadius: 10,
     },
+    recentMain: {
+      flex: 1,
+      minWidth: 0,
+      flexDirection: "row",
+      alignItems: "center",
+      gap: 10,
+      paddingVertical: 6,
+    },
     recentName: { flex: 1, color: theme.text, fontSize: 13 },
     recentNameActive: { color: theme.accent, fontWeight: "600" },
+    recentRemove: {
+      minHeight: 36,
+      justifyContent: "center",
+      paddingHorizontal: 8,
+      borderRadius: 8,
+    },
+    recentRemoveText: { color: theme.danger, fontSize: 12 },
   });
 }

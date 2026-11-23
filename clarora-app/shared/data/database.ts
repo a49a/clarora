@@ -762,6 +762,17 @@ export async function deleteLocalVideo(id: string): Promise<void> {
   await database.executeSql("DELETE FROM videos WHERE id = ?", [id]);
 }
 
+/** Count video clips that still point at this app-managed file. */
+export async function localVideoClipCount(videoUri: string): Promise<number> {
+  const database = await getDb();
+  const [result] = await database.executeSql(
+    "SELECT COUNT(*) AS count FROM video_clips WHERE video_uri = ?",
+    [videoUri]
+  );
+  const row = (result.rows.raw() as Array<{ count: number }>)[0];
+  return Number(row?.count ?? 0);
+}
+
 export async function getSetting(key: string): Promise<string | null> {
   const database = await getDb();
   const [result] = await database.executeSql("SELECT value FROM app_settings WHERE key = ?", [key]);

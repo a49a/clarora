@@ -63,7 +63,13 @@ function getAndroidFilePicker(): NativeAndroidFilePicker {
 
 export function nativePath(uri: string): string {
   if (!uri.startsWith("file://")) return uri;
-  const path = decodeURIComponent(uri.slice(7));
+  const raw = uri.slice(7);
+  let path = raw;
+  try {
+    path = decodeURIComponent(raw);
+  } catch {
+    // Keep literal percent sequences that are not valid URI escapes.
+  }
   if (Platform.OS === "windows") {
     if (/^\/[a-z]:[\\/]/i.test(path)) return path.slice(1);
     if (!path.startsWith("/") && !/^[a-z]:/i.test(path)) return `//${path}`;

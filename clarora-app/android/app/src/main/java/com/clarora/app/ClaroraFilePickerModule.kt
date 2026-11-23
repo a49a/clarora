@@ -3,6 +3,7 @@ package com.clarora.app
 import android.app.Activity
 import android.content.Intent
 import android.database.Cursor
+import android.net.Uri
 import android.provider.MediaStore
 import android.provider.OpenableColumns
 import com.facebook.react.bridge.ActivityEventListener
@@ -108,7 +109,7 @@ class ClaroraFilePickerModule(private val context: ReactApplicationContext) :
         return
       }
       promise.resolve(Arguments.createMap().apply {
-        putString("uri", "file://$path")
+        putString("uri", Uri.fromFile(file).toString())
         putString("name", file.name)
       })
       return
@@ -156,7 +157,7 @@ class ClaroraFilePickerModule(private val context: ReactApplicationContext) :
             }
           }
           promise.resolve(Arguments.createMap().apply {
-            putString("uri", "file://${target.absolutePath}")
+            putString("uri", Uri.fromFile(target).toString())
             putString("name", name)
           })
         } catch (error: Exception) {
