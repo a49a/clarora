@@ -35,6 +35,10 @@ jobs:
           set -euo pipefail
           head_sha="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID" --jq .head_sha)"
           test "$head_sha" = "$SOURCE_SHA"
+          # The Windows run, the release tag, and the macOS build record must
+          # all describe the same commit before one provenance file is emitted.
+          tag_sha="$(gh api "repos/$GITHUB_REPOSITORY/commits/$TAG" --jq .sha)"
+          test "$tag_sha" = "$SOURCE_SHA"
           # This workflow publishes the Windows artifact only. The macOS job has
           # its own local package verification and its native UI E2E is timing
           # sensitive on hosted runners, so require the Windows job specifically.
@@ -70,7 +74,11 @@ jobs:
           cp "$setup" Clarora-windows-x64-setup-unsigned.exe
           sha256sum Clarora-windows-x64.zip Clarora-windows-x64-setup-unsigned.exe > windows-SHA256SUMS.txt
           cat windows-SHA256SUMS.txt
-          gh release download "$TAG" -R a49a/clarora -p macos-assets.json -O macos-assets.json --clobber
+          gh release download "$TAG" -R a49a/clarora \
+            -p macos-assets.json \
+            -p Clarora-macos-arm64.zip \
+            -p Clarora-macos-arm64.dmg \
+            --clobber
           python3 .github/scripts/generate_release_metadata.py
           gh release upload "$TAG" \
             Clarora-windows-x64.zip \

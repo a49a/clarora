@@ -18,6 +18,52 @@ def digest(path):
     return value.hexdigest()
 
 
+def require(condition, message):
+    if not condition:
+        raise SystemExit(message)
+
+
+def load_macos_assets(version, tag, source_sha):
+    """Check the macOS build record and the assets it names.
+
+    The Windows run ID is checked by the workflow separately. The macOS build
+    has no Actions run; its record is the source of provenance, so both the
+    record and the downloaded files must match this release tag and commit.
+    """
+    path = pathlib.Path("macos-assets.json")
+    require(path.is_file(), "macos-assets.json is missing from the release")
+    record = json.loads(path.read_text(encoding="utf-8"))
+    require(record.get("version") == version, f"macOS assets version mismatch: {record.get('version')}")
+    require(record.get("tag") == tag, f"macOS assets tag mismatch: {record.get('tag')}")
+    require(
+        record.get("source_sha") == source_sha,
+        f"macOS assets source SHA mismatch: {record.get('source_sha')} != {source_sha}",
+    )
+    recorded = record.get("assets")
+    require(isinstance(recorded, list), "macOS assets list is missing")
+    expected = ["Clarora-macos-arm64.zip", "Clarora-macos-arm64.dmg"]
+    by_path = {
+        item.get("path"): item
+        for item in recorded
+        if isinstance(item, dict) and isinstance(item.get("path"), str)
+    }
+    require(
+        sorted(by_path) == sorted(expected),
+        f"macOS asset set mismatch: expected {sorted(expected)}, got {sorted(by_path)}",
+    )
+    assets = []
+    for name in expected:
+        item = by_path[name]
+        file = pathlib.Path(name)
+        require(file.is_file(), f"macOS asset is missing: {name}")
+        size = file.stat().st_size
+        sha256 = digest(file)
+        require(item.get("size") == size, f"macOS asset size mismatch: {name}")
+        require(item.get("sha256") == sha256, f"macOS asset SHA-256 mismatch: {name}")
+        assets.append({"path": name, "size": size, "sha256": sha256})
+    return assets
+
+
 def main():
     tag = os.environ["TAG"].strip()
     version = tag.removeprefix("v")
@@ -27,10 +73,14 @@ def main():
     if not source_verified:
         raise SystemExit("SOURCE_VERIFIED must be true after the workflow checks the build run")
     build_number = int(os.environ.get("BUILD_NUMBER", "0"))
-    source_sha = os.environ["SOURCE_SHA"]
+    source_sha = os.environ["SOURCE_SHA"].strip()
+    require(
+        len(source_sha) == 40 and all(c in "0123456789abcdef" for c in source_sha),
+        "SOURCE_SHA must be a 40-character lowercase commit SHA",
+    )
     run_id = os.environ["WINDOWS_RUN_ID"]
     repo = "https://github.com/a49a/clarora"
-    macos = json.load(open("macos-assets.json"))["assets"]
+    macos = load_macos_assets(version, tag, source_sha)
 
     windows = []
     for name in ["Clarora-windows-x64.zip", "Clarora-windows-x64-setup-unsigned.exe"]:
@@ -62,11 +112,13 @@ def main():
                 "minimum_os": "14.0",
                 "signing": "ad-hoc",
                 "notarized": False,
+                "source_commit": source_sha,
             },
             "windows": {
                 "architecture": "x86_64",
                 "minimum_os": "10.0.17763",
                 "signing": "unsigned",
+                "source_commit": source_sha,
                 "ci_run": f"https://github.com/a49a/clarora/actions/runs/{run_id}",
                 "install_runtime_overwrite_uninstall_data_preservation": "passed",
             },
