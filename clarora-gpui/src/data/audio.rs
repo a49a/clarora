@@ -1,7 +1,7 @@
 use super::{Library, Row, column_text, id, now};
 use anyhow::{Context, Result, ensure};
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
-use std::{collections::BTreeSet, fs, path::Path};
+use std::{collections::BTreeSet, fs, path::Path, sync::atomic::Ordering};
 
 pub(crate) struct Practice {
     pub id: String,
@@ -25,6 +25,7 @@ pub struct AudioDirectoryImport {
     pub name: String,
     pub imported: usize,
     pub errors: Vec<String>,
+    pub cancelled: bool,
 }
 
 impl Practice {
@@ -214,6 +215,16 @@ impl Library {
     /// after that folder. Subdirectories, hidden files and non-media files are
     /// skipped; a same-stem SRT/VTT/TXT sidecar is copied with each audio.
     pub fn import_audio_directory(&self, directory: &Path) -> Result<AudioDirectoryImport> {
+        self.import_audio_directory_cancellable(directory, &crate::process::cancel_token())
+    }
+
+    /// Import one folder without continuing to write after the user cancels.
+    /// Files already committed remain; the report tells the caller how many.
+    pub fn import_audio_directory_cancellable(
+        &self,
+        directory: &Path,
+        cancel: &crate::process::Cancel,
+    ) -> Result<AudioDirectoryImport> {
         ensure!(directory.is_dir(), "请选择一个音频文件夹");
         let name = directory
             .file_name()
@@ -240,10 +251,24 @@ impl Library {
                 .unwrap_or_default()
         });
         ensure!(!files.is_empty(), "文件夹里没有可导入的音频");
+        if cancel.load(Ordering::SeqCst) {
+            return Ok(AudioDirectoryImport {
+                group: String::new(),
+                name,
+                imported: 0,
+                errors: vec![],
+                cancelled: true,
+            });
+        }
         let group = self.practice(&name)?;
         let mut imported = 0;
         let mut errors = vec![];
+        let mut cancelled = false;
         for path in files {
+            if cancel.load(Ordering::SeqCst) {
+                cancelled = true;
+                break;
+            }
             let label = path
                 .file_name()
                 .map(|name| name.to_string_lossy().into_owned())
@@ -253,11 +278,15 @@ impl Library {
                 Err(error) => errors.push(format!("{label}：{error:#}")),
             }
         }
+        if cancel.load(Ordering::SeqCst) {
+            cancelled = true;
+        }
         Ok(AudioDirectoryImport {
             group,
             name,
             imported,
             errors,
+            cancelled,
         })
     }
 

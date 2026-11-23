@@ -691,6 +691,37 @@ impl Completed {
     ) {
         match self {
             Completed::AudioDirectoryImported(report) => {
+                // The worker may have queued a complete report just before the
+                // user cancels; the lane still records that request.
+                if report.cancelled || context.cancelled {
+                    app.refresh_view_data();
+                    let mut message = format!(
+                        "已取消导入「{}」；本次已写入 {} 条音频",
+                        report.name, report.imported
+                    );
+                    if !report.errors.is_empty() {
+                        let shown = report
+                            .errors
+                            .iter()
+                            .take(4)
+                            .cloned()
+                            .collect::<Vec<_>>()
+                            .join("；");
+                        message.push_str(&format!("；{} 条失败：{shown}", report.errors.len()));
+                        if report.errors.len() > 4 {
+                            message.push('…');
+                        }
+                    }
+                    app.report_status(
+                        if report.errors.is_empty() {
+                            FeedbackKind::Info
+                        } else {
+                            FeedbackKind::Error
+                        },
+                        message,
+                    );
+                    return;
+                }
                 app.audio.practice_id = report.group;
                 let _ = app.lib.set_setting("library_group", &app.audio.practice_id);
                 app.audio.library.cancel_rename();

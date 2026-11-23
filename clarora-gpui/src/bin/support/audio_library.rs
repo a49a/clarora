@@ -4,7 +4,7 @@ use clarora_gpui::{
     data::{Library, text},
 };
 use serde_json::{Value, json};
-use std::{collections::BTreeSet, fs, path::Path};
+use std::{collections::BTreeSet, fs, path::Path, sync::atomic::Ordering};
 pub fn run(lib: &Library, fixture: &Path, results: &mut Vec<Value>) -> Result<()> {
     run_legacy_note_migration(lib, results)?;
     run_inline_rename(lib, fixture, results)?;
@@ -341,19 +341,32 @@ fn run_directory_import(lib: &Library, fixture: &Path, results: &mut Vec<Value>)
             == 2,
         "重复导入产生了重复音频"
     );
+    let cancelled = clarora_gpui::process::cancel_token();
+    cancelled.store(true, Ordering::SeqCst);
+    let skipped = lib.import_audio_directory_cancellable(&directory, &cancelled)?;
+    ensure!(
+        skipped.cancelled && skipped.imported == 0 && skipped.group.is_empty(),
+        "取消后的目录导入仍创建组或写入音频"
+    );
+    ensure!(
+        lib.list("listening_audios")?.len() == 2,
+        "取消后的目录导入仍写入音频"
+    );
     let evidence = lib.root.join("audio-directory-import.json");
     fs::write(
         &evidence,
         serde_json::to_vec_pretty(&json!({
             "group": imported.name,
             "imported": imported.imported,
+            "cancelled": skipped.cancelled,
+            "cancelled_imported": skipped.imported,
             "files": names,
             "sidecar_subtitle": true,
             "nested_hidden_and_non_audio_skipped": true,
             "reimport_duplicates_rejected": true,
         }))?,
     )?;
-    results.push(json!({"workflow":"音频文件夹导入：文件夹名成组/文件名为音频名/同名字幕/重复导入","passed":true,"evidence":evidence}));
+    results.push(json!({"workflow":"音频文件夹导入：文件夹名成组/文件名为音频名/同名字幕/重复导入/取消不写","passed":true,"evidence":evidence}));
     Ok(())
 }
 

@@ -1212,9 +1212,9 @@ impl AppView {
                 )))
             }),
             "audio-directory" => {
-                self.begin("正在导入音频文件夹…", move |lib, _, _| {
+                self.begin("正在导入音频文件夹…", move |lib, cancel, _| {
                     Ok(Outcome::AudioDirectoryImported(
-                        lib.import_audio_directory(&path)?,
+                        lib.import_audio_directory_cancellable(&path, &cancel)?,
                     ))
                 });
             }
