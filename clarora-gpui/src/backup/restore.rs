@@ -216,7 +216,23 @@ fn merge_snapshot(
                 };
                 let mut row = original.clone();
                 row.insert("audio_id".into(), json!(mapped));
-                insert(&tx, table, &row, true)?;
+                if table == "audio_stats" {
+                    // Repeated restores are idempotent and never reduce a local
+                    // total; match the mobile merge rule.
+                    tx.execute(
+                        "INSERT INTO audio_stats(audio_id,listen_seconds,updated_at) VALUES(?,?,?)
+                         ON CONFLICT(audio_id) DO UPDATE SET
+                           listen_seconds=max(audio_stats.listen_seconds,excluded.listen_seconds),
+                           updated_at=CASE WHEN excluded.updated_at > audio_stats.updated_at THEN excluded.updated_at ELSE audio_stats.updated_at END",
+                        rusqlite::params![
+                            mapped,
+                            row["listen_seconds"].as_f64().unwrap_or(0.),
+                            text(&row, "updated_at")
+                        ],
+                    )?;
+                } else {
+                    insert(&tx, table, &row, true)?;
+                }
             }
             continue;
         }
@@ -276,6 +292,16 @@ fn merge_snapshot(
                     .ok();
             }
             let key = if let Some(existing) = existing {
+                if table == "listening_practices" {
+                    let note = text(&row, "note");
+                    if !note.trim().is_empty() {
+                        tx.execute(
+                            "UPDATE listening_practices SET note=?
+                             WHERE id=? AND trim(coalesce(note,''))=''",
+                            rusqlite::params![note, existing],
+                        )?;
+                    }
+                }
                 if table == "ai_records"
                     && text(&row, "kind") == "chat"
                     && let Some(library) = &library

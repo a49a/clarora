@@ -1130,6 +1130,72 @@ pub fn run(parent: &Library, fixture: &Path, results: &mut Vec<Value>) -> Result
     cases.push(
         json!({"case":"local pre-cancellation preserves prior archive and library","passed":true}),
     );
+    let merge_source = Library::open(root.join("merge-note-source"))?;
+    let merge_target = Library::open(root.join("merge-note-target"))?;
+    let merge_audio = root.join("merge-note.wav");
+    fs::write(&merge_audio, b"RIFF merge note fixture")?;
+    let source_group = merge_source.practice("Merge notes")?;
+    merge_source.set_practice_note(&source_group, "Restored group note")?;
+    merge_source.import_audio(&source_group, &merge_audio)?;
+    let source_audio = merge_source
+        .list("listening_audios")?
+        .into_iter()
+        .next()
+        .context("merge source audio missing")?;
+    merge_source.stat_audio(&row_text(&source_audio, "id"), 600.)?;
+    let target_group = merge_target.practice("Merge notes")?;
+    merge_target.import_audio(&target_group, &merge_audio)?;
+    let target_audio = merge_target
+        .list("listening_audios")?
+        .into_iter()
+        .next()
+        .context("merge target audio missing")?;
+    let target_audio = row_text(&target_audio, "id");
+    merge_target.stat_audio(&target_audio, 30.)?;
+    let merge_data = merge_source.vault()?;
+    backup::merge(&merge_target, &merge_data)?;
+    let merged_note = merge_target
+        .list("listening_practices")?
+        .into_iter()
+        .find(|row| row_text(row, "id") == target_group)
+        .map(|row| row_text(&row, "note"))
+        .context("merged practice missing")?;
+    ensure!(
+        merged_note == "Restored group note",
+        "empty group note was not filled"
+    );
+    let merged_seconds: f64 = merge_target.db()?.query_row(
+        "SELECT listen_seconds FROM audio_stats WHERE audio_id=?",
+        [&target_audio],
+        |row| row.get(0),
+    )?;
+    ensure!(
+        (merged_seconds - 600.).abs() < 0.001,
+        "larger playback total was not kept"
+    );
+    backup::merge(&merge_target, &merge_data)?;
+    let repeated_seconds: f64 = merge_target.db()?.query_row(
+        "SELECT listen_seconds FROM audio_stats WHERE audio_id=?",
+        [&target_audio],
+        |row| row.get(0),
+    )?;
+    ensure!(
+        (repeated_seconds - 600.).abs() < 0.001,
+        "repeated restore summed playback time"
+    );
+    merge_target.set_practice_note(&target_group, "Local group note")?;
+    backup::merge(&merge_target, &merge_data)?;
+    let local_note = merge_target
+        .list("listening_practices")?
+        .into_iter()
+        .find(|row| row_text(row, "id") == target_group)
+        .map(|row| row_text(&row, "note"))
+        .context("merged practice missing after repeated restore")?;
+    ensure!(
+        local_note == "Local group note",
+        "non-empty local group note was overwritten"
+    );
+    cases.push(json!({"case":"same-name group restore fills empty note, keeps larger playback total and preserves local note","passed":true,"note":merged_note,"seconds":merged_seconds,"repeated_seconds":repeated_seconds,"local_note":local_note}));
     fs::write(
         root.join("full-library-evidence.json"),
         serde_json::to_vec_pretty(&cases)?,
