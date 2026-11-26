@@ -98,6 +98,24 @@ jobs:
         run: |
           cargo build --locked --bins
           cargo run --locked --bin e2e -- e2e-artifacts --ui-smoke-only
+      - name: Run video light/full backup library E2E
+        timeout-minutes: 10
+        run: |
+          $fixtures = Join-Path (Get-Location) 'target\e2e-fixtures'
+          New-Item -ItemType Directory -Force $fixtures | Out-Null
+          $fixture = Join-Path $fixtures 'fixture.mp4'
+          $bytes = New-Object byte[] 4096
+          for ($i = 0; $i -lt $bytes.Length; $i++) { $bytes[$i] = $i % 251 }
+          [System.IO.File]::WriteAllBytes($fixture, $bytes)
+          cargo run --locked --bin e2e -- e2e-artifacts-video --video-light-backup-only $fixture
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: Clarora-GPUI-Windows-video-backup
+          path: |
+            clarora-gpui/e2e-artifacts-video/**/*.json
+            clarora-gpui/e2e-artifacts-video/**/*.log
+          if-no-files-found: ignore
       - uses: actions/upload-artifact@v7
         if: always()
         with:
