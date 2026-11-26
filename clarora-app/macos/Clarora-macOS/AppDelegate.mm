@@ -2407,62 +2407,13 @@ RCT_EXPORT_METHOD(deleteSecret:(NSString *)account
 
 @end
 
-// Runs a shell command in the app's host environment. Used by the listening
-// screen's "命令导入" to import audio paths printed by a user-configured
-// command (e.g. lsof on a media player app).
+// Runs an executable with an argument array in the app's host environment.
 @interface RNShell : NSObject <RCTBridgeModule>
 @end
 
 @implementation RNShell
 
 RCT_EXPORT_MODULE(RNShell);
-
-RCT_EXPORT_METHOD(runCommand:(NSString *)command
-                  resolver:(RCTPromiseResolveBlock)resolve
-                  rejecter:(RCTPromiseRejectBlock)reject)
-{
-  dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
-    NSTask *task = [[NSTask alloc] init];
-    task.launchPath = @"/bin/zsh";
-    task.arguments = @[@"-c", command];
-    NSPipe *outputPipe = [NSPipe pipe];
-    NSPipe *errorPipe = [NSPipe pipe];
-    task.standardOutput = outputPipe;
-    task.standardError = errorPipe;
-
-    @try {
-      [task launch];
-    } @catch (NSException *exception) {
-      dispatch_async(dispatch_get_main_queue(), ^{
-        reject(@"shell_launch_error", exception.reason ?: @"无法启动命令", nil);
-      });
-      return;
-    }
-    [task waitUntilExit];
-
-    NSData *outputData = [[outputPipe fileHandleForReading] readDataToEndOfFile];
-    NSString *output = [[NSString alloc] initWithData:outputData
-                                             encoding:NSUTF8StringEncoding];
-    if (output == nil) {
-      output = @"";
-    }
-
-    dispatch_async(dispatch_get_main_queue(), ^{
-      if (task.terminationStatus != 0 && output.length == 0) {
-        NSData *errorData = [[errorPipe fileHandleForReading] readDataToEndOfFile];
-        NSString *stderrText = [[NSString alloc] initWithData:errorData
-                                                     encoding:NSUTF8StringEncoding];
-        reject(@"shell_error",
-               [NSString stringWithFormat:@"命令退出码 %d：%@",
-                task.terminationStatus,
-                stderrText.length ? stderrText : @"无输出"],
-               nil);
-        return;
-      }
-      resolve(output);
-    });
-  });
-}
 
 // Run an executable directly with an argument array (no shell parsing) —
 // used for multipart uploads where shell quoting is error-prone.

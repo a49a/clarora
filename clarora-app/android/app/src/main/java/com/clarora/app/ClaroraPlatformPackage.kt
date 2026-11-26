@@ -11,6 +11,7 @@ class ClaroraPlatformPackage : ReactPackage {
       ClaroraFilePickerModule(reactContext),
       ClaroraAudioModule(reactContext),
       ClaroraClipboardModule(reactContext),
+      ClaroraVideoShareModule(reactContext),
       ClaroraKeychainModule(reactContext),
     )
 

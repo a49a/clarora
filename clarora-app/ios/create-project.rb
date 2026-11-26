@@ -8,9 +8,11 @@ group = project.main_group.new_group('Clarora', 'Clarora')
 %w[main.m AppDelegate.mm ClaroraModules.mm].each do |file|
   target.source_build_phase.add_file_reference(group.new_file(file))
 end
-%w[AppDelegate.h Info.plist].each { |file| group.new_file(file) }
+%w[AppDelegate.h Info.plist Clarora.entitlements].each { |file| group.new_file(file) }
+target.resources_build_phase.add_file_reference(group.new_file('Assets.xcassets'))
 target.build_configurations.each do |config|
   config.build_settings.merge!({
+    'ASSETCATALOG_COMPILER_APPICON_NAME' => 'AppIcon',
     'PRODUCT_BUNDLE_IDENTIFIER' => 'com.clarora.app',
     'PRODUCT_NAME' => 'Clarora',
     'INFOPLIST_FILE' => 'Clarora/Info.plist',
@@ -22,9 +24,44 @@ target.build_configurations.each do |config|
     'CLANG_ENABLE_OBJC_ARC' => 'YES',
     'OTHER_LDFLAGS' => ['$(inherited)', '-ObjC'],
     'ENABLE_USER_SCRIPT_SANDBOXING' => 'NO',
-    'LD_RUNPATH_SEARCH_PATHS' => ['$(inherited)', '@executable_path/Frameworks']
+    'LD_RUNPATH_SEARCH_PATHS' => ['$(inherited)', '@executable_path/Frameworks'],
+    'CODE_SIGN_ENTITLEMENTS' => 'Clarora/Clarora.entitlements'
   })
 end
+
+# Bilibili share target: the extension writes pending links into the App Group
+# queue; the main app reads them from RNMobileVideoShare when it becomes active.
+share_group = project.main_group.new_group('ClaroraShare', 'ClaroraShare')
+share = project.new_target(:app_extension, 'ClaroraShare', :ios, '15.1')
+share.source_build_phase.add_file_reference(share_group.new_file('ShareViewController.m'))
+%w[Info.plist ClaroraShare.entitlements].each { |file| share_group.new_file(file) }
+share.build_configurations.each do |config|
+  config.build_settings.merge!({
+    'PRODUCT_NAME' => 'ClaroraShare',
+    'PRODUCT_BUNDLE_IDENTIFIER' => 'com.clarora.app.Share',
+    'INFOPLIST_FILE' => 'ClaroraShare/Info.plist',
+    'GENERATE_INFOPLIST_FILE' => 'NO',
+    'CODE_SIGN_ENTITLEMENTS' => 'ClaroraShare/ClaroraShare.entitlements',
+    'APPLICATION_EXTENSION_API_ONLY' => 'YES',
+    'SKIP_INSTALL' => 'YES',
+    'IPHONEOS_DEPLOYMENT_TARGET' => '15.1',
+    'TARGETED_DEVICE_FAMILY' => '1,2',
+    'MARKETING_VERSION' => '0.2.1',
+    'CURRENT_PROJECT_VERSION' => '2001',
+    'LD_RUNPATH_SEARCH_PATHS' => '$(inherited) @executable_path/Frameworks @executable_path/../../Frameworks',
+    'ALWAYS_EMBED_SWIFT_STANDARD_LIBRARIES' => 'NO',
+    'CLANG_ENABLE_MODULES' => 'YES',
+    'CODE_SIGN_STYLE' => 'Automatic'
+  })
+end
+framework = project.frameworks_group.new_file('System/Library/Frameworks/UniformTypeIdentifiers.framework')
+framework.source_tree = 'SDKROOT'
+share.frameworks_build_phase.add_file_reference(framework)
+target.add_dependency(share)
+embed = target.new_copy_files_build_phase('Embed App Extensions')
+embed.symbol_dst_subfolder_spec = :plug_ins
+embed_file = embed.add_file_reference(share.product_reference)
+embed_file.settings = { 'ATTRIBUTES' => ['RemoveHeadersOnCopy'] }
 phase = target.new_shell_script_build_phase('Bundle React Native code and images')
 phase.shell_script = <<~'SH'
   set -e

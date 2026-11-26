@@ -19,6 +19,8 @@ export type SyncedClip = {
 };
 export type SyncedSentenceCard = { id: string; text: string; translation: string; notes: string; created_at: string };
 
+export type VideoImportState = "ready" | "pending";
+
 export type LocalVideo = {
   id: string;
   name: string;
@@ -26,6 +28,17 @@ export type LocalVideo = {
   subtitle_uri: string;
   opened_at: string;
   created_at: string;
+  /** Empty for files imported directly from the device. */
+  source_platform?: string;
+  source_id?: string;
+  source_part?: number;
+  source_url?: string;
+  /** `ready` rows have a playable attachment; `pending` rows only keep a link. */
+  import_state?: VideoImportState;
+  source_key?: string;
+  /** Short-lived claim that identifies which Sheet action owns a ready write. */
+  import_claim?: string;
+  import_confirmed?: number;
 };
 
 export type SyncedAiCard = {
@@ -86,7 +99,7 @@ async function initializeDb(): Promise<SQLiteDatabase> {
       // Mobile video learning keeps its own local library: the picked file is
       // already copied into app storage by the file picker. Subtitles are
       // sidecar SRT/VTT files because phones have no ffmpeg to extract tracks.
-      tx.executeSql("CREATE TABLE IF NOT EXISTS videos (id TEXT PRIMARY KEY, name TEXT NOT NULL, video_uri TEXT NOT NULL UNIQUE, subtitle_uri TEXT NOT NULL DEFAULT '', opened_at TEXT NOT NULL DEFAULT (datetime('now')), created_at TEXT NOT NULL DEFAULT (datetime('now')))");
+      tx.executeSql("CREATE TABLE IF NOT EXISTS videos (id TEXT PRIMARY KEY, name TEXT NOT NULL, video_uri TEXT NOT NULL UNIQUE, subtitle_uri TEXT NOT NULL DEFAULT '', opened_at TEXT NOT NULL DEFAULT (datetime('now')), created_at TEXT NOT NULL DEFAULT (datetime('now')), source_platform TEXT NOT NULL DEFAULT '', source_id TEXT NOT NULL DEFAULT '', source_part INTEGER NOT NULL DEFAULT 0, source_url TEXT NOT NULL DEFAULT '', import_state TEXT NOT NULL DEFAULT 'ready', source_key TEXT NOT NULL DEFAULT '', import_claim TEXT NOT NULL DEFAULT '', import_confirmed INTEGER NOT NULL DEFAULT 0, import_cancelled INTEGER NOT NULL DEFAULT 0, import_cancel_claim TEXT NOT NULL DEFAULT '')");
       tx.executeSql("CREATE TABLE IF NOT EXISTS ai_records (id TEXT PRIMARY KEY, kind TEXT NOT NULL, payload TEXT NOT NULL, created_at TEXT NOT NULL)");
       tx.executeSql("CREATE TABLE IF NOT EXISTS app_settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)");
       tx.executeSql("CREATE TABLE IF NOT EXISTS discover_favorites (key TEXT PRIMARY KEY, payload TEXT NOT NULL)");
@@ -105,6 +118,32 @@ async function initializeDb(): Promise<SQLiteDatabase> {
       await db.executeSql("ALTER TABLE words ADD COLUMN source TEXT NOT NULL DEFAULT 'manual'");
     } catch {
       // column already exists
+    }
+    // Link imports share the local video table so the list can show pending
+    // entries next to files that are already playable. Older databases get the
+    // columns added in place; `pending://` rows are never opened as media.
+    for (const column of [
+      "source_platform TEXT NOT NULL DEFAULT ''",
+      "source_id TEXT NOT NULL DEFAULT ''",
+      "source_part INTEGER NOT NULL DEFAULT 0",
+      "source_url TEXT NOT NULL DEFAULT ''",
+      "import_state TEXT NOT NULL DEFAULT 'ready'",
+      "source_key TEXT NOT NULL DEFAULT ''",
+      "import_claim TEXT NOT NULL DEFAULT ''",
+      "import_confirmed INTEGER NOT NULL DEFAULT 0",
+      "import_cancelled INTEGER NOT NULL DEFAULT 0",
+      "import_cancel_claim TEXT NOT NULL DEFAULT ''",
+    ]) {
+      try {
+        await db.executeSql(`ALTER TABLE videos ADD COLUMN ${column}`);
+      } catch {
+        // column already exists
+      }
+    }
+    try {
+      await db.executeSql("CREATE UNIQUE INDEX IF NOT EXISTS idx_videos_source_key ON videos(source_key) WHERE source_key <> ''");
+    } catch {
+      // Existing duplicate rows are handled by application-level dedupe.
     }
   }
   return db;
@@ -649,12 +688,20 @@ export async function replaceWords(
 
 export async function listListeningPractices(): Promise<ListeningPractice[]> {
   const database = await getDb();
-  const [practicesResult] = await database.executeSql("SELECT id, name, created_at FROM listening_practices ORDER BY created_at DESC");
+  const [practicesResult] = await database.executeSql("SELECT id, name, created_at FROM listening_practices");
   const practices: ListeningPractice[] = [];
   for (const practice of practicesResult.rows.raw() as Array<Omit<ListeningPractice, "audios">>) {
     const [audioResult] = await database.executeSql("SELECT id, name, audio_uri, subtitle_uri, created_at FROM listening_audios WHERE practice_id = ? ORDER BY created_at ASC", [practice.id]);
     practices.push({ ...practice, audios: audioResult.rows.raw() as ListeningAudio[] });
   }
+  // Practice groups are navigation entries; keep A–Z order independent of the
+  // creation time so newly added groups do not jump to the top.
+  practices.sort(
+    (left, right) =>
+      left.name.localeCompare(right.name) ||
+      left.created_at.localeCompare(right.created_at) ||
+      left.id.localeCompare(right.id)
+  );
   return practices;
 }
 
@@ -715,7 +762,7 @@ export async function updateAudioSubtitle(audioId: string, subtitleUri: string):
   await database.executeSql("UPDATE listening_audios SET subtitle_uri = ? WHERE id = ?", [subtitleUri, audioId]);
 }
 
-const VIDEO_COLUMNS = "id, name, video_uri, subtitle_uri, opened_at, created_at";
+const VIDEO_COLUMNS = "id, name, video_uri, subtitle_uri, opened_at, created_at, source_platform, source_id, source_part, source_url, import_state, source_key, import_claim, import_confirmed, import_cancelled";
 
 export async function listLocalVideos(): Promise<LocalVideo[]> {
   const database = await getDb();
@@ -747,6 +794,163 @@ export async function saveLocalVideo(name: string, videoUri: string): Promise<Lo
   return created;
 }
 
+/** Look up one online video by its stable platform/id/part key. */
+export async function findLocalVideoBySourceKey(sourceKey: string): Promise<LocalVideo | null> {
+  if (!sourceKey) return null;
+  const database = await getDb();
+  const [result] = await database.executeSql(
+    `SELECT ${VIDEO_COLUMNS} FROM videos WHERE source_key = ?`,
+    [sourceKey]
+  );
+  return (result.rows.raw() as LocalVideo[])[0] ?? null;
+}
+
+export type PendingVideoInput = {
+  source_key: string;
+  source_platform: string;
+  source_id: string;
+  source_part: number;
+  source_url: string;
+  name: string;
+};
+
+/**
+ * Save or refresh a link-only video. The stable `source_key` prevents the same
+ * video/part being listed twice when it is shared through b23, a full URL or a
+ * share caption. Returns the existing ready row untouched if a file was already
+ * imported for this source.
+ */
+export type PendingVideoSave = LocalVideo & { created: boolean };
+
+export async function savePendingVideo(
+  input: PendingVideoInput,
+  claim?: string,
+  confirmed = false
+): Promise<PendingVideoSave> {
+  const database = await getDb();
+  const sourceKey = input.source_key.trim();
+  if (!sourceKey) throw new Error("视频来源标识不能为空");
+  const existing = await findLocalVideoBySourceKey(sourceKey);
+  if (existing) {
+    if (existing.import_state !== "pending") {
+      // Already associated with a playable file (or a legacy ready row).
+      return { ...existing, created: false };
+    }
+    const [write] = await database.executeSql(
+      "UPDATE videos SET name = ?, source_url = ?, source_platform = ?, source_id = ?, source_part = ?, import_claim = CASE WHEN import_claim = '' OR import_claim < ? THEN ? ELSE import_claim END, import_confirmed = CASE WHEN ? THEN 1 ELSE import_confirmed END, import_cancelled = CASE WHEN ? AND (import_cancel_claim = '' OR import_cancel_claim <> ?) THEN 0 ELSE import_cancelled END, import_cancel_claim = CASE WHEN ? AND (import_cancel_claim = '' OR import_cancel_claim <> ?) THEN '' ELSE import_cancel_claim END, opened_at = datetime('now') WHERE id = ? AND import_state = 'pending'",
+      [input.name, input.source_url, input.source_platform, input.source_id, input.source_part, claim ?? "", claim ?? "", confirmed ? 1 : 0, confirmed ? 1 : 0, claim ?? "", confirmed ? 1 : 0, claim ?? "", existing.id]
+    );
+    const latest = await getLocalVideo(existing.id);
+    if (!latest) {
+      // The cached row was deleted between the SELECT and UPDATE. Never return
+      // the stale object as a successful save.
+      throw new Error("视频记录已被其他操作删除，请重试");
+    }
+    const affected = Number(write?.rowsAffected);
+    if (Number.isFinite(affected) && affected === 0 && latest.import_state !== "pending") {
+      return { ...latest, created: false };
+    }
+    return { ...latest, created: false };
+  }
+  const id = generateId();
+  await database.executeSql(
+    "INSERT INTO videos (id, name, video_uri, source_platform, source_id, source_part, source_url, import_state, source_key, import_claim, import_confirmed) VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?)",
+    [
+      id,
+      input.name,
+      `pending://${sourceKey}`,
+      input.source_platform,
+      input.source_id,
+      input.source_part,
+      input.source_url,
+      sourceKey,
+      claim ?? "",
+      confirmed ? 1 : 0,
+    ]
+  );
+  const created = await getLocalVideo(id);
+  if (!created) throw new Error("保存待导入视频失败");
+  return { ...created, created: true };
+}
+
+/** Attach a local file to a pending row only after the file is known to be playable. */
+export async function markLocalVideoImported(
+  id: string,
+  name: string,
+  videoUri: string,
+  stillCurrent?: () => boolean,
+  claim = `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`
+): Promise<LocalVideo | null> {
+  if (!videoUri || videoUri.startsWith("pending://")) throw new Error("本地视频文件无效");
+  const database = await getDb();
+  const [conflict] = await database.executeSql(
+    "SELECT id FROM videos WHERE video_uri = ? AND id <> ? LIMIT 1",
+    [videoUri, id]
+  );
+  if ((conflict.rows.raw() as Array<{ id: string }>).length > 0) {
+    throw new Error("该本地文件已关联其他视频，请选择其他文件");
+  }
+  if (stillCurrent && !stillCurrent()) return null;
+  const [write] = await database.executeSql(
+    "UPDATE videos SET name = ?, video_uri = ?, import_state = 'ready', import_claim = ?, opened_at = datetime('now') WHERE id = ? AND import_state = 'pending'",
+    [name, videoUri, claim, id]
+  );
+  const affected = Number(write?.rowsAffected);
+  if (Number.isFinite(affected) && affected === 0) return null;
+  const updated = await getLocalVideo(id);
+  if (!updated) throw new Error("关联本地视频失败");
+  if (
+    updated.import_state !== "ready" ||
+    updated.video_uri !== videoUri ||
+    updated.import_claim !== claim
+  ) {
+    // A concurrent association won the zero-row UPDATE; do not report success
+    // for another action's file or claim.
+    return null;
+  }
+  if (stillCurrent && !stillCurrent()) {
+    // The JS driver may have queued the UPDATE before the sheet was cancelled.
+    // Undo only this exact claim; never touch a newer action.
+    try {
+      if (updated.source_key) {
+        await database.executeSql(
+          "UPDATE videos SET video_uri = ?, import_state = 'pending' WHERE id = ? AND import_state = 'ready' AND video_uri = ? AND import_claim = ?",
+          [`pending://${updated.source_key}`, id, videoUri, claim]
+        );
+      } else {
+        await database.executeSql(
+          "DELETE FROM videos WHERE id = ? AND import_state = 'ready' AND video_uri = ? AND import_claim = ?",
+          [id, videoUri, claim]
+        );
+      }
+    } catch {
+      // Best-effort rollback; the stale action already returned no success.
+    }
+    return null;
+  }
+  return updated;
+}
+
+/**
+ * Playback failed after a file was marked ready. Return a sourced row to the
+ * pending queue so it cannot remain an unplayable "已导入"; a purely local row
+ * has no source metadata and is removed instead.
+ */
+export async function revertUnplayableLocalVideo(id: string): Promise<LocalVideo | null> {
+  const video = await getLocalVideo(id);
+  if (!video) return null;
+  if (video.source_key) {
+    const database = await getDb();
+    await database.executeSql(
+      "UPDATE videos SET video_uri = ?, import_state = 'pending', import_claim = '', opened_at = datetime('now') WHERE id = ?",
+      [`pending://${video.source_key}`, id]
+    );
+    return getLocalVideo(id);
+  }
+  await deleteLocalVideo(id);
+  return null;
+}
+
 export async function touchLocalVideo(id: string): Promise<void> {
   const database = await getDb();
   await database.executeSql("UPDATE videos SET opened_at = datetime('now') WHERE id = ?", [id]);
@@ -760,6 +964,82 @@ export async function setLocalVideoSubtitle(id: string, subtitleUri: string): Pr
 export async function deleteLocalVideo(id: string): Promise<void> {
   const database = await getDb();
   await database.executeSql("DELETE FROM videos WHERE id = ?", [id]);
+}
+
+/** Only delete a pending row; never remove a ready record another action just won. */
+/** Mark a pending link as explicitly confirmed by the user. */
+export async function deletePendingLocalVideoForClaims(
+  id: string,
+  claims: string[]
+): Promise<void> {
+  const unique = [...new Set(claims.filter(Boolean))];
+  if (unique.length === 0) return;
+  const database = await getDb();
+  const placeholders = unique.map(() => "?").join(", ");
+  await database.executeSql(
+    `DELETE FROM videos WHERE id = ? AND import_state = 'pending'
+       AND (import_confirmed = 0 OR import_cancelled = 1 OR import_claim IN (${placeholders}))
+       AND import_claim IN (${placeholders})`,
+    [id, ...unique, ...unique]
+  );
+}
+
+/** Persist a cancellation for every still-pending row of one source. */
+export async function markPendingCancelledBySource(
+  sourceKey: string,
+  claim = ""
+): Promise<void> {
+  if (!sourceKey) return;
+  const database = await getDb();
+  await database.executeSql(
+    "UPDATE videos SET import_cancelled = 1, import_cancel_claim = ? WHERE import_state = 'pending' AND source_key = ?",
+    [claim, sourceKey]
+  );
+}
+
+/** Delete a pending row only when this claim owns it and its own cancellation was recorded. */
+export async function deletePendingCancelledByClaim(claim: string): Promise<void> {
+  if (!claim) return;
+  const database = await getDb();
+  await database.executeSql(
+    "DELETE FROM videos WHERE import_state = 'pending' AND import_claim = ? AND import_cancelled = 1",
+    [claim]
+  );
+}
+
+export async function clearPendingCancelled(id: string): Promise<void> {
+  const database = await getDb();
+  await database.executeSql(
+    "UPDATE videos SET import_cancelled = 0, import_cancel_claim = '' WHERE id = ?",
+    [id]
+  );
+}
+
+export async function confirmPendingLocalVideo(id: string, claim?: string): Promise<boolean> {
+  const database = await getDb();
+  const [write] = await database.executeSql(
+    "UPDATE videos SET import_confirmed = 1 WHERE id = ? AND import_state = 'pending' AND import_claim = ?",
+    [id, claim ?? ""]
+  );
+  const affected = Number(write?.rowsAffected);
+  if (Number.isFinite(affected) && affected === 0) return false;
+  const latest = await getLocalVideo(id);
+  return latest?.import_state === "pending" && latest.import_confirmed === 1;
+}
+
+export async function deletePendingLocalVideo(id: string, claim?: string): Promise<void> {
+  const database = await getDb();
+  if (claim) {
+    await database.executeSql(
+      "DELETE FROM videos WHERE id = ? AND import_state = 'pending' AND (import_confirmed = 0 OR import_cancelled = 1) AND import_claim = ?",
+      [id, claim]
+    );
+  } else {
+    await database.executeSql(
+      "DELETE FROM videos WHERE id = ? AND import_state = 'pending' AND (import_confirmed = 0 OR import_cancelled = 1)",
+      [id]
+    );
+  }
 }
 
 /** Count video clips that still point at this app-managed file. */
@@ -962,6 +1242,35 @@ export async function deleteListeningAudio(audioId: string): Promise<string[]> {
   return list;
 }
 
+export type ListeningAudioFiles = { audio_uri: string; subtitle_uri: string };
+
+export async function getListeningAudioFiles(audioId: string): Promise<ListeningAudioFiles | null> {
+  const database = await getDb();
+  const [row] = await database.executeSql(
+    "SELECT audio_uri, subtitle_uri FROM listening_audios WHERE id = ?",
+    [audioId],
+  );
+  return (row.rows.raw() as ListeningAudioFiles[])[0] ?? null;
+}
+
+/** Keep the library entry and its learning records, but detach local media so
+    the app-managed files can be removed. Cloud backups keep the old references. */
+export async function detachListeningAudioFiles(audioId: string): Promise<ListeningAudioFiles | null> {
+  const database = await getDb();
+  const files = await getListeningAudioFiles(audioId);
+  if (!files) return null;
+  await database.executeSql(
+    "UPDATE listening_audios SET audio_uri = '', subtitle_uri = '' WHERE id = ?",
+    [audioId],
+  );
+  if (files.audio_uri) {
+    // Captured listening clips reuse the full audio file, so detach them too;
+    // restoring the audio later re-links these cards from the backup.
+    await database.executeSql("UPDATE clip_cards SET audio_uri = '' WHERE audio_uri = ?", [files.audio_uri]);
+  }
+  return files;
+}
+
 /** Delete the current review card — a word, a captured clip, a video clip, or an AI answer. */
 export async function deleteReviewCard(card: ReviewCard): Promise<void> {
   const database = await getDb();
@@ -1081,6 +1390,15 @@ export async function importVaultData(data: VaultData, settingsUpdates?: Record<
       }
       const columns = VAULT_COLUMNS[table];
       let suffix = '';
+      if (table === 'listening_audios') {
+        // A cleared local cache leaves the row in place with empty URIs. Restore
+        // the media references from the backup, but never wipe a usable local
+        // file with an empty reference from a newer backup.
+        suffix = " ON CONFLICT(id) DO UPDATE SET audio_uri=excluded.audio_uri, subtitle_uri=excluded.subtitle_uri WHERE listening_audios.audio_uri = '' AND excluded.audio_uri <> ''";
+      }
+      if (table === 'clip_cards') {
+        suffix = " ON CONFLICT(id) DO UPDATE SET audio_uri=excluded.audio_uri WHERE clip_cards.audio_uri = '' AND excluded.audio_uri <> ''";
+      }
       if (table === 'review_schedule') {
         suffix = " ON CONFLICT(card_kind,card_id) DO UPDATE SET " + columns.filter(c => c !== 'card_kind' && c !== 'card_id').map(c => `${c}=excluded.${c}`).join(',') + " WHERE COALESCE(excluded.last_graded_at,'') > COALESCE(review_schedule.last_graded_at,'')";
       }

@@ -65,6 +65,96 @@ RCT_EXPORT_METHOD(setText:(NSString *)text)
 }
 @end
 
+static NSString *const ClaroraShareAppGroup = @"group.com.clarora.app";
+static NSString *const ClaroraPendingShareKey = @"clarora.pendingVideoShares";
+static NSString *const ClaroraPendingSharePrefix = @"clarora.pendingVideoShare.";
+
+@interface RNMobileVideoShare : NSObject <RCTBridgeModule>
+@end
+@implementation RNMobileVideoShare
+RCT_EXPORT_MODULE();
++ (BOOL)requiresMainQueueSetup { return NO; }
+- (dispatch_queue_t)methodQueue { return dispatch_get_main_queue(); }
+RCT_EXPORT_METHOD(pendingShares:(RCTPromiseResolveBlock)resolve rejecter:(RCTPromiseRejectBlock)reject)
+{
+  NSUserDefaults *defaults = [[NSUserDefaults alloc] initWithSuiteName:ClaroraShareAppGroup];
+  // New shares use one key per item, so acknowledgement of A cannot overwrite
+  // an extension append of B in another process.
+  NSMutableArray *entries = [NSMutableArray array];
+  for (NSString *key in defaults.dictionaryRepresentation) {
+    if (![key hasPrefix:ClaroraPendingSharePrefix]) continue;
+    NSDictionary *entry = [defaults dictionaryForKey:key];
+    if ([entry isKindOfClass:[NSDictionary class]]) [entries addObject:entry];
+  }
+  [entries sortUsingComparator:^NSComparisonResult(NSDictionary *left, NSDictionary *right) {
+    return [left[@"receivedAt"] compare:right[@"receivedAt"]];
+  }];
+  if (entries.count > 0) {
+    resolve(@[entries.firstObject]);
+    return;
+  }
+  NSArray *legacy = [defaults arrayForKey:ClaroraPendingShareKey];
+  NSDictionary *first = [legacy isKindOfClass:[NSArray class]] && legacy.count > 0 ? legacy.firstObject : nil;
+  resolve([first isKindOfClass:[NSDictionary class]] ? @[first] : @[]);
+}
+RCT_EXPORT_METHOD(ackShare:(NSString *)shareId)
+{
+  if (shareId.length == 0) return;
+  NSUserDefaults *defaults = [[NSUserDefaults alloc] initWithSuiteName:ClaroraShareAppGroup];
+  [defaults removeObjectForKey:[ClaroraPendingSharePrefix stringByAppendingString:shareId]];
+  NSArray *legacy = [defaults arrayForKey:ClaroraPendingShareKey];
+  if ([legacy isKindOfClass:[NSArray class]]) {
+    NSMutableArray *remaining = [NSMutableArray array];
+    for (id entry in legacy) {
+      if (![entry isKindOfClass:[NSDictionary class]]) continue;
+      if (![((NSDictionary *)entry)[@"id"] isEqualToString:shareId]) [remaining addObject:entry];
+    }
+    [defaults setObject:remaining forKey:ClaroraPendingShareKey];
+  }
+  [defaults synchronize];
+}
+RCT_EXPORT_METHOD(hasClipboardUrl:(RCTPromiseResolveBlock)resolve rejecter:(RCTPromiseRejectBlock)reject)
+{
+  if (@available(iOS 16.0, *)) {
+    NSSet *patterns = [NSSet setWithObject:UIPasteboardDetectionPatternProbableWebURL];
+    [UIPasteboard.generalPasteboard detectPatternsForPatterns:patterns completionHandler:^(NSSet *found, NSError *error) {
+      resolve(@(found.count > 0));
+    }];
+    return;
+  }
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+  resolve(@(UIPasteboard.generalPasteboard.hasURLs));
+#pragma clang diagnostic pop
+}
+RCT_EXPORT_METHOD(getClipboardText:(RCTPromiseResolveBlock)resolve rejecter:(RCTPromiseRejectBlock)reject)
+{
+  resolve(UIPasteboard.generalPasteboard.string ?: @"");
+}
+RCT_EXPORT_METHOD(getClipboardChangeCount:(RCTPromiseResolveBlock)resolve rejecter:(RCTPromiseRejectBlock)reject)
+{
+  // changeCount is a non-content counter; comparing it lets the app suppress a
+  // dismissed URL without reading the clipboard again.
+  resolve(@(UIPasteboard.generalPasteboard.changeCount));
+}
+RCT_EXPORT_METHOD(getClipboardSnapshot:(RCTPromiseResolveBlock)resolve rejecter:(RCTPromiseRejectBlock)reject)
+{
+  UIPasteboard *pasteboard = UIPasteboard.generalPasteboard;
+  // Read the version and text in one bridge call. If the pasteboard changes
+  // mid-read, retry rather than pairing text with the wrong version.
+  for (NSInteger attempt = 0; attempt < 3; attempt++) {
+    NSInteger before = pasteboard.changeCount;
+    NSString *text = pasteboard.string ?: @"";
+    NSInteger after = pasteboard.changeCount;
+    if (before == after) {
+      resolve(@{@"text": text, @"changeCount": @(after), @"verified": @YES});
+      return;
+    }
+  }
+  resolve(@{@"text": @"", @"changeCount": @(pasteboard.changeCount), @"verified": @NO});
+}
+@end
+
 @interface RNIOSAudio : NSObject <RCTBridgeModule, AVAudioPlayerDelegate>
 @property(nonatomic, strong) AVAudioPlayer *player;
 @property(nonatomic, strong) AVAudioPlayer *feed0;

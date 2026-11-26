@@ -18,6 +18,7 @@ import {
   getLocalVideo,
   listLocalVideos,
   localVideoClipCount,
+  revertUnplayableLocalVideo,
   saveLocalVideo,
   setLocalVideoSubtitle,
   touchLocalVideo,
@@ -38,6 +39,7 @@ import {
   waitForSubtitleImport,
 } from "../services/videoMediaCoordinator";
 import RNFS from "../services/rnfs";
+import { attachLocalFileToPending } from "../services/videoImport";
 
 const RATES = [0.6, 0.8, 1.0, 1.25, 1.5];
 const SEEK_STEP_MS = 2_000;
@@ -47,6 +49,10 @@ export type MobileVideoScreenProps = {
   initialVideoId?: string | null;
   initialPositionMs?: number | null;
   onOpenSentenceSearch?: () => void;
+  /** Opens the shared link-import sheet from the persistent video entry. */
+  onRequestImport?: () => void;
+  /** Incremented after the shared import sheet saves or imports a video. */
+  refreshToken?: number;
 };
 
 function formatClock(ms: number): string {
@@ -100,6 +106,8 @@ export default function MobileVideoScreen({
   initialVideoId,
   initialPositionMs,
   onOpenSentenceSearch,
+  onRequestImport,
+  refreshToken = 0,
 }: MobileVideoScreenProps) {
   const { theme, scheme } = useAppTheme();
   const styles = useMemo(() => makeStyles(theme), [theme]);
@@ -154,6 +162,10 @@ export default function MobileVideoScreen({
       setListError(`刷新视频列表失败：${e?.message ?? e}`);
     }
   }, [refresh]);
+
+  useEffect(() => {
+    if (refreshToken > 0) void reloadVideos();
+  }, [refreshToken, reloadVideos]);
 
   const clearRemovedVideo = useCallback((videoId: string) => {
     if (currentIdRef.current !== videoId) return;
@@ -259,11 +271,16 @@ export default function MobileVideoScreen({
         setListError(null);
         const target = initialVideoId
           ? await getLocalVideo(initialVideoId)
-          : rows[0] ?? null;
+          : rows.find((row) => row.import_state !== "pending" && !row.video_uri.startsWith("pending://")) ?? null;
         if (!active) return;
         setInitialLoadError(null);
         setRecentOpenError(null);
-        if (!target || removedVideoIdsRef.current.has(target.id)) return;
+        if (
+          !target ||
+          removedVideoIdsRef.current.has(target.id) ||
+          target.import_state === "pending" ||
+          target.video_uri.startsWith("pending://")
+        ) return;
         setSubtitleError(null);
         currentIdRef.current = target.id;
         setCurrent(target);
@@ -360,6 +377,10 @@ export default function MobileVideoScreen({
     (video: LocalVideo) => {
       if (removedVideoIdsRef.current.has(video.id)) {
         void reloadVideos();
+        return;
+      }
+      if (video.import_state === "pending" || video.video_uri.startsWith("pending://")) {
+        setError("该视频尚未关联本地文件，请先点「关联本地文件」。");
         return;
       }
       setError(null);
@@ -569,6 +590,62 @@ export default function MobileVideoScreen({
     if (durationMs > 0) setPositionMs(durationMs);
   }, [durationMs, restartRange]);
 
+  const handlePlaybackError = useCallback(async (message: string) => {
+    setPlaying(false);
+    const video = current;
+    if (!video) {
+      setError(message);
+      return;
+    }
+    try {
+      const reverted = await revertUnplayableLocalVideo(video.id);
+      currentIdRef.current = null;
+      setCurrent(null);
+      setCues([]);
+      setPositionMs(0);
+      setDurationMs(0);
+      setRangeStartMs(null);
+      setRangeEndMs(null);
+      setRangeLoop(false);
+      pendingSeekRef.current = null;
+      await reloadVideos();
+      setError(
+        reverted
+          ? `${message} 已移回「待导入」，请重新选择本地文件。`
+          : `${message} 已从已导入列表移除。`
+      );
+    } catch (e: any) {
+      setError(`${message}；回退导入状态失败：${e?.message ?? e}`);
+    }
+  }, [current, reloadVideos]);
+
+  const associatePendingVideo = useCallback(async (video: LocalVideo) => {
+    setError(null);
+    setBusy(true);
+    try {
+      const imported = await attachLocalFileToPending(video);
+      if (!imported) return;
+      currentIdRef.current = imported.id;
+      setInitialLoadError(null);
+      setSubtitleError(null);
+      setRecentOpenError(null);
+      setCurrent(imported);
+      setCues([]);
+      setPositionMs(0);
+      setDurationMs(0);
+      setRangeStartMs(null);
+      setRangeEndMs(null);
+      setRangeLoop(false);
+      setPlaying(true);
+      pendingSeekRef.current = 0;
+      await reloadVideos();
+    } catch (e: any) {
+      setError(`关联本地视频失败：${e?.message ?? e}`);
+    } finally {
+      setBusy(false);
+    }
+  }, [reloadVideos]);
+
   const currentCue = activeCue ? cueLanguages(activeCue.text) : null;
 
   return (
@@ -583,16 +660,28 @@ export default function MobileVideoScreen({
           <Text style={styles.eyebrow}>VIDEO LEARNING</Text>
           <Text style={styles.title}>视频学习</Text>
           <Text style={styles.subtitle}>播放本地视频，配合倍速与片段循环做精听；字幕可手动导入 SRT / VTT。</Text>
-          {onOpenSentenceSearch ? (
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel="打开句型搜索"
-              onPress={onOpenSentenceSearch}
-              style={({ pressed }) => [styles.searchEntry, pressed && styles.pressed]}
-            >
-              <Text style={styles.searchEntryText}>🔍 句型搜索</Text>
-            </Pressable>
-          ) : null}
+          <View style={styles.headerActions}>
+            {onRequestImport ? (
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="粘贴视频链接导入"
+                onPress={onRequestImport}
+                style={({ pressed }) => [styles.searchEntry, pressed && styles.pressed]}
+              >
+                <Text style={styles.searchEntryText}>🔗 粘贴链接</Text>
+              </Pressable>
+            ) : null}
+            {onOpenSentenceSearch ? (
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="打开句型搜索"
+                onPress={onOpenSentenceSearch}
+                style={({ pressed }) => [styles.searchEntry, pressed && styles.pressed]}
+              >
+                <Text style={styles.searchEntryText}>🔍 句型搜索</Text>
+              </Pressable>
+            ) : null}
+          </View>
         </View>
 
         {initialLoadError ? (
@@ -682,8 +771,7 @@ export default function MobileVideoScreen({
                 onProgress={onProgress}
                 onEnd={onEnd}
                 onError={(message) => {
-                  setPlaying(false);
-                  setError(message);
+                  void handlePlaybackError(message);
                 }}
               />
               {subtitlesVisible && currentCue ? (
@@ -813,28 +901,51 @@ export default function MobileVideoScreen({
         {videos.length > 0 ? (
           <Details title="最近打开">
             <View style={styles.panel}>
-              {videos.map((video) => (
-                <View key={video.id} style={styles.recentRow}>
-                  <Pressable
-                    accessibilityRole="button"
-                    onPress={() => openVideo(video)}
-                    style={({ pressed }) => [styles.recentMain, pressed && styles.pressed]}
-                  >
-                    <Text style={[styles.recentName, current?.id === video.id && styles.recentNameActive]} numberOfLines={1}>
-                      {video.name}
-                    </Text>
-                    <Text style={styles.caption}>{video.subtitle_uri ? "有字幕" : "无字幕"}</Text>
-                  </Pressable>
-                  <Pressable
-                    accessibilityRole="button"
-                    accessibilityLabel={`移除 ${video.name}`}
-                    onPress={() => confirmRemoveVideo(video)}
-                    style={({ pressed }) => [styles.recentRemove, pressed && styles.pressed]}
-                  >
-                    <Text style={styles.recentRemoveText}>移除</Text>
-                  </Pressable>
-                </View>
-              ))}
+              {videos.map((video) => {
+                const pending = video.import_state === "pending" || video.video_uri.startsWith("pending://");
+                return (
+                  <View key={video.id} style={styles.recentRow}>
+                    <Pressable
+                      accessibilityRole="button"
+                      accessibilityLabel={pending ? `${video.name}，待导入` : `打开 ${video.name}`}
+                      onPress={() => {
+                        if (pending) void associatePendingVideo(video);
+                        else openVideo(video);
+                      }}
+                      style={({ pressed }) => [styles.recentMain, pressed && styles.pressed]}
+                    >
+                      <View style={styles.recentTitleRow}>
+                        <Text style={[styles.recentName, current?.id === video.id && styles.recentNameActive]} numberOfLines={1}>
+                          {video.name}
+                        </Text>
+                        {pending ? <Text style={styles.pendingBadge}>待导入</Text> : null}
+                      </View>
+                      <Text style={styles.caption}>
+                        {pending ? "仅保存链接 · 点按选择本地视频" : video.subtitle_uri ? "有字幕" : "无字幕"}
+                      </Text>
+                    </Pressable>
+                    {pending ? (
+                      <Pressable
+                        accessibilityRole="button"
+                        accessibilityLabel={`为 ${video.name} 关联本地视频`}
+                        disabled={busy}
+                        onPress={() => void associatePendingVideo(video)}
+                        style={({ pressed }) => [styles.recentAssociate, pressed && styles.pressed]}
+                      >
+                        <Text style={styles.recentAssociateText}>关联</Text>
+                      </Pressable>
+                    ) : null}
+                    <Pressable
+                      accessibilityRole="button"
+                      accessibilityLabel={`移除 ${video.name}`}
+                      onPress={() => confirmRemoveVideo(video)}
+                      style={({ pressed }) => [styles.recentRemove, pressed && styles.pressed]}
+                    >
+                      <Text style={styles.recentRemoveText}>移除</Text>
+                    </Pressable>
+                  </View>
+                );
+              })}
             </View>
           </Details>
         ) : null}
@@ -899,6 +1010,7 @@ function makeStyles(theme: ReturnType<typeof useAppTheme>["theme"]) {
     eyebrow: { color: theme.textMuted, fontSize: 11, fontWeight: "700", letterSpacing: 1.2 },
     title: { ...ui.title, marginTop: 2 },
     subtitle: { ...ui.subtitle },
+    headerActions: { flexDirection: "row", flexWrap: "wrap", gap: 8, marginTop: 10 },
     searchEntry: {
       alignSelf: "flex-start",
       marginTop: 10,
@@ -1064,13 +1176,31 @@ function makeStyles(theme: ReturnType<typeof useAppTheme>["theme"]) {
     recentMain: {
       flex: 1,
       minWidth: 0,
-      flexDirection: "row",
-      alignItems: "center",
-      gap: 10,
+      flexDirection: "column",
+      alignItems: "flex-start",
+      gap: 2,
       paddingVertical: 6,
     },
-    recentName: { flex: 1, color: theme.text, fontSize: 13 },
+    recentTitleRow: { flexDirection: "row", alignItems: "center", gap: 6, alignSelf: "stretch" },
+    recentName: { flexShrink: 1, color: theme.text, fontSize: 13 },
     recentNameActive: { color: theme.accent, fontWeight: "600" },
+    pendingBadge: {
+      color: theme.accent,
+      fontSize: 10,
+      fontWeight: "700",
+      paddingHorizontal: 6,
+      paddingVertical: 2,
+      borderRadius: 6,
+      backgroundColor: theme.surfaceHover,
+      overflow: "hidden",
+    },
+    recentAssociate: {
+      minHeight: 36,
+      justifyContent: "center",
+      paddingHorizontal: 8,
+      borderRadius: 8,
+    },
+    recentAssociateText: { color: theme.accent, fontSize: 12, fontWeight: "600" },
     recentRemove: {
       minHeight: 36,
       justifyContent: "center",

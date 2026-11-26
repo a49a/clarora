@@ -1,6 +1,6 @@
 import { AIChatProvider } from "./shared/ui/AIChatProvider";
 import { type ReactNode, useCallback, useEffect, useState } from "react";
-import { Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
+import { Image, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
 import { SafeAreaProvider, SafeAreaView as SafeAreaContextView } from "react-native-safe-area-context";
 import HomeScreen from "./shared/screens/index";
 import DiscoverScreen from "./shared/screens/discover";
@@ -17,9 +17,12 @@ import StatsScreen from "./shared/screens/stats";
 import SettingsScreen from "./shared/screens/settings";
 import VideoLearningScreen from "./shared/screens/video";
 import { type Theme } from "./shared/ui/theme";
+import VideoImportSheet from "./shared/ui/VideoImportSheet";
+import { useVideoImportInbox } from "./shared/ui/useVideoImportInbox";
 import { ThemeProvider, useAppTheme } from "./shared/ui/ThemeContext";
 import { getSetting, setSetting } from "./shared/data/database";
 import { PomodoroProvider, formatPomodoroClock, usePomodoro } from "./shared/ui/PomodoroContext";
+import { useAIChat } from "./shared/ui/AIChatProvider";
 
 const screens = [
   { key: "discover", label: "随便学学", detail: "Discover" },
@@ -37,13 +40,11 @@ const screens = [
   { key: "profile", label: "我的", detail: "Profile" },
 ] as const;
 
-// Mobile clients keep only the learning surfaces; bulk library management and
-// the PDF reader stay desktop-only. Discover and Speaking are hidden on phones
-// for now while their mobile experience is reworked, and Vocabulary is hidden
-// because the desktop client replaced it with the flashcard list. Screens and
-// desktop entries remain, so narrowing the mobile scope never deletes code.
+// Mobile clients keep only the learning surfaces; the PDF reader and vocabulary
+// stay desktop-only. Discover and Speaking are hidden on phones for now while
+// their mobile experience is reworked. Screens and desktop entries remain, so
+// narrowing the mobile scope never deletes code.
 const mobileHiddenScreens = new Set([
-  "audio-manager",
   "pdf",
   "discover",
   "speaking",
@@ -52,16 +53,17 @@ const mobileHiddenScreens = new Set([
 
 type ScreenKey = (typeof screens)[number]["key"];
 
-// Four fixed bottom tabs, following the daily-listening app pattern: three
-// learning surfaces plus a profile hub for statistics, tools and settings.
+// Four fixed bottom tabs: the global AI assistant, audio and flashcards,
+// plus a profile hub for video, library tools and settings.
 // Icons are text glyphs so they follow the theme colour without an icon font.
-const mobileTabs: Array<{ key: ScreenKey; label: string; icon: string; accessibilityLabel: string }> = [
-  { key: "flashcard", label: "闪卡", icon: "▤", accessibilityLabel: "闪卡复习" },
+type MobileTabKey = ScreenKey | "assistant";
+const mobileTabs: Array<{ key: MobileTabKey; label: string; icon: string; accessibilityLabel: string }> = [
+  { key: "assistant", label: "AI助手", icon: "✦", accessibilityLabel: "AI 学习助手" },
   { key: "listening", label: "音频", icon: "♫", accessibilityLabel: "音频学习" },
-  { key: "video", label: "视频", icon: "▷", accessibilityLabel: "视频学习" },
+  { key: "flashcard", label: "闪卡", icon: "▤", accessibilityLabel: "闪卡复习" },
   { key: "profile", label: "我的", icon: "☰", accessibilityLabel: "我的" },
 ];
-const mobileProfileKeys: ScreenKey[] = ["stats", "ocr", "meditation", "settings"];
+const mobileProfileKeys: ScreenKey[] = ["video", "audio-manager", "stats", "ocr", "meditation", "settings"];
 const primaryKeys: ScreenKey[] = ["discover", "flashcard", "listening"];
 const navigationGroups: Array<{ key: string; label: string; screens: ScreenKey[] }> = [
   { key: "practice", label: "专项练习", screens: ["speaking", "video"] },
@@ -80,9 +82,11 @@ const LAST_ACTIVE_SCREEN_SETTING = "last_active_screen";
 function Shell() {
   const { theme } = useAppTheme();
   const pomodoro = usePomodoro();
+  const assistant = useAIChat();
   const isMobile = Platform.OS === "android" || Platform.OS === "ios";
+  const videoImport = useVideoImportInbox(isMobile);
   const RootView = isMobile ? SafeAreaContextView : View;
-  const [activeKey, setActiveKey] = useState<ScreenKey>("flashcard");
+  const [activeKey, setActiveKey] = useState<ScreenKey>(isMobile ? "profile" : "flashcard");
   const [navigationRestored, setNavigationRestored] = useState(false);
   const [listeningSelection, setListeningSelection] = useState<ListeningSelection>({
     practiceId: null,
@@ -90,6 +94,7 @@ function Shell() {
     positionMs: null,
   });
   const [videoSelection, setVideoSelection] = useState<{ id: string; positionMs: number } | null>(null);
+  const [videoRefreshToken, setVideoRefreshToken] = useState(0);
   const [sentenceOpen, setSentenceOpen] = useState(false);
   const styles = makeStyles(theme);
   const [customFocusInput, setCustomFocusInput] = useState("");
@@ -124,7 +129,7 @@ function Shell() {
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [isMobile]);
 
   useEffect(() => {
     if (!navigationRestored) return;
@@ -173,6 +178,33 @@ function Shell() {
     setSentenceOpen(true);
   }, []);
 
+  const handleImportedVideo = useCallback((video: { id: string }) => {
+    setSentenceOpen(false);
+    setListeningSelection((current) =>
+      current.positionMs == null ? current : { ...current, positionMs: null }
+    );
+    setVideoSelection({ id: video.id, positionMs: 0 });
+    setVideoRefreshToken((value) => value + 1);
+    setActiveKey("video");
+  }, []);
+
+  const handlePendingVideo = useCallback(() => {
+    setSentenceOpen(false);
+    setVideoSelection(null);
+    setVideoRefreshToken((value) => value + 1);
+    setActiveKey("video");
+  }, []);
+
+  const importSheet = isMobile ? (
+    <VideoImportSheet
+      request={videoImport.request}
+      onClose={videoImport.close}
+      onImported={handleImportedVideo}
+      onPendingSaved={handlePendingVideo}
+      onClipboardUsed={videoImport.noteClipboardUsed}
+    />
+  ) : null;
+
   if (sentenceOpen) {
     return (
       <RootView style={styles.focusRoot}>
@@ -193,6 +225,7 @@ function Shell() {
             setActiveKey("video");
           }}
         />
+        {importSheet}
       </RootView>
     );
   }
@@ -209,13 +242,14 @@ function Shell() {
           onSelectionChange={rememberListeningSelection}
           initialPositionMs={listeningSelection.positionMs}
           onOpenSentenceSearch={openSentenceSearch}
-          onExitStudy={() => openScreen(isMobile ? "flashcard" : "audio-manager")}
+          onExitStudy={() => openScreen(isMobile ? "profile" : "audio-manager")}
           studySidebarStatus={pomodoro.running ? (
             <Text style={{ color: theme.textMuted, fontSize: 12, fontVariant: ['tabular-nums'] }}>
               {pomodoroStatus} · {formatPomodoroClock(pomodoro.remainingSec)}
             </Text>
           ) : null}
         />
+        {importSheet}
       </RootView>
     );
   }
@@ -250,6 +284,8 @@ function Shell() {
           initialVideoId={videoSelection?.id ?? null}
           initialPositionMs={videoSelection?.positionMs ?? null}
           onOpenSentenceSearch={openSentenceSearch}
+          onRequestImport={videoImport.openManual}
+          refreshToken={videoRefreshToken}
         />
       );
       break;
@@ -278,10 +314,40 @@ function Shell() {
   }
 
   if (isMobile) {
-    const mobileActiveTab: ScreenKey = mobileProfileKeys.includes(activeKey) ? "profile" : activeKey;
+    const mobileActiveTab: MobileTabKey = assistant.visible
+      ? "assistant"
+      : mobileProfileKeys.includes(activeKey) ? "profile" : activeKey;
     return (
       <RootView style={styles.mobileRoot}>
         <View style={styles.mobileContent}>{activeContent}</View>
+        {videoImport.clipboardHint ? (
+          <View
+            style={{
+              flexDirection: "row",
+              alignItems: "center",
+              gap: 10,
+              marginHorizontal: 16,
+              marginBottom: 8,
+              paddingHorizontal: 12,
+              paddingVertical: 10,
+              borderRadius: 12,
+              borderWidth: 1,
+              borderColor: theme.border,
+              backgroundColor: theme.surface,
+            }}
+            accessibilityLabel="剪贴板可能有视频链接"
+          >
+            <Text style={{ flex: 1, color: theme.textSecondary, fontSize: 12 }}>
+              剪贴板可能有视频链接
+            </Text>
+            <Pressable accessibilityRole="button" accessibilityLabel="粘贴剪贴板视频链接" onPress={() => void videoImport.pasteClipboard()}>
+              <Text style={{ color: theme.accent, fontWeight: "700", fontSize: 12 }}>粘贴链接</Text>
+            </Pressable>
+            <Pressable accessibilityRole="button" accessibilityLabel="忽略剪贴板提示" onPress={videoImport.dismissClipboard}>
+              <Text style={{ color: theme.textMuted, fontSize: 12 }}>忽略</Text>
+            </Pressable>
+          </View>
+        ) : null}
         <View style={styles.mobileNavShell}>
           <View style={styles.mobileTimer}>
             {pomodoro.running ? (
@@ -357,7 +423,10 @@ function Shell() {
                   accessibilityRole="tab"
                   accessibilityLabel={tab.accessibilityLabel}
                   accessibilityState={{ selected: active }}
-                  onPress={() => openScreen(tab.key)}
+                  onPress={() => {
+                    if (tab.key === "assistant") assistant.launch();
+                    else openScreen(tab.key);
+                  }}
                   style={({ pressed }) => [styles.mobileTab, pressed && styles.pressedTab]}
                 >
                   <Text style={[styles.mobileTabIcon, active && styles.mobileTabIconActive]}>
@@ -371,6 +440,7 @@ function Shell() {
             })}
           </View>
         </View>
+        {importSheet}
       </RootView>
     );
   }
@@ -392,7 +462,8 @@ function Shell() {
         <ScrollView showsVerticalScrollIndicator={false} contentContainerStyle={styles.sidebarContent}>
         <View>
           <View style={styles.brandRow}>
-            <View style={styles.brandMark}><Text style={styles.brandMarkText}>C</Text></View>
+            {/* eslint-disable-next-line @typescript-eslint/no-require-imports */}
+            <Image source={require("./assets/clarora-mark.png")} style={styles.brandMark} />
             <View>
               <Text style={styles.brand}>Clarora</Text>
               <Text style={styles.brandDetail}>给学习留一点空间</Text>
@@ -638,15 +709,7 @@ function makeStyles(theme: Theme) {
     },
     content: { flex: 1, minWidth: 0 },
     brandRow: { flexDirection: "row", alignItems: "center", gap: 11, marginBottom: 32 },
-    brandMark: {
-      width: 34,
-      height: 34,
-      alignItems: "center",
-      justifyContent: "center",
-      borderRadius: 7,
-      backgroundColor: theme.sidebarAccent,
-    },
-    brandMarkText: { color: theme.onSidebarAccent, fontSize: 17, fontWeight: "800" },
+    brandMark: { width: 34, height: 34 },
     brand: { color: theme.sidebarText, fontSize: 18, fontWeight: "700" },
     brandDetail: { color: theme.sidebarTextMuted, fontSize: 11, marginTop: 1 },
     sectionLabel: { color: theme.sidebarTextMuted, fontSize: 10, fontWeight: "700", marginLeft: 10, marginBottom: 10 },

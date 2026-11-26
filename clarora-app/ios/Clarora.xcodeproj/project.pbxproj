@@ -7,28 +7,64 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
+		10C7C12E48BCA09AC088FEDF /* ClaroraShare.appex in Embed App Extensions */ = {isa = PBXBuildFile; fileRef = 14BF51B4B1603DF57B744BCA /* ClaroraShare.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
+		1F07716B3676DDBEEC7AA63F /* UniformTypeIdentifiers.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = D9F268B50D18322530D7E927 /* UniformTypeIdentifiers.framework */; };
 		3BD148CE7BCF30D02D3CFBDB /* libPods-Clarora-iOS.a in Frameworks */ = {isa = PBXBuildFile; fileRef = BFC01D5098D674137F763054 /* libPods-Clarora-iOS.a */; };
 		411AFBB81955F90D76A3AE34 /* PrivacyInfo.xcprivacy in Resources */ = {isa = PBXBuildFile; fileRef = 21894965603F82AC3BE33D49 /* PrivacyInfo.xcprivacy */; };
+		58E2A43BCD91D9A770AC82E9 /* Foundation.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = F13F417A256D4D16C8E0D0D3 /* Foundation.framework */; };
 		A1D11D72BCDE87A54FE967CD /* ClaroraModules.mm in Sources */ = {isa = PBXBuildFile; fileRef = 671567BAA986168D1EE5286B /* ClaroraModules.mm */; };
+		A2C2015DF87A4E269D7E8C01 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = A2C2015DF87A4E269D7E8C02 /* Assets.xcassets */; };
+		CB67727928DC59B0E78FF64C /* ShareViewController.m in Sources */ = {isa = PBXBuildFile; fileRef = F669000DAF5A1B6B9191A36A /* ShareViewController.m */; };
 		D9AFB2D6A0900A64F8022C5B /* AppDelegate.mm in Sources */ = {isa = PBXBuildFile; fileRef = A453EA71723A2A919FD050EF /* AppDelegate.mm */; };
 		ED8B51B4386D46B08C48CFF4 /* ClaroraKeychain.mm in Sources */ = {isa = PBXBuildFile; fileRef = 4BCB00AAB5924000A0F33514 /* ClaroraKeychain.mm */; };
 		F488D689470D6A10B6C88C0F /* main.m in Sources */ = {isa = PBXBuildFile; fileRef = 30E94E935AF9D694753E09A6 /* main.m */; };
 		F6EA363C0A8805B59DC423CD /* Foundation.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = F13F417A256D4D16C8E0D0D3 /* Foundation.framework */; };
 /* End PBXBuildFile section */
 
+/* Begin PBXContainerItemProxy section */
+		A47B7B2E81062AE8AF71ECA3 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = E2ABFF3310659C6531731B12 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = D1ACEE88746870780DFEDD05;
+			remoteInfo = ClaroraShare;
+		};
+/* End PBXContainerItemProxy section */
+
+/* Begin PBXCopyFilesBuildPhase section */
+		2BE12D708C3C2C0B6B2E83EB /* Embed App Extensions */ = {
+			isa = PBXCopyFilesBuildPhase;
+			buildActionMask = 2147483647;
+			dstPath = "";
+			dstSubfolderSpec = 13;
+			files = (
+				10C7C12E48BCA09AC088FEDF /* ClaroraShare.appex in Embed App Extensions */,
+			);
+			name = "Embed App Extensions";
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXCopyFilesBuildPhase section */
+
 /* Begin PBXFileReference section */
+		14BF51B4B1603DF57B744BCA /* ClaroraShare.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = ClaroraShare.appex; sourceTree = BUILT_PRODUCTS_DIR; };
 		21894965603F82AC3BE33D49 /* PrivacyInfo.xcprivacy */ = {isa = PBXFileReference; includeInIndex = 1; path = PrivacyInfo.xcprivacy; sourceTree = "<group>"; };
+		27E81F95EE5C63704A2D2DDF /* Clarora.entitlements */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = text.plist.entitlements; path = Clarora.entitlements; sourceTree = "<group>"; };
 		30E94E935AF9D694753E09A6 /* main.m */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.c.objc; path = main.m; sourceTree = "<group>"; };
 		3AE0768F479F6153E9768AAD /* Clarora.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = Clarora.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		456198BE097649E4E4567F0D /* ClaroraShare.entitlements */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = text.plist.entitlements; path = ClaroraShare.entitlements; sourceTree = "<group>"; };
 		4BCB00AAB5924000A0F33514 /* ClaroraKeychain.mm */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.objcpp; name = ClaroraKeychain.mm; path = ClaroraKeychain.mm; sourceTree = "<group>"; };
 		671567BAA986168D1EE5286B /* ClaroraModules.mm */ = {isa = PBXFileReference; includeInIndex = 1; path = ClaroraModules.mm; sourceTree = "<group>"; };
 		6B6E66426D7B68F8D9AF3C49 /* AppDelegate.h */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.c.h; path = AppDelegate.h; sourceTree = "<group>"; };
 		7E23243C265AF8743E2E957E /* Pods-Clarora-iOS.release.xcconfig */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = text.xcconfig; name = "Pods-Clarora-iOS.release.xcconfig"; path = "Target Support Files/Pods-Clarora-iOS/Pods-Clarora-iOS.release.xcconfig"; sourceTree = "<group>"; };
 		85E0BA18875691C3EA52CEB9 /* Pods-Clarora-iOS.debug.xcconfig */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = text.xcconfig; name = "Pods-Clarora-iOS.debug.xcconfig"; path = "Target Support Files/Pods-Clarora-iOS/Pods-Clarora-iOS.debug.xcconfig"; sourceTree = "<group>"; };
 		A1C350C3B3A03656ACD073E2 /* Info.plist */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
+		A2C2015DF87A4E269D7E8C02 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
 		A453EA71723A2A919FD050EF /* AppDelegate.mm */ = {isa = PBXFileReference; includeInIndex = 1; path = AppDelegate.mm; sourceTree = "<group>"; };
 		BFC01D5098D674137F763054 /* libPods-Clarora-iOS.a */ = {isa = PBXFileReference; explicitFileType = archive.ar; includeInIndex = 0; path = "libPods-Clarora-iOS.a"; sourceTree = BUILT_PRODUCTS_DIR; };
+		D9F268B50D18322530D7E927 /* UniformTypeIdentifiers.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = UniformTypeIdentifiers.framework; path = System/Library/Frameworks/UniformTypeIdentifiers.framework; sourceTree = SDKROOT; };
 		F13F417A256D4D16C8E0D0D3 /* Foundation.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = Foundation.framework; path = Platforms/iPhoneOS.platform/Developer/SDKs/iPhoneOS18.0.sdk/System/Library/Frameworks/Foundation.framework; sourceTree = DEVELOPER_DIR; };
+		F50D73F89CD5E2B8DF0EC663 /* Info.plist */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
+		F669000DAF5A1B6B9191A36A /* ShareViewController.m */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.c.objc; path = ShareViewController.m; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -38,6 +74,15 @@
 			files = (
 				F6EA363C0A8805B59DC423CD /* Foundation.framework in Frameworks */,
 				3BD148CE7BCF30D02D3CFBDB /* libPods-Clarora-iOS.a in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		7B3A9370CFB2CB9AB1C1847A /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				58E2A43BCD91D9A770AC82E9 /* Foundation.framework in Frameworks */,
+				1F07716B3676DDBEEC7AA63F /* UniformTypeIdentifiers.framework in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -52,6 +97,7 @@
 				F8201809E2A0E8AB51058F6B /* Clarora */,
 				21894965603F82AC3BE33D49 /* PrivacyInfo.xcprivacy */,
 				F59C04294980F6D06917DEDB /* Pods */,
+				9DA045CBFE89856EE5CB2005 /* ClaroraShare */,
 			);
 			sourceTree = "<group>";
 		};
@@ -63,11 +109,23 @@
 			name = iOS;
 			sourceTree = "<group>";
 		};
+		9DA045CBFE89856EE5CB2005 /* ClaroraShare */ = {
+			isa = PBXGroup;
+			children = (
+				F669000DAF5A1B6B9191A36A /* ShareViewController.m */,
+				F50D73F89CD5E2B8DF0EC663 /* Info.plist */,
+				456198BE097649E4E4567F0D /* ClaroraShare.entitlements */,
+			);
+			name = ClaroraShare;
+			path = ClaroraShare;
+			sourceTree = "<group>";
+		};
 		BDEBB007A56374289AA4165E /* Frameworks */ = {
 			isa = PBXGroup;
 			children = (
 				8A2AD6843BB575D36884D434 /* iOS */,
 				BFC01D5098D674137F763054 /* libPods-Clarora-iOS.a */,
+				D9F268B50D18322530D7E927 /* UniformTypeIdentifiers.framework */,
 			);
 			name = Frameworks;
 			sourceTree = "<group>";
@@ -76,6 +134,7 @@
 			isa = PBXGroup;
 			children = (
 				3AE0768F479F6153E9768AAD /* Clarora.app */,
+				14BF51B4B1603DF57B744BCA /* ClaroraShare.appex */,
 			);
 			name = Products;
 			sourceTree = "<group>";
@@ -99,6 +158,8 @@
 				4BCB00AAB5924000A0F33514 /* ClaroraKeychain.mm */,
 				6B6E66426D7B68F8D9AF3C49 /* AppDelegate.h */,
 				A1C350C3B3A03656ACD073E2 /* Info.plist */,
+				A2C2015DF87A4E269D7E8C02 /* Assets.xcassets */,
+				27E81F95EE5C63704A2D2DDF /* Clarora.entitlements */,
 			);
 			name = Clarora;
 			path = Clarora;
@@ -118,15 +179,34 @@
 				1B3FA5618792035413F469F0 /* Bundle React Native code and images */,
 				70D7A60B430BD8FDB8E9BB62 /* [CP] Copy Pods Resources */,
 				88A28BB23E1E0F7EC1317C2C /* [CP] Embed Pods Frameworks */,
+				2BE12D708C3C2C0B6B2E83EB /* Embed App Extensions */,
 			);
 			buildRules = (
 			);
 			dependencies = (
+				BC490D5882EC72AB8649768D /* PBXTargetDependency */,
 			);
 			name = "Clarora-iOS";
 			productName = "Clarora-iOS";
 			productReference = 3AE0768F479F6153E9768AAD /* Clarora.app */;
 			productType = "com.apple.product-type.application";
+		};
+		D1ACEE88746870780DFEDD05 /* ClaroraShare */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 1953039414C4621E3D507719 /* Build configuration list for PBXNativeTarget "ClaroraShare" */;
+			buildPhases = (
+				A4F3156440202240EC5F76A2 /* Sources */,
+				7B3A9370CFB2CB9AB1C1847A /* Frameworks */,
+				5A84FCCE2ECA86C64961129B /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			name = ClaroraShare;
+			productName = ClaroraShare;
+			productReference = 14BF51B4B1603DF57B744BCA /* ClaroraShare.appex */;
+			productType = "com.apple.product-type.app-extension";
 		};
 /* End PBXNativeTarget section */
 
@@ -153,16 +233,25 @@
 			projectRoot = "";
 			targets = (
 				109A9B9103F3D640EB98C244 /* Clarora-iOS */,
+				D1ACEE88746870780DFEDD05 /* ClaroraShare */,
 			);
 		};
 /* End PBXProject section */
 
 /* Begin PBXResourcesBuildPhase section */
+		5A84FCCE2ECA86C64961129B /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 		E72F2A3D098240328E319014 /* Resources */ = {
 			isa = PBXResourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
 				411AFBB81955F90D76A3AE34 /* PrivacyInfo.xcprivacy in Resources */,
+				A2C2015DF87A4E269D7E8C01 /* Assets.xcassets in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -257,6 +346,14 @@
 /* End PBXShellScriptBuildPhase section */
 
 /* Begin PBXSourcesBuildPhase section */
+		A4F3156440202240EC5F76A2 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				CB67727928DC59B0E78FF64C /* ShareViewController.m in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 		E8F3342CC779D45713F54800 /* Sources */ = {
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
@@ -270,7 +367,39 @@
 		};
 /* End PBXSourcesBuildPhase section */
 
+/* Begin PBXTargetDependency section */
+		BC490D5882EC72AB8649768D /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			name = ClaroraShare;
+			target = D1ACEE88746870780DFEDD05 /* ClaroraShare */;
+			targetProxy = A47B7B2E81062AE8AF71ECA3 /* PBXContainerItemProxy */;
+		};
+/* End PBXTargetDependency section */
+
 /* Begin XCBuildConfiguration section */
+		3F5553685B8CEA307EE0FC3F /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_EMBED_SWIFT_STANDARD_LIBRARIES = NO;
+				APPLICATION_EXTENSION_API_ONLY = YES;
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_WEAK = NO;
+				CODE_SIGN_ENTITLEMENTS = ClaroraShare/ClaroraShare.entitlements;
+				CURRENT_PROJECT_VERSION = 2001;
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = ClaroraShare/Info.plist;
+				IPHONEOS_DEPLOYMENT_TARGET = 15.1;
+				LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/Frameworks @executable_path/../../Frameworks";
+				MARKETING_VERSION = 0.2.1;
+				PRODUCT_BUNDLE_IDENTIFIER = com.clarora.app.Share;
+				PRODUCT_NAME = ClaroraShare;
+				SDKROOT = iphoneos;
+				SKIP_INSTALL = YES;
+				TARGETED_DEVICE_FAMILY = "1,2";
+				VALIDATE_PRODUCT = YES;
+			};
+			name = Release;
+		};
 		50F63A3B11C98C16D42F30BC /* Release */ = {
 			isa = XCBuildConfiguration;
 			baseConfigurationReference = 7E23243C265AF8743E2E957E /* Pods-Clarora-iOS.release.xcconfig */;
@@ -280,6 +409,7 @@
 				CLANG_ENABLE_MODULES = YES;
 				CLANG_ENABLE_OBJC_ARC = YES;
 				CLANG_ENABLE_OBJC_WEAK = NO;
+				CODE_SIGN_ENTITLEMENTS = Clarora/Clarora.entitlements;
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 2001;
 				ENABLE_USER_SCRIPT_SANDBOXING = NO;
@@ -298,6 +428,28 @@
 				VALIDATE_PRODUCT = YES;
 			};
 			name = Release;
+		};
+		5D2A364308056D78E709F3FF /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_EMBED_SWIFT_STANDARD_LIBRARIES = NO;
+				APPLICATION_EXTENSION_API_ONLY = YES;
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_WEAK = NO;
+				CODE_SIGN_ENTITLEMENTS = ClaroraShare/ClaroraShare.entitlements;
+				CURRENT_PROJECT_VERSION = 2001;
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = ClaroraShare/Info.plist;
+				IPHONEOS_DEPLOYMENT_TARGET = 15.1;
+				LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/Frameworks @executable_path/../../Frameworks";
+				MARKETING_VERSION = 0.2.1;
+				PRODUCT_BUNDLE_IDENTIFIER = com.clarora.app.Share;
+				PRODUCT_NAME = ClaroraShare;
+				SDKROOT = iphoneos;
+				SKIP_INSTALL = YES;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Debug;
 		};
 		614BCA5FB36F04D063822BAC /* Debug */ = {
 			isa = XCBuildConfiguration;
@@ -435,6 +587,7 @@
 				CLANG_ENABLE_MODULES = YES;
 				CLANG_ENABLE_OBJC_ARC = YES;
 				CLANG_ENABLE_OBJC_WEAK = NO;
+				CODE_SIGN_ENTITLEMENTS = Clarora/Clarora.entitlements;
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 2001;
 				ENABLE_USER_SCRIPT_SANDBOXING = NO;
@@ -456,6 +609,15 @@
 /* End XCBuildConfiguration section */
 
 /* Begin XCConfigurationList section */
+		1953039414C4621E3D507719 /* Build configuration list for PBXNativeTarget "ClaroraShare" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				3F5553685B8CEA307EE0FC3F /* Release */,
+				5D2A364308056D78E709F3FF /* Debug */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
 		7F66CB5DEBA6175E81A76708 /* Build configuration list for PBXProject "Clarora" */ = {
 			isa = XCConfigurationList;
 			buildConfigurations = (
