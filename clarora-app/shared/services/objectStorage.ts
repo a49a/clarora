@@ -15,6 +15,45 @@ export const DEFAULT_STORAGE: StorageConfig = {
   provider: 's3', endpoint: '', region: '', bucket: '', accessKeyId: '',
   secretAccessKey: '', sessionToken: '', prefix: 'clarora', pathStyle: false,
 };
+
+/** Trim pasted values and accept an Aliyun bucket endpoint or an `oss-` region. */
+export function normalizeStorageConfig(config: StorageConfig): StorageConfig {
+  let endpoint = config.endpoint.trim().replace(/\/+$/, '');
+  if (endpoint && !/^https:\/\//i.test(endpoint)) endpoint = `https://${endpoint.replace(/^\/+/, '')}`;
+  const bucket = config.bucket.trim();
+  const accessKeyId = config.accessKeyId.trim();
+  const secretAccessKey = config.secretAccessKey.trim();
+  const sessionToken = config.sessionToken.trim();
+  const prefix = config.prefix.trim().replace(/^\/+|\/+$/g, '');
+  let provider: StorageConfig['provider'] = config.provider === 'oss' ? 'oss' : 's3';
+  let region = config.region.trim();
+  let host = endpoint.replace(/^https:\/\//i, '');
+  const hostWithoutBucket = bucket && host.startsWith(`${bucket}.`) ? host.slice(bucket.length + 1) : host;
+  const oss = /^oss-(.+?)\.aliyuncs\.com(?:\.cn)?$/i.exec(hostWithoutBucket);
+  if (oss) {
+    if (provider === 's3') provider = 'oss';
+    if (provider === 'oss' && (!region || region.toLowerCase() === 'auto' || region.startsWith('oss-'))) {
+      region = oss[1].replace(/-internal$/i, '');
+    }
+  }
+  if (provider === 'oss') {
+    region = region.replace(/^oss-/i, '').replace(/-internal$/i, '');
+    if (bucket && host.startsWith(`${bucket}.`)) host = host.slice(bucket.length + 1);
+    endpoint = `https://${host}`;
+  }
+  return {
+    ...config,
+    provider,
+    endpoint,
+    region,
+    bucket,
+    accessKeyId,
+    secretAccessKey,
+    sessionToken,
+    prefix,
+    pathStyle: provider === 'oss' ? false : config.pathStyle,
+  };
+}
 // 配置读取、迁移与保存互斥:旧读取任务的迁移回写不得覆盖新保存的配置。
 let storageConfigOp: Promise<unknown> = Promise.resolve();
 function withStorageConfigLock<T>(action: () => Promise<T>): Promise<T> {
@@ -27,7 +66,7 @@ export function loadStorageConfig(): Promise<StorageConfig> {
 }
 async function readStorageConfig(): Promise<StorageConfig> {
   const value = await getSetting('object_storage_config');
-  const config: StorageConfig = { ...DEFAULT_STORAGE, ...(value ? JSON.parse(value) : {}) };
+  const config: StorageConfig = normalizeStorageConfig({ ...DEFAULT_STORAGE, ...(value ? JSON.parse(value) : {}) });
   // __DEV__ 构建跳过钥匙串（重签名 ACL 弹窗会阻塞）；保险库只在 Release 启用。
   const store = isDevBuild() ? null : secretStore();
   if (store) {
@@ -58,10 +97,12 @@ async function readStorageConfig(): Promise<StorageConfig> {
   }
   return config;
 }
-export function saveStorageConfig(config: StorageConfig): Promise<void> {
-  return withStorageConfigLock(() => persistStorageConfig(config));
+export function saveStorageConfig(config: StorageConfig): Promise<StorageConfig> {
+  const normalized = normalizeStorageConfig(config);
+  return withStorageConfigLock(() => persistStorageConfig(normalized)).then(() => normalized);
 }
 async function persistStorageConfig(config: StorageConfig): Promise<void> {
+  config = normalizeStorageConfig(config);
   validateStorageConfig(config);
   const store = isDevBuild() ? null : secretStore();
   if (!isDevBuild() && !store) {
@@ -177,6 +218,23 @@ export function signStorageRequest(config: StorageConfig, method: string, key = 
   return { url: `https://${requestHost}${path}${queryString ? '?' + queryString : ''}`, headers };
 }
 
+function storageError(status: number, body: string): string {
+  const code = /<Code>([A-Za-z0-9_-]{1,64})<\/Code>/.exec(body)?.[1];
+  const hints: Record<string, string> = {
+    AccessDenied: '访问被拒绝，请确认密钥所属账户、Bucket 和对象读写权限。',
+    AllAccessDisabled: '该存储账户的访问已被禁用。',
+    SignatureDoesNotMatch: '签名校验失败，请核对 Secret Access Key、Endpoint 和 Region；复制时不要带入空格或换行。',
+    InvalidAccessKeyId: 'Access Key ID 无效，请确认密钥未被撤销。',
+    InvalidAccessKeyID: 'Access Key ID 无效，请确认密钥未被撤销。',
+    NoSuchBucket: '找不到 Bucket，请核对桶名和 Endpoint。',
+    InvalidArgument: '存储服务拒绝了请求参数，请核对 Endpoint、Region 和 Bucket。',
+    RequestTimeTooSkewed: '请求时间校验失败，请检查本机日期、时间和时区。',
+    ExpiredToken: '临时凭证已过期，请更新密钥和 Session Token。',
+    InvalidToken: 'Session Token 无效；使用长期密钥时请清空 Session Token。',
+    SlowDown: '请求过于频繁，请稍后重试。',
+  };
+  return `存储请求失败（HTTP ${status}${code ? `，${code}` : ''}）。${code ? hints[code] ?? '请检查 Endpoint、Region、密钥和 Bucket 权限。' : '请检查 Endpoint、Region、密钥和 Bucket 权限。'}`;
+}
 export class ObjectStorage {
   constructor(readonly config: StorageConfig) { validateStorageConfig(config); }
   key(relative: string) { return `${this.config.prefix}/${relative}`; }
@@ -186,8 +244,9 @@ export class ObjectStorage {
     const timer = setTimeout(() => controller.abort(), 60000);
     try {
       const response = await fetch(signed.url, { method, headers: signed.headers, body, signal: controller.signal, redirect: 'error' });
-      if (!response.ok) throw new Error(`存储请求失败（HTTP ${response.status}）。请检查 Endpoint、Region、密钥和 Bucket 权限。`);
-      return await response.text();
+      const text = await response.text();
+      if (!response.ok) throw new Error(storageError(response.status, text));
+      return text;
     } finally { clearTimeout(timer); }
   }
   async putFile(key: string, uri: string) {
@@ -199,8 +258,8 @@ export class ObjectStorage {
     const signed = signStorageRequest(this.config, 'GET', key);
     await FileSystem.downloadFileAsync(signed.url, uri, signed.headers);
   }
-  async list(prefix: string): Promise<string[]> {
-    const keys: string[] = [];
+  async listDetailed(prefix: string): Promise<Array<{ key: string; lastModified?: string }>> {
+    const objects: Array<{ key: string; lastModified?: string }> = [];
     let token = '';
     const seen = new Set<string>();
     const parser = new XMLParser({ ignoreAttributes: true, parseTagValue: false, processEntities: true });
@@ -210,12 +269,18 @@ export class ObjectStorage {
       const result = parser.parse(xml)?.ListBucketResult;
       if (!result) throw new Error('存储未返回有效的对象列表');
       const contents = result.Contents ? (Array.isArray(result.Contents) ? result.Contents : [result.Contents]) : [];
-      for (const item of contents) if (typeof item.Key === 'string' && item.Key.startsWith(prefix)) keys.push(item.Key);
+      for (const item of contents) {
+        if (typeof item.Key !== 'string' || !item.Key.startsWith(prefix)) continue;
+        objects.push({ key: item.Key, lastModified: typeof item.LastModified === 'string' ? item.LastModified : undefined });
+      }
       const truncated = String(result.IsTruncated) === 'true';
       token = truncated ? String(result.NextContinuationToken || '') : '';
       if (truncated && (!token || seen.has(token))) throw new Error('存储分页响应异常');
       seen.add(token);
     } while (token);
-    return keys.sort();
+    return objects.sort((a, b) => a.key < b.key ? -1 : a.key > b.key ? 1 : 0);
+  }
+  async list(prefix: string): Promise<string[]> {
+    return (await this.listDetailed(prefix)).map(object => object.key);
   }
 }

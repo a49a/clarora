@@ -215,33 +215,6 @@ export function makeListeningStyles(theme: ReturnType<typeof useAppTheme>['theme
     batchCheckMark: { color: '#fff', fontSize: 13, fontWeight: '700' },
     batchItemName: { flex: 1, color: theme.text, fontSize: 14, fontWeight: '500' },
     batchItemCount: { color: theme.textMuted, fontSize: 11 },
-    scanFileItem: {
-      paddingVertical: 10,
-      paddingHorizontal: 12,
-      gap: 6,
-      borderBottomWidth: StyleSheet.hairlineWidth,
-      borderBottomColor: theme.border,
-    },
-    scanFileLabel: {
-      color: theme.textMuted,
-      fontSize: 10,
-    },
-    scanNameInput: {
-      borderWidth: 1,
-      borderColor: theme.border,
-      borderRadius: 6,
-      backgroundColor: theme.bg,
-      color: theme.text,
-      fontSize: 13,
-      paddingVertical: 7,
-      paddingHorizontal: 10,
-    },
-    scanFilePath: {
-      color: theme.textSecondary,
-      fontSize: 12,
-      fontFamily: 'Menlo',
-      lineHeight: 16,
-    },
     batchActions: { flexDirection: 'row', alignItems: 'center', gap: 8, marginTop: 14 },
     batchBtnGhost: {
       paddingVertical: 8,

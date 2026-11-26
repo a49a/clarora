@@ -187,3 +187,13 @@ test('rollback restores the snapshot exactly; a failed rollback keeps state and 
   assert.equal(await s.api.hasRestorePoint(), false, '回退成功后恢复点清除');
   assert.equal((await s.rows("SELECT value FROM app_settings WHERE key = 'vault_token'"))[0].value, 'secret-token', '回退不触碰凭证与设备设置');
 });
+
+test('audio practice groups list in case-insensitive alphabetical order', async () => {
+  const s = setup();
+  await s.seed();
+  for (const name of ['zebra', 'Alpha', 'beta']) {
+    await s.database.createListeningPractice(name);
+  }
+  const names = (await s.database.listListeningPractices()).map(practice => practice.name);
+  assert.equal(names.join(','), 'Alpha,beta,zebra');
+});

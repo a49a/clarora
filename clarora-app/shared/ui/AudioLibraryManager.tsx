@@ -70,12 +70,15 @@ export function AudioLibraryManager(props: Props) {
     empty: { padding: 28, alignItems: 'center', gap: 12 },
     path: { color: theme.textMuted, fontSize: 12, lineHeight: 20 },
     status: { padding: 12, backgroundColor: `${theme.accent}10`, borderRadius: 12, color: theme.accent, fontSize: 13 },
+    cleared: { padding: 14, gap: 6, backgroundColor: theme.surfaceHover, borderRadius: 12 },
   });
   const { practice, audio } = props;
   const all = practice?.audios ?? [];
-  const missing = all.filter(item => !item.subtitle_uri).length;
-  const bilingual = all.filter(item => props.subtitleKinds[item.id] === 'bilingual').length;
+  const available = all.filter(item => item.audio_uri);
+  const missing = available.filter(item => !item.subtitle_uri).length;
+  const bilingual = available.filter(item => props.subtitleKinds[item.id] === 'bilingual').length;
   const badgeFor = (item: ListeningAudio): { text: string; known: boolean } => {
+    if (!item.audio_uri) return { text: '本地文件已清理', known: false };
     if (!item.subtitle_uri) return { text: '待配字幕', known: false };
     const kind = props.subtitleKinds[item.id];
     if (kind === 'bilingual') return { text: '双语字幕', known: true };
@@ -155,33 +158,38 @@ export function AudioLibraryManager(props: Props) {
         {audio ? <View style={s.detail}>
           <Text style={s.label}>当前音频</Text>
           <Text style={s.detailName}>{audio.name}</Text>
-          {action('▶ 开始学习', props.onStart ?? (() => {}), props.busy || !props.onStart, true)}
+          {action(audio.audio_uri ? '▶ 开始学习' : '本地文件已清理', props.onStart ?? (() => {}), props.busy || !props.onStart || !audio.audio_uri, true)}
           <View style={s.divider} />
-          <View style={s.between}><Text style={s.title}>字幕</Text><Text style={s.muted}>{
-            !audio.subtitle_uri ? '尚未添加'
-              : props.subtitleKinds[audio.id] === 'bilingual' ? '双语 · 已就绪'
-              : props.subtitleKinds[audio.id] === 'chinese' ? '中文 · 已就绪'
-              : '已就绪'
-          }</Text></View>
-          <Text style={s.muted}>{
-            !audio.subtitle_uri ? '可以直接听，也可以先生成或导入字幕。'
-              : props.subtitleKinds[audio.id] === 'bilingual' ? '原文 + 中文对照已就绪，可逐句对照学习。'
-              : props.subtitleKinds[audio.id] === 'chinese' ? '中文字幕已就绪。'
-              : '查看原文，或添加中文翻译辅助理解。'
-          }</Text>
-          <View style={s.row}>
-            {audio.subtitle_uri ? <>
-              {action('查看字幕', props.onView, props.busy)}
-              {action('翻译成中文', props.onTranslate, props.busy)}
-            </> : action('AI 生成字幕', props.onGenerate, props.busy)}
-            {action(audio.subtitle_uri ? '更换字幕' : '导入字幕', props.onUploadSubtitle, props.busy)}
-          </View>
+          {audio.audio_uri ? <>
+            <View style={s.between}><Text style={s.title}>字幕</Text><Text style={s.muted}>{
+              !audio.subtitle_uri ? '尚未添加'
+                : props.subtitleKinds[audio.id] === 'bilingual' ? '双语 · 已就绪'
+                : props.subtitleKinds[audio.id] === 'chinese' ? '中文 · 已就绪'
+                : '已就绪'
+            }</Text></View>
+            <Text style={s.muted}>{
+              !audio.subtitle_uri ? '可以直接听，也可以先生成或导入字幕。'
+                : props.subtitleKinds[audio.id] === 'bilingual' ? '原文 + 中文对照已就绪，可逐句对照学习。'
+                : props.subtitleKinds[audio.id] === 'chinese' ? '中文字幕已就绪。'
+                : '查看原文，或添加中文翻译辅助理解。'
+            }</Text>
+            <View style={s.row}>
+              {audio.subtitle_uri ? <>
+                {action('查看字幕', props.onView, props.busy)}
+                {action('翻译成中文', props.onTranslate, props.busy)}
+              </> : action('AI 生成字幕', props.onGenerate, props.busy)}
+              {action(audio.subtitle_uri ? '更换字幕' : '导入字幕', props.onUploadSubtitle, props.busy)}
+            </View>
+          </> : <View style={s.cleared}>
+            <Text style={s.title}>音频和字幕已从本机清理</Text>
+            <Text style={s.muted}>资料库条目、学习记录和云端已有备份仍然保留。到「设置 → 同步与备份」恢复包含此音频的版本后，会重新下载到本机。</Text>
+          </View>}
           {!!props.status && <Text accessibilityLiveRegion="polite" style={s.status}>{props.status}</Text>}
           <Details title="更多操作">
             <View style={{ gap: 12 }}>
-              {audio.subtitle_uri && action('重新生成字幕', props.onGenerate, props.busy)}
+              {audio.audio_uri && audio.subtitle_uri && action('重新生成字幕', props.onGenerate, props.busy)}
               {action('音频操作', props.onAudioMenu, props.busy)}
-              <Text style={s.label}>文件位置</Text><Text selectable style={s.path}>{audio.audio_uri}</Text>
+              <Text style={s.label}>文件位置</Text><Text selectable style={s.path}>{audio.audio_uri || '已清理（可从云端备份恢复）'}</Text>
             </View>
           </Details>
         </View> : <View style={s.empty}><Text style={s.title}>选择一条音频</Text><Text style={s.muted}>选中后即可开始学习或处理字幕。</Text></View>}

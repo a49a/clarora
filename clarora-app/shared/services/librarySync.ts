@@ -4,7 +4,7 @@ import { FileSystem } from './platform';
 import { ObjectStorage, loadStorageConfig } from './objectStorage';
 
 type Manifest = { version: 2; id: string; createdAt: string; data: VaultData; files: Record<string, string> };
-export type BackupInfo = { key: string; id: string };
+export type BackupInfo = { key: string; id: string; createdAt?: string };
 export type SyncSummary = { words: number; practices: number; audios: number; clips: number; aiCards: number; sentenceCards: number; schedules: number; files: number };
 let running = false;
 async function exclusive<T>(action: () => Promise<T>): Promise<T> {
@@ -30,8 +30,17 @@ export async function mapVaultMedia(data: VaultData, map: (uri: string) => Promi
 export async function listBackups(): Promise<BackupInfo[]> {
   const store = new ObjectStorage(await loadStorageConfig());
   const prefix = store.key('snapshots/');
-  return (await store.list(prefix)).filter(key => /^[a-z0-9-]+\.json$/.test(key.slice(prefix.length)))
-    .reverse().map(key => ({ key, id: key.slice(prefix.length, -5) }));
+  const backups = (await store.listDetailed(prefix))
+    .filter(object => /^[a-z0-9-]+\.json$/.test(object.key.slice(prefix.length)))
+    .map(object => ({
+      key: object.key,
+      id: object.key.slice(prefix.length, -5),
+      createdAt: object.lastModified,
+    }));
+  return backups.sort((a, b) => {
+    const time = (backup: BackupInfo) => backup.createdAt ? Date.parse(backup.createdAt) : 0;
+    return (Number.isNaN(time(b)) ? 0 : time(b)) - (Number.isNaN(time(a)) ? 0 : time(a)) || b.key.localeCompare(a.key);
+  });
 }
 export async function uploadLibrary(onProgress?: (message: string) => void): Promise<SyncSummary> {
   return exclusive(async () => {

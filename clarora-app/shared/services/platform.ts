@@ -123,6 +123,10 @@ export const FileSystem = {
     if (usesRNFS) return `${RNFS.DocumentDirectoryPath}/`;
     return `${await getNativeFilePicker().getDocumentDirectory()}/`;
   },
+  async getCacheDirectoryAsync(): Promise<string> {
+    if (usesRNFS) return `${RNFS.CachesDirectoryPath}/`;
+    return `${await getNativeFilePicker().getDocumentDirectory()}/`;
+  },
   async listFilesAsync(dirPath: string): Promise<string[]> {
     if (usesRNFS) {
       const entries = await RNFS.readDir(nativePath(dirPath));
@@ -400,21 +404,8 @@ export async function mergeAudios(paths: string[], outputPath: string): Promise<
 }
 
 type NativeShell = {
-  runCommand: (command: string) => Promise<string>;
   runArgs?: (launchPath: string, args: string[]) => Promise<string>;
 };
-
-/**
- * Run a shell command on the machine running the app (macOS only) and
- * resolve with its stdout. Used by the listening screen's command import.
- */
-export async function runShellCommand(command: string): Promise<string> {
-  const shell = NativeModules.RNShell as NativeShell | undefined;
-  if (!shell) {
-    throw new Error("命令执行模块尚未配置（仅支持 macOS）");
-  }
-  return shell.runCommand(command);
-}
 
 /** Run an executable with an argument array (no shell parsing involved). */
 export async function runCommandArgs(

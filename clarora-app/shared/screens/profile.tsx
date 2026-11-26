@@ -2,7 +2,7 @@ import { Pressable, ScrollView, StatusBar, StyleSheet, Text, View } from "react-
 import { learningDesign } from "../ui/learningDesign";
 import { useAppTheme } from "../ui/ThemeContext";
 
-type ProfileDestination = "stats" | "ocr" | "meditation" | "settings";
+type ProfileDestination = "video" | "audio-manager" | "stats" | "ocr" | "meditation" | "settings";
 
 type ProfileScreenProps = {
   onOpen: (key: ProfileDestination) => void;
@@ -16,6 +16,16 @@ type ProfileRow = {
 };
 
 const LEARNING_ROWS: ProfileRow[] = [
+  {
+    key: "video",
+    title: "视频学习",
+    detail: "逐句精听视频，管理视频分组与字幕。",
+  },
+  {
+    key: "audio-manager",
+    title: "音频管理",
+    detail: "整理练习组、添加音频，或清理本机缓存。",
+  },
   {
     key: "stats",
     title: "学习统计",

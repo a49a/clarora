@@ -127,6 +127,10 @@ export function useListeningPlayback(
 
   const loadAudio = useCallback(
     async (audio: ListeningAudio) => {
+      if (!audio.audio_uri) {
+        setError('本地音频文件已清理，请先从云端备份恢复。');
+        return null;
+      }
       const expectedGeneration = playback.generation + 1;
       resetPlayback();
       setPendingRate(desiredRateRef.current);

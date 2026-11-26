@@ -2,18 +2,15 @@ import { useEffect, useRef, useState } from 'react';
 import { Platform, Pressable, ScrollView, StyleSheet, Switch, Text, TextInput, View } from 'react-native';
 import { Details } from '../ui/Details';
 import { SecretInput } from '../ui/SecretInput';
-import { learningDesign } from '../ui/learningDesign';
 import { useAppTheme } from '../ui/ThemeContext';
-import { getTheme, THEME_DETAILS, THEME_LABELS, THEME_ORDER, type ThemeName } from '../ui/theme';
 import { getSetting, setSetting } from '../data/database';
 import { loadStorageConfig, saveStorageConfig, DEFAULT_STORAGE, type StorageConfig } from '../services/objectStorage';
 import { listBackups, uploadLibrary, type BackupInfo } from '../services/librarySync';
 import { hasRestorePoint, inspectBackup, runRestore, resumePendingRestore, restoreFromCheckpoint, type RestorePreview } from '../services/restoreCoordinator';
-import { loadAiConfig, saveAiConfig, DEFAULT_AI, LOCAL_ASR_MODELS, downloadLocalModel, deleteLocalModel, localModelDownloaded, type AiConfig } from '../services/ai';
+import { loadAiConfig, saveAiConfig, DEFAULT_AI, LOCAL_ASR_MODELS, AI_PROVIDERS, downloadLocalModel, deleteLocalModel, localModelDownloaded, type AiConfig, type AiProvider } from '../services/ai';
 
 export default function SettingsScreen() {
-  const { theme, themeName, setThemeName, systemScheme } = useAppTheme();
-  const ui = learningDesign(theme);
+  const { theme } = useAppTheme();
   const styles = StyleSheet.create({
     page: { flex: 1, backgroundColor: theme.bg }, content: { padding: 24, gap: 18, width: '100%', maxWidth: 920, alignSelf: 'center' },
     title: { fontSize: 30, fontWeight: '700', color: theme.text }, label: { fontSize: 15, fontWeight: '600', color: theme.text },
@@ -22,25 +19,6 @@ export default function SettingsScreen() {
     input: { borderWidth: 1, borderColor: theme.border, borderRadius: 9, padding: 12, color: theme.text, backgroundColor: theme.bg, minHeight: 44 },
     button: { paddingHorizontal: 16, paddingVertical: 12, borderRadius: 10, backgroundColor: theme.surfaceHover },
     selected: { borderWidth: 1, borderColor: theme.accent }, status: { color: theme.accent, lineHeight: 22 },
-    segGroup: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
-    themeSwatches: { flexDirection: 'row', gap: 5, marginBottom: 5 },
-    themeSwatch: { width: 18, height: 18, borderRadius: 9, borderWidth: 1, borderColor: 'rgba(128,128,128,0.25)' },
-    segBtn: {
-      flex: 1,
-      minWidth: 120,
-      alignItems: 'center',
-      gap: 3,
-      paddingVertical: 12,
-      borderWidth: 1,
-      borderColor: theme.border,
-      backgroundColor: theme.surfaceHover,
-      ...ui.button,
-    },
-    segBtnActive: { backgroundColor: theme.accent, borderColor: theme.accent },
-    segBtnTitle: { color: theme.text, fontSize: 14, fontWeight: '700' },
-    segBtnTitleActive: { color: '#fff' },
-    segBtnDetail: { color: theme.textMuted, fontSize: 11 },
-    segBtnDetailActive: { color: 'rgba(255,255,255,0.85)' },
   });
   const [storage, setStorage] = useState<StorageConfig>({ ...DEFAULT_STORAGE });
   const [ai, setAi] = useState<AiConfig>({ ...DEFAULT_AI });
@@ -56,7 +34,6 @@ export default function SettingsScreen() {
   const [savedAiKey, setSavedAiKey] = useState(false);
   const [fontSize, setFontSize] = useState(24);
   const [scrollSpeed, setScrollSpeed] = useState('normal');
-  const [command, setCommand] = useState('');
   const [localReady, setLocalReady] = useState<Record<string, boolean>>({});
   useEffect(() => {
     let mounted = true;
@@ -79,9 +56,9 @@ export default function SettingsScreen() {
   };
   useEffect(() => {
     let mounted = true;
-    Promise.all([loadStorageConfig(), loadAiConfig().catch((error: Error) => { if (mounted) setAiStatus(error.message); return loadAiConfig({ includeSecrets: false }); }), getSetting('flashcard_font_size'), getSetting('scroll_speed'), getSetting('import_command')]).then(([s, a, f, speed, cmd]) => {
+    Promise.all([loadStorageConfig(), loadAiConfig().catch((error: Error) => { if (mounted) setAiStatus(error.message); return loadAiConfig({ includeSecrets: false }); }), getSetting('flashcard_font_size'), getSetting('scroll_speed')]).then(([s, a, f, speed]) => {
       if (!mounted) return;
-      setStorage(s); setAi(a); setSavedAiKey(!!a.apiKey); setFontSize(Number(f) || 24); setScrollSpeed(speed || 'normal'); setCommand(cmd || ''); setReady(true);
+      setStorage(s); setAi(a); setSavedAiKey(!!a.apiKey); setFontSize(Number(f) || 24); setScrollSpeed(speed || 'normal'); setReady(true);
     }).catch(() => { if (mounted) setStatus('设置读取失败，请重新打开设置页'); });
     return () => { mounted = false; };
   }, []);
@@ -116,35 +93,58 @@ export default function SettingsScreen() {
   </View>;
   const storageField = (key: keyof StorageConfig, label: string, placeholder = '', secret = false) => field(label, String(storage[key]), value => { setStorage(s => ({ ...s, [key]: value })); setBackups([]); setSelectedBackup(''); }, placeholder, secret);
   const aiField = (key: keyof AiConfig, label: string, placeholder = '', secret = false) => field(label, String(ai[key] ?? ''), value => { setAi(s => ({ ...s, [key]: value })); setAiStatus('有未保存的更改'); if (key === 'apiKey') setSavedAiKey(false); }, placeholder, secret);
+  const selectStorageProvider = (provider: StorageConfig['provider']) => {
+    setStorage(current => {
+      const next = { ...current, provider };
+      if (provider === 'oss') {
+        if (!next.endpoint || next.endpoint.includes('amazonaws.com')) next.endpoint = 'https://oss-cn-hangzhou.aliyuncs.com';
+        if (!next.region || next.region === 'ap-southeast-1') next.region = 'cn-hangzhou';
+        next.pathStyle = false;
+      } else if (next.endpoint.includes('aliyuncs.com')) {
+        next.endpoint = '';
+        if (next.region === 'cn-hangzhou') next.region = '';
+      }
+      return next;
+    });
+    setBackups([]); setSelectedBackup(''); setRestorePreview(null);
+  };
+  const selectAiProvider = (provider: AiProvider) => {
+    const preset = AI_PROVIDERS.find(item => item.id === provider);
+    const changed = ai.provider !== provider;
+    setAi(current => ({
+      ...current,
+      provider,
+      baseUrl: provider === 'custom' ? (current.provider === 'custom' ? current.baseUrl : '') : (preset?.baseUrl || ''),
+      model: current.provider === provider ? current.model : (preset?.defaultModel || current.model),
+      apiKey: changed ? '' : current.apiKey,
+      asrApiKey: changed ? '' : current.asrApiKey,
+    }));
+    if (changed) setSavedAiKey(false);
+    setAiStatus(changed ? '已切换服务类型，请填写对应的 API Key 后保存' : '有未保存的更改');
+  };
   const refreshBackups = async () => { const list = await listBackups(); setBackups(list); setSelectedBackup(list[0]?.key || ''); setRestorePreview(null); return list; };
+  const backupLabel = (backup: BackupInfo) => {
+    const timestamp = backup.createdAt ? Date.parse(backup.createdAt) : parseInt(backup.id.split('-')[0], 36);
+    const date = new Date(timestamp);
+    return `${Number.isNaN(date.getTime()) ? '备份' : date.toLocaleString()} · ${backup.id.slice(-6)}`;
+  };
   // 处理上次未完成的备份恢复:已提交的幂等清理,提交前的撤销。
   useEffect(() => { void resumePendingRestore().catch(() => {}); }, []);
   return <View style={styles.page}><ScrollView contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
     <Text style={styles.title}>设置</Text>
     <Text style={styles.hint}>资料保存在本机。所有客户端功能开放，无需 Clarora 账号。</Text>
     <View accessibilityLiveRegion="polite"><Text style={styles.status}>{status}</Text></View>
-    <View style={styles.section}><Text style={styles.label}>外观主题</Text><View style={styles.segGroup}>
-      {THEME_ORDER.map((name: ThemeName) => {
-        const selected = themeName === name;
-        const preview = getTheme(name, systemScheme);
-        return <Pressable key={name} accessibilityRole="button" accessibilityState={{ selected }}
-          accessibilityLabel={`${THEME_LABELS[name]}主题`}
-          style={[styles.segBtn, selected && styles.segBtnActive]} onPress={() => setThemeName(name)}>
-          <View style={styles.themeSwatches}>
-            {[preview.bg, preview.sidebar, preview.accent].map((color, index) => <View key={index} style={[styles.themeSwatch, { backgroundColor: color }]} />)}
-          </View>
-          <Text style={[styles.segBtnTitle, selected && styles.segBtnTitleActive]}>{THEME_LABELS[name]}</Text>
-          <Text style={[styles.segBtnDetail, selected && styles.segBtnDetailActive]}>{THEME_DETAILS[name]}</Text>
-        </Pressable>;
-      })}
+    <View style={styles.section}>
+      <Text style={styles.label}>外观</Text>
+      <Text style={styles.hint}>与桌面客户端使用同一套深林配色，明暗跟随系统外观。</Text>
     </View>
-    <Text style={styles.hint}>{themeName === 'night' ? '当前主题：夜航。固定使用深色外观，适合夜间学习。' : `当前主题：${THEME_LABELS[themeName]}。明暗自动跟随系统外观。`}</Text></View>
     <View style={styles.section}><Text style={styles.label}>卡片文字大小 · {fontSize}</Text><View style={styles.row}>
       {[-2, 2].map(delta => <View key={delta}>{button(delta < 0 ? 'A−' : 'A+', () => { const size = Math.max(16, Math.min(34, fontSize + delta)); void run(async () => { await setSetting('flashcard_font_size', String(size)); setFontSize(size); return '文字大小已保存'; }); })}</View>)}
     </View></View>
     <Details title="同步与备份 · 自有存储" initialOpen><View style={styles.section}>
       <Text style={styles.hint}>在各设备配置相同的 Bucket 和资料库前缀。先在一台设备备份，再在另一台选择版本合并。每次备份保留独立版本。</Text>
-      <View style={styles.row}>{(['s3', 'oss'] as const).map(provider => <View key={provider}>{button(provider === 's3' ? 'S3 兼容存储' : '阿里云 OSS', () => { setStorage(s => ({ ...s, provider })); setBackups([]); setSelectedBackup(''); }, storage.provider === provider)}</View>)}</View>
+      <View style={styles.row}>{(['s3', 'oss'] as const).map(provider => <View key={provider}>{button(provider === 's3' ? 'S3 兼容存储' : '阿里云 OSS', () => selectStorageProvider(provider), storage.provider === provider)}</View>)}</View>
+      <Text style={styles.hint}>可直接粘贴 Bucket 域名或阿里云 OSS 的 Endpoint；保存时会自动整理 Bucket 前缀、Region 和地址。凭证请使用只允许访问该资料库的专用密钥。</Text>
       {storageField('endpoint', 'Endpoint（服务域名，不含 Bucket）', storage.provider === 'oss' ? 'https://oss-cn-hangzhou.aliyuncs.com' : 'https://s3.ap-southeast-1.amazonaws.com')}
       {storageField('region', 'Region', storage.provider === 'oss' ? 'cn-hangzhou' : 'ap-southeast-1')}
       {storageField('bucket', 'Bucket')}{storageField('prefix', '资料库前缀', 'clarora')}
@@ -153,14 +153,14 @@ export default function SettingsScreen() {
       {storage.provider === 's3' && <View style={styles.row}><Switch accessibilityLabel="Path-style 地址" disabled={busy || !ready} value={storage.pathStyle} onValueChange={pathStyle => { setStorage(s => ({ ...s, pathStyle })); setBackups([]); setSelectedBackup(''); }} /><Text style={styles.hint}>Path-style（按存储商要求启用）</Text></View>}
       <Text style={styles.hint}>凭证保存在本机：正式版存入系统凭证保险库（macOS 钥匙串 / Windows 凭证管理器），开发版与移动端存应用数据库；均不进入云备份。请使用仅可访问该资料库的专用密钥。备份通过 HTTPS 传输，未提供端到端加密。</Text>
       <View style={styles.row}>
-        {button('保存并读取备份', () => { void run(async () => { await saveStorageConfig(storage); const list = await refreshBackups(); return `连接成功，找到 ${list.length} 个备份（已验证读取权限）`; }); })}
-        {button('备份本机资料', () => { void run(async () => { await saveStorageConfig(storage); const result = await uploadLibrary(setStatus); await refreshBackups(); return `备份完成：${result.words} 个单词，${result.sentenceCards} 张句子卡，${result.audios} 个音频，${result.files} 个附件`; }); })}
+        {button('保存并读取备份', () => { void run(async () => { const saved = await saveStorageConfig(storage); setStorage(saved); const list = await refreshBackups(); return `连接成功，找到 ${list.length} 个备份（已验证读取权限）`; }); })}
+        {button('备份本机资料', () => { void run(async () => { const saved = await saveStorageConfig(storage); setStorage(saved); const result = await uploadLibrary(setStatus); await refreshBackups(); return `备份完成：${result.words} 个单词，${result.sentenceCards} 张句子卡，${result.audios} 个音频，${result.files} 个附件`; }); })}
       </View>
       <Text style={styles.hint}>合并保留本机已有内容，补入缺少的记录；复习进度采用较晚评分。不会传播删除，也不会自动覆盖本机编辑。同日统计取较大值，不累加多设备时长。</Text>
       {backups.length > 0 && <>
         <Text style={styles.label}>选择要合并的版本</Text>
         <ScrollView style={{ maxHeight: 220 }} nestedScrollEnabled>{backups.map(backup => <View key={backup.key} style={{ marginBottom: 6 }}>
-          {button(`${new Date(parseInt(backup.id.split('-')[0], 36)).toLocaleString()} · ${backup.id.slice(-6)}`, () => { setSelectedBackup(backup.key); void run(async () => { const preview = await inspectBackup(backup.key); setRestorePreview({ operation_id: preview.operation_id, summary: preview.summary, attachments: preview.attachments, local_fingerprint: preview.local_fingerprint, backup_fingerprint: preview.backup_fingerprint, words: preview.summary.words, aiCards: preview.summary.aiCards }); return `预览就绪：${preview.summary.words} 个单词、${preview.summary.sentenceCards} 张句子卡、${preview.summary.aiCards} 张问答卡、${preview.attachments} 个附件`; }); }, selectedBackup === backup.key)}
+          {button(backupLabel(backup), () => { setSelectedBackup(backup.key); void run(async () => { const preview = await inspectBackup(backup.key); setRestorePreview({ operation_id: preview.operation_id, summary: preview.summary, attachments: preview.attachments, local_fingerprint: preview.local_fingerprint, backup_fingerprint: preview.backup_fingerprint, words: preview.summary.words, aiCards: preview.summary.aiCards }); return `预览就绪：${preview.summary.words} 个单词、${preview.summary.sentenceCards} 张句子卡、${preview.summary.aiCards} 张问答卡、${preview.attachments} 个附件`; }); }, selectedBackup === backup.key)}
         </View>)}</ScrollView>
         {restorePreview && <Text style={styles.hint}>将合并 {restorePreview.words} 个单词、{restorePreview.aiCards} 张问答卡与 {restorePreview.attachments} 个附件；合并前自动创建本机恢复点。</Text>}
         {button('确认合并到本机', () => { if (!selectedBackup || !restorePreview) return; void run(async () => { const { operation_id } = await runRestore(selectedBackup, restorePreview, message => setStatus(message)); setRestorePreview(null); void resumePendingRestore(); setCanRollback(true); return `合并完成（操作 ${operation_id}）。`; }); })}
@@ -188,22 +188,23 @@ export default function SettingsScreen() {
         <Text style={styles.hint}>中文内容选 SenseVoice（支持中英日韩粤，自动检测语言）；纯英文内容选 Whisper .en 模型（更小更准）。英文字幕的中文翻译都由「AI 服务」的聊天模型完成。</Text>
       </>}
     </View></Details>}
-    <Details title="AI 服务 · 自定义 API"><View style={styles.section}>
-      <Text style={styles.hint}>客户端直接调用你配置的 OpenAI 兼容 API。聊天、翻译、OCR 和转写按需发送当前材料；未配置时仍可使用本地学习。</Text>
-      {ai.asrEngine === 'local' && <Text style={styles.hint}>当前转写引擎为端侧模型，下方转写配置仅在切换到「自定义转写 API」引擎时生效。</Text>}
-      {aiField('baseUrl', 'API Base URL', 'https://your-provider.example/v1')}{aiField('apiKey', 'API Key（本机服务可留空）', '', true)}
+    <Details title="AI 服务"><View style={styles.section}>
+      <Text style={styles.hint}>选择服务类型后填写模型和密钥。OpenAI 兼容可直接使用 OpenAI、其他兼容服务或本机服务；OpenCode Go 与 DeepSeek 使用固定官方地址。聊天、翻译、OCR 和转写按需发送当前材料；未配置时仍可使用本地学习。</Text>
+      <Text style={styles.label}>服务类型</Text>
+      <View style={styles.row}>{AI_PROVIDERS.map(provider => <View key={provider.id}>{button(provider.label, () => selectAiProvider(provider.id), ai.provider === provider.id)}</View>)}</View>
+      {ai.provider === 'custom'
+        ? aiField('baseUrl', 'API Base URL', 'https://your-provider.example/v1')
+        : <Text style={styles.hint}>固定使用官方 Base URL：{AI_PROVIDERS.find(provider => provider.id === ai.provider)?.baseUrl}</Text>}
+      {ai.provider === 'opencode_go' && <Text style={styles.hint}>保存后自动发送会话标识和 Clarora User-Agent；仅支持 Chat Completions 模型。</Text>}
+      {aiField('apiKey', 'API Key（本机服务可留空）', '', true)}
       {aiField('model', '聊天模型')}{aiField('visionModel', '视觉模型（OCR）')}
+      {ai.asrEngine === 'local' && <Text style={styles.hint}>当前转写引擎为端侧模型，下方转写配置仅在切换到「自定义转写 API」引擎时生效。</Text>}
       {aiField('asrBaseUrl', '转写 Base URL（留空沿用上方）')}{aiField('asrApiKey', '转写 API Key（留空沿用上方）', '', true)}{aiField('asrModel', '转写模型')}
-      <Text style={styles.hint}>转写使用 /audio/transcriptions，模型须支持 verbose_json 与 segments 时间轴。跟读评分基于识别文本对齐，记录保存在本机并随资料备份。端侧模型引擎下，字幕与跟读转写同样在本机完成。</Text>
+      <Text style={styles.hint}>转写使用 /audio/transcriptions，模型须支持 verbose_json 与 segments 时间轴。OpenCode Go 和 DeepSeek 仅支持聊天，远端转写请选择本机模型或自定义兼容服务。</Text>
       <Text style={styles.hint}>{savedAiKey ? 'API Key：已保存（掩码显示）' : ai.apiKey ? 'API Key：已填写，待保存' : 'API Key：未配置'}</Text>
       {button(busy ? '正在处理…' : '保存 AI 配置', () => { void saveAi(); })}
       <View accessibilityLiveRegion="polite"><Text style={styles.status}>{aiStatus}</Text></View>
     </View></Details>
-    {Platform.OS === 'macos' && <Details title="本机命令导入"><View style={styles.section}>
-      {field('导入命令', command, setCommand, 'find ~/Music -maxdepth 2 -name "*.mp3"')}
-      <Text style={styles.hint}>在音频管理中主动执行。命令在这台 Mac 上运行，每行输出一个音频文件路径。</Text>
-      {button('保存命令', () => { void run(async () => { await setSetting('import_command', command); return '导入命令已保存'; }); })}
-    </View></Details>}
     <Details title="闪卡滚动速度与快捷键"><View style={styles.section}><View style={styles.row}>
       {(['slow', 'normal', 'fast'] as const).map((speed, i) => <View key={speed}>{button(['慢', '标准', '快'][i], () => { void run(async () => { await setSetting('scroll_speed', speed); setScrollSpeed(speed); return '滚动速度已保存'; }); }, scrollSpeed === speed)}</View>)}
     </View><Text style={styles.hint}>空格：播放 / 暂停 / 翻面；Enter：显示答案；← / →：切换卡片；↑ / ↓：滚动卡片。</Text></View></Details>

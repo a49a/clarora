@@ -1,16 +1,14 @@
 import {
-  commandAudioFiles,
-  importCommandAudio,
+  clearLibraryAudioCache,
   mergeLibraryAudio,
   removeLibraryAudio,
   removeLibraryPractice,
-  type CommandAudioFile,
 } from '../services/listeningLibrary';
 import { LibraryActionMenu } from '../ui/LibraryActionMenu';
 import { AudioLibraryManager } from '../ui/AudioLibraryManager';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Alert, AppState, Platform, Pressable, ScrollView, StatusBar, Text, TextInput, View } from 'react-native';
-import { copyToClipboard, DocumentPicker, FileSystem, runShellCommand } from '../services/platform';
+import { copyToClipboard, DocumentPicker, FileSystem } from '../services/platform';
 
 import {
   ListeningPractice,
@@ -19,7 +17,6 @@ import {
   addAudioToPractice,
   renameListeningPractice,
   renameListeningAudio,
-  getSetting,
 } from '../data/database';
 import { classifySubtitleLanguage, parseSubtitleCues, SubtitleCue, type SubtitleLanguage } from '../data/subtitles';
 import { getActiveAsrEngine, listAsrEngines, updateAsrEngine, type AsrEngineInfo } from '../services/ai';
@@ -54,32 +51,26 @@ export default function AudioManagerScreen({ onStartStudy, ...selection }: Audio
     setSelectedAudioId,
     refreshPractices,
   } = useListeningLibrary(selection, setError);
-  const [scanImporting, setScanImporting] = useState(false);
-  const [scanFiles, setScanFiles] = useState<CommandAudioFile[]>([]);
-  const scanPracticeId = useRef<string | null>(null);
-  const [scanPreviewVisible, setScanPreviewVisible] = useState(false);
-  const canUseCommandImport = Platform.OS === 'macos';
   const [activeAsrModel, setActiveAsrModel] = useState('');
   const [asrEngines, setAsrEngines] = useState<AsrEngineInfo[]>([]);
   const [activeAsrBackend, setActiveAsrBackend] = useState<string>('');
   const [asrEnginesLoading, setAsrEnginesLoading] = useState(false);
   const [showEnginePicker, setShowEnginePicker] = useState(false);
 
-  const refreshCommandImportAccess = useCallback(async () => {
-    void getActiveAsrEngine().then((engine) => {
-      if (engine) {
-        setActiveAsrModel(`${ASR_ENGINE_LABELS[engine.backend] ?? engine.backend} ${engine.model}`.trim());
-      }
-    });
-  }, []);
-
   useEffect(() => {
-    void refreshCommandImportAccess();
+    const refreshAsrModel = () => {
+      void getActiveAsrEngine().then((engine) => {
+        if (engine) {
+          setActiveAsrModel(`${ASR_ENGINE_LABELS[engine.backend] ?? engine.backend} ${engine.model}`.trim());
+        }
+      });
+    };
+    refreshAsrModel();
     const subscription = AppState.addEventListener('change', (state) => {
-      if (state === 'active') void refreshCommandImportAccess();
+      if (state === 'active') refreshAsrModel();
     });
     return () => subscription.remove();
-  }, [refreshCommandImportAccess]);
+  }, []);
 
   const [batchMode, setBatchMode] = useState(false);
   const [batchSelected, setBatchSelected] = useState<string[]>([]);
@@ -184,7 +175,7 @@ export default function AudioManagerScreen({ onStartStudy, ...selection }: Audio
   });
 
   function selectLibraryItem(practice: ListeningPractice, audio?: ListeningAudio) {
-    if (subtitleTaskRef.current || scanImporting) return;
+    if (subtitleTaskRef.current) return;
     setSelectedPracticeId(practice.id);
     setSelectedAudioId(audio?.id ?? null);
   }
@@ -266,47 +257,6 @@ export default function AudioManagerScreen({ onStartStudy, ...selection }: Audio
     }
   }, [selectedPracticeId, refreshPractices, showToast, showPrompt]);
 
-  // Run the configured shell command locally (client machine) and import the
-  // audio files whose paths it prints, e.g. `find ~/Music -name "*.mp3"`.
-  const handleScanImport = useCallback(async () => {
-    if (!selectedPractice) return;
-    const command = (await getSetting('import_command'))?.trim();
-    if (!command) {
-      Alert.alert('未配置导入命令', '请先到「设置 → 命令行导入」填写命令');
-      return;
-    }
-    setScanImporting(true);
-    setError(null);
-    try {
-      const output = await runShellCommand(command);
-      const files = commandAudioFiles(output);
-      if (files.length === 0) {
-        showToast('命令没有返回音频文件');
-        return;
-      }
-      scanPracticeId.current = selectedPractice.id;
-      setScanFiles(files);
-      setScanPreviewVisible(true);
-    } catch (e: any) {
-      setError(`命令导入失败：${e?.message ?? e}`);
-    } finally {
-      setScanImporting(false);
-    }
-  }, [selectedPractice, showToast]);
-
-  // Actually import the previewed files after the user confirms.
-  const confirmScanImport = useCallback(async () => {
-    const practiceId = scanPracticeId.current;
-    if (!practiceId || scanFiles.length === 0) return;
-    scanPracticeId.current = null;
-    setScanPreviewVisible(false);
-    const { imported, skipped, lastImportedId } = await importCommandAudio(practiceId, scanFiles);
-    await refreshPractices();
-    setScanFiles([]);
-    if (lastImportedId && selectedPractice?.id === practiceId) setSelectedAudioId(lastImportedId);
-    showToast(skipped > 0 ? `已导入 ${imported} 个音频，跳过 ${skipped} 个（重名）` : `已导入 ${imported} 个音频`);
-  }, [selectedPractice, scanFiles, refreshPractices, showToast]);
-
   const openSubtitleViewer = useCallback(async () => {
     if (!selectedAudio?.subtitle_uri) return;
     setSubtitleViewerVisible(true);
@@ -386,6 +336,13 @@ export default function AudioManagerScreen({ onStartStudy, ...selection }: Audio
     setSelectedAudioId(null);
     await refreshPractices();
     showToast('音频已删除');
+  }, [selectedAudio, refreshPractices, showToast]);
+
+  const handleClearAudioCache = useCallback(async () => {
+    if (!selectedAudio) return;
+    await clearLibraryAudioCache(selectedAudio.id);
+    await refreshPractices();
+    showToast('本地音频和字幕已清理，可从云端备份恢复');
   }, [selectedAudio, refreshPractices, showToast]);
 
   // ── Batch practice management ───────────────────────────────────────────────
@@ -511,7 +468,7 @@ export default function AudioManagerScreen({ onStartStudy, ...selection }: Audio
     if (!selectedPractice || mergingAudios) return;
     // Practice order (导入顺序) — the order shown in the list is the order
     // that will play in the merged audio.
-    const chosen = selectedPractice.audios.filter((audio) => batchAudioSelected.includes(audio.id));
+    const chosen = selectedPractice.audios.filter((audio) => audio.audio_uri && batchAudioSelected.includes(audio.id));
     if (chosen.length < 2) {
       showToast('请至少选择两个音频');
       return;
@@ -550,9 +507,7 @@ export default function AudioManagerScreen({ onStartStudy, ...selection }: Audio
             <View style={styles.headerCopy}>
               <Text style={styles.title}>音频管理</Text>
               <Text style={styles.subtitle}>
-                {Platform.OS === 'android'
-                  ? '浏览同步的练习组与音频，直接开始学习。'
-                  : '整理练习组、导入音频，并集中处理字幕。'}
+                整理练习组、导入音频，或清理本机缓存。
               </Text>
             </View>
           </View>
@@ -569,7 +524,7 @@ export default function AudioManagerScreen({ onStartStudy, ...selection }: Audio
               practices={practices}
               practice={selectedPractice}
               audio={selectedAudio}
-              busy={!!aiStatus || scanImporting}
+              busy={!!aiStatus}
               status={aiStatus}
               onSelectPractice={(practice) => {
                 void selectLibraryItem(practice, practice.audios[0]);
@@ -578,7 +533,7 @@ export default function AudioManagerScreen({ onStartStudy, ...selection }: Audio
                 if (selectedPractice) void selectLibraryItem(selectedPractice, audio);
               }}
               onStart={
-                selectedPractice && selectedAudio
+                selectedPractice && selectedAudio?.audio_uri
                   ? () => onStartStudy(selectedPractice.id, selectedAudio.id)
                   : undefined
               }
@@ -597,19 +552,6 @@ export default function AudioManagerScreen({ onStartStudy, ...selection }: Audio
                 <View style={{ gap: 10 }}>
                   {!!activeAsrModel && (
                     <Text style={styles.toolRowCaption}>当前模型：{activeAsrModel.split(/[\\/]/).pop()}</Text>
-                  )}
-                  {Platform.OS === 'macos' && canUseCommandImport && (
-                    <Pressable
-                      accessibilityRole="button"
-                      disabled={!selectedPractice || scanImporting || !!aiStatus}
-                      style={[
-                        styles.toolRow,
-                        (!selectedPractice || scanImporting || !!aiStatus) && styles.toolBtnDisabled,
-                      ]}
-                      onPress={handleScanImport}>
-                      <Text style={styles.toolRowTitle}>{scanImporting ? '导入中…' : '从命令导入音频'}</Text>
-                      <Text style={styles.toolRowCaption}>导入到当前练习组</Text>
-                    </Pressable>
                   )}
                   {
                     <Pressable
@@ -801,45 +743,6 @@ export default function AudioManagerScreen({ onStartStudy, ...selection }: Audio
             </View>
           )}
 
-          {/* Scan import confirmation */}
-          {scanPreviewVisible && (
-            <View style={styles.batchOverlay}>
-              <View style={styles.batchBox}>
-                <Text style={styles.batchTitle}>确认导入音频</Text>
-                <Text style={styles.batchSubtitle}>
-                  命令返回 {scanFiles.length} 个音频 · 导入到「{selectedPractice?.name}」
-                </Text>
-                <ScrollView style={styles.batchList}>
-                  {scanFiles.map((file, idx) => (
-                    <View key={file.path} style={styles.scanFileItem}>
-                      <Text style={styles.scanFileLabel}>音频名称</Text>
-                      <TextInput
-                        style={styles.scanNameInput}
-                        value={file.name}
-                        onChangeText={(text) =>
-                          setScanFiles((prev) => prev.map((f, i) => (i === idx ? { ...f, name: text } : f)))
-                        }
-                        placeholder="音频名称"
-                        placeholderTextColor={theme.textMuted}
-                      />
-                      <Text style={styles.scanFilePath} numberOfLines={2} ellipsizeMode="middle">
-                        {file.path}
-                      </Text>
-                    </View>
-                  ))}
-                </ScrollView>
-                <View style={styles.batchActions}>
-                  <Pressable style={[styles.batchBtnPrimary, { flex: 1 }]} onPress={confirmScanImport}>
-                    <Text style={styles.batchBtnPrimaryText}>确认导入</Text>
-                  </Pressable>
-                  <Pressable style={styles.batchBtnGhost} onPress={() => setScanPreviewVisible(false)}>
-                    <Text style={styles.batchBtnGhostText}>取消</Text>
-                  </Pressable>
-                </View>
-              </View>
-            </View>
-          )}
-
           {libraryMenu && (
             <LibraryActionMenu
               key={libraryMenu}
@@ -849,6 +752,8 @@ export default function AudioManagerScreen({ onStartStudy, ...selection }: Audio
               onRename={libraryMenu === 'audio' ? handleRenameAudio : handleRenamePractice}
               onDelete={libraryMenu === 'audio' ? handleDeleteAudio : handleDeletePractice}
               onBatch={libraryMenu === 'audio' ? toggleBatchAudioMode : toggleBatchMode}
+              onClearCache={libraryMenu === 'audio' ? handleClearAudioCache : undefined}
+              cacheCleared={libraryMenu === 'audio' && !selectedAudio?.audio_uri}
             />
           )}
 

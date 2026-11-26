@@ -84,6 +84,10 @@ export function useListeningSubtitles({
   // Generate subtitles directly through the configured transcription API.
   const handleAiSubtitle = useCallback(async () => {
     if (!selectedAudio || subtitleTaskRef.current) return;
+    if (!selectedAudio.audio_uri) {
+      setError('本地音频文件已清理，请先从云端备份恢复。');
+      return;
+    }
     subtitleTaskRef.current = true;
     setError(null);
     const jobIdRef: { current: string | null } = { current: null };

@@ -15,6 +15,9 @@ export function useAIChat() {
 }
 const storageKey = 'ai_chat_sessions_v1';
 const LauncherContainer = Platform.OS === 'ios' ? SafeAreaView : View;
+// Phones expose the assistant as a fixed bottom tab in App.tsx. Keep the
+// floating launcher only on desktop windows.
+const showGlobalLauncher = Platform.OS !== 'android' && Platform.OS !== 'ios';
 
 // The single global button uses the currently mounted learning page's material.
 // isolateReference: 无引用时不再复用旧会话(旧会话可能带着上一个
@@ -215,7 +218,7 @@ export function AIChatProvider({ children }: { children: ReactNode }) {
     <View style={{ flex: 1, backgroundColor: theme.bg }}>
       <View style={{ flex: 1, minHeight: 0 }} pointerEvents={visible ? 'none' : 'auto'} accessibilityElementsHidden={visible} importantForAccessibility={visible ? 'no-hide-descendants' : 'auto'}>{children}</View>
       {/* Reserve real layout space so the launcher cannot cover page actions or navigation. */}
-      {!visible && inlineLaunchers === 0 && <LauncherContainer style={{ flexShrink: 0 }}>
+      {!visible && inlineLaunchers === 0 && showGlobalLauncher && <LauncherContainer style={{ flexShrink: 0 }}>
         <View style={{ alignItems: 'flex-end', paddingHorizontal: 14, paddingVertical: 5 }}>
           <Pressable accessibilityRole="button" accessibilityLabel={collecting ? '返回 AI 学习助手' : '打开 AI 学习助手'} onPress={launch}
             style={{ maxWidth: '100%', minHeight: 34, justifyContent: 'center', borderRadius: 17, backgroundColor: theme.accent, paddingHorizontal: 14, paddingVertical: 7 }}>

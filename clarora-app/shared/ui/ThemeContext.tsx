@@ -17,13 +17,18 @@ const ThemeContext = createContext<ThemeContextValue | null>(null);
 
 export function ThemeProvider({ children }: { children: React.ReactNode }) {
   const systemScheme = useColorScheme();
-  const [themeName, setThemeNameState] = useState<ThemeName>("paper");
+  const [themeName, setThemeNameState] = useState<ThemeName>("aurora");
 
   // Restore the persisted theme choice on mount.
   useEffect(() => {
     getSetting(THEME_SETTING_KEY)
       .then((value) => {
-        if (isThemeName(value)) setThemeNameState(value);
+        if (isThemeName(value)) {
+          setThemeNameState(value);
+        } else if (value) {
+          // The old five-theme picker is retired; keep a clean persisted value.
+          void setSetting(THEME_SETTING_KEY, "aurora").catch(() => {});
+        }
       })
       .catch(() => {
         // database not ready — keep default

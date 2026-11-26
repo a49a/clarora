@@ -2,56 +2,35 @@ import {
   addAudioToPractice,
   deleteListeningAudio,
   deleteListeningPractice,
+  detachListeningAudioFiles,
+  getListeningAudioFiles,
   type ListeningAudio,
 } from '../data/database';
 import { parseSubtitleCues, serializeSubtitleCues, type SubtitleCue } from '../data/subtitles';
-import { FileSystem, mergeAudios } from './platform';
+import { FileSystem, mergeAudios, nativePath } from './platform';
 
-export type CommandAudioFile = { path: string; name: string };
-
-export function commandAudioFiles(output: string): CommandAudioFile[] {
-  const audioExtensions = new Set(['.mp3', '.m4a', '.wav', '.aac', '.aiff', '.flac', '.ogg', '.mp4', '.mov']);
-  const files: Array<{ path: string; name: string }> = [];
-  for (const rawLine of output.split('\n')) {
-    const line = rawLine.trim().replace(/^["']|["']$/g, '');
-    if (!line || line.endsWith('(deleted)')) continue;
-    const dot = line.lastIndexOf('.');
-    const ext = dot === -1 ? '' : line.slice(dot).toLowerCase();
-    if (!audioExtensions.has(ext)) continue;
-    const name = (line.split('/').pop() ?? line).replace(/\.[^.]+$/, '');
-    if (!name) continue;
-    files.push({ path: line, name });
+async function managedRoots(): Promise<string[]> {
+  const roots = [nativePath(await FileSystem.getDocumentDirectoryAsync())].filter(root => root.length > 1);
+  try {
+    const cache = nativePath(await FileSystem.getCacheDirectoryAsync());
+    if (cache.length > 1 && !roots.includes(cache)) roots.push(cache);
+  } catch {
+    // Older bridges may not expose a cache directory; documents still works.
   }
-  return files;
+  return roots;
 }
 
-export async function importCommandAudio(practiceId: string, scanFiles: CommandAudioFile[]) {
-  let imported = 0;
-  let skipped = 0;
-  let lastImportedId: string | null = null;
-  for (const file of scanFiles) {
-    const name = file.name.trim();
-    if (!name) {
-      skipped += 1; // empty name
-      continue;
-    }
-    try {
-      const created = await addAudioToPractice(practiceId, name, file.path, '');
-      lastImportedId = created.id;
-      imported += 1;
-    } catch {
-      skipped += 1; // duplicate name etc.
-    }
-  }
-  return { imported, skipped, lastImportedId };
+function isManaged(uri: string, roots: string[]): boolean {
+  const path = nativePath(uri);
+  return roots.some(root => path === root || path.startsWith(root));
 }
 
 async function cleanupFiles(uris: string[]) {
   if (uris.length === 0) return;
   try {
-    const base = await FileSystem.getDocumentDirectoryAsync();
+    const roots = await managedRoots();
     for (const uri of uris) {
-      if (uri && uri.startsWith(base)) {
+      if (uri && isManaged(uri, roots)) {
         try {
           await FileSystem.deleteAsync(uri);
         } catch {
@@ -70,6 +49,19 @@ export async function removeLibraryAudio(id: string) {
 
 export async function removeLibraryPractice(id: string) {
   await cleanupFiles(await deleteListeningPractice(id));
+}
+
+/** Remove only app-managed media for one audio. The library entry, learning
+    records and cloud backup stay, so a later restore can download the files. */
+export async function clearLibraryAudioCache(id: string) {
+  const files = await getListeningAudioFiles(id);
+  if (!files?.audio_uri) throw new Error('该音频没有可清理的本地文件');
+  const roots = await managedRoots();
+  if (!isManaged(files.audio_uri, roots)) {
+    throw new Error('该音频不在 App 管理的文件夹中，无法清理');
+  }
+  await detachListeningAudioFiles(id);
+  await cleanupFiles([files.audio_uri, files.subtitle_uri]);
 }
 
 // Merge in the practice's playback order and shift cues by each actual duration.
