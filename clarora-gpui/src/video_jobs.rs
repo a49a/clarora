@@ -4,7 +4,7 @@ use crate::{
     data::Library,
     process::{self, Cancel},
     subtitles::Cue,
-    video_subtitles,
+    video_source, video_subtitles,
 };
 use anyhow::{Context, Result, ensure};
 use serde::Serialize;
@@ -22,6 +22,7 @@ type Cell = Arc<Mutex<Option<PathBuf>>>;
 pub struct DownloadedVideo {
     pub path: PathBuf,
     pub series: Option<Series>,
+    pub origin: Option<video_source::Origin>,
 }
 #[derive(Clone, Copy, Debug, Serialize, PartialEq, Eq)]
 pub enum Mode {
@@ -33,6 +34,11 @@ pub struct Downloads(Arc<Mutex<BTreeMap<(String, usize), Cell>>>);
 fn playable(path: &Path) -> bool {
     path.is_file() && std::fs::metadata(path).is_ok_and(|m| m.len() > 0)
 }
+fn trusted_cached(series: &Series, index: usize, path: &Path) -> Option<bool> {
+    let origin = crate::video_source::Origin::from_bilibili_series(series, index).ok()?;
+    Some(crate::video_source::media_matches_origin(path, &origin))
+}
+
 impl Downloads {
     fn cell(&self, series: &Series, index: usize) -> Cell {
         self.0
@@ -45,13 +51,16 @@ impl Downloads {
     /// Nonblocking: called on the UI thread before starting any download work.
     pub fn cached(&self, series: &Series, index: usize) -> Option<PathBuf> {
         if let Some(path) = series.cached(index) {
-            return Some(path);
+            if trusted_cached(series, index, &path)? {
+                return Some(path);
+            }
+            return None;
         }
         self.cell(series, index)
             .try_lock()
             .ok()
             .and_then(|g| g.clone())
-            .filter(|p| playable(p))
+            .filter(|p| playable(p) && trusted_cached(series, index, p).unwrap_or(false))
     }
     pub fn obtain(
         &self,
@@ -73,7 +82,7 @@ impl Downloads {
         cancel: &Cancel,
         fetch: impl FnOnce() -> Result<PathBuf>,
     ) -> Result<PathBuf> {
-        self.obtain_with(series, index, cancel, || {
+        let path = self.obtain_with(series, index, cancel, || {
             let path = fetch()?;
             let target = crate::bilibili::source_path(lib, &series.url(index)?)?;
             if series.parts[index].path.as_ref() == Some(&target) && path != target {
@@ -86,7 +95,13 @@ impl Downloads {
             } else {
                 Ok(path)
             }
-        })
+        })?;
+        if let Ok(origin) = crate::video_source::Origin::from_bilibili_series(series, index)
+            && crate::bilibili::source_identity(&path).is_some_and(|key| key == origin.source_key())
+        {
+            crate::video_source::stamp_path(&path, &origin);
+        }
+        Ok(path)
     }
     /// The fetch callback supports real filesystem/concurrency E2E without external downloads.
     pub fn obtain_with(
@@ -108,9 +123,13 @@ impl Downloads {
         };
         if let Some(path) = cached
             .as_ref()
-            .filter(|p| playable(p))
+            .filter(|p| playable(p) && trusted_cached(series, index, p).unwrap_or(false))
             .cloned()
-            .or_else(|| series.cached(index))
+            .or_else(|| {
+                series
+                    .cached(index)
+                    .filter(|path| trusted_cached(series, index, path).unwrap_or(false))
+            })
         {
             *cached = Some(path.clone());
             return Ok(path);

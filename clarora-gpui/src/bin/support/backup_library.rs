@@ -45,15 +45,15 @@ fn epub(path: &Path) -> Result<()> {
         ("a.xhtml".into(), format!("<html><body><h1>Backup EPUB</h1>{}</body></html>", "<p>Portable reading progress and preserved content.</p>".repeat(400)).into_bytes()),
     ])
 }
-struct Cloud {
+pub(super) struct Cloud {
     address: std::net::SocketAddr,
     stop: Arc<AtomicBool>,
     worker: Option<thread::JoinHandle<()>>,
-    objects: Arc<Mutex<BTreeMap<String, Vec<u8>>>>,
+    pub(super) objects: Arc<Mutex<BTreeMap<String, Vec<u8>>>>,
     mutate: Arc<Mutex<Option<PathBuf>>>,
 }
 impl Cloud {
-    fn start() -> Result<Self> {
+    pub(super) fn start() -> Result<Self> {
         let server = TcpListener::bind("127.0.0.1:0")?;
         let address = server.local_addr()?;
         server.set_nonblocking(true)?;
@@ -102,7 +102,25 @@ impl Cloud {
                         ensure!(n > 0, "body ended");
                         body.extend_from_slice(&chunk[..n]);
                     }
-                    let body = if method == "PUT" {
+                    let headers_lower = headers
+                        .lines()
+                        .skip(1)
+                        .filter_map(|line| line.split_once(':'))
+                        .map(|(key, value)| (key.to_ascii_lowercase(), value.trim().to_string()))
+                        .collect::<BTreeMap<_, _>>();
+                    let existing = store.lock().unwrap().get(&key).cloned();
+                    let etag = existing
+                        .as_ref()
+                        .map(|bytes| format!("\"{}\"", backup::cloud::checksum(bytes)));
+                    let precondition = headers_lower
+                        .get("if-none-match")
+                        .is_some_and(|value| value == "*" && existing.is_some())
+                        || headers_lower
+                            .get("if-match")
+                            .is_some_and(|value| Some(value) != etag.as_ref());
+                    let (status, body, extra) = if precondition {
+                        ("412 Precondition Failed", vec![], String::new())
+                    } else if method == "PUT" {
                         if key.contains("/media/")
                             && let Some(path) = mutation.lock().unwrap().take()
                         {
@@ -111,24 +129,58 @@ impl Cloud {
                                 .open(path)?
                                 .write_all(b"changed during upload")?;
                         }
+                        let digest = backup::cloud::checksum(&body);
                         store.lock().unwrap().insert(key, body);
-                        vec![]
+                        (
+                            "200 OK",
+                            vec![],
+                            format!("ETag: \"{digest}\"\r\nx-amz-meta-sha256: {digest}\r\n"),
+                        )
+                    } else if method == "HEAD" {
+                        if let Some(bytes) = &existing {
+                            let digest = backup::cloud::checksum(bytes);
+                            (
+                                "200 OK",
+                                bytes.clone(),
+                                format!("ETag: \"{digest}\"\r\nx-amz-meta-sha256: {digest}\r\n"),
+                            )
+                        } else {
+                            ("404 Not Found", vec![], String::new())
+                        }
                     } else if target.contains("list-type=2") {
-                        format!("<ListBucketResult>{}<IsTruncated>false</IsTruncated></ListBucketResult>",store.lock().unwrap().keys().filter(|s|s.contains("/snapshots/")).map(|s|format!("<Contents><Key>{s}</Key></Contents>")).collect::<String>()).into_bytes()
-                    } else {
-                        store
+                        let items = store
                             .lock()
                             .unwrap()
-                            .get(&key)
-                            .context("no object")?
-                            .clone()
+                            .keys()
+                            .filter(|key| key.contains("/snapshots/") || key.contains("/v3/"))
+                            .map(|key| format!("<Contents><Key>{key}</Key></Contents>"))
+                            .collect::<String>();
+                        (
+                            "200 OK",
+                            format!(
+                                "<ListBucketResult>{items}<IsTruncated>false</IsTruncated></ListBucketResult>"
+                            )
+                            .into_bytes(),
+                            String::new(),
+                        )
+                    } else if let Some(bytes) = existing {
+                        let digest = backup::cloud::checksum(&bytes);
+                        (
+                            "200 OK",
+                            bytes,
+                            format!("ETag: \"{digest}\"\r\nx-amz-meta-sha256: {digest}\r\n"),
+                        )
+                    } else {
+                        ("404 Not Found", vec![], String::new())
                     };
+                    let content_length = body.len();
                     write!(
                         socket,
-                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-                        body.len()
+                        "HTTP/1.1 {status}\r\nContent-Length: {content_length}\r\n{extra}Connection: close\r\n\r\n",
                     )?;
-                    socket.write_all(&body)?;
+                    if method != "HEAD" {
+                        socket.write_all(&body)?;
+                    }
                     Ok(())
                 })();
                 if let Err(error) = result {
@@ -147,7 +199,7 @@ impl Cloud {
             mutate,
         })
     }
-    fn storage(&self) -> Result<backup::Storage> {
+    pub(super) fn storage(&self) -> Result<backup::Storage> {
         backup::Storage::loopback_fixture(self.address)
     }
 }
@@ -278,7 +330,7 @@ fn assert_restored(
     ensure!(
         lib.setting("ai_config")?.is_empty()
             && lib.setting("storage_config")?.is_empty()
-            && lib.setting("command")?.is_empty(),
+            && lib.setting("unknown_private_setting")?.is_empty(),
         "sensitive settings restored"
     );
     let focus: (i64, i64, i64, i64, Option<i64>, i64) = lib.db()?.query_row(
@@ -289,6 +341,22 @@ fn assert_restored(
     ensure!(
         focus == (1_760_000_000_000, 1_500_000, 1_320_000, 3, Some(2), 1),
         "focus session was not restored: {focus:?}"
+    );
+    let segment: (String, String, i64, i64, i64) = lib.db()?.query_row(
+        "SELECT round_id,kind,started_ms,ended_ms,checkpoint_ms FROM focus_segments WHERE id='backup-focus-segment'",
+        [],
+        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?)),
+    )?;
+    ensure!(
+        segment
+            == (
+                "backup-focus".into(),
+                "focus".into(),
+                1_760_000_000_000,
+                1_760_001_320_000,
+                1_760_001_320_000
+            ),
+        "focus segment was not restored with its round: {segment:?}"
     );
     let note: String = lib.db()?.query_row(
         "SELECT body FROM focus_notes WHERE id='backup-note'",
@@ -411,18 +479,17 @@ pub fn run(parent: &Library, fixture: &Path, results: &mut Vec<Value>) -> Result
         &[json!({"role":"user","content":"Explain video"})],
     )?;
     source.set_setting(&format!("chat_draft_{doc_context}"), "Unsaved question")?;
-    for key in [
-        "ai_config",
-        "storage_config",
-        "command",
-        "unknown_private_setting",
-    ] {
+    for key in ["ai_config", "storage_config", "unknown_private_setting"] {
         source.set_setting(key, "PRIVATE_SENTINEL_SHOULD_NOT_EXPORT")?;
     }
     source.db()?.execute("INSERT INTO local_credentials(name,value) VALUES('sentinel','PRIVATE_SENTINEL_SHOULD_NOT_EXPORT')",[])?;
     source.db()?.execute(
         "INSERT INTO focus_sessions(id,ended_ms,goal_ms,actual_ms,distractions,fatigue,review_pending) VALUES(?,?,?,?,?,?,?)",
         rusqlite::params!["backup-focus", 1_760_000_000_000_i64, 1_500_000_i64, 1_320_000_i64, 3_i64, 2_i64, 1_i64],
+    )?;
+    source.db()?.execute(
+        "INSERT INTO focus_segments(id,round_id,kind,started_ms,ended_ms,checkpoint_ms) VALUES('backup-focus-segment','backup-focus','focus',1760000000000,1760001320000,1760001320000)",
+        [],
     )?;
     source.db()?.execute(
         "INSERT INTO focus_notes(id,created_ms,body) VALUES(?,?,?)",
@@ -471,6 +538,9 @@ pub fn run(parent: &Library, fixture: &Path, results: &mut Vec<Value>) -> Result
         cloud_manifest["data"]["focus_sessions"]
             .as_array()
             .is_some_and(|rows| rows.len() == 1)
+            && cloud_manifest["data"]["focus_segments"]
+                .as_array()
+                .is_some_and(|rows| rows.len() == 1)
             && cloud_manifest["data"]["focus_notes"]
                 .as_array()
                 .is_some_and(|rows| rows.len() == 1)

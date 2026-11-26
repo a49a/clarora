@@ -2,6 +2,7 @@
 use crate::{
     bilibili,
     data::{Library, id},
+    video_progress, video_source,
 };
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
@@ -19,6 +20,14 @@ pub struct Video {
     pub path: PathBuf,
     pub title: String,
     pub series: Option<bilibili::Series>,
+    /// Stable source used for light backups and on-demand re-download.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin: Option<video_source::Origin>,
+    /// True when the user explicitly linked a local file because the online
+    /// source is unavailable or the download failed. Such media must survive
+    /// light backups even though its origin looks re-downloadable.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub keep_local: bool,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub group: String,
 }
@@ -48,6 +57,237 @@ impl Default for Collection {
 fn normalized(path: &Path) -> PathBuf {
     path.canonicalize().unwrap_or_else(|_| path.to_path_buf())
 }
+fn usable_media(path: &Path) -> bool {
+    path.is_file() && std::fs::metadata(path).is_ok_and(|meta| meta.len() > 0)
+}
+pub(crate) fn protected_media_conflict(left: &Path, right: &Path) -> bool {
+    if normalized(left) == normalized(right) || !usable_media(left) || !usable_media(right) {
+        return false;
+    }
+    match (media_digest(left), media_digest(right)) {
+        (Some(left), Some(right)) => left != right,
+        // Unknown content must not be silently collapsed.
+        _ => true,
+    }
+}
+
+pub(crate) fn protected_series_conflict(left: &bilibili::Series, right: &bilibili::Series) -> bool {
+    left.parts.iter().any(|left_part| {
+        right
+            .parts
+            .iter()
+            .find(|right_part| right_part.number == left_part.number)
+            .is_some_and(|right_part| match (&left_part.path, &right_part.path) {
+                (Some(left), Some(right)) => protected_media_conflict(left, right),
+                _ => false,
+            })
+    })
+}
+
+fn media_digest(path: &Path) -> Option<Vec<u8>> {
+    use sha2::{Digest, Sha256};
+    let mut file = std::fs::File::open(path).ok()?;
+    let mut digest = Sha256::new();
+    std::io::copy(&mut file, &mut digest).ok()?;
+    Some(digest.finalize().to_vec())
+}
+fn sha256_hex(value: &str) -> String {
+    use sha2::{Digest, Sha256};
+    hex::encode(Sha256::digest(value.as_bytes()))
+}
+
+fn legacy_video_identity(path: &Path) -> Option<String> {
+    if crate::bilibili::source_identity(path).is_some() {
+        return None;
+    }
+    let path = path.canonicalize().ok()?;
+    let meta = std::fs::metadata(&path).ok()?;
+    Some(format!(
+        "{}:{}:{:?}",
+        path.display(),
+        meta.len(),
+        meta.modified().ok()?
+    ))
+}
+
+fn legacy_cues(lib: &Library, path: &Path) -> Option<Vec<crate::subtitles::Cue>> {
+    let key = crate::video_subtitles::legacy_identity_key(path).ok()?;
+    let value = lib.setting(&key).ok()?;
+    if value.is_empty() {
+        return None;
+    }
+    let text = std::fs::read_to_string(value).ok()?;
+    Some(crate::subtitles::parse(&text))
+}
+
+/// Result of stamping one media file: `(old_context, new_context)` pairs for
+/// legacy per-device video Q&A conversations that must follow the new identity.
+fn migrate_stamped_media(
+    lib: &Library,
+    path: &Path,
+    origin: &video_source::Origin,
+) -> Vec<(String, String)> {
+    let had_sidecar = video_source::Origin::read_sidecar(path).is_some();
+    let old_subtitle_key = if had_sidecar {
+        None
+    } else {
+        crate::video_subtitles::legacy_identity_key(path).ok()
+    };
+    let old_identity = if had_sidecar {
+        None
+    } else {
+        legacy_video_identity(path)
+    };
+    let old_filename = path
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned());
+    let cues = old_subtitle_key
+        .as_ref()
+        .and_then(|_| legacy_cues(lib, path));
+    let new_filename = if origin.platform == video_source::Platform::Bilibili {
+        old_filename.clone()
+    } else {
+        Some(format!("{} · {}", origin.platform.label(), origin.id))
+    };
+    // A pre-existing file at the origin's canonical stable slot proves nothing;
+    // never stamp it just because a favorite points there. The UI/download path
+    // must verify or replace it first.
+    let pending_slot = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .is_some_and(|name| name.starts_with(".pending-"));
+    let stale_slot = path.is_file()
+        && (pending_slot
+            || origin
+                .restore_path(lib)
+                .is_ok_and(|stable| normalized(&stable) == normalized(path)))
+        && !video_source::media_matches_origin(path, origin)
+        // One-time compatibility migration of this app's own canonical
+        // bilibili cache path (never user-linked files).
+        && !(origin.platform == video_source::Platform::Bilibili
+            && crate::bilibili::source_identity(path)
+                .is_some_and(|key| key == origin.source_key())
+            && path.starts_with(&lib.root)
+            && video_source::Origin::read_sidecar(path).is_none());
+    if stale_slot {
+        return Vec::new();
+    }
+    video_source::stamp_path(path, origin);
+    let mut contexts = Vec::new();
+    if let Some(old) = old_subtitle_key
+        && let Ok(new) = crate::video_subtitles::identity_key(path)
+        && old != new
+        && let Ok(value) = lib.setting(&old)
+        && !value.is_empty()
+        && lib.setting(&new).is_ok_and(|existing| existing.is_empty())
+    {
+        let _ = lib.set_setting(&new, &value);
+    }
+    if let (Some(old_identity), Some(old_filename), Some(new_filename), Some(cues)) =
+        (old_identity, old_filename, new_filename, cues)
+        && let Some(new_identity) = crate::video_source::qa_identity(path)
+    {
+        let mut pairs = BTreeMap::new();
+        let scopes = std::iter::once(crate::video_qa::Scope::All)
+            .chain((0..cues.len()).map(crate::video_qa::Scope::Cue));
+        for scope in scopes {
+            let old_key = crate::video_qa::material_key_for(
+                &old_identity,
+                &old_filename,
+                &cues,
+                scope,
+                0.,
+                "",
+            );
+            let new_key = crate::video_qa::material_key_for(
+                &new_identity,
+                &new_filename,
+                &cues,
+                scope,
+                0.,
+                "",
+            );
+            if let (Ok(old_key), Ok(new_key)) = (old_key, new_key)
+                && old_key != new_key
+            {
+                pairs.insert(
+                    sha256_hex(&format!("video:{old_key}")),
+                    sha256_hex(&format!("video:{new_key}")),
+                );
+            }
+        }
+        contexts.extend(pairs);
+    }
+    contexts
+}
+
+fn migrate_qa_contexts(lib: &Library, pairs: &[(String, String)]) -> Result<()> {
+    if pairs.is_empty() {
+        return Ok(());
+    }
+    use rusqlite::OptionalExtension;
+    let mapping: BTreeMap<&str, &str> = pairs
+        .iter()
+        .map(|(old, new)| (old.as_str(), new.as_str()))
+        .collect();
+    let mut db = lib.db()?;
+    let tx = db.transaction()?;
+    let rows = {
+        let mut statement = tx.prepare("SELECT id,payload FROM ai_records WHERE kind='chat'")?;
+        statement
+            .query_map([], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?
+    };
+    for (id, payload) in rows {
+        let Ok(mut value) = serde_json::from_str::<serde_json::Value>(&payload) else {
+            continue;
+        };
+        let Some(context) = value["context"].as_str() else {
+            continue;
+        };
+        let Some(new_context) = mapping.get(context) else {
+            continue;
+        };
+        value["context"] = serde_json::json!(new_context);
+        tx.execute(
+            "UPDATE ai_records SET payload=? WHERE id=?",
+            rusqlite::params![value.to_string(), id],
+        )?;
+    }
+    for (old, new) in pairs {
+        let old_key = format!("chat_draft_{old}");
+        let new_key = format!("chat_draft_{new}");
+        let value: Option<String> = tx
+            .query_row(
+                "SELECT value FROM app_settings WHERE key=?",
+                [&old_key],
+                |row| row.get(0),
+            )
+            .optional()?;
+        let Some(value) = value.filter(|value| !value.is_empty()) else {
+            continue;
+        };
+        let existing: Option<String> = tx
+            .query_row(
+                "SELECT value FROM app_settings WHERE key=?",
+                [&new_key],
+                |row| row.get(0),
+            )
+            .optional()?;
+        if existing.is_none_or(|value| value.is_empty()) {
+            tx.execute(
+                "INSERT INTO app_settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                rusqlite::params![new_key, value],
+            )?;
+        }
+        tx.execute("DELETE FROM app_settings WHERE key=?", [&old_key])?;
+    }
+    tx.commit()?;
+    Ok(())
+}
+
 impl Collection {
     pub(crate) fn saved_settings(db: &rusqlite::Connection) -> Result<BTreeMap<String, String>> {
         let mut query = db.prepare("SELECT key,value FROM app_settings WHERE key IN (?,?)")?;
@@ -86,6 +326,8 @@ impl Collection {
             let before = serde_json::to_string(&c)?;
             c.group_parts();
             c.sync_groups();
+            c.backfill_origins(lib)?;
+            c.dedupe_source_duplicates(lib)?;
             if !settings.contains_key(GROUPS_KEY) || serde_json::to_string(&c)? != before {
                 c.save(lib)?;
             }
@@ -123,6 +365,8 @@ impl Collection {
                 title: title(&path, associated.as_ref()),
                 path,
                 series: associated,
+                origin: None,
+                keep_local: false,
                 group: String::new(),
             });
         }
@@ -132,9 +376,263 @@ impl Collection {
             .find(|v| v.path.is_file())
             .map(|v| v.id.clone());
         c.group_parts();
+        c.backfill_origins(lib)?;
+        c.dedupe_source_duplicates(lib)?;
         c.save(lib)?;
         Ok(c)
     }
+    /// Add source metadata only when the old library still proves it: a bilibili
+    /// series keeps its part identity, and external downloads are accepted only
+    /// when the cache directory name hashes to a candidate canonical URL.
+    /// Unknown local files intentionally remain full-backup entries.
+    fn backfill_origins(&mut self, lib: &Library) -> Result<()> {
+        let mut qa_migrations = Vec::new();
+        for video in &mut self.items {
+            if video.origin.is_none() {
+                video.origin = video
+                    .series
+                    .as_ref()
+                    .and_then(|series| {
+                        let index = series
+                            .parts
+                            .iter()
+                            .position(|part| {
+                                part.path
+                                    .as_ref()
+                                    .is_some_and(|path| normalized(path) == normalized(&video.path))
+                            })
+                            .or(series.current)
+                            .unwrap_or(series.requested);
+                        video_source::Origin::from_bilibili_series(series, index).ok()
+                    })
+                    .or_else(|| video_source::Origin::from_cached_path(&video.path));
+            }
+            if let Some(origin) = &video.origin {
+                qa_migrations.extend(migrate_stamped_media(lib, &video.path, origin));
+                if let Some(origin) = &mut video.origin
+                    && crate::video_source::Origin::read_sidecar(&video.path).is_some_and(
+                        |existing| {
+                            existing.source_key() == origin.source_key()
+                                && existing.requires_credentials
+                        },
+                    )
+                {
+                    origin.requires_credentials = true;
+                }
+            }
+            if let Some(series) = &video.series {
+                for (index, part) in series.parts.iter().enumerate() {
+                    if let (Some(path), Ok(origin)) = (
+                        part.path.as_ref(),
+                        video_source::Origin::from_bilibili_series(series, index),
+                    ) {
+                        qa_migrations.extend(migrate_stamped_media(lib, path, &origin));
+                    }
+                }
+            }
+        }
+        migrate_qa_contexts(lib, &qa_migrations)?;
+        Ok(())
+    }
+    /// Merge legacy favorites that point at the same online source through
+    /// different URLs/paths. Without this, a light backup would project both
+    /// entries onto one source reference and restore would reject the archive.
+    fn dedupe_source_duplicates(&mut self, lib: &Library) -> Result<bool> {
+        let (ids, _) = self.merge_source_duplicates(Some(lib), false)?;
+        Ok(!ids.is_empty())
+    }
+
+    /// In-memory variant used by sync before the collection is written. Returns
+    /// favorite-id and media-path maps so callers can migrate dependent data.
+    pub(crate) fn merge_duplicate_sources_in_memory(
+        &mut self,
+    ) -> (BTreeMap<String, String>, BTreeMap<String, String>) {
+        let (ids, paths) = self
+            .merge_source_duplicates(None, false)
+            .unwrap_or_default();
+        (
+            ids,
+            paths
+                .into_iter()
+                .map(|(old, new)| {
+                    (
+                        old.to_string_lossy().into_owned(),
+                        new.to_string_lossy().into_owned(),
+                    )
+                })
+                .collect(),
+        )
+    }
+
+    /// Sync apply sees attachment references before they are materialized; two
+    /// protected originals with distinct refs must not be folded blindly.
+    pub(crate) fn merge_duplicate_sources_in_memory_preserving_protected(
+        &mut self,
+    ) -> (BTreeMap<String, String>, BTreeMap<String, String>) {
+        let (ids, paths) = self.merge_source_duplicates(None, true).unwrap_or_default();
+        (
+            ids,
+            paths
+                .into_iter()
+                .map(|(old, new)| {
+                    (
+                        old.to_string_lossy().into_owned(),
+                        new.to_string_lossy().into_owned(),
+                    )
+                })
+                .collect(),
+        )
+    }
+
+    fn source_duplicate_merges(&self, preserve_unresolved_protected: bool) -> Vec<(usize, usize)> {
+        let mut groups: BTreeMap<String, Vec<usize>> = BTreeMap::new();
+        for (index, video) in self.items.iter().enumerate() {
+            if video.series.is_some() {
+                continue;
+            }
+            let Some(origin) = &video.origin else {
+                continue;
+            };
+            if origin.platform == video_source::Platform::Bilibili {
+                continue;
+            }
+            groups.entry(origin.source_key()).or_default().push(index);
+        }
+        let mut merges = Vec::new();
+        for indexes in groups.values() {
+            if indexes.len() < 2 {
+                continue;
+            }
+            if preserve_unresolved_protected
+                && indexes.iter().any(|index| self.items[*index].keep_local)
+            {
+                // Before attachment references are materialized we cannot
+                // compare content; never let a protected original lose the
+                // group to a plain duplicate.
+                continue;
+            }
+            // Two different user-linked originals are both irreplaceable; keep
+            // both favorites unless they are byte-identical copies.
+            let mut protected: Vec<(std::path::PathBuf, Option<Vec<u8>>)> = Vec::new();
+            for index in indexes {
+                let video = &self.items[*index];
+                if video.keep_local
+                    && usable_media(&video.path)
+                    && !protected
+                        .iter()
+                        .any(|(path, _)| normalized(path) == normalized(&video.path))
+                {
+                    protected.push((video.path.clone(), media_digest(&video.path)));
+                }
+            }
+            if protected.len() >= 2 {
+                // Each protected copy may have its own UUID and learning data;
+                // never collapse them, even when the bytes happen to match.
+                continue;
+            }
+            let keeper = indexes
+                .iter()
+                .copied()
+                .find(|index| {
+                    let video = &self.items[*index];
+                    video.keep_local && usable_media(&video.path)
+                })
+                .or_else(|| {
+                    indexes
+                        .iter()
+                        .copied()
+                        .find(|index| usable_media(&self.items[*index].path))
+                })
+                .unwrap_or(indexes[0]);
+            for index in indexes {
+                if *index != keeper {
+                    merges.push((*index, keeper));
+                }
+            }
+        }
+        merges
+    }
+
+    fn merge_source_duplicates(
+        &mut self,
+        lib: Option<&Library>,
+        preserve_unresolved_protected: bool,
+    ) -> Result<(BTreeMap<String, String>, BTreeMap<PathBuf, PathBuf>)> {
+        let merges = self.source_duplicate_merges(preserve_unresolved_protected);
+        if merges.is_empty() {
+            return Ok(Default::default());
+        }
+        let mut progress = lib.map(video_progress::Progress::load);
+        let mut progress_changed = false;
+        let mut id_map = BTreeMap::new();
+        let mut path_map = BTreeMap::new();
+        for (removed, keeper) in merges {
+            let removed_video = self.items[removed].clone();
+            let keeper_video = &mut self.items[keeper];
+            let old_keeper_path = keeper_video.path.clone();
+            keeper_video.keep_local |= removed_video.keep_local;
+            if let Some(removed_origin) = &removed_video.origin
+                && removed_origin.requires_credentials
+                && let Some(origin) = keeper_video.origin.as_mut()
+            {
+                origin.requires_credentials = true;
+            }
+            if keeper_video.group.is_empty() && !removed_video.group.is_empty() {
+                keeper_video.group = removed_video.group.clone();
+            }
+            let keeper_protected = keeper_video.keep_local && usable_media(&keeper_video.path);
+            let removed_protected = removed_video.keep_local && usable_media(&removed_video.path);
+            if removed_protected && !keeper_protected {
+                keeper_video.path = removed_video.path.clone();
+                keeper_video.keep_local = true;
+            } else if !usable_media(&keeper_video.path) && usable_media(&removed_video.path) {
+                keeper_video.path = removed_video.path.clone();
+            }
+            if let Some(progress) = progress.as_mut() {
+                progress_changed |= progress.remap_video_id(&removed_video.id, &keeper_video.id);
+                progress_changed |= progress.remap_path(&removed_video.path, &keeper_video.path);
+                if old_keeper_path != keeper_video.path {
+                    progress_changed |= progress.remap_path(&old_keeper_path, &keeper_video.path);
+                }
+            }
+            if let Some(lib) = lib {
+                if old_keeper_path != keeper_video.path {
+                    let _ = crate::clip_marks::relocate_video_source(
+                        lib,
+                        &old_keeper_path,
+                        &keeper_video.path,
+                    );
+                }
+                if removed_video.path != keeper_video.path {
+                    let _ = crate::clip_marks::relocate_video_source(
+                        lib,
+                        &removed_video.path,
+                        &keeper_video.path,
+                    );
+                }
+            }
+            let keeper_path = keeper_video.path.clone();
+            if removed_video.path != keeper_path {
+                path_map.insert(removed_video.path.clone(), keeper_path.clone());
+            }
+            if old_keeper_path != keeper_path {
+                path_map.insert(old_keeper_path, keeper_path);
+            }
+            id_map.insert(removed_video.id, keeper_video.id.clone());
+        }
+        if progress_changed && let (Some(progress), Some(lib)) = (&progress, lib) {
+            progress.save(lib)?;
+        }
+        if let Some(selected) = self.selected.clone()
+            && let Some(mapped) = id_map.get(&selected)
+        {
+            self.selected = Some(mapped.clone());
+        }
+        let removed: BTreeSet<String> = id_map.keys().cloned().collect();
+        self.items.retain(|video| !removed.contains(&video.id));
+        Ok((id_map, path_map))
+    }
+
     /// Collapse legacy per-part bookmarks, preserving the selected part and every cache path.
     fn group_parts(&mut self) {
         let sources: Vec<_> = self.items.iter().filter_map(|v| v.series.clone()).collect();
@@ -160,6 +658,15 @@ impl Collection {
                     .iter_mut()
                     .find(|v| v.series.as_ref().is_some_and(|old| old.base == series.base))
                 {
+                    if existing.keep_local
+                        && video.keep_local
+                        && let Some(existing_series) = &existing.series
+                        && protected_series_conflict(existing_series, series)
+                    {
+                        video.sync_part();
+                        grouped.push(video);
+                        continue;
+                    }
                     if existing.group.is_empty() {
                         existing.group = video.group.clone();
                     }
@@ -214,14 +721,29 @@ impl Collection {
         index: usize,
         path: &Path,
     ) -> Result<bool> {
-        let Some(video) = self.items.iter_mut().find(|video| {
-            video
-                .series
-                .as_ref()
-                .is_some_and(|series| series.base == incoming.base)
-        }) else {
+        let selected = self.selected.clone();
+        let position = self
+            .items
+            .iter()
+            .position(|video| {
+                Some(video.id.as_str()) == selected.as_deref()
+                    && video
+                        .series
+                        .as_ref()
+                        .is_some_and(|series| series.base == incoming.base)
+            })
+            .or_else(|| {
+                self.items.iter().position(|video| {
+                    video
+                        .series
+                        .as_ref()
+                        .is_some_and(|series| series.base == incoming.base)
+                })
+            });
+        let Some(position) = position else {
             return Ok(false);
         };
+        let video = &mut self.items[position];
         ensure!(
             path.is_absolute() && path.is_file() && std::fs::metadata(path)?.len() > 0,
             "后台下载文件不存在或为空"
@@ -269,14 +791,11 @@ impl Collection {
         let mut ids = BTreeSet::new();
         let mut paths = BTreeSet::new();
         for v in &self.items {
-            ensure!(
-                !v.id.is_empty()
-                    && v.path.is_absolute()
-                    && !v.title.trim().is_empty()
-                    && ids.insert(&v.id)
-                    && paths.insert(&v.path),
-                "视频收藏包含无效或重复条目"
-            );
+            ensure!(!v.id.is_empty(), "视频收藏包含空标识");
+            ensure!(v.path.is_absolute(), "视频收藏包含非绝对路径");
+            ensure!(!v.title.trim().is_empty(), "视频收藏包含空标题");
+            ensure!(ids.insert(&v.id), "视频收藏包含重复标识");
+            ensure!(paths.insert(&v.path), "视频收藏包含重复路径");
             ensure!(
                 v.group.trim() == v.group
                     && v.group.chars().count() <= 40
@@ -299,6 +818,9 @@ impl Collection {
                     crate::process::normalize_bilibili(&s.base)? == s.base,
                     "收藏中的视频来源无效"
                 );
+            }
+            if let Some(origin) = &v.origin {
+                origin.validate()?;
             }
         }
         ensure!(
@@ -354,6 +876,17 @@ impl Collection {
         series: Option<&bilibili::Series>,
         group: &str,
     ) -> Result<Vec<String>> {
+        self.add_in_group_with_origin(paths, series, group, None)
+    }
+    /// Import with a known online source. Bilibili sources are derived from the
+    /// series/part; external sources must be supplied by the downloader.
+    pub fn add_in_group_with_origin(
+        &mut self,
+        paths: &[PathBuf],
+        series: Option<&bilibili::Series>,
+        group: &str,
+        origin: Option<&video_source::Origin>,
+    ) -> Result<Vec<String>> {
         let group = if group == UNGROUPED { "" } else { group.trim() };
         ensure!(
             group.is_empty() || (group != UNGROUPED && group.chars().count() <= 40),
@@ -384,11 +917,38 @@ impl Collection {
                     })
                 })
                 .cloned();
+            let derived_origin = associated.as_ref().and_then(|series| {
+                series
+                    .parts
+                    .iter()
+                    .position(|part| {
+                        part.path
+                            .as_ref()
+                            .is_some_and(|part| normalized(part) == normalized(&path))
+                    })
+                    .and_then(|index| {
+                        video_source::Origin::from_bilibili_series(series, index).ok()
+                    })
+            });
+            let origin = origin.cloned().or(derived_origin);
+            let same_origin = origin.as_ref().is_some_and(|origin| {
+                next.items.iter().any(|v| {
+                    v.origin
+                        .as_ref()
+                        .is_some_and(|old| old.source_key() == origin.source_key())
+                })
+            });
             if let Some(existing) = next.items.iter_mut().find(|v| {
                 normalized(&v.path) == path
                     || associated
                         .as_ref()
                         .is_some_and(|s| v.series.as_ref().is_some_and(|old| old.base == s.base))
+                    || (same_origin
+                        && origin.as_ref().is_some_and(|origin| {
+                            v.origin
+                                .as_ref()
+                                .is_some_and(|old| old.source_key() == origin.source_key())
+                        }))
             }) {
                 if let Some(series) = associated {
                     if let Some(old) = &mut existing.series {
@@ -398,8 +958,35 @@ impl Collection {
                     }
                     existing.title = title(&path, existing.series.as_ref());
                 }
-                if normalized(&existing.path) != path {
-                    existing.path = path;
+                if normalized(&existing.path) != path
+                    && !(existing.keep_local && usable_media(&existing.path))
+                {
+                    existing.path = path.clone();
+                }
+                if let Some(mut origin) = origin {
+                    if existing
+                        .origin
+                        .as_ref()
+                        .is_some_and(|old| old.requires_credentials)
+                        && existing
+                            .origin
+                            .as_ref()
+                            .is_some_and(|old| old.source_key() == origin.source_key())
+                    {
+                        origin.requires_credentials = true;
+                    }
+                    video_source::stamp_path(&existing.path, &origin);
+                    existing.origin = Some(origin);
+                }
+                if let Some(series) = &existing.series {
+                    for (index, part) in series.parts.iter().enumerate() {
+                        if let (Some(path), Ok(origin)) = (
+                            part.path.as_ref(),
+                            video_source::Origin::from_bilibili_series(series, index),
+                        ) {
+                            video_source::stamp_path(path, &origin);
+                        }
+                    }
                 }
                 existing.sync_part();
                 if !added.contains(&existing.id) {
@@ -407,12 +994,27 @@ impl Collection {
                 }
                 continue;
             }
+            if let Some(origin) = &origin {
+                video_source::stamp_path(&path, origin);
+            }
+            if let Some(series) = &associated {
+                for (index, part) in series.parts.iter().enumerate() {
+                    if let (Some(path), Ok(origin)) = (
+                        part.path.as_ref(),
+                        video_source::Origin::from_bilibili_series(series, index),
+                    ) {
+                        video_source::stamp_path(path, &origin);
+                    }
+                }
+            }
             let key = id();
             next.items.push(Video {
                 id: key.clone(),
                 title: title(&path, associated.as_ref()),
                 path,
                 series: associated,
+                origin,
+                keep_local: false,
                 group: group.to_owned(),
             });
             added.push(key);
@@ -561,8 +1163,8 @@ impl Collection {
             .find(|v| v.id == key)
             .context("该视频已移出收藏")?;
         let path = video
-            .playable_path()
-            .context("视频文件已移动或删除，请重新导入；可直接移除此收藏")?;
+            .resume_path()
+            .context("视频尚未下载完成、来源校验失败或文件已移动；请重新下载或导入")?;
         video.path = path;
         video.sync_part();
         ensure!(
@@ -615,6 +1217,36 @@ pub fn matches_group(video: &Video, filter: &str) -> bool {
     }
 }
 impl Video {
+    /// Stable source for a particular part/path of this favorite.
+    pub fn origin_for_path(&self, path: &Path) -> Option<video_source::Origin> {
+        if let Some(series) = &self.series
+            && let Some(index) = series.parts.iter().position(|part| {
+                part.path
+                    .as_ref()
+                    .is_some_and(|part| normalized(part) == normalized(path))
+            })
+        {
+            return video_source::Origin::from_bilibili_series(series, index).ok();
+        }
+        self.origin.clone()
+    }
+    pub fn current_origin(&self) -> Option<video_source::Origin> {
+        self.origin_for_path(&self.path).or_else(|| {
+            self.series
+                .as_ref()
+                .and_then(|series| {
+                    let index = series.current.unwrap_or(series.requested);
+                    video_source::Origin::from_bilibili_series(series, index).ok()
+                })
+                .or_else(|| self.origin.clone())
+        })
+    }
+    /// A known source can always be retried by the user. `requires_credentials`
+    /// only controls whether light backups must keep the local original; it
+    /// must not hide "download and play" or block a browser-cookie retry.
+    pub fn can_download(&self) -> bool {
+        self.series.is_some() || self.origin.is_some()
+    }
     pub fn contains(&self, path: &Path) -> bool {
         normalized(&self.path) == normalized(path)
             || self.series.as_ref().is_some_and(|s| {
@@ -628,15 +1260,30 @@ impl Video {
     /// Path for reopening the favorite: its current part wins, then the
     /// favorite's own file, then any cached part for an incomplete download.
     pub fn resume_path(&self) -> Option<PathBuf> {
-        self.series
-            .as_ref()
-            .and_then(|series| series.current)
-            .and_then(|index| self.series.as_ref()?.cached(index))
-            .or_else(|| {
-                (self.path.is_file() && std::fs::metadata(&self.path).is_ok_and(|m| m.len() > 0))
-                    .then(|| self.path.clone())
-            })
-            .or_else(|| self.playable_path())
+        let trusted = |path: &Path, origin: Option<&video_source::Origin>| {
+            origin.is_none_or(|origin| video_source::media_matches_origin(path, origin))
+        };
+        if let Some(series) = &self.series {
+            let current = series.current.unwrap_or(series.requested);
+            for index in std::iter::once(current).chain(0..series.parts.len()) {
+                if index >= series.parts.len() {
+                    continue;
+                }
+                let Some(path) = series.cached(index) else {
+                    continue;
+                };
+                let origin = video_source::Origin::from_bilibili_series(series, index)
+                    .ok()
+                    .or_else(|| self.origin.clone());
+                if trusted(&path, origin.as_ref()) {
+                    return Some(path);
+                }
+            }
+        }
+        (self.path.is_file()
+            && std::fs::metadata(&self.path).is_ok_and(|m| m.len() > 0)
+            && trusted(&self.path, self.origin.as_ref()))
+        .then(|| self.path.clone())
     }
     pub fn playable_path(&self) -> Option<PathBuf> {
         if self.path.is_file() && std::fs::metadata(&self.path).is_ok_and(|m| m.len() > 0) {
@@ -720,7 +1367,7 @@ fn title(path: &Path, series: Option<&bilibili::Series>) -> String {
                         .bytes()
                         .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'-')
             }
-            "remote-douyin" => {
+            "remote-douyin" | "remote-tiktok" => {
                 (15..=25).contains(&id.len()) && id.bytes().all(|byte| byte.is_ascii_digit())
             }
             "remote-x" => !id.is_empty() && id.bytes().all(|byte| byte.is_ascii_digit()),

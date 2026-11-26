@@ -9,6 +9,7 @@ use crate::{
 };
 use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use std::{
     collections::BTreeMap,
     path::{Path, PathBuf},
@@ -114,6 +115,8 @@ impl Default for State {
 #[derive(Clone, Debug, Default)]
 pub struct Progress {
     state: State,
+    /// A future/unknown stored format must not be overwritten by this build.
+    write_locked: bool,
 }
 
 fn now_ms() -> u64 {
@@ -145,7 +148,13 @@ fn part_number(video: &video_library::Video, path: &Path) -> Option<u32> {
 
 /// Stable playback identity: favorite ID plus part number, or a normalized local path.
 pub fn item_key(collection: &Collection, path: &Path) -> String {
-    if let Some(video) = collection.items.iter().find(|video| video.contains(path)) {
+    let mut matches = collection.items.iter().filter(|video| video.contains(path));
+    let selected = collection.selected.as_deref();
+    let video = matches
+        .clone()
+        .find(|video| Some(video.id.as_str()) == selected)
+        .or_else(|| matches.next());
+    if let Some(video) = video {
         let part = part_number(video, path).unwrap_or(0);
         format!("v:{}:{part}", video.id)
     } else {
@@ -158,12 +167,24 @@ pub fn series_item_key(
     series: &crate::bilibili::Series,
     index: usize,
 ) -> Option<String> {
-    let video = collection.items.iter().find(|video| {
-        video
-            .series
-            .as_ref()
-            .is_some_and(|old| old.base == series.base)
-    })?;
+    let video = collection
+        .items
+        .iter()
+        .find(|video| {
+            Some(video.id.as_str()) == collection.selected.as_deref()
+                && video
+                    .series
+                    .as_ref()
+                    .is_some_and(|old| old.base == series.base)
+        })
+        .or_else(|| {
+            collection.items.iter().find(|video| {
+                video
+                    .series
+                    .as_ref()
+                    .is_some_and(|old| old.base == series.base)
+            })
+        })?;
     let part = series.parts.get(index)?.number;
     Some(format!("v:{}:{part}", video.id))
 }
@@ -174,41 +195,263 @@ pub fn series_key(series: &crate::bilibili::Series) -> String {
     format!("s:{}", series.base)
 }
 
+fn item_usable(item: &Item) -> bool {
+    item.position.is_finite()
+        && item.position >= 0.
+        && item.reading.tab < 4
+        && item.reading.cue_start.is_none_or(f64::is_finite)
+        && item.reading.active_start.is_none_or(f64::is_finite)
+        && item.reading.transcript_cue_start.is_none_or(f64::is_finite)
+        && item.reading.cue_offset.is_finite()
+        && item.reading.transcript_offset.is_finite()
+}
+
+/// Same validation as `Progress::load`, shared with restore merging so a bad
+/// imported item can never replace a readable local one.
+pub fn item_is_usable(item: &Item) -> bool {
+    item_usable(item)
+}
+
 impl Progress {
     pub fn load(lib: &Library) -> Self {
         let saved = lib.setting(KEY).unwrap_or_default();
         if saved.is_empty() {
             return Self::default();
         }
-        let state = serde_json::from_str::<State>(&saved)
-            .ok()
-            .filter(|state| state.version == VERSION);
-        let Some(mut state) = state else {
-            return Self::default();
+        let Some(salvaged) = Self::merge_saved(&saved, "") else {
+            return Self {
+                state: State::default(),
+                write_locked: true,
+            };
         };
-        state.items.retain(|key, item| {
-            !key.is_empty()
-                && item.position.is_finite()
-                && item.position >= 0.
-                && item.reading.tab < 4
-                && item.reading.cue_start.is_none_or(f64::is_finite)
-                && item.reading.active_start.is_none_or(f64::is_finite)
-                && item.reading.transcript_cue_start.is_none_or(f64::is_finite)
-                && item.reading.cue_offset.is_finite()
-                && item.reading.transcript_offset.is_finite()
-        });
+        let Ok(mut state) = serde_json::from_str::<State>(&salvaged) else {
+            return Self {
+                state: State::default(),
+                write_locked: true,
+            };
+        };
+        if state.version != VERSION {
+            return Self {
+                state: State::default(),
+                write_locked: true,
+            };
+        }
+        state
+            .items
+            .retain(|key, item| !key.is_empty() && item_usable(item));
         state.parts.retain(|key, anchor| {
             !key.is_empty() && anchor.offset.is_finite() && (0. ..1.).contains(&anchor.offset)
         });
-        Self { state }
+        Self {
+            state,
+            write_locked: false,
+        }
     }
 
     pub fn save(&self, lib: &Library) -> Result<()> {
+        if self.write_locked {
+            return Ok(());
+        }
         lib.set_setting(KEY, &serde_json::to_string(&self.state)?)
+    }
+
+    /// Merge two persisted maps item-by-item, dropping only malformed entries
+    /// instead of replacing a whole readable map or resurrecting a bad one.
+    pub fn merge_saved(existing: &str, incoming: &str) -> Option<String> {
+        fn collect(
+            value: &Value,
+        ) -> (
+            BTreeMap<String, Item>,
+            BTreeMap<String, PartsAnchor>,
+            Option<String>,
+        ) {
+            let mut items = BTreeMap::new();
+            let mut parts = BTreeMap::new();
+            let mut recent = None;
+            if let Some(object) = value.get("items").and_then(Value::as_object) {
+                for (key, item) in object {
+                    if key.is_empty() {
+                        continue;
+                    }
+                    let Ok(parsed) = serde_json::from_value::<Item>(item.clone()) else {
+                        continue;
+                    };
+                    if item_usable(&parsed) {
+                        items.insert(key.clone(), parsed);
+                    }
+                }
+            }
+            if let Some(object) = value.get("parts").and_then(Value::as_object) {
+                for (key, anchor) in object {
+                    if key.is_empty() {
+                        continue;
+                    }
+                    let Ok(parsed) = serde_json::from_value::<PartsAnchor>(anchor.clone()) else {
+                        continue;
+                    };
+                    if parsed.offset.is_finite() && (0. ..1.).contains(&parsed.offset) {
+                        parts.insert(key.clone(), parsed);
+                    }
+                }
+            }
+            if let Some(value) = value.get("recent").and_then(Value::as_str)
+                && !value.is_empty()
+            {
+                recent = Some(value.to_owned());
+            }
+            (items, parts, recent)
+        }
+        let supported = |text: &str| -> Option<Value> {
+            let value = serde_json::from_str::<Value>(text).ok()?;
+            (value.get("version").and_then(Value::as_u64) == Some(u64::from(VERSION)))
+                .then_some(value)
+        };
+        let existing = if existing.is_empty() {
+            None
+        } else {
+            let Some(existing) = supported(existing) else {
+                // An unsupported future format must never be rewritten as v1.
+                return None;
+            };
+            Some(existing)
+        };
+        let incoming = if incoming.is_empty() {
+            None
+        } else {
+            supported(incoming)
+        };
+        if existing.is_none() && incoming.is_none() {
+            return None;
+        }
+        let (mut items, mut parts, mut recent) = existing.as_ref().map(collect).unwrap_or_default();
+        if let Some(incoming) = &incoming {
+            let (incoming_items, incoming_parts, incoming_recent) = collect(incoming);
+            for (key, item) in incoming_items {
+                let replace = items
+                    .get(&key)
+                    .is_none_or(|local| item.updated_ms > local.updated_ms);
+                if replace {
+                    items.insert(key, item);
+                }
+            }
+            for (key, anchor) in incoming_parts {
+                parts.entry(key).or_insert(anchor);
+            }
+            if recent.is_none() {
+                recent = incoming_recent;
+            }
+        }
+        serde_json::to_string(&State {
+            version: VERSION,
+            recent,
+            items,
+            parts,
+        })
+        .ok()
+    }
+
+    /// Check a persisted map before it is merged/written; one malformed item
+    /// would otherwise make the whole setting unreadable on next load.
+    pub fn is_valid_saved(value: &str) -> bool {
+        let Ok(state) = serde_json::from_str::<State>(value) else {
+            return false;
+        };
+        state.version == VERSION
+            && state
+                .items
+                .iter()
+                .all(|(key, item)| !key.is_empty() && item_usable(item))
+            && state
+                .parts
+                .values()
+                .all(|anchor| anchor.offset.is_finite() && (0. ..1.).contains(&anchor.offset))
     }
 
     pub fn get(&self, key: &str) -> Option<&Item> {
         self.state.items.get(key)
+    }
+
+    /// Merge one favorite's progress into another while collapsing duplicate
+    /// collection entries. Newer `updated_ms` wins on key collisions.
+    pub fn remap_video_id(&mut self, old_id: &str, new_id: &str) -> bool {
+        if old_id == new_id {
+            return false;
+        }
+        let prefix = format!("v:{old_id}:");
+        let replacement = format!("v:{new_id}:");
+        let mut moved = Vec::new();
+        for (key, item) in &self.state.items {
+            if let Some(rest) = key.strip_prefix(&prefix) {
+                moved.push((format!("{replacement}{rest}"), item.clone()));
+            }
+        }
+        let mut changed = false;
+        for (new_key, item) in moved {
+            let replace = self
+                .state
+                .items
+                .get(&new_key)
+                .is_none_or(|existing| item.updated_ms >= existing.updated_ms);
+            if replace {
+                self.state.items.insert(new_key, item);
+                changed = true;
+            }
+        }
+        // Remove the old keys only after the merge so the iteration above stays valid.
+        self.state.items.retain(|key, _| !key.starts_with(&prefix));
+        if let Some(recent) = self
+            .state
+            .recent
+            .as_ref()
+            .filter(|key| key.starts_with(&prefix))
+            .cloned()
+        {
+            self.state.recent = Some(recent.replacen(&prefix, &replacement, 1));
+            changed = true;
+        }
+        changed
+    }
+
+    /// Move legacy path-keyed progress entries (`f:<path>`) to a new key.
+    pub fn remap_path(&mut self, old: &Path, new: &Path) -> bool {
+        let old = format!("f:{}", normalized(old).to_string_lossy());
+        let new = format!("f:{}", normalized(new).to_string_lossy());
+        if old == new {
+            return false;
+        }
+        match self.state.items.remove(&old) {
+            Some(item) => {
+                let replace = self
+                    .state
+                    .items
+                    .get(&new)
+                    .is_none_or(|existing| item.updated_ms >= existing.updated_ms);
+                if replace {
+                    self.state.items.insert(new.clone(), item);
+                }
+                if self.state.recent.as_deref() == Some(old.as_str()) {
+                    self.state.recent = Some(new);
+                }
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// Move one item to a new key when a favorite's local media path changes
+    /// (for example after linking a fallback file). Returns true when moved.
+    pub fn rekey(&mut self, old: &str, new: &str) -> bool {
+        if old == new {
+            return false;
+        }
+        let Some(item) = self.state.items.remove(old) else {
+            return false;
+        };
+        self.state.items.insert(new.to_owned(), item);
+        if self.state.recent.as_deref() == Some(old) {
+            self.state.recent = Some(new.to_owned());
+        }
+        true
     }
 
     pub fn parts_anchor(&self, key: &str) -> Option<PartsAnchor> {

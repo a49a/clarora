@@ -16,6 +16,7 @@ pub(crate) struct AudioRecord {
     pub name: String,
     pub audio_uri: String,
     pub subtitle_uri: String,
+    pub note: String,
     created_at: String,
 }
 
@@ -56,7 +57,8 @@ impl AudioRecord {
             name: column_text(row, 2)?,
             audio_uri: column_text(row, 3)?,
             subtitle_uri: column_text(row, 4)?,
-            created_at: column_text(row, 5)?,
+            note: column_text(row, 5)?,
+            created_at: column_text(row, 6)?,
         })
     }
 
@@ -67,6 +69,7 @@ impl AudioRecord {
             ("name".into(), self.name.into()),
             ("audio_uri".into(), self.audio_uri.into()),
             ("subtitle_uri".into(), self.subtitle_uri.into()),
+            ("note".into(), self.note.into()),
             ("created_at".into(), self.created_at.into()),
         ])
     }
@@ -101,11 +104,20 @@ impl Library {
     pub(crate) fn audio_catalog(&self) -> Result<(Vec<Practice>, Vec<AudioRecord>)> {
         let mut db = self.db()?;
         let tx = db.transaction()?;
-        let practices = tx
+        let mut practices = tx
             .prepare("SELECT id,name,note,created_at FROM listening_practices")?
             .query_map([], Practice::read)?
-            .collect::<rusqlite::Result<_>>()?;
-        let audios = tx.prepare("SELECT id,practice_id,name,audio_uri,subtitle_uri,created_at FROM listening_audios")?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        // The library rail is a navigator, not a recency feed: keep practice
+        // groups in case-insensitive alphabetical order on every refresh.
+        practices.sort_by(|left, right| {
+            left.name
+                .to_lowercase()
+                .cmp(&right.name.to_lowercase())
+                .then_with(|| left.created_at.cmp(&right.created_at))
+                .then_with(|| left.id.cmp(&right.id))
+        });
+        let audios = tx.prepare("SELECT id,practice_id,name,audio_uri,subtitle_uri,note,created_at FROM listening_audios")?
             .query_map([], AudioRecord::read)?
             .collect::<rusqlite::Result<_>>()?;
         tx.commit()?;
@@ -173,17 +185,6 @@ impl Library {
         Ok(())
     }
 
-    pub(crate) fn audio_practice(&self, key: &str) -> Result<Option<Practice>> {
-        Ok(self
-            .db()?
-            .query_row(
-                "SELECT id,name,note,created_at FROM listening_practices WHERE id=?",
-                [key],
-                Practice::read,
-            )
-            .optional()?)
-    }
-
     pub fn practice(&self, name: &str) -> Result<String> {
         ensure!(!name.trim().is_empty(), "请输入练习组名称");
         let mut db = self.db()?;
@@ -212,10 +213,28 @@ impl Library {
     }
 
     /// Import the files directly inside one folder into a practice group named
-    /// after that folder. Subdirectories, hidden files and non-media files are
-    /// skipped; a same-stem SRT/VTT/TXT sidecar is copied with each audio.
+    /// after that folder. Callers that need another name use
+    /// [`Self::import_audio_directory_named`]. Subdirectories, hidden files and
+    /// non-media files are skipped; a same-stem SRT/VTT/TXT sidecar is copied
+    /// with each audio.
     pub fn import_audio_directory(&self, directory: &Path) -> Result<AudioDirectoryImport> {
-        self.import_audio_directory_cancellable(directory, &crate::process::cancel_token())
+        let name = directory
+            .file_name()
+            .and_then(|name| name.to_str())
+            .map(str::trim)
+            .filter(|name| !name.is_empty())
+            .context("无法读取文件夹名称")?;
+        self.import_audio_directory_named(directory, name)
+    }
+
+    /// Import one folder into the chosen practice group name, creating or
+    /// reusing that group by name.
+    pub fn import_audio_directory_named(
+        &self,
+        directory: &Path,
+        name: &str,
+    ) -> Result<AudioDirectoryImport> {
+        self.import_audio_directory_cancellable(directory, name, &crate::process::cancel_token())
     }
 
     /// Import one folder without continuing to write after the user cancels.
@@ -223,16 +242,29 @@ impl Library {
     pub fn import_audio_directory_cancellable(
         &self,
         directory: &Path,
+        name: &str,
+        cancel: &crate::process::Cancel,
+    ) -> Result<AudioDirectoryImport> {
+        self.import_audio_directory_target_cancellable(directory, None, name, cancel)
+    }
+
+    /// Import one folder into an existing practice group by ID. Passing `None`
+    /// creates or reuses a group by `name`.
+    pub fn import_audio_directory_target_cancellable(
+        &self,
+        directory: &Path,
+        group: Option<&str>,
+        name: &str,
         cancel: &crate::process::Cancel,
     ) -> Result<AudioDirectoryImport> {
         ensure!(directory.is_dir(), "请选择一个音频文件夹");
-        let name = directory
-            .file_name()
-            .and_then(|name| name.to_str())
-            .map(str::trim)
-            .filter(|name| !name.is_empty())
-            .context("无法读取文件夹名称")?
-            .to_string();
+        let name = name.trim();
+        ensure!(!name.is_empty(), "练习组名称不能为空");
+        ensure!(
+            group.is_some() || name.chars().count() <= 120,
+            "练习组名称需为 1–120 字"
+        );
+        let name = name.to_string();
         let mut files = vec![];
         for entry in fs::read_dir(directory)? {
             let entry = entry?;
@@ -260,7 +292,19 @@ impl Library {
                 cancelled: true,
             });
         }
-        let group = self.practice(&name)?;
+        let group = if let Some(group) = group {
+            ensure!(
+                self.db()?.query_row(
+                    "SELECT count(*) FROM listening_practices WHERE id=?",
+                    [group],
+                    |row| row.get::<_, i64>(0),
+                )? == 1,
+                "目标练习组已不存在，请重新选择"
+            );
+            group.to_string()
+        } else {
+            self.practice(&name)?
+        };
         let mut imported = 0;
         let mut errors = vec![];
         let mut cancelled = false;
@@ -317,6 +361,7 @@ impl Library {
                     .as_ref()
                     .map(|path| path.to_string_lossy().into_owned())
                     .unwrap_or_default(),
+                note: String::new(),
                 created_at: now(),
             };
             let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -341,7 +386,8 @@ impl Library {
         self.rename("listening_practices", key, name, None)
     }
 
-    /// One freeform note per practice group. Empty clears the note.
+    /// Legacy practice-group note. The audio UI now edits one note per audio;
+    /// this remains for old libraries and backup compatibility.
     pub fn set_practice_note(&self, key: &str, note: &str) -> Result<()> {
         ensure!(note.chars().count() <= 20_000, "组笔记不能超过 20,000 字");
         ensure!(
@@ -350,6 +396,19 @@ impl Library {
                 params![note.trim_end(), key],
             )? == 1,
             "练习组已不存在"
+        );
+        Ok(())
+    }
+
+    /// One freeform note per audio. Empty clears the note.
+    pub fn set_audio_note(&self, key: &str, note: &str) -> Result<()> {
+        ensure!(note.chars().count() <= 20_000, "音频笔记不能超过 20,000 字");
+        ensure!(
+            self.db()?.execute(
+                "UPDATE listening_audios SET note=? WHERE id=?",
+                params![note.trim_end(), key],
+            )? == 1,
+            "音频已不存在"
         );
         Ok(())
     }
@@ -465,5 +524,49 @@ impl Library {
         }
         tx.commit()?;
         Ok(())
+    }
+
+    /// Delete one practice group and its audio records. Media and subtitle
+    /// files stay on disk, matching single-audio record removal.
+    pub fn delete_practice(&self, key: &str) -> Result<usize> {
+        ensure!(!key.is_empty(), "请选择练习组");
+        let mut db = self.db()?;
+        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let ids = tx
+            .prepare("SELECT id FROM listening_audios WHERE practice_id=?")?
+            .query_map([key], |row| row.get::<_, String>(0))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        for id in &ids {
+            tx.execute("DELETE FROM audio_stars WHERE audio_id=?", [id])?;
+            tx.execute("DELETE FROM audio_stats WHERE audio_id=?", [id])?;
+            tx.execute("DELETE FROM listening_audios WHERE id=?", [id])?;
+        }
+        ensure!(
+            tx.execute("DELETE FROM listening_practices WHERE id=?", [key])? == 1,
+            "练习组已不存在"
+        );
+        tx.commit()?;
+        Ok(ids.len())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn catalog_sorts_practice_groups_case_insensitively() {
+        let root = std::env::temp_dir().join(format!("clarora-audio-sort-{}", id()));
+        let lib = Library::open(root.clone()).expect("library");
+        for name in ["zebra", "Alpha", "beta"] {
+            lib.practice(name).expect("practice");
+        }
+        let (practices, _) = lib.audio_catalog().expect("catalog");
+        let names = practices
+            .iter()
+            .map(|practice| practice.name.as_str())
+            .collect::<Vec<_>>();
+        assert_eq!(names, ["Alpha", "beta", "zebra"]);
+        let _ = fs::remove_dir_all(root);
     }
 }

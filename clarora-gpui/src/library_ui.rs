@@ -130,7 +130,7 @@ impl AppView {
                     cx,
                 )
                 .outline()
-                .tooltip("选择文件夹：文件夹名作为练习组，文件名作为组内音频名")
+                .tooltip("选择文件夹后可导入当前组或新建练习组，文件名作为组内音频名")
                 .disabled(busy),
             )
             .child(
@@ -157,13 +157,7 @@ impl AppView {
                 )
                 .selected(self.audio.library.tool == "tts")
                 .disabled(self.audio.practice_id.is_empty()),
-            )
-            .child(self.button(
-                "library-advanced",
-                "更多导入",
-                Action::LibraryTool("advanced".into()),
-                cx,
-            ));
+            );
         root = root.child(toolbar);
         let mut board = div()
             .flex()
@@ -697,7 +691,6 @@ impl AppView {
                     panel(cx)
                         .child(div().text_lg().child(title))
                         .child(self.field("library_name", "名称"))
-                        .child(self.field("group_note", "组笔记"))
                         .child(
                             div()
                                 .flex()
@@ -713,6 +706,18 @@ impl AppView {
                                     .primary()
                                     .disabled(busy),
                                 )
+                                .when(self.audio.library.tool == "group-rename", |row| {
+                                    row.child(
+                                        self.button(
+                                            "library-delete-group",
+                                            "删除练习组",
+                                            Action::LibraryDeleteGroup,
+                                            cx,
+                                        )
+                                        .danger()
+                                        .disabled(busy),
+                                    )
+                                })
                                 .child(close),
                         ),
                 );
@@ -747,33 +752,6 @@ impl AppView {
                     targets = targets.child("先新建另一个练习组，再移动音频。");
                 }
                 return detail.child(targets);
-            }
-            "advanced" => {
-                return detail.child(
-                    panel(cx)
-                        .child(div().text_lg().child("更多导入方式"))
-                        .child(
-                            div().text_sm().child(
-                                "按设置中的本机导入命令执行，将返回的音频路径导入当前练习组。",
-                            ),
-                        )
-                        .child(
-                            self.button(
-                                "library-command",
-                                "运行本机导入命令",
-                                Action::CommandImport,
-                                cx,
-                            )
-                            .disabled(busy || self.audio.practice_id.is_empty()),
-                        )
-                        .child(self.button(
-                            "library-settings",
-                            "打开设置",
-                            Action::Page("settings".into()),
-                            cx,
-                        ))
-                        .child(close),
-                );
             }
             _ => {}
         }

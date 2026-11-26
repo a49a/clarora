@@ -405,18 +405,23 @@ impl Flow {
                 }
                 app.handle(Action::AssistantCurrent, window, cx);
                 ensure!(
-                    app.assistant.references.iter().any(|reference| {
-                        reference.kind
-                            == clarora_gpui::assistant::ReferenceKind::TranscriptBackground
-                            && reference.text.contains("When is the train leaving?")
-                    }),
-                    "盲听显式引用当前材料未附加全文"
+                    app.assistant.references.is_empty(),
+                    "盲听隐藏态仍自动引用了未揭晓字幕"
                 );
+                let cue = app.audio.cues.first().cloned().context("缺少测试字幕")?;
+                let expected = cue.text.clone();
+                app.audio.blind.revealed =
+                    Some(clarora_gpui::blind_listening::Revealed { cue, sparse: false });
+                app.handle(Action::AssistantCurrent, window, cx);
                 ensure!(
-                    !app.assistant.expanded,
-                    "盲听显式引用当前材料直接展开了字幕"
+                    app.assistant.references.iter().any(|reference| {
+                        reference.kind == clarora_gpui::assistant::ReferenceKind::SelectedSubtitle
+                            && reference.text.contains(&expected)
+                    }),
+                    "盲听揭晓后引用区没有原文"
                 );
-                cases.push(json!({"case":"blind listening explicit current material attaches transcript without expanding","passed":true}));
+                ensure!(app.assistant.expanded, "盲听揭晓后引用预览没有展开");
+                cases.push(json!({"case":"blind listening quotes only the revealed sentence and expands the preview","passed":true}));
                 while !app.assistant.references.is_empty() {
                     app.handle(Action::AssistantRemove(0), window, cx);
                 }

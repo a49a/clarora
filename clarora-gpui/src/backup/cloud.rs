@@ -557,7 +557,8 @@ impl<'a> Session<'a> {
         let sources = snapshot.manifest.sources.clone();
         map_manifest(&mut snapshot.manifest, |reference| {
             if let Some(url) = sources.get(reference) {
-                return Ok(crate::bilibili::source_path(lib, url)?
+                return Ok(crate::video_source::Origin::parse_url(url)?
+                    .resolve_restore_path(lib)?
                     .to_string_lossy()
                     .into_owned());
             }
@@ -567,7 +568,20 @@ impl<'a> Session<'a> {
     }
 }
 pub fn prepare(lib: &Library, cancel: &Cancel) -> Result<Prepared> {
-    let (mut manifest, paths) = collect_cancellable(lib, cancel, true)?;
+    prepare_scope(lib, cancel, super::BackupScope::Light)
+}
+pub fn prepare_for_sync(lib: &Library, cancel: &Cancel) -> Result<Prepared> {
+    prepare_policy(lib, cancel, MediaPolicy::SyncLegacy)
+}
+pub fn prepare_scope(
+    lib: &Library,
+    cancel: &Cancel,
+    scope: super::BackupScope,
+) -> Result<Prepared> {
+    prepare_policy(lib, cancel, MediaPolicy::from(scope))
+}
+fn prepare_policy(lib: &Library, cancel: &Cancel, policy: MediaPolicy) -> Result<Prepared> {
+    let (mut manifest, paths) = collect_cancellable(lib, cancel, policy)?;
     let stamps = attachment_stamps(&paths)?;
     let mut attachments = BTreeMap::new();
     for (reference, path) in &paths {
@@ -668,11 +682,20 @@ impl Storage {
         cancel: &Cancel,
         progress: impl Fn(UploadProgress) + Send + Sync + 'static,
     ) -> Result<String> {
+        self.upload_incremental_scope(lib, cancel, super::BackupScope::Light, progress)
+    }
+    pub fn upload_incremental_scope(
+        &self,
+        lib: &Library,
+        cancel: &Cancel,
+        scope: super::BackupScope,
+        progress: impl Fn(UploadProgress) + Send + Sync + 'static,
+    ) -> Result<String> {
         let reporter = Arc::new(UploadReporter::new(progress));
         reporter.update(true, |_| {});
         let session = Session::new(self, cancel)?;
         session.verify_cas()?;
-        let mut prepared = prepare(lib, cancel)?;
+        let mut prepared = prepare_scope(lib, cancel, scope)?;
         let pin = session.allocate(&mut prepared.snapshot)?;
         let result = (|| {
             session.send_prepared(&prepared, &reporter)?;

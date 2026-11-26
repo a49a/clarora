@@ -7,6 +7,7 @@ use serde_json::{Value, json};
 use std::{collections::BTreeSet, fs, path::Path, sync::atomic::Ordering};
 pub fn run(lib: &Library, fixture: &Path, results: &mut Vec<Value>) -> Result<()> {
     run_legacy_note_migration(lib, results)?;
+    run_legacy_audio_note_migration(lib, results)?;
     run_inline_rename(lib, fixture, results)?;
     run_import_rollback(lib, fixture, results)?;
     run_directory_import(lib, fixture, results)?;
@@ -186,6 +187,14 @@ pub fn run(lib: &Library, fixture: &Path, results: &mut Vec<Value>) -> Result<()
         )? >= 120.,
         "重开后音频累计播放时长丢失"
     );
+    lib.set_audio_note(&key, "每个音频自己的笔记")?;
+    ensure!(
+        Library::open(lib.root.clone())?
+            .list("listening_audios")?
+            .iter()
+            .any(|row| text(row, "id") == key && text(row, "note") == "每个音频自己的笔记"),
+        "重开后音频笔记丢失"
+    );
     audio_library::delete_records(&lib, &b, std::slice::from_ref(&key))?;
     ensure!(
         Path::new(&audio).is_file() && Path::new(&subtitle).is_file(),
@@ -236,6 +245,38 @@ pub fn run(lib: &Library, fixture: &Path, results: &mut Vec<Value>) -> Result<()
         )?,
     )?;
     results.push(json!({"workflow":"音频管理：真实SQLite/文件 → 搜索筛选/分组选择 → 重命名/移动冲突回滚 → 删除作用域及附件保留 → 重开", "passed":true,"evidence":"audio-manager/management-evidence.json"}));
+    Ok(())
+}
+
+fn run_legacy_audio_note_migration(parent: &Library, results: &mut Vec<Value>) -> Result<()> {
+    let root = parent.root.join("legacy-audio-note");
+    fs::create_dir_all(&root)?;
+    {
+        let db = rusqlite::Connection::open(root.join("clarora.db"))?;
+        db.execute_batch(
+            "CREATE TABLE listening_practices (id TEXT PRIMARY KEY, name TEXT NOT NULL, note TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL DEFAULT (datetime('now')));
+             CREATE TABLE listening_audios (id TEXT PRIMARY KEY, practice_id TEXT NOT NULL, name TEXT NOT NULL, audio_uri TEXT NOT NULL, subtitle_uri TEXT NOT NULL, created_at TEXT NOT NULL DEFAULT (datetime('now')));
+             INSERT INTO listening_practices(id,name,note) VALUES('group','Group','旧组笔记');
+             INSERT INTO listening_audios(id,practice_id,name,audio_uri,subtitle_uri) VALUES('audio','group','Audio','file:media/audio.mp3','');",
+        )?;
+    }
+    let lib = Library::open(root)?;
+    ensure!(
+        lib.list("listening_audios")?
+            .iter()
+            .any(|row| text(row, "id") == "audio" && text(row, "note") == "旧组笔记"),
+        "旧组笔记未迁移到音频笔记"
+    );
+    lib.set_audio_note("audio", "音频自己的笔记")?;
+    ensure!(
+        Library::open(lib.root.clone())?
+            .list("listening_audios")?
+            .iter()
+            .any(|row| text(row, "id") == "audio" && text(row, "note") == "音频自己的笔记"),
+        "重开后迁移的音频笔记被覆盖"
+    );
+    results
+        .push(json!({"workflow":"旧库组笔记一次性迁移到音频笔记，后续重开不覆盖","passed":true}));
     Ok(())
 }
 
@@ -343,7 +384,7 @@ fn run_directory_import(lib: &Library, fixture: &Path, results: &mut Vec<Value>)
     );
     let cancelled = clarora_gpui::process::cancel_token();
     cancelled.store(true, Ordering::SeqCst);
-    let skipped = lib.import_audio_directory_cancellable(&directory, &cancelled)?;
+    let skipped = lib.import_audio_directory_cancellable(&directory, "取消的练习组", &cancelled)?;
     ensure!(
         skipped.cancelled && skipped.imported == 0 && skipped.group.is_empty(),
         "取消后的目录导入仍创建组或写入音频"
@@ -352,11 +393,83 @@ fn run_directory_import(lib: &Library, fixture: &Path, results: &mut Vec<Value>)
         lib.list("listening_audios")?.len() == 2,
         "取消后的目录导入仍写入音频"
     );
+    let current_directory = lib.root.join("Current Group Source");
+    fs::create_dir_all(&current_directory)?;
+    fs::copy(fixture, current_directory.join("Lesson Three.mp3"))?;
+    let current = lib.import_audio_directory_target_cancellable(
+        &current_directory,
+        Some(&imported.group),
+        "Imported Folder",
+        &clarora_gpui::process::cancel_token(),
+    )?;
+    ensure!(
+        current.group == imported.group
+            && current.imported == 1
+            && current.errors.is_empty()
+            && lib
+                .list("listening_audios")?
+                .iter()
+                .filter(|row| text(row, "practice_id") == imported.group)
+                .count()
+                == 3,
+        "目录导入没有写入当前练习组"
+    );
+    ensure!(
+        lib.import_audio_directory_target_cancellable(
+            &current_directory,
+            Some("missing-group"),
+            "Missing",
+            &clarora_gpui::process::cancel_token(),
+        )
+        .is_err(),
+        "不存在的目标练习组未被拒绝"
+    );
+    let named_directory = lib.root.join("Named Source");
+    fs::create_dir_all(&named_directory)?;
+    fs::copy(fixture, named_directory.join("Lesson Three.mp3"))?;
+    let named = lib.import_audio_directory_named(&named_directory, "自定义练习组")?;
+    ensure!(
+        named.name == "自定义练习组"
+            && named.imported == 1
+            && named.errors.is_empty()
+            && lib.list("listening_practices")?.iter().any(|row| {
+                text(row, "id") == named.group && text(row, "name") == "自定义练习组"
+            }),
+        "自定义组名没有用于目录导入"
+    );
+    ensure!(
+        lib.list("listening_audios")?
+            .iter()
+            .any(|row| text(row, "practice_id") == named.group
+                && text(row, "name") == "Lesson Three"),
+        "自定义组名下缺少导入的音频"
+    );
+    let named_file = named_directory.join("Lesson Three.mp3");
+    ensure!(
+        lib.delete_practice(&named.group)? == 1,
+        "删除练习组时未移除组内音频记录"
+    );
+    ensure!(
+        !lib.list("listening_practices")?
+            .iter()
+            .any(|row| text(row, "id") == named.group)
+            && !lib
+                .list("listening_audios")?
+                .iter()
+                .any(|row| text(row, "practice_id") == named.group)
+            && named_file.is_file(),
+        "删除练习组后仍有记录，或删除了原始音频文件"
+    );
     let evidence = lib.root.join("audio-directory-import.json");
     fs::write(
         &evidence,
         serde_json::to_vec_pretty(&json!({
             "group": imported.name,
+            "named_group": named.name,
+            "named_imported": named.imported,
+            "current_group_imported": true,
+            "missing_group_rejected": true,
+            "named_group_deleted": true,
             "imported": imported.imported,
             "cancelled": skipped.cancelled,
             "cancelled_imported": skipped.imported,
@@ -366,7 +479,7 @@ fn run_directory_import(lib: &Library, fixture: &Path, results: &mut Vec<Value>)
             "reimport_duplicates_rejected": true,
         }))?,
     )?;
-    results.push(json!({"workflow":"音频文件夹导入：文件夹名成组/文件名为音频名/同名字幕/重复导入/取消不写","passed":true,"evidence":evidence}));
+    results.push(json!({"workflow":"音频文件夹导入：默认或自定义组名/导入当前组/文件名为音频名/同名字幕/重复导入/取消不写/删除练习组","passed":true,"evidence":evidence}));
     Ok(())
 }
 

@@ -414,7 +414,7 @@ impl AppView {
                             cx,
                         )
                         .outline()
-                        .tooltip("文件夹名作为练习组，文件名作为音频名"),
+                        .tooltip("选择文件夹后可导入当前组或新建练习组，文件名作为音频名"),
                     )
                     .child(
                         self.button(
@@ -502,14 +502,14 @@ impl AppView {
             .into_any_element()
     }
 
-    pub(super) fn audio_group_note_panel(&self, window: &Window, cx: &Context<Self>) -> AnyElement {
+    pub(super) fn audio_note_panel(&self, window: &Window, cx: &Context<Self>) -> AnyElement {
         let width = (f32::from(window.viewport_size().width) - 16.)
             .clamp(280., clarora_gpui::assistant::DEFAULT_COLUMN);
-        let group = self
+        let audio = self
             .audio
-            .practices
+            .audios
             .iter()
-            .find(|row| text(row, "id") == self.audio.practice_id)
+            .find(|row| text(row, "id") == self.audio.current_id)
             .map(|row| text(row, "name"))
             .unwrap_or_default();
         let header = div()
@@ -531,24 +531,24 @@ impl AppView {
                         div()
                             .text_lg()
                             .font_weight(FontWeight::SEMIBOLD)
-                            .child("组笔记"),
+                            .child("音频笔记"),
                     )
-                    .when(!group.is_empty(), |v| {
+                    .when(!audio.is_empty(), |v| {
                         v.child(
                             div()
                                 .text_xs()
                                 .text_color(cx.theme().muted_foreground)
-                                .child(group),
+                                .child(audio),
                         )
                     }),
             )
             .child(div().flex_1())
             .child(
-                self.button("audio-group-note-close", "收起", Action::AudioNote, cx)
+                self.button("audio-note-close", "收起", Action::AudioNote, cx)
                     .outline(),
             );
         div()
-            .id("audio-group-note")
+            .id("audio-note")
             .absolute()
             .top_0()
             .right_0()
@@ -565,12 +565,12 @@ impl AppView {
             .child(header)
             .child(
                 div()
-                    .id("audio-group-note-scroll")
+                    .id("audio-note-scroll")
                     .flex_1()
                     .min_h_0()
                     .overflow_y_scroll()
                     .p_5()
-                    .child(self.field("group_note", "笔记内容")),
+                    .child(self.field("audio_note", "这条音频的笔记内容")),
             )
             .child(
                 div()
@@ -587,10 +587,10 @@ impl AppView {
                             .flex_1()
                             .text_xs()
                             .text_color(cx.theme().muted_foreground)
-                            .child("保存后写入当前练习组，并随备份同步。"),
+                            .child("保存后写入当前音频，并随备份同步。"),
                     )
                     .child(
-                        self.button("audio-save-note", "保存组笔记", Action::AudioNoteSave, cx)
+                        self.button("audio-save-note", "保存音频笔记", Action::AudioNoteSave, cx)
                             .primary()
                             .disabled(self.tasks.foreground.is_running()),
                     ),
@@ -637,12 +637,29 @@ impl AppView {
             .px_4()
             .py_3()
             .child(
-                self.button("audio-subtitle-mode", "字幕", Action::AudioBlind(false), cx)
-                    .selected(!self.audio.blind.enabled),
-            )
-            .child(
-                self.button("audio-blind-mode", "盲听", Action::AudioBlind(true), cx)
-                    .selected(self.audio.blind.enabled),
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .p_1()
+                    .rounded_lg()
+                    .bg(cx.theme().muted)
+                    .child(
+                        self.button("audio-subtitle-mode", "字幕", Action::AudioBlind(false), cx)
+                            .large()
+                            .h_10()
+                            .px_5()
+                            .selected(!self.audio.blind.enabled)
+                            .tooltip("显示字幕并保持当前播放位置（显示模式）"),
+                    )
+                    .child(
+                        self.button("audio-blind-mode", "盲听", Action::AudioBlind(true), cx)
+                            .large()
+                            .h_10()
+                            .px_5()
+                            .selected(self.audio.blind.enabled)
+                            .tooltip("隐藏字幕，先听后按需核对（盲听模式）"),
+                    ),
             )
             .child(
                 self.button(
@@ -735,18 +752,18 @@ impl AppView {
             })
             .child(
                 self.button(
-                    "audio-group-note",
+                    "audio-note",
                     if self.audio.note_open {
                         "收起笔记"
                     } else {
-                        "组笔记"
+                        "笔记"
                     },
                     Action::AudioNote,
                     cx,
                 )
                 .outline()
                 .selected(self.audio.note_open)
-                .disabled(self.audio.practice_id.is_empty()),
+                .disabled(self.audio.current_id.is_empty()),
             )
             .child(
                 self.button(

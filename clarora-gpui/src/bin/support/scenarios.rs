@@ -139,10 +139,6 @@ model_navigation_native::run(output, results)
 let lib = Library::open(output.join(format!("audio-batch-{}", data::id())))?;
         audio_batch::run(&lib, results)
     },
-    "--command-import-only",0,0 => {
-let lib = Library::open(output.join(format!("command-import-{}", data::id())))?;
-        command_import::run(&lib, results)
-    },
     "--http-only",2,2 => {
 let lib = Library::open(output.join(format!("http-{}", data::id())))?;
         protocol::run(
@@ -159,6 +155,17 @@ let lib = Library::open(output.join(format!("audio-library-{}", data::id())))?;
             &PathBuf::from(
                 args.get(3)
                     .context("缺少媒体夹具：--audio-library-only <video.mp4>")?,
+            ),
+            results,
+        )
+    },
+    "--video-light-backup-only",1,1 => {
+let lib = Library::open(output.join(format!("video-light-backup-{}", data::id())))?;
+        video_light_backup::run(
+            &lib,
+            &PathBuf::from(
+                args.get(3)
+                    .context("缺少媒体夹具：--video-light-backup-only <video.mp4>")?,
             ),
             results,
         )

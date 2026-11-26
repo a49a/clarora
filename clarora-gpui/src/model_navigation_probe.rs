@@ -429,7 +429,7 @@ impl Probe {
                         && reopened.setting("daily_limit")? == limit,
                     "selection did not immediately persist only the model and engine"
                 );
-                let command_before = app.lib.setting("command")?;
+                let unrelated_before = app.lib.setting("tts_voice")?;
                 let engine_before = app.value("engine", cx);
                 let model_before = app.value("local_model", cx);
                 app.set("daily_limit", "7", window, cx);
@@ -437,7 +437,7 @@ impl Probe {
                 ensure!(
                     app.lib.setting("new_cards_per_day")? == "7"
                         && app.lib.setting("daily_limit")? == "7"
-                        && app.lib.setting("command")? == command_before
+                        && app.lib.setting("tts_voice")? == unrelated_before
                         && app.value("engine", cx) == engine_before
                         && app.value("local_model", cx) == model_before,
                     "saving daily limit changed unrelated settings"
@@ -463,7 +463,7 @@ impl Probe {
                             && saved["base_url"] == config_before["base_url"]
                             && saved["credential_id"] == config_before["credential_id"]
                             && app.lib.setting("new_cards_per_day")? == "7"
-                            && app.lib.setting("command")? == command_before,
+                            && app.lib.setting("tts_voice")? == unrelated_before,
                         "transcription save changed unrelated settings"
                     );
                 }

@@ -129,13 +129,21 @@ impl AppView {
         self.open_at(path, 0., false)
     }
     pub(super) fn open_downloaded_video(&mut self, path: PathBuf, group: &str) -> bool {
-        self.open_at_start(path, 0., false, false, Some(group), true)
+        self.open_downloaded_video_with_origin(path, group, None)
+    }
+    pub(super) fn open_downloaded_video_with_origin(
+        &mut self,
+        path: PathBuf,
+        group: &str,
+        origin: Option<clarora_gpui::video_source::Origin>,
+    ) -> bool {
+        self.open_at_start(path, 0., false, false, Some(group), origin, true)
     }
     pub(super) fn open_at(&mut self, path: PathBuf, position: f64, paused: bool) -> bool {
-        self.open_at_start(path, position, paused, false, None, false)
+        self.open_at_start(path, position, paused, false, None, None, false)
     }
     pub(super) fn open_part_video(&mut self, path: PathBuf, from_end: bool) -> bool {
-        self.open_at_start(path, 0., false, from_end, None, false)
+        self.open_at_start(path, 0., false, from_end, None, None, false)
     }
     pub(super) fn open_part_video_at(
         &mut self,
@@ -145,7 +153,7 @@ impl AppView {
         reading: Option<clarora_gpui::video_progress::Reading>,
         autoplay: bool,
     ) -> bool {
-        if !self.open_at_start(path, position, !autoplay, from_end, None, true) {
+        if !self.open_at_start(path, position, !autoplay, from_end, None, None, true) {
             return false;
         }
         if let Some(reading) = reading {
@@ -155,6 +163,7 @@ impl AppView {
         }
         true
     }
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn open_at_start(
         &mut self,
         path: PathBuf,
@@ -162,6 +171,7 @@ impl AppView {
         paused: bool,
         mut from_end: bool,
         download_group: Option<&str>,
+        download_origin: Option<clarora_gpui::video_source::Origin>,
         fresh_download: bool,
     ) -> bool {
         self.save_parts_anchor();
@@ -176,7 +186,12 @@ impl AppView {
                 Some(group) => (None, group),
                 None => (self.video.series.as_ref(), self.video.group.as_str()),
             };
-            let ids = videos.add_in_group(&[path], series, group)?;
+            let ids = videos.add_in_group_with_origin(
+                &[path],
+                series,
+                group,
+                download_origin.as_ref(),
+            )?;
             let video = videos.select(&ids[0])?;
             videos.save(&self.lib)?;
             self.video.collection = videos;

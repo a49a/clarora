@@ -29,7 +29,11 @@ impl Source {
     pub fn video(path: &Path) -> Self {
         Self {
             page: "video".into(),
-            key: path.to_string_lossy().into_owned(),
+            key: path
+                .canonicalize()
+                .unwrap_or_else(|_| path.to_path_buf())
+                .to_string_lossy()
+                .into_owned(),
         }
     }
 }
@@ -83,11 +87,12 @@ impl Catalog {
             )?
             .into_iter()
             .map(|r| {
-                Ok((
-                    text(&r, "id"),
-                    serde_json::from_str::<Origin>(&text(&r, "payload"))
-                        .context("片段来源数据损坏")?,
-                ))
+                let mut origin = serde_json::from_str::<Origin>(&text(&r, "payload"))
+                    .context("片段来源数据损坏")?;
+                if origin.source.page == "video" {
+                    origin.source = Source::video(Path::new(&origin.source.key));
+                }
+                Ok((text(&r, "id"), origin))
             })
             .collect::<Result<BTreeMap<_, _>>>()?;
         let mut cards = vec![];
@@ -272,6 +277,34 @@ pub fn remove(lib: &Library, saved: &Saved) -> Result<()> {
     Ok(())
 }
 /// Map only known media references. Provenance must never add/upload a source video.
+/// Rebind saved clip provenance when a source-only video is linked to a local file.
+pub fn relocate_video_source(lib: &Library, old: &Path, new: &Path) -> Result<()> {
+    let old = Source::video(old).key;
+    let new = Source::video(new).key;
+    if old == new {
+        return Ok(());
+    }
+    let mut db = lib.db()?;
+    let tx = db.transaction()?;
+    let rows = data::query_rows(
+        &tx,
+        "SELECT id,payload FROM ai_records WHERE kind='clip_origin'",
+        &[],
+    )?;
+    for row in rows {
+        let mut origin: Origin = serde_json::from_str(&text(&row, "payload"))?;
+        if origin.source.page == "video" && origin.source.key == old {
+            origin.source.key = new.clone();
+            tx.execute(
+                "UPDATE ai_records SET payload=? WHERE id=?",
+                rusqlite::params![serde_json::to_string(&origin)?, text(&row, "id")],
+            )?;
+        }
+    }
+    tx.commit()?;
+    Ok(())
+}
+
 pub fn map_sources(
     data: &mut BTreeMap<String, Vec<Row>>,
     mapped: &HashMap<String, String>,

@@ -19,14 +19,10 @@ pub(super) enum Command {
     LibraryMove(String),
     LibraryDelete(Vec<String>),
     LibraryConfirmDelete(String),
+    LibraryDeleteGroup,
     LibraryStudy(bool),
     MergeAudios,
     CheckAudio(String),
-    RunImport,
-    ConfigureCommandImport,
-    SaveCommandImport,
-    NameImportedAudio,
-    CloseFloatingNames,
 }
 impl Command {
     pub(super) fn effects(&self, _app: &AppView) -> Effects {
@@ -177,17 +173,6 @@ impl Command {
                     _ => String::new(),
                 };
                 app.set("library_name", name, window, cx);
-                let note = if app.audio.library.tool == "group-rename" {
-                    app.audio
-                        .practices
-                        .iter()
-                        .find(|r| text(r, "id") == app.audio.practice_id)
-                        .map(|r| text(r, "note"))
-                        .unwrap_or_default()
-                } else {
-                    String::new()
-                };
-                app.set("group_note", note, window, cx);
                 app.audio.library.tool = tool;
                 app.page_scroll.set_offset(point(px(0.), px(0.)));
                 let field = if app.audio.library.tool == "tts" {
@@ -227,8 +212,6 @@ impl Command {
                     "group-rename" => app.lib.rename_practice(&app.audio.practice_id, &name)?,
                     _ => anyhow::bail!("请重新打开练习组设置"),
                 }
-                app.lib
-                    .set_practice_note(&app.audio.practice_id, &app.value("group_note", cx))?;
                 app.lib
                     .set_setting("library_group", &app.audio.practice_id)?;
                 app.audio.library.tool.clear();
@@ -360,6 +343,10 @@ impl Command {
                 );
             }
 
+            Command::LibraryDeleteGroup => {
+                app.open_audio_group_delete_dialog(window, cx)?;
+            }
+
             Command::LibraryStudy(paused) => {
                 app.audio.starred_review = false;
                 let key = app.audio.library.selected.clone();
@@ -415,79 +402,8 @@ impl Command {
                     },
                 );
             }
-
-            Command::RunImport => {
-                let command = app.import_command.clone();
-                ensure!(
-                    !app.tasks.foreground.is_running(),
-                    "已有任务正在执行，请完成或取消后重试"
-                );
-                ensure!(
-                    !app.floating_name_window
-                        .is_some_and(|handle| cx.windows().contains(&handle)),
-                    "请先保存音频名称，或关闭命名面板后继续导入"
-                );
-                let request = clarora_gpui::command_import::Request::new(
-                    &app.lib,
-                    &app.audio.practice_id,
-                    &command,
-                )?;
-                let label = format!("正在导入至「{}」…", request.group_name());
-                app.command_imported = None;
-                app.begin_scoped(TaskScope::Application, &label, move |lib, cancel, _| {
-                    Ok(Outcome::CommandImported(request.run(&lib, &cancel)?))
-                });
-                app.tasks.notice = Some(TaskNotice::new("命令导入音频", &label));
-            }
-
-            Command::NameImportedAudio => app.show_floating_names(window, cx)?,
-
-            Command::CloseFloatingNames => app.close_floating_names(cx),
-
-            Command::ConfigureCommandImport => {
-                app.handle(Action::Page("settings".into()), window, cx);
-                if app.page == "settings" {
-                    app.inputs["command"].update(cx, |state, cx| state.focus(window, cx));
-                }
-            }
-
-            Command::SaveCommandImport => {
-                let command = app.value("command", cx);
-                app.lib.set_setting("command", &command)?;
-                app.import_command = command;
-                app.report_status(FeedbackKind::Info, "本机导入命令已保存".into());
-            }
         }
         Ok(())
-    }
-}
-
-// Completion policy belongs to this domain: cancellation may race a durable commit.
-pub(super) enum Completed {
-    CommandImported(clarora_gpui::command_import::Report),
-}
-impl Completed {
-    pub(super) fn apply(
-        self,
-        app: &mut AppView,
-        context: &mut Completion,
-        window: &mut Window,
-        cx: &mut Context<AppView>,
-    ) {
-        match self {
-            Completed::CommandImported(report) if !context.cancelled => {
-                app.report_status(FeedbackKind::Info, report.message());
-                app.command_imported = Some(report);
-                if let Err(error) = app.show_floating_names(window, cx) {
-                    app.report_status(
-                        FeedbackKind::Error,
-                        format!("音频已导入，打开命名面板失败：{error:#}"),
-                    );
-                }
-            }
-
-            _ => app.report_status(FeedbackKind::Info, "已取消".into()),
-        }
     }
 }
 

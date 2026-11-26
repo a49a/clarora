@@ -13,7 +13,7 @@ use crate::process::Cancel;
 use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::{BTreeMap, BTreeSet, HashMap},
     fs,
     path::{Path, PathBuf},
     time::{Duration, Instant},
@@ -110,6 +110,9 @@ pub(super) fn finish_restore(
     }
     if result.is_ok() {
         prune_stage(lib, stage);
+        if let Ok(videos) = crate::video_library::Collection::load(lib) {
+            crate::video_source::stamp_library(&videos, lib);
+        }
     }
     result
 }
@@ -195,9 +198,12 @@ fn merge_snapshot(
     for table in OPTIONAL_TABLES {
         data.entry((*table).into()).or_default();
     }
+    // Old archives may contain an unfinished interval. Seal it at its last
+    // checkpoint before merging so a stale open interval cannot inflate stats.
+    crate::focus_periods::seal_open_for_snapshot(&mut data);
     let mut library = library.cloned();
     if let Some(library) = &mut library {
-        prepare_library(&tx, &mut data, library, cancel)?;
+        prepare_library(lib, &tx, &mut data, library, cancel)?;
     }
     let data = &data;
     let mut mapping: HashMap<(String, String), String> = HashMap::new();
@@ -292,12 +298,24 @@ fn merge_snapshot(
                     .ok();
             }
             let key = if let Some(existing) = existing {
-                if table == "listening_practices" {
+                if table == "focus_segments" {
+                    merge_focus_segment(&tx, &existing, &row)?;
+                } else if table == "focus_sessions" {
+                    merge_focus_round(&tx, &existing, &row)?;
+                }
+                if table == "listening_practices" || table == "listening_audios" {
+                    let target = if table == "listening_practices" {
+                        "listening_practices"
+                    } else {
+                        "listening_audios"
+                    };
                     let note = text(&row, "note");
                     if !note.trim().is_empty() {
                         tx.execute(
-                            "UPDATE listening_practices SET note=?
-                             WHERE id=? AND trim(coalesce(note,''))=''",
+                            &format!(
+                                "UPDATE {target} SET note=?
+                                 WHERE id=? AND trim(coalesce(note,''))=''"
+                            ),
                             rusqlite::params![note, existing],
                         )?;
                     }
@@ -362,7 +380,7 @@ fn merge_snapshot(
         insert(&tx, "discover_favorites", &row, true)?;
     }
     if let Some(library) = &mut library {
-        merge_library(&tx, library, &mapping, cancel)?;
+        merge_library(lib, &tx, library, &mapping, cancel)?;
     }
     // Once commit starts, return its actual result; a late cancel cannot undo it.
     check_cancel(cancel)?;
@@ -427,6 +445,9 @@ fn usable_file(path: &Path) -> bool {
 }
 fn preserve_setting(db: &rusqlite::Connection, key: &str, value: &str) -> Result<()> {
     let existing = setting_in(db, key)?;
+    if key == "video_progress_v1" {
+        return merge_video_progress(db, &existing, value);
+    }
     let usable = if existing.is_empty() {
         false
     } else if ["pdf_current", "last_video_position"].contains(&key) {
@@ -444,7 +465,24 @@ fn preserve_setting(db: &rusqlite::Connection, key: &str, value: &str) -> Result
     }
     Ok(())
 }
+/// Restore merges the imported progress map into the local one instead of
+/// keeping or replacing the whole entity: new videos keep their backup
+/// positions, while an existing local item only loses to a newer record.
+fn merge_video_progress(db: &rusqlite::Connection, existing: &str, incoming: &str) -> Result<()> {
+    let Some(merged) = crate::video_progress::Progress::merge_saved(existing, incoming) else {
+        return Ok(());
+    };
+    if merged == existing {
+        return Ok(());
+    }
+    db.execute(
+        "INSERT INTO app_settings(key,value) VALUES('video_progress_v1',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+        [merged],
+    )?;
+    Ok(())
+}
 fn prepare_library(
+    lib: &Library,
     db: &rusqlite::Connection,
     data: &mut BTreeMap<String, Vec<Row>>,
     library: &mut LibraryState,
@@ -455,19 +493,63 @@ fn prepare_library(
         use crate::video_library::Collection;
         let mut current =
             Collection::from_settings(&Collection::saved_settings(db)?)?.unwrap_or_default();
+        current.merge_duplicate_sources_in_memory();
         let initially_empty = current.items.is_empty();
         let mut repaired = HashMap::<String, String>::new();
+        let mut video_ids = HashMap::<String, String>::new();
         for video in &imported.items {
             check_cancel(cancel)?;
             let old = current.items.iter_mut().find(|old| {
                 old.id == video.id
                     || video.series.as_ref().is_some_and(|series| {
-                        old.series.as_ref().is_some_and(|s| s.base == series.base)
+                        old.series.as_ref().is_some_and(|current| {
+                            current.base == series.base
+                                && !(video.keep_local
+                                    && old.keep_local
+                                    && crate::video_library::protected_series_conflict(
+                                        current, series,
+                                    ))
+                        })
+                    })
+                    || video.origin.as_ref().is_some_and(|origin| {
+                        old.origin
+                            .as_ref()
+                            .is_some_and(|old| old.source_key() == origin.source_key())
+                            && !(video.keep_local
+                                && old.keep_local
+                                && usable_file(&video.path)
+                                && usable_file(&old.path)
+                                && video.path != old.path)
+                            && !(video.keep_local
+                                && old.keep_local
+                                && video.series.as_ref().is_some_and(|imported| {
+                                    old.series.as_ref().is_some_and(|current| {
+                                        crate::video_library::protected_series_conflict(
+                                            current, imported,
+                                        )
+                                    })
+                                }))
                     })
             });
+            if let Some(old) = &old {
+                video_ids.insert(video.id.clone(), old.id.clone());
+            } else {
+                video_ids.insert(video.id.clone(), video.id.clone());
+            }
             if let Some(old) = old {
                 if old.group.is_empty() && !video.group.is_empty() {
                     old.group = video.group.clone();
+                }
+                if old.origin.is_none() {
+                    old.origin = video.origin.clone();
+                } else if let (Some(old_origin), Some(imported)) = (&mut old.origin, &video.origin)
+                    && imported.requires_credentials
+                    && old_origin.source_key() == imported.source_key()
+                {
+                    old_origin.requires_credentials = true;
+                }
+                if video.keep_local {
+                    old.keep_local = true;
                 }
                 if let (Some(existing), Some(source)) = (&mut old.series, &video.series) {
                     for part in &source.parts {
@@ -475,8 +557,29 @@ fn prepare_library(
                             if let Some(target) =
                                 existing.parts.iter_mut().find(|p| p.number == part.number)
                             {
-                                if let Some(target_path) = &target.path {
-                                    if usable_file(target_path) {
+                                if video.keep_local && usable_file(path) {
+                                    // A user-linked/protected part from the backup
+                                    // wins over an existing local cache file.
+                                    target.path = Some(path.clone());
+                                } else if let Some(target_path) = &target.path {
+                                    let part_index = source
+                                        .parts
+                                        .iter()
+                                        .position(|candidate| candidate.number == part.number)
+                                        .unwrap_or(0);
+                                    let trusted =
+                                        crate::video_source::Origin::from_bilibili_series(
+                                            source, part_index,
+                                        )
+                                        .is_ok_and(
+                                            |origin| {
+                                                crate::video_source::media_matches_origin(
+                                                    target_path,
+                                                    &origin,
+                                                )
+                                            },
+                                        );
+                                    if usable_file(target_path) && trusted {
                                         mapped.insert(
                                             path.to_string_lossy().into_owned(),
                                             target_path.to_string_lossy().into_owned(),
@@ -502,7 +605,19 @@ fn prepare_library(
                             existing.parts.push(part.clone());
                         }
                     }
-                    if !usable_file(&old.path) {
+                    if video.keep_local && usable_file(&video.path) {
+                        old.keep_local = true;
+                        old.path = video.path.clone();
+                        if let Some(current) = source
+                            .parts
+                            .get(source.current.unwrap_or(source.requested))
+                            .and_then(|part| {
+                                existing.parts.iter().position(|p| p.number == part.number)
+                            })
+                        {
+                            existing.current = Some(current);
+                        }
+                    } else if !usable_file(&old.path) {
                         old.path = PathBuf::from(
                             repaired
                                 .get(&old.path.to_string_lossy().into_owned())
@@ -528,7 +643,16 @@ fn prepare_library(
                             target.to_string_lossy().into_owned(),
                         );
                     }
-                } else if usable_file(&old.path) {
+                } else if video.keep_local && usable_file(&video.path) {
+                    // Keep the protected media restored from the backup instead
+                    // of silently rebinding the favorite to another local file.
+                    old.keep_local = true;
+                    old.path = video.path.clone();
+                } else if usable_file(&old.path)
+                    && old.origin.as_ref().is_none_or(|origin| {
+                        crate::video_source::media_matches_origin(&old.path, origin)
+                    })
+                {
                     mapped.insert(
                         video.path.to_string_lossy().into_owned(),
                         old.path.to_string_lossy().into_owned(),
@@ -542,6 +666,17 @@ fn prepare_library(
                 }
             } else {
                 current.items.push(video.clone());
+            }
+        }
+        // A reused local cache sidecar may already record a credential
+        // requirement that the imported anonymous origin lacks; keep it.
+        for video in &mut current.items {
+            if let Some(origin) = &mut video.origin
+                && crate::video_source::Origin::read_sidecar(&video.path).is_some_and(|existing| {
+                    existing.source_key() == origin.source_key() && existing.requires_credentials
+                })
+            {
+                origin.requires_credentials = true;
             }
         }
         for group in &imported.groups {
@@ -566,12 +701,44 @@ fn prepare_library(
         }
         current.validate()?;
         library.videos = Some(current);
+        if let Some(value) = library.settings.get_mut("video_progress_v1")
+            && let Ok(mut state) = serde_json::from_str::<Value>(value)
+        {
+            let remap = |key: &str| -> String {
+                let Some(rest) = key.strip_prefix("v:") else {
+                    return key.to_owned();
+                };
+                let Some((id, part)) = rest.split_once(':') else {
+                    return key.to_owned();
+                };
+                match video_ids.get(id) {
+                    Some(mapped) if mapped != id => format!("v:{mapped}:{part}"),
+                    _ => key.to_owned(),
+                }
+            };
+            if let Some(recent) = state.get_mut("recent")
+                && let Some(key) = recent.as_str()
+            {
+                *recent = json!(remap(key));
+            }
+            if let Some(items) = state.get_mut("items").and_then(Value::as_object_mut) {
+                let mut remapped = serde_json::Map::new();
+                for (key, item) in std::mem::take(items) {
+                    remapped.insert(remap(&key), item);
+                }
+                *items = remapped;
+            }
+            *value = state.to_string();
+        }
     }
     library.map_paths(&mut |path| Ok(mapped.get(path).cloned().unwrap_or_else(|| path.into())))?;
     map_media(data, |path| {
         Ok(mapped.get(path).cloned().unwrap_or_else(|| path.into()))
     })?;
     crate::clip_marks::map_sources(data, &mapped)?;
+    if let Some(videos) = &library.videos {
+        crate::video_source::stamp_library(videos, lib);
+    }
     let mut contexts = HashMap::new();
     for binding in &mut library.contexts {
         check_cancel(cancel)?;
@@ -631,7 +798,114 @@ fn prepare_library(
     library.settings.extend(drafts);
     Ok(())
 }
+/// A later finalized snapshot must be able to complete a segment that an
+/// earlier in-progress snapshot sealed at a shorter checkpoint. Never touch an
+/// open local segment, and never shorten an already closed one.
+fn merge_focus_segment(db: &rusqlite::Connection, id: &str, incoming: &Row) -> Result<()> {
+    use rusqlite::OptionalExtension;
+    let existing: Option<(Option<i64>, i64)> = db
+        .query_row(
+            "SELECT ended_ms,checkpoint_ms FROM focus_segments WHERE id=?",
+            [id],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()?;
+    let Some((existing_end, existing_checkpoint)) = existing else {
+        return Ok(());
+    };
+    let Some(existing_end) = existing_end else {
+        return Ok(());
+    };
+    let Some(incoming_end) = incoming.get("ended_ms").and_then(Value::as_u64) else {
+        return Ok(());
+    };
+    let incoming_end = i64::try_from(incoming_end).unwrap_or(i64::MAX);
+    if incoming_end <= existing_end {
+        return Ok(());
+    }
+    let incoming_checkpoint = incoming
+        .get("checkpoint_ms")
+        .and_then(Value::as_u64)
+        .and_then(|value| i64::try_from(value).ok())
+        .unwrap_or(incoming_end);
+    db.execute(
+        "UPDATE focus_segments SET ended_ms=?, checkpoint_ms=MAX(?, checkpoint_ms) WHERE id=? AND ended_ms IS NOT NULL",
+        rusqlite::params![incoming_end, incoming_checkpoint.max(existing_checkpoint), id],
+    )?;
+    Ok(())
+}
+
+/// Merge a duplicate focus round instead of keeping the first snapshot. This is
+/// what lets restore of an in-progress snapshot followed by its finalized
+/// snapshot agree on both the round and its segments.
+fn merge_focus_round(db: &rusqlite::Connection, id: &str, incoming: &Row) -> Result<()> {
+    use rusqlite::OptionalExtension;
+    let existing: Option<(i64, i64, i64, i64, Option<i64>, i64)> = db
+        .query_row(
+            "SELECT ended_ms,actual_ms,goal_ms,distractions,fatigue,review_pending FROM focus_sessions WHERE id=?",
+            [id],
+            |row| {
+                Ok((
+                    row.get(0)?,
+                    row.get(1)?,
+                    row.get(2)?,
+                    row.get(3)?,
+                    row.get(4)?,
+                    row.get(5)?,
+                ))
+            },
+        )
+        .optional()?;
+    let Some((ended, actual, goal, distractions, _fatigue, _review_pending)) = existing else {
+        return Ok(());
+    };
+    let incoming_ended = incoming
+        .get("ended_ms")
+        .and_then(Value::as_u64)
+        .and_then(|value| i64::try_from(value).ok())
+        .unwrap_or(ended);
+    let incoming_actual = incoming
+        .get("actual_ms")
+        .and_then(Value::as_u64)
+        .and_then(|value| i64::try_from(value).ok())
+        .unwrap_or(actual);
+    let incoming_goal = incoming
+        .get("goal_ms")
+        .and_then(Value::as_u64)
+        .and_then(|value| i64::try_from(value).ok())
+        .unwrap_or(goal);
+    let incoming_distractions = incoming
+        .get("distractions")
+        .and_then(Value::as_u64)
+        .and_then(|value| i64::try_from(value).ok());
+    let incoming_fatigue = incoming
+        .get("fatigue")
+        .and_then(Value::as_u64)
+        .and_then(|value| i64::try_from(value).ok());
+    let incoming_pending = incoming
+        .get("review_pending")
+        .and_then(Value::as_u64)
+        .and_then(|value| i64::try_from(value).ok());
+    // Do not early-return on equal duration: a later snapshot can add a
+    // fatigue grade (or clear review_pending) without changing time.
+    db.execute(
+        "UPDATE focus_sessions SET ended_ms=MAX(ended_ms,?), actual_ms=MAX(actual_ms,?), goal_ms=MAX(goal_ms,?), distractions=MAX(distractions,?),
+         fatigue=COALESCE(fatigue,?), review_pending=MIN(review_pending,?) WHERE id=?",
+        rusqlite::params![
+            incoming_ended,
+            incoming_actual,
+            incoming_goal,
+            incoming_distractions.unwrap_or(distractions),
+            incoming_fatigue,
+            incoming_pending.unwrap_or(1),
+            id
+        ],
+    )?;
+    Ok(())
+}
+
 fn merge_library(
+    lib: &Library,
     db: &rusqlite::Connection,
     library: &mut LibraryState,
     mapping: &HashMap<(String, String), String>,
@@ -639,6 +913,7 @@ fn merge_library(
 ) -> Result<()> {
     if let Some(videos) = &library.videos {
         videos.save_in(db)?;
+        crate::video_source::stamp_library(videos, lib);
         if let Some(series) = videos.active().and_then(|v| v.series.as_ref()) {
             preserve_setting(db, "bilibili_series", &serde_json::to_string(series)?)?;
         }
@@ -704,11 +979,33 @@ pub fn import_sqlite(lib: &Library, path: &Path) -> Result<usize> {
             continue;
         }
         ensure!(exists > 0, "所选数据库不是兼容的 Clarora 资料库");
-        let rows = crate::data::query_rows(
+        // Old RN libraries do not have the later practice/audio note columns.
+        // Select the intersection and fill the omitted optional columns with
+        // their migration default instead of failing the whole import.
+        let available: BTreeSet<String> = {
+            let mut statement = source.prepare(&format!("PRAGMA table_info({table})"))?;
+            statement
+                .query_map([], |row| row.get::<_, String>(1))?
+                .collect::<rusqlite::Result<_>>()?
+        };
+        let selected: Vec<&str> = columns
+            .iter()
+            .copied()
+            .filter(|column| available.contains(*column))
+            .collect();
+        ensure!(!selected.is_empty(), "所选数据库表结构无效：{table}");
+        let mut rows = crate::data::query_rows(
             &source,
-            &format!("SELECT {} FROM {table}", columns.join(",")),
+            &format!("SELECT {} FROM {table}", selected.join(",")),
             &[],
         )?;
+        for row in &mut rows {
+            for column in columns {
+                if !row.contains_key(*column) {
+                    row.insert((*column).into(), json!(""));
+                }
+            }
+        }
         data.insert(table.to_string(), rows);
     }
     source.execute_batch("ROLLBACK")?;
@@ -751,6 +1048,9 @@ pub fn import_sqlite(lib: &Library, path: &Path) -> Result<usize> {
         let _ = fs::remove_dir_all(&stage);
     } else {
         prune_stage(lib, &stage);
+        if let Ok(videos) = crate::video_library::Collection::load(lib) {
+            crate::video_source::stamp_library(&videos, lib);
+        }
     }
     result
 }

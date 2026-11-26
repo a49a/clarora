@@ -90,6 +90,7 @@ pub(crate) const TABLES: &[TableSpec] = &[
             "name",
             "audio_uri",
             "subtitle_uri",
+            "note",
             "created_at",
         ],
         sync_key: &["id"],
@@ -187,6 +188,20 @@ pub(crate) const TABLES: &[TableSpec] = &[
         media: &[],
     },
     TableSpec {
+        name: "focus_segments",
+        columns: &[
+            "id",
+            "round_id",
+            "kind",
+            "started_ms",
+            "ended_ms",
+            "checkpoint_ms",
+        ],
+        sync_key: &["id"],
+        card: None,
+        media: &[],
+    },
+    TableSpec {
         name: "focus_notes",
         columns: &["id", "created_ms", "body"],
         sync_key: &["id"],
@@ -221,6 +236,7 @@ pub(crate) const SETTINGS: TableSpec = TableSpec {
 /// snapshots do not contain them, so import treats a missing table as empty.
 pub(crate) const OPTIONAL_TABLES: &[&str] = &[
     "focus_sessions",
+    "focus_segments",
     "focus_notes",
     "audio_stars",
     "audio_stats",
@@ -249,4 +265,10 @@ pub(crate) const PREFERENCES: &[&str] = &[
     "last_listening_position",
     "last_video_position",
     "pdf_current",
+    "video_progress_v1",
 ];
+
+/// Portable-backup settings that stay device-local for revision sync: playback
+/// progress keys local files and per-part state, so syncing the whole entity
+/// would overwrite another device's positions.
+pub(crate) const SYNC_EXCLUDED_PREFERENCES: &[&str] = &["video_progress_v1"];

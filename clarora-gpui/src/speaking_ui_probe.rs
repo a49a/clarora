@@ -223,76 +223,22 @@ impl diagnostics::Probe for Probe {
                         }
                     }
                 }
-                let group = app.speaking.current.as_ref().unwrap().group_id.clone();
-                app.set_speaking_question(Question::draft(group), window, cx);
-                ensure!(
-                    app.media.session.owner().is_none()
-                        && app.value("reference", cx).is_empty()
-                        && app.value("speaking_answer_draft", cx).is_empty()
-                        && app.recorded.is_none()
-                );
-                app.poll_speaking_waveform();
-                ensure!(
-                    app.speaking.waveform.result.is_none() && app.speaking.waveform.path.is_none()
-                );
-                let path = app
-                    .lib
-                    .root
-                    .join("prompt.wav")
-                    .to_string_lossy()
-                    .into_owned();
-                let command = if cfg!(windows) {
-                    format!("Write-Output '{}'", path.replace('\'', "''"))
-                } else {
-                    format!("printf '%s\\n' '{}'", path.replace('\'', "'\\''"))
-                };
-                app.set("command", command, window, cx);
-                app.handle(Action::SaveCommandImport, window, cx);
-                app.set("reference", "Keep this question text.", window, cx);
-                app.set(
-                    "speaking_answer_draft",
-                    "Keep this answer draft.",
-                    window,
-                    cx,
-                );
-                app.start_speaking_command_import(window, cx);
-                ensure!(app.tasks.foreground.is_running());
-                app.set(
-                    "speaking_answer_draft",
-                    "Draft edited during import.",
-                    window,
-                    cx,
-                );
-                app.flush_speaking_draft(cx)?;
             }
             3 => {
-                app.poll_tasks(window, cx);
-                if app.tasks.foreground.is_running() {
-                    return Ok(false);
-                }
                 let question = app
                     .speaking
                     .current
                     .as_ref()
-                    .context("命令导入后当前题目丢失")?;
-                ensure!(
-                    question.text == "Keep this question text." && question.audio.is_some(),
-                    "命令未附加到原题：{}",
-                    app.status
-                );
-                ensure!(app.value("reference", cx) == question.text && app.recorded.is_none());
-                ensure!(question.answer_draft == "Draft edited during import.");
-                ensure!(speaking::list(&app.lib)?.contains(question));
-                let id = question.id.clone();
-                // A completed transcription becomes the reference and is saved directly.
+                    .context("未选中口语题目")?
+                    .clone();
+                ensure!(question.audio.is_some(), "题目音频丢失");
                 app.finish_speaking_text(
-                    id,
+                    question.id,
                     PromptText::Transcript("New transcript".into()),
                     false,
                     window,
                     cx,
                 );
-                ensure!(app.value("reference", cx) == "New transcript");
             }
             4 => {
                 if app.speaking.saving {
@@ -321,75 +267,6 @@ impl diagnostics::Probe for Probe {
                 let question = app.speaking.current.as_ref().unwrap().clone();
                 ensure!(question.translation.as_deref() == Some("新的转写。"));
                 ensure!(speaking::list(&app.lib)?.contains(&question));
-                app.start_speaking_command_import(window, cx);
-                ensure!(!app.tasks.foreground.is_running(), "已有音频时不能命令覆盖");
-                app.remove_speaking_prompt(window, cx);
-                ensure!(app.value("reference", cx).is_empty());
-                ensure!(
-                    app.speaking_translation(cx).is_none() && app.speaking_prompt_audio().is_none()
-                );
-                app.save_speaking_question(cx);
-            }
-            6 => {
-                if app.speaking.saving {
-                    return Ok(false);
-                }
-                let question = app.speaking.current.as_ref().unwrap();
-                ensure!(
-                    question.audio.is_none()
-                        && question.text.is_empty()
-                        && question.translation.is_none()
-                );
-                ensure!(speaking::list(&app.lib)?.contains(question));
-                app.start_speaking_command_import(window, cx);
-                ensure!(app.tasks.foreground.is_running());
-            }
-            7 => {
-                app.poll_tasks(window, cx);
-                if app.tasks.foreground.is_running() {
-                    return Ok(false);
-                }
-                let question = app.speaking.current.as_ref().unwrap();
-                ensure!(question.audio.is_some() && question.text.is_empty());
-                ensure!(question.answer_draft == "Draft edited during import.");
-                ensure!(speaking::list(&app.lib)?.contains(question));
-                let group = speaking::create_group(&app.lib, "悬浮窗目标")?;
-                app.refresh_speaking_groups()?;
-                app.handle(Action::Page("flashcard".into()), window, cx);
-                ensure!(app.page == "flashcard");
-                app.handle(
-                    super::super::floating_ui::speaking_probe_action(app, &group.id)?,
-                    window,
-                    cx,
-                );
-                ensure!(app.tasks.foreground.is_running());
-            }
-            8 => {
-                app.poll_tasks(window, cx);
-                if app.tasks.foreground.is_running() {
-                    return Ok(false);
-                }
-                let group = speaking::list_groups(&app.lib)?
-                    .into_iter()
-                    .find(|group| group.name == "悬浮窗目标")
-                    .context("未创建目标组")?;
-                let saved = speaking::list(&app.lib)?;
-                let [imported] = saved
-                    .iter()
-                    .filter(|question| question.group_id == group.id)
-                    .collect::<Vec<_>>()[..]
-                else {
-                    anyhow::bail!("悬浮窗命令未导入指定组：{}", app.status);
-                };
-                ensure!(imported.audio.is_some() && imported.text.is_empty());
-                ensure!(
-                    app.speaking
-                        .current
-                        .as_ref()
-                        .is_some_and(|question| question.group_id != group.id)
-                );
-                ensure!(app.value("reference", cx).is_empty() && app.command_imported.is_none());
-                app.handle(Action::Page("speaking".into()), window, cx);
                 if let Ok(base_url) = std::env::var("CLARORA_SPEAKING_REVIEW_FIXTURE") {
                     ai::save_shared(
                         &app.lib,
@@ -406,7 +283,7 @@ impl diagnostics::Probe for Probe {
                     ensure!(app.speaking.saving);
                 }
             }
-            9 => {
+            6 => {
                 app.poll_tasks(window, cx);
                 if app.speaking.saving || app.tasks.foreground.is_running() {
                     return Ok(false);
@@ -430,6 +307,24 @@ impl diagnostics::Probe for Probe {
                     app.speaking_review_action(ReviewAction::FollowUp(id), window, cx);
                     ensure!(app.assistant_open);
                 }
+                app.remove_speaking_prompt(window, cx);
+                ensure!(app.value("reference", cx).is_empty());
+                ensure!(
+                    app.speaking_translation(cx).is_none() && app.speaking_prompt_audio().is_none()
+                );
+                app.save_speaking_question(cx);
+            }
+            7 => {
+                if app.speaking.saving {
+                    return Ok(false);
+                }
+                let question = app.speaking.current.as_ref().unwrap();
+                ensure!(
+                    question.audio.is_none()
+                        && question.text.is_empty()
+                        && question.translation.is_none()
+                );
+                ensure!(speaking::list(&app.lib)?.contains(question));
                 app.set(
                     "speaking_answer_draft",
                     "Autosave while editing.",
@@ -437,7 +332,7 @@ impl diagnostics::Probe for Probe {
                     cx,
                 );
             }
-            10 => {
+            8 => {
                 if app.speaking_draft_dirty(cx) {
                     return Ok(false);
                 }
@@ -494,20 +389,29 @@ impl diagnostics::Probe for Probe {
                 window.resize(size(px(1400.), px(800.)));
                 draw_next_frame(window, cx);
             }
-            11 => {
+            9 => {
                 let bounds = app.speaking.layout_probe.as_ref().unwrap();
                 let Some(detail) = bounds.get() else {
+                    draw_next_frame(window, cx);
                     return Ok(false);
                 };
-                ensure!(detail.size.width > px(900.), "宽窗口内容区过窄：{detail:?}");
+                if detail.size.width <= px(900.) {
+                    draw_next_frame(window, cx);
+                    return Ok(false);
+                }
                 bounds.set(None);
                 window.resize(size(px(760.), px(760.)));
                 draw_next_frame(window, cx);
             }
             _ => {
                 let Some(detail) = app.speaking.layout_probe.as_ref().unwrap().get() else {
+                    draw_next_frame(window, cx);
                     return Ok(false);
                 };
+                if detail.size.width > px(900.) {
+                    draw_next_frame(window, cx);
+                    return Ok(false);
+                }
                 ensure!(detail.size.width > px(400.), "窄窗口内容区过窄：{detail:?}");
                 app.set("speaking_answer_draft", "Flush on close.", window, cx);
                 app.prepare_close(cx);

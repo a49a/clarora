@@ -66,4 +66,7 @@ if [ -d "$output/Contents/MacOS/pdfium-licenses" ]; then
   mv "$output/Contents/MacOS/pdfium-licenses" "$output/Contents/Resources/"
 fi
 codesign --force --deep --sign - "$output"
+# A resource replaced in place does not update the bundle directory mtime.
+# Refresh it so macOS notices the new icon when reusing this .app path.
+touch "$output"
 printf '%s\n' "$output"

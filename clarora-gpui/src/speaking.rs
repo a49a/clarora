@@ -410,14 +410,6 @@ pub fn save(lib: &Library, question: Question, audio: AudioEdit) -> Result<Quest
     save_question(lib, question, audio, false)
 }
 
-pub(crate) fn import_prompt_audio(
-    lib: &Library,
-    question: Question,
-    path: PathBuf,
-) -> Result<Question> {
-    save_question(lib, question, AudioEdit::Import(path), true)
-}
-
 fn save_question(
     lib: &Library,
     mut question: Question,

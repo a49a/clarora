@@ -97,7 +97,7 @@ impl Library {
         let this = Self {
             root: root.canonicalize()?,
         };
-        let db = this.db()?;
+        let mut db = this.db()?;
         db.execute_batch(include_str!("schema.sql"))?;
         let has_practice_note = {
             let mut statement = db.prepare("PRAGMA table_info(listening_practices)")?;
@@ -112,6 +112,34 @@ impl Library {
                 "ALTER TABLE listening_practices ADD COLUMN note TEXT NOT NULL DEFAULT ''",
                 [],
             )?;
+        }
+        let has_audio_note = {
+            let mut statement = db.prepare("PRAGMA table_info(listening_audios)")?;
+            statement
+                .query_map([], |row| row.get::<_, String>(1))?
+                .collect::<rusqlite::Result<Vec<_>>>()?
+                .iter()
+                .any(|name| name == "note")
+        };
+        if !has_audio_note {
+            // DDL and the legacy-note backfill commit together; a failed
+            // backfill must be retryable instead of leaving the column without
+            // the copied note forever.
+            let tx = db.transaction()?;
+            tx.execute(
+                "ALTER TABLE listening_audios ADD COLUMN note TEXT NOT NULL DEFAULT ''",
+                [],
+            )?;
+            tx.execute(
+                "UPDATE listening_audios
+                    SET note=(SELECT p.note FROM listening_practices p WHERE p.id=listening_audios.practice_id)
+                  WHERE note='' AND EXISTS (
+                    SELECT 1 FROM listening_practices p
+                     WHERE p.id=listening_audios.practice_id AND p.note<>''
+                  )",
+                [],
+            )?;
+            tx.commit()?;
         }
         tracking::install(&db)?;
         for dir in ["media", "pdf", "models", "downloads", "recordings"] {
@@ -145,6 +173,20 @@ impl Library {
     }
     pub fn set_setting(&self, key: &str, value: &str) -> Result<()> {
         self.db()?.execute("INSERT INTO app_settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",params![key,value])?;
+        Ok(())
+    }
+    /// Write related settings in one SQLite transaction so a multi-key config
+    /// change cannot leave two readers pointing at different profiles.
+    pub fn set_settings(&self, entries: &[(&str, &str)]) -> Result<()> {
+        let mut db = self.db()?;
+        let tx = db.transaction()?;
+        for (key, value) in entries {
+            tx.execute(
+                "INSERT INTO app_settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                params![key, value],
+            )?;
+        }
+        tx.commit()?;
         Ok(())
     }
     pub fn put(&self, table: &str, row: Value) -> Result<()> {

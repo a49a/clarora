@@ -361,12 +361,14 @@ pub fn import_anki(lib: &Library, path: &Path) -> Result<usize> {
     result
 }
 
-pub fn save_sentence(lib: &Library, text: &str, translation: &str) -> Result<()> {
+pub fn save_sentence(lib: &Library, text: &str, translation: &str) -> Result<String> {
     ensure!(!text.trim().is_empty(), "原文不能为空");
+    let id = id();
     lib.put(
         "sentence_cards",
-        json!({"id":id(),"text":text,"translation":translation,"notes":"","created_at":now()}),
-    )
+        json!({"id":id,"text":text.trim(),"translation":translation.trim(),"notes":"","created_at":now()}),
+    )?;
+    Ok(id)
 }
 pub fn records(lib: &Library, kind: &str) -> Result<Vec<Value>> {
     let db = lib.db()?;

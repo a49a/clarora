@@ -653,7 +653,7 @@ impl Render for VideoImport {
                         div()
                             .text_sm()
                             .text_color(cx.theme().muted_foreground)
-                            .child("支持 B 站、YouTube、抖音、微博和 X（Twitter）。多个链接请每行一个，会依次下载导入。"),
+                            .child("支持 B 站、YouTube、抖音、TikTok、微博和 X（Twitter）。多个链接请每行一个，会依次下载导入。"),
                     )
                     .when_some(self.error.clone(), |form, error| {
                         form.child(div().text_sm().text_color(cx.theme().danger).child(error))

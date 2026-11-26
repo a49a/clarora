@@ -135,11 +135,42 @@ impl AppView {
         self.attach_current_background_with(cx, false, true)
     }
 
-    /// Explicit user action: allow the full current transcript even when the
-    /// blind-listening UI is hiding it. The caller keeps the preview collapsed
-    /// so the hidden subtitle lines are not revealed by opening the assistant.
-    pub(super) fn attach_current_background_explicit(&mut self, cx: &App) -> Result<()> {
-        self.attach_current_background_with(cx, true, false)
+    /// Blind listening exposes exactly the sentence the user explicitly
+    /// revealed. Never attach the hidden full transcript or fall back to the
+    /// active playback line, which may not have been revealed.
+    pub(super) fn attach_blind_revealed(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<()> {
+        let text = self
+            .audio
+            .blind
+            .revealed
+            .as_ref()
+            .map(|_| self.audio.blind.reference_for(self.audio.blind_chinese))
+            .unwrap_or_default();
+        ensure!(
+            !text.trim().is_empty(),
+            "盲听时请先点「看刚才一句」，再引用原文"
+        );
+        let (source, revision) = self
+            .subtitle_source_with(true)
+            .map(|(source, revision)| (Some(source), Some(revision)))
+            .unwrap_or((None, None));
+        self.add_assistant_references(
+            Reference {
+                text,
+                kind: ReferenceKind::SelectedSubtitle,
+                source: source.clone(),
+                revision: revision.clone(),
+            },
+            None,
+            source,
+            revision,
+            window,
+            cx,
+        )
     }
 
     fn attach_current_background_with(

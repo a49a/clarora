@@ -1,8 +1,10 @@
 //! Process restart, real SQLite and deterministic clock coverage for flexible focus.
-use anyhow::{Result, ensure};
+use anyhow::{Context, Result, ensure};
+use chrono::{Local, TimeZone};
 use clarora_gpui::{
+    backup,
     data::Library,
-    focus_notes,
+    focus_notes, focus_periods,
     focus_timer::{Event, KEY, Recommendation, Timer, Toggle},
 };
 use serde_json::{Value, json};
@@ -10,6 +12,14 @@ use std::{fs, path::Path, time::Duration};
 
 const T: u64 = 1_800_000_000_000;
 const MINUTE: u64 = 60_000;
+
+fn local_ms(year: i32, month: u32, day: u32, hour: u32, minute: u32) -> u64 {
+    Local
+        .with_ymd_and_hms(year, month, day, hour, minute, 0)
+        .single()
+        .expect("valid local time")
+        .timestamp_millis() as u64
+}
 
 pub fn worker(root: &Path) -> Result<()> {
     let lib = Library::open(root.to_path_buf())?;
@@ -49,6 +59,24 @@ pub fn run(root: &Path, results: &mut Vec<Value>) -> Result<()> {
             && timer.display_seconds(T + 86_400_000) == 137,
         "process reopen counted offline time or lost checkpoint"
     );
+    let restart_round = timer
+        .round_id()
+        .context("checkpoint lost round id")?
+        .to_owned();
+    let recovered = focus_periods::segments_for_round(&lib.db()?, &restart_round)?;
+    ensure!(
+        recovered.len() == 1
+            && recovered[0].is_focus()
+            && recovered[0].started_ms == T
+            && recovered[0].ended_ms == Some(T + 137_500),
+        "crash recovery did not close the open focus at its last checkpoint: {recovered:?}"
+    );
+    ensure!(
+        focus_periods::segments_for_round(&lib.db()?, &restart_round)?
+            .iter()
+            .all(|segment| segment.ended_ms.is_some()),
+        "crash recovery left an open segment that could absorb offline time"
+    );
     ensure!(timer.toggle(&lib, T + 200_000)? == Toggle::Resumed);
     ensure!(timer.toggle(&lib, T + 202_750)? == Toggle::Paused);
     ensure!(
@@ -83,6 +111,13 @@ pub fn run(root: &Path, results: &mut Vec<Value>) -> Result<()> {
     );
     lib.db()?.execute_batch("DROP TRIGGER reject_round")?;
     timer.finish(&lib, T + 50 * MINUTE)?;
+    let continued = focus_periods::segments_for_round(&lib.db()?, &timer.recent()[0].id)?;
+    ensure!(
+        continued.len() == 1
+            && continued[0].started_ms == T
+            && continued[0].ended_ms == Some(T + 50 * MINUTE),
+        "continuing after the goal split or lost the focus interval: {continued:?}"
+    );
     let round = &timer.recent()[0];
     ensure!(
         round.actual_ms == 50 * MINUTE
@@ -237,6 +272,331 @@ pub fn run(root: &Path, results: &mut Vec<Value>) -> Result<()> {
     );
     cases.push(json!(
         "focus notes survive finish and reopen; blank/oversized input rejected and deletion is durable"
+    ));
+
+    // Daily intervals: focus, pause and resumed focus stay in one round; a goal
+    // milestone in the middle does not split the interval.
+    let periods = Library::open(root.join("periods"))?;
+    let start = local_ms(2026, 12, 4, 9, 10);
+    let mut timer = Timer::load(&periods, start)?.timer;
+    timer.set_goal(&periods, 25 * 60)?;
+    timer.toggle(&periods, start)?;
+    ensure!(timer.tick(&periods, start + 25 * MINUTE)? == Some(Event::GoalReached));
+    ensure!(timer.toggle(&periods, start + 25 * MINUTE)? == Toggle::Paused);
+    ensure!(timer.toggle(&periods, start + 33 * MINUTE)? == Toggle::Resumed);
+    timer.finish(&periods, start + 56 * MINUTE)?;
+    let round = timer.recent()[0].clone();
+    ensure!(
+        round.actual_ms == 48 * MINUTE,
+        "example round actual duration"
+    );
+    let segments = focus_periods::parse(&periods.list("focus_segments")?);
+    ensure!(
+        segments.len() == 3
+            && segments.iter().all(|segment| segment.round_id == round.id)
+            && segments[0].is_focus()
+            && segments[0].started_ms == start
+            && segments[0].ended_ms == Some(start + 25 * MINUTE)
+            && segments[1].kind == focus_periods::PAUSE
+            && segments[1].started_ms == start + 25 * MINUTE
+            && segments[1].ended_ms == Some(start + 33 * MINUTE)
+            && segments[2].is_focus()
+            && segments[2].started_ms == start + 33 * MINUTE
+            && segments[2].ended_ms == Some(start + 56 * MINUTE),
+        "focus/pause/focus intervals were not preserved in one round: {segments:?}"
+    );
+    let day = focus_periods::study_day_of(start).context("study day")?;
+    let daily = segments
+        .iter()
+        .filter_map(|segment| focus_periods::clip_to_day(segment, &day, start + 60 * MINUTE))
+        .collect::<Vec<_>>();
+    let daily_focus: u64 = daily.iter().map(|segment| segment.focus_ms()).sum();
+    let daily_pause: u64 = daily.iter().map(|segment| segment.pause_ms()).sum();
+    ensure!(
+        daily_focus == 48 * MINUTE && daily_pause == 8 * MINUTE,
+        "daily totals must be 48 focus + 8 pause, got {daily_focus}/{daily_pause}"
+    );
+    ensure!(
+        focus_periods::display_time(daily[0].start_ms, &day) == "09:10"
+            && focus_periods::display_time(daily[0].end_ms, &day) == "09:35"
+            && focus_periods::display_time(daily[1].start_ms, &day) == "09:35"
+            && focus_periods::display_time(daily[1].end_ms, &day) == "09:43"
+            && focus_periods::display_time(daily[2].start_ms, &day) == "09:43"
+            && focus_periods::display_time(daily[2].end_ms, &day) == "10:06",
+        "example clock labels are wrong: {:?}",
+        daily
+            .iter()
+            .map(|segment| (
+                focus_periods::display_time(segment.start_ms, &day),
+                focus_periods::display_time(segment.end_ms, &day)
+            ))
+            .collect::<Vec<_>>()
+    );
+    ensure!(
+        focus_periods::display_time(T + 56 * MINUTE, &day).contains(':'),
+        "display time invalid"
+    );
+    let backup_zip = root.join("periods.zip");
+    backup::export_local(&periods, &backup_zip)?;
+    let restored = Library::open(root.join("periods-restored"))?;
+    backup::import_local(&restored, &backup_zip)?;
+    let restored_segments = focus_periods::parse(&restored.list("focus_segments")?);
+    ensure!(
+        restored_segments.len() == 3
+            && restored_segments
+                .iter()
+                .all(|segment| segment.round_id == round.id)
+            && restored.list("focus_sessions")?.len() == 1,
+        "backup restore lost focus intervals or their round association"
+    );
+    let before_second_import = restored_segments.len();
+    backup::import_local(&restored, &backup_zip)?;
+    ensure!(
+        focus_periods::parse(&restored.list("focus_segments")?).len() == before_second_import
+            && restored.list("focus_sessions")?.len() == 1,
+        "repeated restore duplicated focus time"
+    );
+    cases.push(json!(
+        "focus/pause/focus intervals total 48 minutes in one round and survive backup without duplication"
+    ));
+
+    // An unfinished round is sealed at its last checkpoint before it enters a
+    // backup. The archive must never make the receiver count time between the
+    // checkpoint and its own current clock.
+    let active = Library::open(root.join("active-backup"))?;
+    let active_start = local_ms(2026, 12, 4, 14, 0);
+    let mut active_timer = Timer::load(&active, active_start)?.timer;
+    active_timer.toggle(&active, active_start)?;
+    active_timer.tick(&active, active_start + MINUTE)?;
+    let active_zip = root.join("active-round.zip");
+    backup::export_local(&active, &active_zip)?;
+    let active_restored = Library::open(root.join("active-restored"))?;
+    backup::import_local(&active_restored, &active_zip)?;
+    let active_segments = focus_periods::parse(&active_restored.list("focus_segments")?);
+    ensure!(
+        !active_segments.is_empty()
+            && active_segments
+                .iter()
+                .all(|segment| segment.ended_ms.is_some())
+            && active_segments
+                .iter()
+                .filter(|segment| segment.is_focus())
+                .map(|segment| segment.ended_ms.unwrap_or(u64::MAX) - segment.started_ms)
+                .sum::<u64>()
+                == MINUTE,
+        "unfinished round was not sealed at its checkpoint in backup: {active_segments:?}"
+    );
+    let active_day = focus_periods::study_day_of(active_start).context("active study day")?;
+    let active_focus: u64 = active_segments
+        .iter()
+        .filter_map(|segment| {
+            focus_periods::clip_to_day(segment, &active_day, active_start + 10 * MINUTE)
+        })
+        .map(|segment| segment.focus_ms())
+        .sum();
+    ensure!(
+        active_focus == MINUTE,
+        "unfinished backup counted more than its checkpoint: {active_focus}"
+    );
+    cases.push(json!(
+        "unfinished round is sealed at checkpoint in backup and cannot inflate restored stats"
+    ));
+    // Import an in-progress archive first, then the same round's finalized
+    // archive. The finalized segment must replace the shorter sealed one; the
+    // round and segment totals must agree.
+    active_timer.finish(&active, active_start + 2 * MINUTE)?;
+    let finished_zip = root.join("active-finished.zip");
+    backup::export_local(&active, &finished_zip)?;
+    backup::import_local(&active_restored, &finished_zip)?;
+    let merged_segments = focus_periods::parse(&active_restored.list("focus_segments")?);
+    let merged_focus: u64 = merged_segments
+        .iter()
+        .filter(|segment| segment.is_focus())
+        .map(|segment| segment.ended_ms.unwrap_or(u64::MAX) - segment.started_ms)
+        .sum();
+    let merged_rounds = active_restored.list("focus_sessions")?;
+    ensure!(
+        merged_focus == 2 * MINUTE
+            && merged_rounds.len() == 1
+            && merged_rounds[0]["actual_ms"].as_u64() == Some(2 * MINUTE),
+        "finalized snapshot did not replace the earlier sealed segment: {merged_segments:?} {merged_rounds:?}"
+    );
+    // A later same-duration snapshot can add the fatigue review; it must merge
+    // into the existing round instead of being skipped by equal durations.
+    let round_id = active_timer.recent()[0].id.clone();
+    active_timer.review(&active, &round_id, Some(2))?;
+    let reviewed_zip = root.join("active-reviewed.zip");
+    backup::export_local(&active, &reviewed_zip)?;
+    backup::import_local(&active_restored, &reviewed_zip)?;
+    let reviewed: (Option<i64>, i64) = active_restored.db()?.query_row(
+        "SELECT fatigue,review_pending FROM focus_sessions WHERE id=?",
+        [&round_id],
+        |row| Ok((row.get(0)?, row.get(1)?)),
+    )?;
+    ensure!(
+        reviewed == (Some(2), 0),
+        "later fatigue review was not merged into the existing round: {reviewed:?}"
+    );
+    cases.push(json!(
+        "in-progress then finalized snapshot restores the longer segment and matching round"
+    ));
+    cases.push(json!(
+        "same-duration finalized snapshot merges the later fatigue review"
+    ));
+    // Restoring the sealed archive into a library with its own active timer
+    // must not replace the target timer state.
+    let target = Library::open(root.join("active-target"))?;
+    let target_start = local_ms(2026, 12, 4, 15, 0);
+    let mut target_timer = Timer::load(&target, target_start)?.timer;
+    target_timer.toggle(&target, target_start)?;
+    target_timer.tick(&target, target_start + 2 * MINUTE)?;
+    let target_saved = target.setting(KEY)?;
+    backup::import_local(&target, &active_zip)?;
+    ensure!(
+        target.setting(KEY)? == target_saved,
+        "restoring an archive replaced the target library's own timer state"
+    );
+    cases.push(json!(
+        "restoring a sealed archive leaves the target library's active timer untouched"
+    ));
+
+    // 23:50–00:20 belongs to the original study day and is labelled 次日.
+    let midnight = Library::open(root.join("midnight"))?;
+    let late = local_ms(2026, 12, 1, 23, 50);
+    let mut timer = Timer::load(&midnight, late)?.timer;
+    timer.toggle(&midnight, late)?;
+    timer.finish(&midnight, late + 30 * MINUTE)?;
+    let midnight_round = timer.recent()[0].id.clone();
+    let midnight_segments = focus_periods::parse(&midnight.list("focus_segments")?);
+    let first_day = "2026-12-01";
+    let second_day = "2026-12-02";
+    let midnight_view =
+        focus_periods::clip_to_day(&midnight_segments[0], first_day, late + 31 * MINUTE)
+            .context("midnight segment clipped away")?;
+    ensure!(
+        midnight_view.ongoing == false
+            && midnight_view.focus_ms() == 30 * MINUTE
+            && focus_periods::clip_to_day(&midnight_segments[0], second_day, late + 31 * MINUTE)
+                .is_none()
+            && focus_periods::display_time(midnight_view.end_ms, first_day).starts_with("次日 ")
+            && midnight_segments[0].round_id == midnight_round,
+        "23:50–00:20 was not kept in the original study day"
+    );
+
+    // A continuous interval crossing 04:00 is split into two study days but
+    // remains one round: 10 minutes each, 20 minutes total.
+    let cross = Library::open(root.join("cross"))?;
+    let early = local_ms(2026, 12, 1, 3, 50);
+    let mut timer = Timer::load(&cross, early)?.timer;
+    timer.toggle(&cross, early)?;
+    timer.finish(&cross, early + 20 * MINUTE)?;
+    let cross_id = timer.recent()[0].id.clone();
+    let cross_segments = focus_periods::parse(&cross.list("focus_segments")?);
+    let first = focus_periods::clip_to_day(&cross_segments[0], "2026-11-30", early + 21 * MINUTE)
+        .context("cross-04:00 first day clipped away")?;
+    let second = focus_periods::clip_to_day(&cross_segments[0], "2026-12-01", early + 21 * MINUTE)
+        .context("cross-04:00 second day clipped away")?;
+    ensure!(
+        first.focus_ms() == 10 * MINUTE
+            && second.focus_ms() == 10 * MINUTE
+            && cross_segments[0].round_id == cross_id
+            && first.clipped_end
+            && second.clipped_start,
+        "cross-04:00 interval was not split into 10 + 10 minutes in one round"
+    );
+    ensure!(
+        focus_periods::display_time(first.start_ms, "2026-11-30").starts_with("次日 ")
+            && focus_periods::display_time(second.start_ms, "2026-12-01") == "04:00",
+        "cross-04:00 labels did not distinguish 次日 from the new study day"
+    );
+    cases.push(json!(
+        "study day boundary: 23:50–00:20 stays in the original day; 03:50–04:10 is 10 + 10 minutes in the same round"
+    ));
+
+    // Crash while paused must not create a duplicate interval or count offline
+    // time as focus.
+    let paused_crash = Library::open(root.join("paused-crash"))?;
+    let mut timer = Timer::load(&paused_crash, T)?.timer;
+    timer.toggle(&paused_crash, T)?;
+    timer.toggle(&paused_crash, T + 10 * MINUTE)?;
+    let reopened = Timer::load(&paused_crash, T + 20 * MINUTE)?.timer;
+    ensure!(
+        reopened.paused() && reopened.display_seconds(T + 20 * MINUTE) == 10 * 60,
+        "paused crash recovery counted offline focus"
+    );
+    let paused_segments = focus_periods::parse(&paused_crash.list("focus_segments")?);
+    ensure!(
+        paused_segments
+            .iter()
+            .filter(|segment| segment.is_focus())
+            .map(|segment| segment.ended_ms.unwrap_or(u64::MAX) - segment.started_ms)
+            .sum::<u64>()
+            == 10 * MINUTE
+            && paused_segments
+                .iter()
+                .any(|segment| segment.kind == focus_periods::PAUSE && segment.ongoing()),
+        "paused crash duplicate/gap: {paused_segments:?}"
+    );
+    let mut reopened = reopened;
+    reopened.toggle(&paused_crash, T + 20 * MINUTE)?;
+    reopened.finish(&paused_crash, T + 30 * MINUTE)?;
+    let final_segments = focus_periods::parse(&paused_crash.list("focus_segments")?);
+    ensure!(
+        final_segments
+            .iter()
+            .filter(|segment| segment.is_focus())
+            .count()
+            == 2
+            && final_segments
+                .iter()
+                .filter(|segment| segment.kind == focus_periods::PAUSE)
+                .count()
+                == 1,
+        "resume after paused crash created duplicate intervals: {final_segments:?}"
+    );
+    // Rows from before this feature have only an end time and an actual
+    // duration. They must remain visible without inventing a start or pause.
+    let legacy_rows = Library::open(root.join("legacy-rows"))?;
+    let old_end = local_ms(2026, 12, 2, 10, 0);
+    legacy_rows.db()?.execute(
+        "INSERT INTO focus_sessions(id,ended_ms,goal_ms,actual_ms,distractions) VALUES('old-round',?,?,?,0)",
+        rusqlite::params![old_end as i64, 25 * MINUTE as i64, 40 * MINUTE as i64],
+    )?;
+    let old = focus_periods::legacy_rounds_for_day(
+        &legacy_rows.list("focus_sessions")?,
+        "2026-12-02",
+        &std::collections::BTreeSet::new(),
+    );
+    ensure!(
+        old == vec![("old-round".into(), old_end, 40 * MINUTE)]
+            && focus_periods::parse(&legacy_rows.list("focus_segments")?).is_empty(),
+        "legacy focus row was not preserved exactly or generated fake segments: {old:?}"
+    );
+    // Opening a pre-feature database must create focus_segments without
+    // touching existing focus_sessions rows.
+    let migration = Library::open(root.join("migration"))?;
+    let old_end = local_ms(2026, 12, 3, 10, 0);
+    migration.db()?.execute(
+        "INSERT INTO focus_sessions(id,ended_ms,goal_ms,actual_ms,distractions) VALUES('migrated-round',?,?,?,0)",
+        rusqlite::params![old_end as i64, 25 * MINUTE as i64, 40 * MINUTE as i64],
+    )?;
+    migration.db()?.execute_batch("DROP TABLE focus_segments")?;
+    drop(migration);
+    let migrated = Library::open(root.join("migration"))?;
+    ensure!(
+        migrated.list("focus_segments")?.is_empty() && migrated.list("focus_sessions")?.len() == 1,
+        "old database did not migrate focus_segments in place"
+    );
+    cases.push(json!(
+        "old database creates focus_segments without altering legacy rounds"
+    ));
+
+    cases.push(json!(
+        "legacy focus rows keep their real end time and actual duration without inferred start or pause"
+    ));
+
+    cases.push(json!(
+        "unexpected exit during focus and pause closes at checkpoint, excludes offline time and does not duplicate intervals"
     ));
 
     let evidence = root.join("focus-recovery.json");

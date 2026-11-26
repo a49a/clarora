@@ -8,7 +8,7 @@ pub(super) struct Loads {
     controller: Controller,
     requested: Option<Key>,
     accepted: Option<Key>,
-    play_pending: bool,
+    pub(super) play_pending: bool,
     pub(super) restore_pending: bool,
     pub(super) restore_audio: Option<(String, f64)>,
     pub(super) discover_due: HashSet<String>,
@@ -101,6 +101,7 @@ impl AppView {
     }
 
     fn accept_data(&mut self, mut snapshot: Snapshot) {
+        let snapshot_key = snapshot.key.clone();
         self.audio.practices = snapshot.practices;
         self.audio.audios = snapshot.audios;
         self.audio.practice_id = snapshot.practice_id;
@@ -125,10 +126,34 @@ impl AppView {
         self.audio.library.preview = snapshot.audio_library.preview;
         self.audio.library.subtitle_count = snapshot.audio_library.subtitle_count;
         self.audio.library.merges = snapshot.audio_library.merges;
+        let mut refocus_due = false;
         if let Some(cards) = snapshot.cards {
             self.cards = cards;
             if self.index >= self.cards.len() {
                 self.index = 0;
+            }
+            if self.page != "flashcard" {
+                self.pending_card_focus = None;
+            } else if snapshot_key.page == "flashcard"
+                && snapshot_key.card_filter == self.card_filter
+                && snapshot_key.due == self.due
+                && let Some(id) = self.pending_card_focus.clone()
+            {
+                if let Some(index) = self.cards.iter().position(|card| card.id == id) {
+                    self.pending_card_focus = None;
+                    self.index = index;
+                    self.revealed = false;
+                    self.history.clear();
+                    self.page_scroll.set_offset(Point::default());
+                } else if self.due {
+                    // The new card may be hidden by today's new-card limit;
+                    // switch to free browsing once so the user can see it. Do
+                    // this after this snapshot is marked accepted so the new
+                    // request is not mistaken for the old one.
+                    refocus_due = true;
+                } else {
+                    self.pending_card_focus = None;
+                }
             }
         }
         if let Some(cues) = snapshot.cues
@@ -178,6 +203,17 @@ impl AppView {
         let current = self.data_key();
         self.loads.requested = Some(current.clone());
         self.loads.accepted = Some(current);
+        if refocus_due {
+            self.due = false;
+            self.loads.requested = None;
+            self.loads.accepted = None;
+            self.loads.play_pending = true;
+            self.report_status(
+                FeedbackKind::Info,
+                "今日新卡额度已满，已临时切到自由浏览显示刚保存的卡片".into(),
+            );
+            self.refresh();
+        }
         if self.loads.restore_pending {
             self.loads.restore_pending = false;
             if self.page == "listening" {

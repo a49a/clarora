@@ -187,6 +187,19 @@ impl Client {
     ) -> Result<ChatReply> {
         run(responses::stream(self, messages, cancel, progress))
     }
+    pub fn ocr_image(
+        &self,
+        image_url: &str,
+        cancel: &Cancel,
+        progress: impl FnMut(ChatReply),
+    ) -> Result<ChatReply> {
+        run(responses::image_ocr(
+            self,
+            image_url.to_owned(),
+            cancel,
+            progress,
+        ))
+    }
     async fn access(&self, cancel: &Cancel) -> Result<(Profile, String)> {
         let _lock = storage::lock(&self.lib, cancel).await?;
         let mut state = snapshot(&self.lib)?;

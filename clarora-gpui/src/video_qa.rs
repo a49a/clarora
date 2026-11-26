@@ -35,15 +35,60 @@ pub fn build(
     position: f64,
     embedded: &str,
 ) -> Result<Material> {
-    let (path, identity) = if let Some(source) = crate::bilibili::source_identity(video) {
-        (video.to_path_buf(), format!("bilibili:{source}"))
-    } else {
-        let path = video.canonicalize()?;
-        let meta = std::fs::metadata(&path)?;
-        let identity = format!("{}:{}:{:?}", path.display(), meta.len(), meta.modified()?);
-        (path, identity)
-    };
-    let filename = path.file_name().context("视频名称无效")?.to_string_lossy();
+    let (path, identity, filename) =
+        if let Some(origin) = crate::video_source::Origin::read_sidecar(video) {
+            let filename = if origin.platform == crate::video_source::Platform::Bilibili {
+                video
+                    .file_name()
+                    .context("视频名称无效")?
+                    .to_string_lossy()
+                    .into_owned()
+            } else {
+                format!("{} · {}", origin.platform.label(), origin.id)
+            };
+            (
+                video.to_path_buf(),
+                crate::video_source::qa_identity(video).context("视频来源标识缺失")?,
+                filename,
+            )
+        } else if let Some(identity) = crate::video_source::qa_identity(video) {
+            let filename = video
+                .file_name()
+                .context("视频名称无效")?
+                .to_string_lossy()
+                .into_owned();
+            (video.to_path_buf(), identity, filename)
+        } else {
+            let path = video.canonicalize()?;
+            let meta = std::fs::metadata(&path)?;
+            let identity = format!("{}:{}:{:?}", path.display(), meta.len(), meta.modified()?);
+            let filename = path
+                .file_name()
+                .context("视频名称无效")?
+                .to_string_lossy()
+                .into_owned();
+            (path, identity, filename)
+        };
+    let (label, body, scope_id) = scope_body(cues, scope, position, embedded)?;
+    ensure!(
+        body.chars().count() <= 160000,
+        "引用过长，请选择单条字幕提问"
+    );
+    let text = material_text(&filename, &label, &body);
+    let key = material_key(&identity, scope_id, &text);
+    Ok(Material {
+        video: path,
+        key,
+        label,
+        text,
+    })
+}
+fn scope_body(
+    cues: &[Cue],
+    scope: Scope,
+    position: f64,
+    embedded: &str,
+) -> Result<(String, String, &'static str)> {
     let (label, body, scope_id) = match scope {
         Scope::All => {
             ensure!(
@@ -114,22 +159,38 @@ pub fn build(
             }
         }
     };
+    Ok((label, body, scope_id))
+}
+
+fn material_text(filename: &str, label: &str, body: &str) -> String {
+    format!("视频：{filename}\n引用范围：{label}\n以下仅为字幕文本，不包含画面信息：\n{body}")
+}
+
+fn material_key(identity: &str, scope_id: &str, text: &str) -> String {
+    hex::encode(Sha256::digest(
+        format!("video-qa:{identity}:{scope_id}:{text}").as_bytes(),
+    ))
+}
+
+/// Rebuild a material key for an explicit identity/filename, used by the
+/// one-time migration of legacy per-device Q&A contexts.
+pub(crate) fn material_key_for(
+    identity: &str,
+    filename: &str,
+    cues: &[Cue],
+    scope: Scope,
+    position: f64,
+    embedded: &str,
+) -> Result<String> {
+    let (label, body, scope_id) = scope_body(cues, scope, position, embedded)?;
     ensure!(
         body.chars().count() <= 160000,
         "引用过长，请选择单条字幕提问"
     );
-    let text =
-        format!("视频：{filename}\n引用范围：{label}\n以下仅为字幕文本，不包含画面信息：\n{body}");
-    let key = hex::encode(Sha256::digest(
-        format!("video-qa:{identity}:{scope_id}:{text}").as_bytes(),
-    ));
-    Ok(Material {
-        video: path,
-        key,
-        label,
-        text,
-    })
+    let text = material_text(filename, &label, &body);
+    Ok(material_key(identity, scope_id, &text))
 }
+
 pub fn ask(
     lib: &Library,
     question: &str,

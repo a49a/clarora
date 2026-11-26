@@ -31,7 +31,7 @@ pub(super) fn prepare(out: &Path) -> Result<Library> {
         ],
     )?;
     lib.set_setting("assistant_open", "true")?;
-    lib.set_setting("floating_import_open", "false")?;
+    lib.set_setting("floating_window_open", "false")?;
     Ok(lib)
 }
 #[derive(Clone)]

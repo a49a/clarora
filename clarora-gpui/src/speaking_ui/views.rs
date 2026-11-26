@@ -267,63 +267,6 @@ impl AppView {
             )
     }
 
-    pub(crate) fn open_speaking_batch_import_dialog(
-        &mut self,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Result<()> {
-        ensure!(self.page == "speaking", "请先进入口语练习");
-        ensure!(!self.speaking_locked(), "请先等待当前任务完成");
-        if self.import_command.trim().is_empty() {
-            self.handle(Action::ConfigureCommandImport, window, cx);
-            return Ok(());
-        }
-        let group_id = self
-            .speaking
-            .current
-            .as_ref()
-            .context("请先选择口语分组")?
-            .group_id
-            .clone();
-        let group_name = self
-            .speaking
-            .groups
-            .iter()
-            .find(|group| group.id == group_id)
-            .map(|group| group.name.clone())
-            .unwrap_or_default();
-        let view = cx.entity().downgrade();
-        window.open_dialog(cx, move |dialog, window, cx| {
-            let view = view.clone();
-            let group_id = group_id.clone();
-            dialog
-                .title("按命令导入题目")
-                .confirm()
-                .w((window.viewport_size().width - px(32.)).min(px(520.)))
-                .button_props(
-                    DialogButtonProps::default()
-                        .cancel_text("取消")
-                        .ok_text("继续导入")
-                        .ok_variant(ButtonVariant::Primary),
-                )
-                .child(div().text_sm().child(format!("当前分组：{group_name}")))
-                .child(
-                    div()
-                        .text_sm()
-                        .text_color(cx.theme().muted_foreground)
-                        .child("将执行「设置 → 悬浮窗与命令导入」中的本机命令。命令返回的每个音频都会在当前分组新建一道题；如果返回多个音频，会创建多道题。原始命令和音频文件不会被删除。"),
-                )
-                .on_ok(move |_, window, cx| {
-                    view.update(cx, |this, cx| {
-                        this.start_speaking_command_import_to(group_id.clone(), None, window, cx);
-                        true
-                    })
-                    .unwrap_or(true)
-                })
-        });
-        Ok(())
-    }
-
     pub(crate) fn speaking_header_controls(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let locked = self.speaking_locked();
         let question = self.speaking.current.as_ref();
@@ -645,18 +588,6 @@ impl AppView {
                                 .disabled(locked || answered < 2)
                                 .on_click(cx.listener(|this, _, window, cx| {
                                     this.handle(Action::SpeakingGroupCheck, window, cx);
-                                })),
-                        )
-                        .child(
-                            Button::new("speaking-command-import-group")
-                                .small()
-                                .ghost()
-                                .h(px(30.))
-                                .disabled(locked)
-                                .label("按命令导入")
-                                .tooltip("用本机命令导入音频；返回多个音频时会创建多道题，执行前需确认")
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    this.handle(Action::SpeakingBatchImport, window, cx);
                                 })),
                         )
                         .child(
@@ -1300,31 +1231,14 @@ impl AppView {
                         .child("尚未添加音频"),
                 )
                 .child(
-                    div()
-                        .flex()
-                        .flex_wrap()
-                        .gap_2()
-                        .child(
-                            Button::new("speaking-pick-prompt")
-                                .small()
-                                .primary()
-                                .disabled(locked)
-                                .label("添加音频")
-                                .on_click(
-                                    cx.listener(|this, _, _, cx| this.pick_speaking_prompt(cx)),
-                                ),
-                        )
-                        .child(
-                            Button::new("speaking-command-import-question")
-                                .small()
-                                .outline()
-                                .disabled(locked)
-                                .label("用命令导入")
-                                .tooltip("使用设置中的本机导入命令，命令需返回一个音频")
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    this.start_speaking_command_import(window, cx);
-                                })),
-                        ),
+                    div().flex().flex_wrap().gap_2().child(
+                        Button::new("speaking-pick-prompt")
+                            .small()
+                            .primary()
+                            .disabled(locked)
+                            .label("添加音频")
+                            .on_click(cx.listener(|this, _, _, cx| this.pick_speaking_prompt(cx))),
+                    ),
                 );
         }
 

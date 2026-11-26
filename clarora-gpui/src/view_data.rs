@@ -22,6 +22,8 @@ pub struct State {
     /// Actual focus-round minutes keyed by local day.
     pub focus_by_day: BTreeMap<String, f64>,
     pub focus_distractions_by_day: BTreeMap<String, u64>,
+    pub focus_sessions: Vec<Row>,
+    pub focus_segments: Vec<Row>,
     /// All finished focus rounds, used for the distraction-interval stat.
     pub focus_minutes: f64,
     pub focus_distractions: u64,
@@ -95,6 +97,8 @@ impl State {
                     })
                 })
                 .collect();
+            let focus_sessions = lib.list("focus_sessions")?;
+            let focus_segments = lib.list("focus_segments")?;
             let mut focus_by_day = BTreeMap::new();
             let mut focus_distractions_by_day = BTreeMap::new();
             let mut focus_minutes = 0.;
@@ -152,6 +156,8 @@ impl State {
                 audio_stats,
                 focus_by_day,
                 focus_distractions_by_day,
+                focus_sessions,
+                focus_segments,
                 focus_minutes,
                 focus_distractions,
                 words,

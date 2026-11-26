@@ -134,7 +134,7 @@ fn normalize_x(path: &[&str]) -> Result<String> {
     }
 }
 
-fn resolve(source: VideoSource, mut url: Url, cancel: &Cancel) -> Result<String> {
+pub(super) fn resolve(source: VideoSource, mut url: Url, cancel: &Cancel) -> Result<String> {
     check_cancel(cancel)?;
     if short_host(source) != url.host_str() {
         return Ok(url.into());

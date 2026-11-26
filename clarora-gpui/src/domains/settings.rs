@@ -17,6 +17,8 @@ pub(super) enum Command {
     SelectStorageProfile(String),
     Models(String),
     SelectModel(String),
+    BackupScope(bool),
+    EstimateBackup,
     Theme,
 }
 impl Command {
@@ -45,6 +47,65 @@ impl Command {
         cx: &mut Context<AppView>,
     ) -> Result<()> {
         match self {
+            Command::BackupScope(full) => {
+                ensure!(
+                    !app.tasks.foreground.is_running() && !app.tasks.cloud.is_running(),
+                    "请先完成或取消当前备份任务再切换范围"
+                );
+                let scope = if full {
+                    clarora_gpui::backup::BackupScope::Full
+                } else {
+                    clarora_gpui::backup::BackupScope::Light
+                };
+                app.lib
+                    .set_setting("backup_scope_v1", if full { "full" } else { "light" })?;
+                app.settings.backup_scope = scope;
+                app.settings.backup_estimate = None;
+                app.settings.backup_estimate_error = None;
+                app.report_status(
+                    FeedbackKind::Info,
+                    format!("备份范围：{}", app.settings.backup_scope.label()),
+                );
+            }
+            Command::EstimateBackup => {
+                ensure!(
+                    !app.tasks.foreground.is_running() && !app.tasks.cloud.is_running(),
+                    "请先完成或取消当前任务再估算备份大小"
+                );
+                if app.settings.backup_estimate_loading {
+                    return Ok(());
+                }
+                app.settings.backup_estimate_loading = true;
+                app.settings.backup_estimate_error = None;
+                let started = app.begin_scoped(
+                    TaskScope::Application,
+                    "正在估算备份大小…",
+                    move |lib, cancel, _| {
+                        let light =
+                            backup::estimate_with_cancel(&lib, backup::BackupScope::Light, &cancel);
+                        if cancel.load(std::sync::atomic::Ordering::SeqCst) {
+                            anyhow::bail!("已取消");
+                        }
+                        let full =
+                            backup::estimate_with_cancel(&lib, backup::BackupScope::Full, &cancel);
+                        if cancel.load(std::sync::atomic::Ordering::SeqCst) {
+                            anyhow::bail!("已取消");
+                        }
+                        Ok(match (light, full) {
+                            (Ok(light), Ok(full)) => Outcome::BackupEstimated(light, full),
+                            (Err(error), _) | (_, Err(error)) => {
+                                Outcome::BackupEstimateFailed(format!("{error:#}"))
+                            }
+                        })
+                    },
+                );
+                if !started {
+                    app.settings.backup_estimate_loading = false;
+                    app.settings.backup_estimate_error =
+                        Some("无法启动估算任务，请稍后重试".into());
+                }
+            }
+
             Command::SelectAiProvider(provider) => {
                 let previous = app.value("ai_provider", cx);
                 let provider = match provider.as_str() {
@@ -432,13 +493,24 @@ impl Command {
                                     "只会删除本机配置和未共享的密钥；云端的备份文件不会被删除。",
                                 ),
                         )
-                        .on_ok(move |_, _, cx| {
+                        .on_ok(move |_, window, cx| {
                             let _ = view.update(cx, |this, cx| {
                                 match backup::Storage::delete_profile(&this.lib, &id) {
                                     Ok(()) => {
                                         this.cloud.plan = None;
                                         this.cloud.versions.clear();
                                         this.cloud.status.clear();
+                                        if let Ok((profiles, active)) = backup::profiles(&this.lib)
+                                            && let Some(next) =
+                                                profiles.iter().find(|profile| profile.id == active)
+                                        {
+                                            this.apply_storage_config(
+                                                &next.config,
+                                                Some(&next.name),
+                                                window,
+                                                cx,
+                                            );
+                                        }
                                         this.refresh_view_data();
                                         this.report_status(
                                             FeedbackKind::Info,
@@ -519,16 +591,36 @@ fn require_preset_key(app: &AppView, provider: &str, key: &str) -> Result<()> {
 // Completion policy belongs to this domain: cancellation may race a durable commit.
 pub(super) enum Completed {
     CredentialMode(bool),
+    BackupEstimated(
+        clarora_gpui::backup::BackupEstimate,
+        clarora_gpui::backup::BackupEstimate,
+    ),
+    BackupEstimateFailed(String),
 }
 impl Completed {
     pub(super) fn apply(
         self,
         app: &mut AppView,
-        _context: &mut Completion,
+        context: &mut Completion,
         _window: &mut Window,
         _cx: &mut Context<AppView>,
     ) {
         match self {
+            Completed::BackupEstimateFailed(error) => {
+                app.settings.backup_estimate_loading = false;
+                app.settings.backup_estimate_error = Some(error);
+            }
+            Completed::BackupEstimated(light, full) => {
+                app.settings.backup_estimate_loading = false;
+                if context.cancelled {
+                    // Keep the previous result; cancellation is not an error.
+                    app.settings.backup_estimate_error = None;
+                    app.report_status(FeedbackKind::Info, "备份大小估算已取消".into());
+                } else {
+                    app.settings.backup_estimate = Some((light, full));
+                    app.settings.backup_estimate_error = None;
+                }
+            }
             Completed::CredentialMode(enabled) => {
                 app.settings.secure_credentials = enabled;
                 app.report_status(

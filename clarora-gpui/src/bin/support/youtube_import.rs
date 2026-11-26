@@ -76,6 +76,59 @@ pub fn run(lib: &Library, results: &mut Vec<Value>) -> Result<()> {
             "抖音链接规范化失败：{input}"
         );
     }
+    ensure!(
+        process::normalize_tiktok("https://vm.tiktok.com/ZMfixture/")?
+            == "https://vm.tiktok.com/ZMfixture/"
+            && process::normalize_tiktok("https://vt.tiktok.com/ZMfixture/")?
+                == "https://vt.tiktok.com/ZMfixture/"
+            && process::normalize_tiktok("7607104129969849062")?
+                == "https://www.tiktok.com/@_/video/7607104129969849062",
+        "TikTok 短链接/编号规范化失败"
+    );
+    for input in [
+        "https://www.tiktok.com/@fixture/video/7607104129969849062",
+        "https://m.tiktok.com/@fixture/video/7607104129969849062/?is_from_webapp=1",
+        "https://www.tiktok.com/video/7607104129969849062",
+        "https://www.tiktok.com/t/7607104129969849062/",
+    ] {
+        let normalized = process::normalize_tiktok(input)?;
+        ensure!(
+            normalized.ends_with("/video/7607104129969849062"),
+            "TikTok 链接规范化失败：{input}"
+        );
+    }
+    ensure!(
+        matches!(
+            process::normalize_video_link(
+                "https://www.tiktok.com/@fixture/video/7607104129969849062"
+            )?,
+            process::VideoLink::External(process::VideoSource::TikTok, _)
+        ),
+        "TikTok 链接没有分派到 TikTok"
+    );
+    // Bare numeric IDs are ambiguous between Douyin and TikTok. The generic
+    // import keeps the historical Douyin behavior and must not silently pick
+    // TikTok for the same digits.
+    ensure!(
+        matches!(
+            process::normalize_video_link("7607104129969849062")?,
+            process::VideoLink::External(process::VideoSource::Douyin, _)
+        ),
+        "裸数字 ID 未保持抖音兼容分派"
+    );
+    for input in [
+        "https://www.tiktok.com/@fixture",
+        "https://www.tiktok.com/@fixture/video/short",
+        "https://vm.tiktok.com/",
+        "https://www.tiktok.com.evil.test/@fixture/video/7607104129969849062",
+        "http://www.tiktok.com/@fixture/video/7607104129969849062",
+        "https://www.youtube.com/watch?v=jNQXAC9IVRw",
+    ] {
+        ensure!(
+            process::normalize_tiktok(input).is_err(),
+            "无效 TikTok 输入未拒绝：{input}"
+        );
+    }
     for input in [
         "https://www.douyin.com/note/7607104129969849061",
         "https://www.iesdouyin.com/share/note/7607104129969849061/",

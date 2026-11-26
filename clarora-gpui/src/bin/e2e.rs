@@ -46,8 +46,6 @@ mod clip_marks;
 mod cloud_fixture;
 #[path = "support/cloud_v3.rs"]
 mod cloud_v3;
-#[path = "support/command_import.rs"]
-mod command_import;
 #[path = "support/credential_mode.rs"]
 mod credential_mode;
 #[path = "support/data_loader.rs"]
@@ -106,6 +104,8 @@ mod video_batch_translation;
 mod video_jobs;
 #[path = "support/video_library.rs"]
 mod video_library;
+#[path = "support/video_light_backup.rs"]
+mod video_light_backup;
 #[path = "support/video_qa.rs"]
 mod video_qa;
 #[path = "support/video_render.rs"]
@@ -697,10 +697,10 @@ fn run(output: &Path, results: &mut Vec<Value>) -> Result<()> {
     results.push(json!({"workflow":"只读 RN 快照导入与跨表恢复失败事务回滚","passed":true}));
     video_library::run(&lib, &video, results)?;
     backup_library::run(&lib, &video, results)?;
+    video_light_backup::run(&lib, &video, results)?;
     video_render::run(&lib, results)?;
     credential_mode::run(&lib, results)?;
     audio_library::run(&lib, &video, results)?;
-    command_import::run(&lib, results)?;
     audio_batch::run(&lib, results)?;
     clip_marks::run(&lib, &video, results)?;
     timer_chimes::run(&lib, results)?;

@@ -498,6 +498,39 @@ fn frame(bytes: &[u8], reply: &mut ChatReply, request_id: &str) -> Result<bool> 
     }
     Ok(false)
 }
+pub(super) async fn image_ocr(
+    client: &Client,
+    image_url: String,
+    cancel: &Cancel,
+    progress: impl FnMut(ChatReply),
+) -> Result<ChatReply> {
+    let (profile, access) = client.access(cancel).await?;
+    ensure!(
+        !profile.model.is_empty(),
+        "请在设置中读取 ChatGPT 模型并选择一个模型"
+    );
+    let input = json!([{
+        "role": "user",
+        "content": [
+            {"type": "input_text", "text": "逐字识别图片中的文字，保留段落，不要解释。"},
+            {"type": "input_image", "image_url": image_url}
+        ]
+    }]);
+    let body = json!({"model":profile.model,"input":input,"store":false,"stream":true});
+    let response = crate::ai_chat::request(
+        cancel,
+        http(client)?
+            .post(format!("{}/responses", client.api))
+            .bearer_auth(access)
+            .header("Accept", "text/event-stream")
+            .json(&body)
+            .send(),
+    )
+    .await
+    .map_err(network_error)?;
+    receive(response, cancel, progress).await
+}
+
 pub(super) async fn stream(
     client: &Client,
     messages: Vec<Value>,

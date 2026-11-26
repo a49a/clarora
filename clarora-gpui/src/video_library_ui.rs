@@ -13,8 +13,117 @@ impl AppView {
             .find(|v| v.id == key)
             .context("该视频已移出收藏")?
             .clone();
-        if video.playable_path().is_some() || video.series.is_none() {
+        let trusted_playable = video.playable_path().filter(|path| {
+            video
+                .origin
+                .as_ref()
+                .is_none_or(|origin| clarora_gpui::video_source::media_matches_origin(path, origin))
+        });
+        if trusted_playable.is_some() || !video.can_download() {
             return Ok(false);
+        }
+        if video.series.is_none() {
+            if !play {
+                return Ok(false);
+            }
+            let origin = video.origin.clone().context("视频来源缺失")?;
+            self.save_media_position();
+            self.save_video_progress();
+            videos.selected = Some(key.into());
+            videos.save(&self.lib)?;
+            self.reset_video_sentence_request();
+            self.media.player.command(["stop"]);
+            self.media.release();
+            self.video.path = Some(video.path.clone());
+            match video_subtitles::load(&self.lib, &video.path) {
+                Ok(cues) => self.video.set_cues(cues),
+                Err(_) => {
+                    // Do not keep the previous video's subtitle lines visible.
+                    self.video.set_cues(vec![]);
+                    self.video.material = None;
+                    self.video.material_error.clear();
+                }
+            }
+            self.video.active = None;
+            self.video.caption_source = VideoCaptionSource::Hidden;
+            self.video.material = None;
+            self.video.material_error.clear();
+            self.video.series = None;
+            self.video.collection = videos;
+            self.video.tab = 0;
+            self.video.tools_open = false;
+            let key = key.to_owned();
+            let browser = self.video.youtube_browser;
+            let label = origin.platform.label();
+            self.begin_scoped(
+                TaskScope::Application,
+                &format!("正在下载 {label} 视频…"),
+                move |lib, cancel, _| {
+                    let mut collection = video_library::Collection::load(&lib)?;
+                    let video = collection
+                        .items
+                        .iter()
+                        .find(|video| video.id == key)
+                        .context("该视频已移出收藏")?
+                        .clone();
+                    let origin = video.origin.clone().context("视频来源缺失")?;
+                    let target = origin.resolve_restore_path(&lib)?;
+                    // A file counts as downloaded only when its sidecar proves
+                    // the same source. Legacy/partial files are replaced.
+                    let trusted = target.is_file()
+                        && std::fs::metadata(&target).is_ok_and(|meta| meta.len() > 0)
+                        && clarora_gpui::video_source::Origin::read_sidecar(&target)
+                            .is_some_and(|existing| existing.source_key() == origin.source_key());
+                    let mut stored_origin = origin.clone();
+                    let mut downloaded_credential = false;
+                    if !trusted {
+                        let source = origin.platform.external().context("该视频来源不支持下载")?;
+                        let (path, used_credentials) = process::download_external_reported(
+                            source,
+                            &lib.root,
+                            &origin.url,
+                            browser,
+                            &cancel,
+                        )?;
+                        downloaded_credential = used_credentials
+                            || clarora_gpui::video_source::Origin::read_sidecar(&path).is_some_and(
+                                |existing| {
+                                    existing.source_key() == stored_origin.source_key()
+                                        && existing.requires_credentials
+                                },
+                            );
+                        install_downloaded_media(&path, &target, &cancel)?;
+                    }
+                    // Inherit a previously recorded credential requirement and
+                    // record a browser-assisted download, so later light
+                    // backups keep the original instead of relying on an
+                    // anonymous re-download.
+                    if clarora_gpui::video_source::Origin::read_sidecar(&target).is_some_and(
+                        |existing| {
+                            existing.source_key() == stored_origin.source_key()
+                                && existing.requires_credentials
+                        },
+                    ) || downloaded_credential
+                    {
+                        stored_origin.requires_credentials = true;
+                    }
+                    stored_origin.write_sidecar(&target)?;
+                    if let Some(video) = collection.items.iter_mut().find(|v| v.id == key) {
+                        let old_path = video.path.clone();
+                        video.path = target.clone();
+                        video.origin = Some(stored_origin);
+                        clarora_gpui::clip_marks::relocate_video_source(&lib, &old_path, &target)?;
+                    }
+                    collection.save(&lib)?;
+                    Ok(Outcome::VideoSourceReady {
+                        key,
+                        path: target,
+                        play,
+                        from_start,
+                    })
+                },
+            );
+            return Ok(true);
         }
         let series = video.series.unwrap();
         let index = series.current.unwrap_or(series.requested);
@@ -26,8 +135,20 @@ impl AppView {
         self.reset_video_sentence_request();
         self.media.player.command(["stop"]);
         self.media.release();
-        self.video.path = None;
-        self.video.set_cues(vec![]);
+        if let Some(path) = series.parts.get(index).and_then(|part| part.path.clone()) {
+            self.video.path = Some(path.clone());
+            match video_subtitles::load(&self.lib, &path) {
+                Ok(cues) => self.video.set_cues(cues),
+                Err(_) => {
+                    self.video.set_cues(vec![]);
+                    self.video.material = None;
+                    self.video.material_error.clear();
+                }
+            }
+        } else {
+            self.video.path = None;
+            self.video.set_cues(vec![]);
+        }
         self.video.active = None;
         self.video.caption_source = VideoCaptionSource::Hidden;
         self.video.material = None;
@@ -149,7 +270,7 @@ impl AppView {
             let key = video.id.clone();
             let selected = self.video.collection.selected.as_ref() == Some(&key);
             let missing = video.playable_path().is_none();
-            let can_download = video.series.is_some();
+            let can_download = video.can_download();
             let resume = self.resume_state(video);
             let primary = if missing && can_download {
                 ("下载并播放", Action::VideoSelect(key.clone()))
@@ -171,6 +292,8 @@ impl AppView {
             };
             let source = if video.series.is_some() {
                 "bilibili"
+            } else if let Some(origin) = &video.origin {
+                origin.platform.label()
             } else if let Ok(download) = video.path.strip_prefix(self.lib.root.join("downloads")) {
                 download
                     .iter()
@@ -279,6 +402,22 @@ impl AppView {
                                 }
                             )),
                     )
+                    .when(video.keep_local, |v| {
+                        v.child(
+                            div()
+                                .text_xs()
+                                .text_color(if missing {
+                                    cx.theme().danger
+                                } else {
+                                    cx.theme().primary
+                                })
+                                .child(if missing {
+                                    "手工关联的本地原件已丢失"
+                                } else {
+                                    "已保留本地原件 · 轻量备份不会省略"
+                                }),
+                        )
+                    })
                     .when_some(video.series.as_ref(), |v, series| {
                         v.child(
                             div()
@@ -319,6 +458,18 @@ impl AppView {
                                 )
                                 .disabled(busy || (missing && !can_download)),
                             )
+                            .when(missing && video.origin.is_some(), |v| {
+                                v.child(
+                                    self.button(
+                                        SharedString::from(format!("video-relink-{key}")),
+                                        "关联本地文件",
+                                        Action::VideoRelink(key.clone()),
+                                        cx,
+                                    )
+                                    .outline()
+                                    .disabled(busy),
+                                )
+                            })
                             .when(
                                 resume == clarora_gpui::video_progress::Resume::Continue,
                                 |v| {
@@ -395,4 +546,42 @@ impl AppView {
         }
         body.into_any_element()
     }
+}
+
+/// Publish a downloaded file as the stable media slot without ever exposing a
+/// partially written target file. A non-empty partial file would otherwise be
+/// treated as a finished download on the next retry.
+fn install_downloaded_media(
+    source: &Path,
+    target: &Path,
+    cancel: &process::Cancel,
+) -> anyhow::Result<()> {
+    if source == target {
+        return Ok(());
+    }
+    let parent = target.parent().context("视频缓存路径无效")?;
+    std::fs::create_dir_all(parent)?;
+    let mut temp = tempfile::NamedTempFile::new_in(parent)?;
+    let mut input = std::fs::File::open(source)?;
+    let mut buffer = [0_u8; 64 * 1024];
+    loop {
+        if cancel.load(std::sync::atomic::Ordering::SeqCst) {
+            anyhow::bail!("已取消");
+        }
+        let read = std::io::Read::read(&mut input, &mut buffer)?;
+        if read == 0 {
+            break;
+        }
+        std::io::Write::write_all(temp.as_file_mut(), &buffer[..read])?;
+    }
+    temp.as_file().sync_all()?;
+    #[cfg(windows)]
+    if target.exists() {
+        std::fs::remove_file(target)?;
+    }
+    temp.persist(target)
+        .map_err(|error| anyhow::anyhow!("无法发布下载文件：{}", error.error))?;
+    // Keep the downloader cache (and its `completed` marker) reusable by other
+    // entries instead of moving the file out of the cache.
+    Ok(())
 }

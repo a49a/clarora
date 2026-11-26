@@ -210,6 +210,12 @@ impl Command {
                 app.output.clear();
                 app.chat.reasoning.clear();
                 if enabled {
+                    // Blind mode must not send or re-add a hidden transcript
+                    // captured before the mode switch.
+                    app.assistant.references.clear();
+                    app.assistant.pending = None;
+                    app.assistant.draft_initialized = false;
+                    app.persist_assistant_references()?;
                     if app.media.session.loop_a.is_none() || app.media.session.loop_b.is_none() {
                         app.media.session.loop_a = None;
                         app.media.session.loop_b = None;
@@ -490,29 +496,29 @@ impl Command {
             }
 
             Command::AudioNote => {
-                ensure!(!app.audio.practice_id.is_empty(), "请先选择练习组");
+                ensure!(!app.audio.current_id.is_empty(), "请先选择音频");
                 if app.audio.note_open {
                     app.audio.note_open = false;
                 } else {
                     let note = app
                         .audio
-                        .practices
+                        .audios
                         .iter()
-                        .find(|row| text(row, "id") == app.audio.practice_id)
+                        .find(|row| text(row, "id") == app.audio.current_id)
                         .map(|row| text(row, "note"))
                         .unwrap_or_default();
-                    app.set("group_note", note, window, cx);
+                    app.set("audio_note", note, window, cx);
                     app.audio.note_open = true;
                 }
             }
 
             Command::AudioNoteSave => {
-                ensure!(!app.audio.practice_id.is_empty(), "请先选择练习组");
-                let note = app.value("group_note", cx);
-                app.lib.set_practice_note(&app.audio.practice_id, &note)?;
+                ensure!(!app.audio.current_id.is_empty(), "请先选择音频");
+                let note = app.value("audio_note", cx);
+                app.lib.set_audio_note(&app.audio.current_id, &note)?;
                 app.audio.note_open = false;
                 app.refresh();
-                app.report_status(FeedbackKind::Info, "组笔记已保存".into());
+                app.report_status(FeedbackKind::Info, "音频笔记已保存".into());
             }
 
             Command::AudioCurrent => app.audio.show_current = !app.audio.show_current,
@@ -733,8 +739,8 @@ impl Completed {
                 app.set("library_search", "", window, cx);
                 app.refresh_view_data();
                 let mut message = format!(
-                    "已从「{}」导入 {} 条音频，文件夹名已作为练习组",
-                    report.name, report.imported
+                    "已从文件夹导入 {} 条音频到「{}」",
+                    report.imported, report.name
                 );
                 if report.errors.is_empty() {
                     app.report_status(FeedbackKind::Info, message);

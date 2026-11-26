@@ -1,3 +1,4 @@
+use crate::object_storage::check_cancel;
 use anyhow::{Context, Result, bail, ensure};
 mod douyin;
 mod social;
@@ -221,6 +222,7 @@ pub fn normalize_bilibili(input: &str) -> Result<String> {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum VideoSource {
     Douyin,
+    TikTok,
     Weibo,
     X,
     YouTube,
@@ -229,6 +231,23 @@ pub enum VideoSource {
 pub enum VideoLink {
     Bilibili(String),
     External(VideoSource, String),
+}
+
+pub fn resolve_video_link(input: &str, cancel: &Cancel) -> Result<VideoLink> {
+    match normalize_video_link(input)? {
+        VideoLink::Bilibili(url) => Ok(VideoLink::Bilibili(url)),
+        VideoLink::External(source, url) => {
+            let resolved = match source {
+                VideoSource::YouTube => url,
+                VideoSource::Douyin => douyin::resolve(&url, cancel)?,
+                VideoSource::TikTok => resolve_tiktok(&url, cancel)?,
+                VideoSource::Weibo | VideoSource::X => {
+                    social::resolve(source, url::Url::parse(&url)?, cancel)?
+                }
+            };
+            Ok(VideoLink::External(source, resolved))
+        }
+    }
 }
 
 pub fn normalize_video_link(input: &str) -> Result<VideoLink> {
@@ -246,16 +265,24 @@ pub fn normalize_video_link(input: &str) -> Result<VideoLink> {
         Some(host) if douyin_host(host) => {
             normalize_douyin(text).map(|url| VideoLink::External(VideoSource::Douyin, url))
         }
+        Some(host) if tiktok_host(host) => {
+            normalize_tiktok(text).map(|url| VideoLink::External(VideoSource::TikTok, url))
+        }
         Some("www.bilibili.com" | "m.bilibili.com" | "bilibili.com") => {
             normalize_bilibili(text).map(VideoLink::Bilibili)
         }
         None if douyin_id(text) => {
+            // Bare numeric IDs stay Douyin for compatibility; a TikTok bare ID
+            // is indistinguishable, so generic import must not guess between
+            // the two platforms. TikTok needs a full/short link.
             normalize_douyin(text).map(|url| VideoLink::External(VideoSource::Douyin, url))
         }
         None if text.starts_with("BV") || text.starts_with("av") => {
             normalize_bilibili(text).map(VideoLink::Bilibili)
         }
-        _ => bail!("请粘贴 B 站、YouTube、抖音、微博或 X 的视频链接，或输入有效的 BV / av 编号"),
+        _ => bail!(
+            "请粘贴 B 站、YouTube、抖音、TikTok、微博或 X 的视频链接，或输入有效的 BV / av 编号"
+        ),
     }
 }
 
@@ -297,10 +324,26 @@ fn douyin_id(value: &str) -> bool {
     (15..=25).contains(&value.len()) && value.bytes().all(|byte| byte.is_ascii_digit())
 }
 
+fn tiktok_host(host: &str) -> bool {
+    matches!(
+        host,
+        "www.tiktok.com" | "tiktok.com" | "m.tiktok.com" | "vm.tiktok.com" | "vt.tiktok.com"
+    )
+}
+
+fn tiktok_id(value: &str) -> bool {
+    (15..=25).contains(&value.len()) && value.bytes().all(|byte| byte.is_ascii_digit())
+}
+
+fn tiktok_short_host(host: &str) -> bool {
+    matches!(host, "vm.tiktok.com" | "vt.tiktok.com")
+}
+
 impl VideoSource {
     pub fn label(self) -> &'static str {
         match self {
             Self::Douyin => "抖音",
+            Self::TikTok => "TikTok",
             Self::Weibo => "微博",
             Self::X => "X",
             Self::YouTube => "YouTube",
@@ -310,6 +353,7 @@ impl VideoSource {
     fn cache_folder(self) -> &'static str {
         match self {
             Self::Douyin => "remote-douyin",
+            Self::TikTok => "remote-tiktok",
             Self::Weibo => "remote-weibo",
             Self::X => "remote-x",
             Self::YouTube => "remote-youtube",
@@ -317,9 +361,15 @@ impl VideoSource {
     }
 
     pub fn from_cache_folder(folder: &str) -> Option<Self> {
-        [Self::Douyin, Self::Weibo, Self::X, Self::YouTube]
-            .into_iter()
-            .find(|source| source.cache_folder() == folder)
+        [
+            Self::Douyin,
+            Self::TikTok,
+            Self::Weibo,
+            Self::X,
+            Self::YouTube,
+        ]
+        .into_iter()
+        .find(|source| source.cache_folder() == folder)
     }
 }
 /// Browser cookie source for YouTube imports.
@@ -471,6 +521,109 @@ pub fn normalize_douyin(input: &str) -> Result<String> {
     .context("抖音链接缺少视频 ID")?;
     ensure!(douyin_id(&id), "抖音视频 ID 无效");
     Ok(format!("https://www.douyin.com/video/{id}"))
+}
+
+pub fn normalize_tiktok(input: &str) -> Result<String> {
+    let text = input.trim();
+    if tiktok_id(text) {
+        return Ok(format!("https://www.tiktok.com/@_/video/{text}"));
+    }
+    let link = share_link(text).context("请输入完整 TikTok 视频链接")?;
+    let url = url::Url::parse(link)?;
+    ensure!(
+        url.scheme() == "https"
+            && url.host_str().is_some_and(tiktok_host)
+            && url.username().is_empty()
+            && url.password().is_none()
+            && url.port().is_none(),
+        "仅支持 TikTok 视频链接"
+    );
+    let host = url.host_str().unwrap_or_default();
+    let path = url.path().trim_end_matches('/');
+    if tiktok_short_host(host) {
+        let code = path.trim_start_matches('/');
+        ensure!(
+            !code.is_empty()
+                && code.len() <= 64
+                && code
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'-'),
+            "TikTok 短链接无效"
+        );
+        return Ok(format!("https://{host}/{code}/"));
+    }
+    let path = path.trim_start_matches('/');
+    let segments = path.split('/').collect::<Vec<_>>();
+    let (user, id) = match segments.as_slice() {
+        [user, "video", id] if user.starts_with('@') && tiktok_id(id) => {
+            ((*user).to_owned(), (*id).to_owned())
+        }
+        ["video", id] if tiktok_id(id) => ("@_".into(), (*id).to_owned()),
+        ["t", id] if tiktok_id(id) => ("@_".into(), (*id).to_owned()),
+        _ => bail!("请复制包含视频的 TikTok 作品链接"),
+    };
+    Ok(format!("https://www.tiktok.com/{user}/video/{id}"))
+}
+
+fn resolve_tiktok(link: &str, cancel: &Cancel) -> Result<String> {
+    let normalized = normalize_tiktok(link)?;
+    let url = url::Url::parse(&normalized)?;
+    if !url.host_str().is_some_and(tiktok_short_host) {
+        return Ok(normalized);
+    }
+    check_cancel(cancel)?;
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?
+        .block_on(async {
+            let client = reqwest::Client::builder()
+                .timeout(Duration::from_secs(15))
+                .redirect(reqwest::redirect::Policy::none())
+                .user_agent("Mozilla/5.0")
+                .build()?;
+            let mut url = url;
+            for _ in 0..5 {
+                let reply = crate::ai_chat::request(cancel, client.get(url.clone()).send())
+                    .await
+                    .context("无法打开 TikTok 短链接，请尝试复制作品的完整链接")?;
+                let location = reply
+                    .headers()
+                    .get(reqwest::header::LOCATION)
+                    .filter(|_| reply.status().is_redirection())
+                    .context("TikTok 短链接未跳转到作品，请复制完整链接")?;
+                let redirect = url.join(location.to_str()?)?;
+                let canonical = normalize_tiktok(redirect.as_str())
+                    .context("TikTok 短链接未指向本站的视频作品")?;
+                url = url::Url::parse(&canonical)?;
+                if !url.host_str().is_some_and(tiktok_short_host) {
+                    return Ok(canonical);
+                }
+            }
+            bail!("TikTok 短链接跳转次数过多，请复制完整链接")
+        })
+}
+
+fn download_tiktok(root: &Path, input: &str, cancel: &Cancel) -> Result<PathBuf> {
+    let url = resolve_tiktok(input, cancel)?;
+    download_cached(
+        root,
+        DownloadCache {
+            folder: VideoSource::TikTok.cache_folder(),
+            stage_prefix: ".tiktok-",
+            noun: "TikTok",
+        },
+        &url,
+        cancel,
+        |directory| {
+            download_into(
+                directory,
+                &url,
+                None,
+                &["--socket-timeout", "30", "--use-extractors", "tiktok"],
+                cancel,
+            )
+        },
+    )
 }
 fn download_into(
     directory: &Path,
@@ -715,9 +868,37 @@ pub fn download_external_with(
     match source {
         VideoSource::YouTube => download_youtube_with(root, input, browser, cancel),
         VideoSource::Douyin => download_douyin(root, input, cancel),
+        VideoSource::TikTok => download_tiktok(root, input, cancel),
         VideoSource::Weibo | VideoSource::X => social::download(source, root, input, cancel),
     }
 }
+/// Like `download_external_with`, but reports whether the returned file came
+/// from an anonymous cache hit (credentials were not actually used).
+pub fn download_external_reported(
+    source: VideoSource,
+    root: &Path,
+    input: &str,
+    browser: Option<YoutubeBrowser>,
+    cancel: &Cancel,
+) -> Result<(PathBuf, bool)> {
+    if source != VideoSource::YouTube {
+        return download_external_with(source, root, input, browser, cancel)
+            .map(|path| (path, false));
+    }
+    let url = normalize_youtube(input)?;
+    let cache = root
+        .join("downloads")
+        .join(VideoSource::YouTube.cache_folder());
+    let key = {
+        use sha2::{Digest, Sha256};
+        hex::encode(Sha256::digest(url.as_bytes()))
+    };
+    let existed = published_video(&cache.join(format!("v2-{key}"))).is_some()
+        || legacy_video(&cache.join(&key)).is_some();
+    let path = download_youtube_with(root, input, browser, cancel)?;
+    Ok((path, browser.is_some() && !existed))
+}
+
 struct DownloadCache<'a> {
     folder: &'a str,
     stage_prefix: &'a str,

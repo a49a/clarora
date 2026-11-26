@@ -245,6 +245,7 @@ impl Probe {
                 let task = app.tasks.foreground.begin(TaskScope::Application)?;
                 task.complete(Ok(Outcome::VideoDownloaded(
                     downloaded.clone(),
+                    None,
                     origin,
                     "Download target".into(),
                     process::VideoSource::YouTube,
@@ -276,6 +277,7 @@ impl Probe {
                 let task = app.tasks.foreground.begin(TaskScope::Application)?;
                 task.complete(Ok(Outcome::VideoDownloaded(
                     renamed_file.clone(),
+                    None,
                     origin,
                     "Download target".into(),
                     process::VideoSource::YouTube,
@@ -300,6 +302,7 @@ impl Probe {
                 let task = app.tasks.foreground.begin(TaskScope::Application)?;
                 task.complete(Ok(Outcome::VideoDownloaded(
                     deleted_file,
+                    None,
                     origin,
                     "Download target".into(),
                     process::VideoSource::YouTube,
@@ -359,8 +362,37 @@ impl Probe {
                 );
                 let mut stable_groups = video_library::Collection::load(&app.lib)?;
                 stable_groups.create_group("甲")?;
+                stable_groups.create_group("待删除组")?;
+                let deleted_video = app.lib.root.join("media/group-delete.mp4");
+                fs::write(&deleted_video, b"group delete fixture")?;
+                stable_groups.add_in_group(
+                    std::slice::from_ref(&deleted_video),
+                    None,
+                    "待删除组",
+                )?;
                 stable_groups.save(&app.lib)?;
                 app.video.collection = stable_groups;
+                app.video.group = "待删除组".into();
+                app.handle(Action::VideoGroupDelete, window, cx);
+                ensure!(
+                    window.has_active_dialog(cx),
+                    "视频分组删除没有打开带视频选项的确认框"
+                );
+                window.close_dialog(cx);
+                app.video.group.clear();
+                app.delete_video_group_and_videos("待删除组", window, cx)?;
+                ensure!(
+                    video_library::Collection::load(&app.lib)?
+                        .items
+                        .iter()
+                        .all(|video| video.group != "待删除组")
+                        && deleted_video.is_file(),
+                    "删除分组和视频后仍有收藏，或删除了视频文件"
+                );
+                self.record(
+                    "deleting a video group can remove its favorites and keeps files",
+                    app,
+                )?;
                 let group_draft = app_state::VideoImportDraft {
                     raw: "https://www.bilibili.com/video/BV1xx411c7mD".into(),
                     normalized: Some("https://www.bilibili.com/video/BV1xx411c7mD".into()),

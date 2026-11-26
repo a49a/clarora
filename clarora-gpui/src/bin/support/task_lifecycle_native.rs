@@ -39,6 +39,7 @@ pub fn run(root: &Path, results: &mut Vec<Value>) -> Result<()> {
         "in-flight import follows the renamed target group",
         "in-flight import falls back to ungrouped after target deletion",
         "failed import keeps link, selected part and group for editing",
+        "deleting a video group can remove its favorites and keeps files",
         "background Bilibili completion caches P2 and preserves the P1 bookmark",
         "fullscreen YouTube verification dialog renders and accepts Escape",
     ];

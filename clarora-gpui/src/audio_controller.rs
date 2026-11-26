@@ -51,6 +51,9 @@ impl AppView {
         self.audio.blind_settle_until = Some(Instant::now() + Duration::from_millis(250));
         let path = PathBuf::from(text(row, "audio_uri"));
         self.audio.current_id = text(row, "id");
+        // A note panel is bound to the audio it was opened for. Do not leave
+        // the previous audio's draft writable under the new audio ID.
+        self.audio.note_open = false;
         if self.audio.repeat_mode == PlaybackMode::Ab {
             self.audio.repeat_mode = PlaybackMode::Normal;
         }

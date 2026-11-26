@@ -260,14 +260,30 @@ impl AppView {
                             )
                     })
                     .child(
-                        self.button(
-                            format!("focus-recent-copy-{}", note.id),
-                            "复制",
-                            Action::CopySelection(note.body.clone()),
-                            cx,
-                        )
-                        .small()
-                        .outline(),
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_1()
+                            .child(
+                                self.button(
+                                    format!("focus-recent-copy-{}", note.id),
+                                    "复制",
+                                    Action::CopySelection(note.body.clone()),
+                                    cx,
+                                )
+                                .small()
+                                .outline(),
+                            )
+                            .child(
+                                self.button(
+                                    format!("focus-recent-delete-{}", note.id),
+                                    "删除",
+                                    Action::FocusNoteDelete(note.id.clone()),
+                                    cx,
+                                )
+                                .small()
+                                .outline(),
+                            ),
                     ),
             );
         }

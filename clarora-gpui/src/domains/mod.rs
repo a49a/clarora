@@ -66,6 +66,7 @@ pub(super) enum Action {
     LibraryMove(String),
     LibraryDelete(Vec<String>),
     LibraryConfirmDelete(String),
+    LibraryDeleteGroup,
     LibraryStudy(bool),
     Flip,
     ReplayCard,
@@ -168,6 +169,7 @@ pub(super) enum Action {
     VideoAskTranscript,
     VideoSelect(String),
     VideoSelectFromStart(String),
+    VideoRelink(String),
     VideoEpisodes(String),
     VideoRemove(String),
     VideoConfirmRemove,
@@ -180,11 +182,13 @@ pub(super) enum Action {
     Translate,
     Record,
     StopRecord,
+    PasteOcrImage,
     OcrDelete(String),
     Timer(u64),
     TimerPause,
     TimerReset,
     StatsRange(u8),
+    StatsDay(String),
     FocusStart(u64),
     FocusResume,
     FocusEmergency,
@@ -214,6 +218,8 @@ pub(super) enum Action {
     SelectModel(String),
     CloudList,
     CloudBackup,
+    BackupScope(bool),
+    BackupEstimate,
     CloudRestore(String),
     CloudSync,
     CloudAutoSync,
@@ -233,18 +239,11 @@ pub(super) enum Action {
     TtsPlay,
     SpeakingGroupCheck,
     SpeakingDelete,
-    SpeakingBatchImport,
     MergeAudios,
     CheckAudio(String),
     Suspend(bool),
-    CommandImport,
-    CommandImportSpeaking(String),
     AudioGroupSubtitles(clarora_gpui::audio_batch::Mode),
-    ConfigureCommandImport,
-    SaveCommandImport,
-    FloatingImport,
-    NameImportedAudio,
-    CloseFloatingNames,
+    FloatingWindow,
     Refresh,
 }
 
@@ -330,6 +329,7 @@ impl From<Action> for Command {
             Action::LibraryConfirmDelete(v0) => {
                 Routed::Library(library::Command::LibraryConfirmDelete(v0))
             }
+            Action::LibraryDeleteGroup => Routed::Library(library::Command::LibraryDeleteGroup),
             Action::LibraryStudy(v0) => Routed::Library(library::Command::LibraryStudy(v0)),
             Action::Flip => Routed::Cards(cards::Command::Flip),
             Action::ReplayCard => Routed::Cards(cards::Command::ReplayCard),
@@ -448,6 +448,7 @@ impl From<Action> for Command {
             Action::VideoCopyTranscript => Routed::Video(video::Command::VideoCopyTranscript),
             Action::VideoAskTranscript => Routed::Video(video::Command::VideoAskTranscript),
             Action::VideoSelect(v0) => Routed::Video(video::Command::VideoSelect(v0)),
+            Action::VideoRelink(v0) => Routed::Video(video::Command::VideoRelink(v0)),
             Action::VideoSelectFromStart(v0) => {
                 Routed::Video(video::Command::VideoSelectFromStart(v0))
             }
@@ -463,11 +464,13 @@ impl From<Action> for Command {
             Action::Translate => Routed::Audio(audio::Command::Translate),
             Action::Record => Routed::Speech(speech::Command::Record),
             Action::StopRecord => Routed::Speech(speech::Command::StopRecord),
+            Action::PasteOcrImage => Routed::Speech(speech::Command::PasteOcrImage),
             Action::OcrDelete(v0) => Routed::Speech(speech::Command::OcrDelete(v0)),
             Action::Timer(v0) => Routed::Focus(focus::Command::Timer(v0)),
             Action::TimerPause => Routed::Focus(focus::Command::TimerPause),
             Action::TimerReset => Routed::Focus(focus::Command::TimerReset),
             Action::StatsRange(v0) => Routed::Shell(shell::Command::StatsRange(v0)),
+            Action::StatsDay(v0) => Routed::Shell(shell::Command::StatsDay(v0)),
             Action::FocusStart(v0) => Routed::Focus(focus::Command::FocusStart(v0)),
             Action::FocusResume => Routed::Focus(focus::Command::FocusResume),
             Action::FocusEmergency => Routed::Focus(focus::Command::FocusEmergency),
@@ -509,6 +512,8 @@ impl From<Action> for Command {
             Action::SelectModel(v0) => Routed::Settings(settings::Command::SelectModel(v0)),
             Action::CloudList => Routed::Cloud(cloud::Command::List),
             Action::CloudBackup => Routed::Cloud(cloud::Command::Backup),
+            Action::BackupScope(v0) => Routed::Settings(settings::Command::BackupScope(v0)),
+            Action::BackupEstimate => Routed::Settings(settings::Command::EstimateBackup),
             Action::CloudRestore(v0) => Routed::Cloud(cloud::Command::Restore(v0)),
             Action::CloudSync => Routed::Cloud(cloud::Command::Sync),
             Action::CloudAutoSync => Routed::Cloud(cloud::Command::AutoSync),
@@ -528,24 +533,13 @@ impl From<Action> for Command {
             Action::TtsPlay => Routed::Speech(speech::Command::TtsPlay),
             Action::SpeakingGroupCheck => Routed::Speech(speech::Command::GroupCheck),
             Action::SpeakingDelete => Routed::Speech(speech::Command::Delete),
-            Action::SpeakingBatchImport => Routed::Speech(speech::Command::BatchImport),
             Action::MergeAudios => Routed::Library(library::Command::MergeAudios),
             Action::CheckAudio(v0) => Routed::Library(library::Command::CheckAudio(v0)),
             Action::Suspend(v0) => Routed::Cards(cards::Command::Suspend(v0)),
-            Action::CommandImport => Routed::Library(library::Command::RunImport),
-            Action::CommandImportSpeaking(group) => {
-                Routed::Speech(speech::Command::ImportSpeakingGroup(group))
-            }
             Action::AudioGroupSubtitles(v0) => {
                 Routed::Audio(audio::Command::AudioGroupSubtitles(v0))
             }
-            Action::ConfigureCommandImport => {
-                Routed::Library(library::Command::ConfigureCommandImport)
-            }
-            Action::SaveCommandImport => Routed::Library(library::Command::SaveCommandImport),
-            Action::FloatingImport => Routed::Shell(shell::Command::FloatingImport),
-            Action::NameImportedAudio => Routed::Library(library::Command::NameImportedAudio),
-            Action::CloseFloatingNames => Routed::Library(library::Command::CloseFloatingNames),
+            Action::FloatingWindow => Routed::Shell(shell::Command::FloatingWindow),
             Action::Refresh => Routed::Shell(shell::Command::Refresh),
         })
     }
@@ -697,14 +691,26 @@ pub(super) fn complete(
         Outcome::VideoTranslated(v0, v1, v2, v3) => {
             video::Completed::VideoTranslated(v0, v1, v2, v3).apply(app, context, window, cx)
         }
-        Outcome::VideoDownloaded(path, origin, group, source) => {
-            video::Completed::VideoDownloaded(path, origin, group, source)
+        Outcome::VideoDownloaded(path, video_origin, origin, group, source) => {
+            video::Completed::VideoDownloaded(path, video_origin, origin, group, source)
                 .apply(app, context, window, cx)
         }
         Outcome::VideoAuthRequired(url, origin, group, source) => {
             video::Completed::VideoAuthRequired(url, origin, group, source)
                 .apply(app, context, window, cx)
         }
+        Outcome::VideoSourceReady {
+            key,
+            path,
+            play,
+            from_start,
+        } => video::Completed::VideoSourceReady {
+            key,
+            path,
+            play,
+            from_start,
+        }
+        .apply(app, context, window, cx),
         Outcome::VideoBatch {
             videos,
             failed,
@@ -731,6 +737,12 @@ pub(super) fn complete(
         Outcome::BackupFailed(v0) => {
             cloud::Completed::BackupFailed(v0).apply(app, context, window, cx)
         }
+        Outcome::BackupEstimated(v0, v1) => {
+            settings::Completed::BackupEstimated(v0, v1).apply(app, context, window, cx)
+        }
+        Outcome::BackupEstimateFailed(v0) => {
+            settings::Completed::BackupEstimateFailed(v0).apply(app, context, window, cx)
+        }
         Outcome::CloudVersions(v0) => {
             cloud::Completed::CloudVersions(v0).apply(app, context, window, cx)
         }
@@ -745,12 +757,6 @@ pub(super) fn complete(
         }
         Outcome::Recording(v0) => speech::Completed::Recording(v0).apply(app, context, window, cx),
         Outcome::TtsReady(v0) => audio::Completed::TtsReady(v0).apply(app, context, window, cx),
-        Outcome::CommandImported(v0) => {
-            library::Completed::CommandImported(v0).apply(app, context, window, cx)
-        }
-        Outcome::SpeakingCommandImported(report) => {
-            app.finish_speaking_command_import(report, context.cancelled)
-        }
         Outcome::SpeakingTextReady(id, result) => {
             app.finish_speaking_text(id, result, context.cancelled, window, cx)
         }

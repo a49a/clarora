@@ -1,4 +1,4 @@
-//! Shared desktop palette and embedded line icons.
+//! Shared desktop palette and embedded artwork.
 use gpui::{prelude::*, *};
 use gpui_component::{ActiveTheme, Theme};
 use std::borrow::Cow;
@@ -123,6 +123,11 @@ fn paths(name: &str) -> Option<&'static str> {
 pub struct Assets;
 impl AssetSource for Assets {
     fn load(&self, path: &str) -> Result<Option<Cow<'static, [u8]>>> {
+        if path == "branding/clarora-mark.png" {
+            return Ok(Some(Cow::Borrowed(include_bytes!(
+                "../assets/clarora-mark.png"
+            ))));
+        }
         Ok(path.strip_prefix("ui/").and_then(|p| p.strip_suffix(".svg"))
             .and_then(paths).map(|body| Cow::Owned(format!("<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'>{body}</svg>").into_bytes())))
     }

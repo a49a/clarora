@@ -1,5 +1,5 @@
 //! Portable manifest schema, attachment references, and snapshot capture.
-use super::check_cancel;
+use super::{MediaPolicy, check_cancel};
 use crate::data::{
     Library, Row, id,
     schema::{OPTIONAL_TABLES, PREFERENCES, TABLES},
@@ -82,6 +82,20 @@ pub(super) fn safe_setting(key: &str) -> bool {
                     .all(|c| c.is_ascii_alphanumeric() || b"-_".contains(&c))
         })
 }
+/// Revision sync keeps its historical payload: local playback progress is a
+/// per-device setting and must not travel through the shared sync view.
+pub(crate) fn safe_setting_sync(key: &str) -> bool {
+    (PREFERENCES.contains(&key) && !crate::data::schema::SYNC_EXCLUDED_PREFERENCES.contains(&key))
+        || key.strip_prefix("reader_progress_").is_some_and(hash_id)
+        || key.strip_prefix("chat_draft_").is_some_and(hash_id)
+        || key.strip_prefix("key_points_").is_some_and(|id| {
+            !id.is_empty()
+                && id.len() <= 128
+                && id
+                    .bytes()
+                    .all(|c| c.is_ascii_alphanumeric() || b"-_".contains(&c))
+        })
+}
 fn valid_book_name(name: &str) -> bool {
     let path = Path::new(name);
     let stem = name.split('.').next().unwrap_or("").to_ascii_uppercase();
@@ -135,6 +149,27 @@ impl LibraryState {
                 *value = object.to_string();
             }
         }
+        if let Some(value) = self.settings.get_mut("video_progress_v1") {
+            let mut state: Value = serde_json::from_str(value).context("备份视频进度损坏")?;
+            if let Some(recent) = state.get_mut("recent")
+                && let Some(key) = recent.as_str().filter(|key| key.starts_with("f:"))
+            {
+                *recent = json!(format!("f:{}", map(&key[2..])?));
+            }
+            if let Some(items) = state.get_mut("items").and_then(Value::as_object_mut) {
+                let mut remapped = serde_json::Map::new();
+                for (key, item) in std::mem::take(items) {
+                    let key = if let Some(path) = key.strip_prefix("f:") {
+                        format!("f:{}", map(path)?)
+                    } else {
+                        key
+                    };
+                    remapped.insert(key, item);
+                }
+                *items = remapped;
+            }
+            *value = state.to_string();
+        }
         Ok(())
     }
 }
@@ -143,6 +178,7 @@ fn library_state(
     data: &BTreeMap<String, Vec<Row>>,
     settings: &BTreeMap<String, String>,
     cancel: &Cancel,
+    sync: bool,
 ) -> Result<LibraryState> {
     let mut state = LibraryState::default();
     if let Some(videos) = crate::video_library::Collection::from_settings(settings)? {
@@ -198,7 +234,12 @@ fn library_state(
     state.settings = settings
         .iter()
         .filter(|(key, value)| {
-            safe_setting(key) && !key.starts_with("chat_draft_") && !value.is_empty()
+            let allowed = if sync {
+                safe_setting_sync(key)
+            } else {
+                safe_setting(key)
+            };
+            allowed && !key.starts_with("chat_draft_") && !value.is_empty()
         })
         .map(|(k, v)| (k.clone(), v.clone()))
         .collect();
@@ -354,42 +395,110 @@ pub(super) fn map_media(
     Ok(())
 }
 pub fn collect(lib: &Library) -> Result<(Manifest, BTreeMap<String, PathBuf>)> {
-    collect_cancellable(lib, &crate::process::cancel_token(), false)
+    collect_cancellable(lib, &crate::process::cancel_token(), MediaPolicy::Full)
 }
-pub(super) fn source_paths(state: &LibraryState) -> Result<BTreeMap<PathBuf, String>> {
+pub(super) fn source_origins(
+    state: &LibraryState,
+) -> Result<BTreeMap<PathBuf, (crate::video_source::Origin, bool)>> {
     let mut sources = BTreeMap::new();
     if let Some(videos) = &state.videos {
         for video in &videos.items {
+            let keep_local = video.keep_local;
             if let Some(series) = &video.series {
                 for (index, part) in series.parts.iter().enumerate() {
-                    if let Some(path) = &part.path {
-                        sources.insert(path.clone(), series.url(index)?);
+                    if let Some(path) = &part.path
+                        && let Ok(origin) =
+                            crate::video_source::Origin::from_bilibili_series(series, index)
+                    {
+                        sources.insert(path.clone(), (origin, keep_local));
                     }
                 }
                 let index = series
                     .parts
                     .iter()
-                    .position(|p| p.path.as_ref() == Some(&video.path))
-                    .or(series.current)
-                    .unwrap_or(series.requested);
-                sources.insert(video.path.clone(), series.url(index)?);
+                    .position(|p| p.path.as_ref() == Some(&video.path));
+                if let Some(index) = index
+                    && let Ok(origin) =
+                        crate::video_source::Origin::from_bilibili_series(series, index)
+                {
+                    sources.insert(video.path.clone(), (origin, keep_local));
+                }
+            } else if let Some(origin) = &video.origin {
+                sources.insert(video.path.clone(), (origin.clone(), keep_local));
             }
         }
     }
     Ok(sources)
 }
+pub(super) fn source_paths(state: &LibraryState) -> Result<BTreeMap<PathBuf, String>> {
+    Ok(source_origins(state)?
+        .into_iter()
+        .map(|(path, (origin, _))| (path, origin.url))
+        .collect())
+}
+fn remap_library_paths(
+    library: &mut LibraryState,
+    data: &mut BTreeMap<String, Vec<Row>>,
+    strings: &BTreeMap<String, String>,
+) -> Result<()> {
+    if strings.is_empty() {
+        return Ok(());
+    }
+    for subtitle in &mut library.subtitles {
+        if let Some(new) = strings.get(&subtitle.video) {
+            subtitle.video = new.clone();
+        }
+    }
+    for binding in &mut library.contexts {
+        if let Some(new) = strings.get(&binding.path) {
+            binding.path = new.clone();
+        }
+    }
+    if let Some(value) = library.settings.get_mut("last_video_position")
+        && let Ok(mut position) = serde_json::from_str::<Value>(value)
+        && let Some(path) = position["path"].as_str()
+        && let Some(new) = strings.get(path)
+    {
+        position["path"] = json!(new);
+        *value = position.to_string();
+    }
+    map_media(data, |uri| {
+        Ok(strings.get(uri).cloned().unwrap_or_else(|| uri.into()))
+    })?;
+    let clip_strings: HashMap<String, String> = strings
+        .iter()
+        .map(|(old, new)| (old.clone(), new.clone()))
+        .collect();
+    crate::clip_marks::map_sources(data, &clip_strings)?;
+    Ok(())
+}
+
 pub(super) fn collect_cancellable(
     lib: &Library,
     cancel: &Cancel,
-    links_only: bool,
+    policy: MediaPolicy,
 ) -> Result<(Manifest, BTreeMap<String, PathBuf>)> {
     check_cancel(cancel)?;
+    // Portable backups backfill source metadata before taking the snapshot.
+    // Revision sync keeps its existing path-based behavior and fingerprint.
+    if policy != MediaPolicy::SyncLegacy {
+        let _ = crate::video_library::Collection::load(lib)?;
+    }
     let (data, settings) = lib.vault_with_settings()?;
-    let library = library_state(lib, &data, &settings, cancel)?;
-    let mut source_paths = source_paths(&library)?;
-    for (path, url) in source_paths.clone() {
+    let sync = policy == MediaPolicy::SyncLegacy;
+    let mut library = library_state(lib, &data, &settings, cancel, sync)?;
+    // Merge duplicate favorites on real paths before media references hide them,
+    // and move dependent learning data along with the surviving favorite.
+    let mut data = data;
+    crate::focus_periods::seal_open_for_snapshot(&mut data);
+    if let Some(videos) = &mut library.videos {
+        let (_, paths) = videos.merge_duplicate_sources_in_memory();
+        remap_library_paths(&mut library, &mut data, &paths)?;
+    }
+    let mut source_origins = source_origins(&library)?;
+    for (path, origin) in source_origins.clone() {
         if let Ok(path) = path.canonicalize() {
-            source_paths.insert(path, url);
+            source_origins.insert(path, origin);
         }
     }
     let mut manifest = Manifest {
@@ -407,16 +516,45 @@ pub(super) fn collect_cancellable(
     map_manifest(&mut manifest, |uri| {
         check_cancel(cancel)?;
         let original = local_path(uri)?;
-        let source = source_paths.get(&original).or_else(|| {
+        let origin = source_origins.get(&original).or_else(|| {
             original
                 .canonicalize()
                 .ok()
                 .as_ref()
-                .and_then(|p| source_paths.get(p))
+                .and_then(|p| source_origins.get(p))
         });
-        if let Some(url) = source.filter(|_| links_only || !original.is_file()) {
-            let reference = format!("source:{}", hash(url));
-            sources.insert(reference.clone(), url.clone());
+        let untrusted_existing = origin.is_some_and(|(origin, _)| {
+            original.is_file() && !crate::video_source::media_matches_origin(&original, origin)
+        });
+        if untrusted_existing && origin.is_some_and(|(_, keep_local)| *keep_local) && !sync {
+            anyhow::bail!(
+                "受保护原件未通过来源校验，无法安全备份：{}；请重新下载或重新关联",
+                original.file_name().unwrap_or_default().to_string_lossy()
+            );
+        }
+        let linkable = origin.is_some_and(|(origin, keep_local)| {
+            // Existing bytes that do not prove their source are never attached:
+            // another device must download them through the verified pipeline.
+            if untrusted_existing {
+                return true;
+            }
+            match policy {
+                MediaPolicy::Light => !origin.requires_credentials && !*keep_local,
+                MediaPolicy::Full => {
+                    !original.is_file() && !origin.requires_credentials && !*keep_local
+                }
+                // Revision sync keeps the bilibili link policy, but a missing file
+                // (for example after restoring a light backup) still needs a source
+                // reference instead of failing the whole sync capture.
+                MediaPolicy::SyncLegacy => {
+                    (origin.platform == crate::video_source::Platform::Bilibili && !*keep_local)
+                        || !original.is_file()
+                }
+            }
+        });
+        if let Some((origin, _)) = origin.filter(|_| linkable) {
+            let reference = format!("source:{}", origin.source_key());
+            sources.insert(reference.clone(), origin.url.clone());
             return Ok(reference);
         }
         let path = original.canonicalize().with_context(|| {
@@ -474,7 +612,7 @@ pub fn validate(manifest: &mut Manifest) -> Result<()> {
             // Backups created before practice-group notes existed do not have
             // this column. Default it instead of rejecting an otherwise valid
             // old backup.
-            if table == "listening_practices"
+            if (table == "listening_practices" || table == "listening_audios")
                 && !row.get("note").is_some_and(|value| value.is_string())
             {
                 row.insert("note".into(), json!(""));
@@ -517,29 +655,43 @@ pub fn validate(manifest: &mut Manifest) -> Result<()> {
     ensure!(manifest.sources.len() <= 100000, "备份视频来源过多");
     let mut used = std::collections::BTreeSet::new();
     for (reference, url) in &manifest.sources {
+        let origin = crate::video_source::Origin::parse_url(url)
+            .with_context(|| format!("备份视频来源无效：{url}"))?;
         ensure!(
-            reference == &format!("source:{}", hash(url))
-                && crate::process::normalize_bilibili(url)? == *url,
-            "备份视频来源无效"
+            reference == &format!("source:{}", origin.source_key()),
+            "备份视频来源标识无效"
         );
     }
     if let Some(videos) = manifest.library.as_ref().and_then(|s| s.videos.as_ref()) {
+        let mut check_source = |path: &Path, origin: &crate::video_source::Origin| -> Result<()> {
+            let reference = path.to_string_lossy();
+            if reference.starts_with("source:") {
+                // Different canonical URL variants (for example a TikTok URL
+                // with or without the username) share one stable source key.
+                // Restoring through any of them reaches the same media.
+                ensure!(
+                    reference == format!("source:{}", origin.source_key())
+                        && manifest
+                            .sources
+                            .get(reference.as_ref())
+                            .is_some_and(|stored| {
+                                crate::video_source::Origin::parse_url(stored)
+                                    .is_ok_and(|stored| stored.source_key() == origin.source_key())
+                            }),
+                    "视频来源与分P不匹配"
+                );
+                used.insert(reference.into_owned());
+            }
+            Ok(())
+        };
         for video in &videos.items {
-            let mut check_source = |path: &Path, expected: String| -> Result<()> {
-                let reference = path.to_string_lossy();
-                if reference.starts_with("source:") {
-                    ensure!(
-                        manifest.sources.get(reference.as_ref()) == Some(&expected),
-                        "视频来源与分P不匹配"
-                    );
-                    used.insert(reference.into_owned());
-                }
-                Ok(())
-            };
             if let Some(series) = &video.series {
                 for (index, part) in series.parts.iter().enumerate() {
-                    if let Some(path) = &part.path {
-                        check_source(path, series.url(index)?)?;
+                    if let Some(path) = &part.path
+                        && let Ok(origin) =
+                            crate::video_source::Origin::from_bilibili_series(series, index)
+                    {
+                        check_source(path, &origin)?;
                     }
                 }
                 let index = series
@@ -548,7 +700,10 @@ pub fn validate(manifest: &mut Manifest) -> Result<()> {
                     .position(|p| p.path.as_ref() == Some(&video.path))
                     .or(series.current)
                     .unwrap_or(series.requested);
-                check_source(&video.path, series.url(index)?)?;
+                let origin = crate::video_source::Origin::from_bilibili_series(series, index)?;
+                check_source(&video.path, &origin)?;
+            } else if let Some(origin) = &video.origin {
+                check_source(&video.path, origin)?;
             } else {
                 ensure!(
                     !video.path.to_string_lossy().starts_with("source:"),
@@ -566,10 +721,8 @@ pub fn validate(manifest: &mut Manifest) -> Result<()> {
     let mut check = manifest.clone();
     map_manifest(&mut check, |reference| {
         if let Some(url) = manifest.sources.get(reference) {
-            return Ok(std::env::temp_dir()
-                .join("downloads/remote-bilibili")
-                .join(hash(url))
-                .join("video.mp4")
+            return Ok(crate::video_source::Origin::parse_url(url)?
+                .unbound_source_path()
                 .to_string_lossy()
                 .into_owned());
         }

@@ -198,6 +198,84 @@ impl Probe {
                     "unarmed confirmation removed records"
                 );
                 self.note("confirmation outside modal cannot remove anything");
+            }
+            13 => {
+                let directory = app.lib.root.join("folder-import-dialog");
+                fs::create_dir_all(&directory)?;
+                app.open_audio_directory_import_dialog(directory, window, cx)?;
+                ensure!(
+                    window.has_active_dialog(cx),
+                    "folder import did not open its name dialog"
+                );
+                self.note("folder import opens a current/new group dialog before writing");
+            }
+            14 => Self::key("escape", window, cx),
+            15 => {
+                if window.has_active_dialog(cx) {
+                    return Ok(false);
+                }
+                ensure!(
+                    app.lib.list("listening_audios")?.len() == 3
+                        && app
+                            .lib
+                            .list("listening_practices")?
+                            .iter()
+                            .any(|row| text(row, "id") == GROUP),
+                    "cancelling folder import changed records"
+                );
+                self.note("cancelling the folder name dialog writes nothing");
+                app.handle(Action::LibraryDeleteGroup, window, cx);
+                ensure!(
+                    window.has_active_dialog(cx),
+                    "group delete did not open its dialog"
+                );
+            }
+            16 => Self::key("escape", window, cx),
+            17 => {
+                if window.has_active_dialog(cx) {
+                    return Ok(false);
+                }
+                ensure!(
+                    app.lib.list("listening_audios")?.len() == 3
+                        && app
+                            .lib
+                            .list("listening_practices")?
+                            .iter()
+                            .any(|row| text(row, "id") == GROUP),
+                    "cancelling group delete changed records"
+                );
+                self.note("cancelling group delete keeps the group and its audio");
+                app.handle(Action::LibraryDeleteGroup, window, cx);
+            }
+            18 => Self::key("enter", window, cx),
+            19 => {
+                if window.has_active_dialog(cx) {
+                    return Ok(false);
+                }
+                ensure!(
+                    !app.lib
+                        .list("listening_practices")?
+                        .iter()
+                        .any(|row| text(row, "id") == GROUP)
+                        && !app
+                            .lib
+                            .list("listening_audios")?
+                            .iter()
+                            .any(|row| text(row, "practice_id") == GROUP),
+                    "confirmed group delete left records"
+                );
+                for row in self
+                    .originals
+                    .iter()
+                    .filter(|row| text(row, "practice_id") == GROUP)
+                {
+                    ensure!(
+                        Path::new(&text(row, "audio_uri")).is_file()
+                            && Path::new(&text(row, "subtitle_uri")).is_file(),
+                        "group delete removed attachment files"
+                    );
+                }
+                self.note("confirmed group delete removes records and keeps files");
                 self.report(true, None)?;
                 return Ok(true);
             }

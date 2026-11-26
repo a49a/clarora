@@ -1,5 +1,6 @@
 //! Local focus sessions. A goal is a milestone; only an explicit finish records a round.
 use crate::data::{Library, id};
+use crate::focus_periods;
 use anyhow::{Context, Result, ensure};
 use chrono::{DateTime, Local};
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
@@ -45,6 +46,10 @@ enum Phase {
 struct State {
     version: u8,
     goal_ms: u64,
+    /// Stable ID of the current focus round. New segments are written with this
+    /// ID before the round row exists, so a crash never invents a second round.
+    #[serde(default)]
+    round_id: Option<String>,
     #[serde(flatten)]
     phase: Phase,
 }
@@ -53,6 +58,7 @@ impl Default for State {
         Self {
             version: 2,
             goal_ms: DEFAULT_GOAL_MS,
+            round_id: None,
             phase: Phase::Ready,
         }
     }
@@ -129,6 +135,7 @@ impl Legacy {
         };
         Ok(State {
             version: 2,
+            round_id: None,
             goal_ms: if matches!(phase, Phase::Focus { .. }) {
                 self.duration_ms
             } else {
@@ -208,6 +215,12 @@ impl Timer {
                 // Resume from the last checkpoint. Time while the app was closed is not study time.
                 *running_since = None;
                 *strict = false;
+                // A timer started by an older build may predate round IDs. It
+                // gains one now, but no start/pause interval is fabricated for
+                // the portion before this build recorded segments.
+                if state.round_id.is_none() {
+                    state.round_id = Some(id());
+                }
             }
             Ok(state)
         })();
@@ -219,6 +232,10 @@ impl Timer {
             ),
         };
         let db = lib.db()?;
+        // A running timer may have been interrupted by a crash. Close open
+        // intervals at their last checkpoint before anyone displays them; this
+        // is idempotent and excludes time while the app was closed.
+        focus_periods::recover_open(&db)?;
         let recent = read_rounds(&db, None, RECENT_ROUNDS)?;
         let comparable = read_rounds(&db, Some(state.goal_ms), TRAINING_ROUNDS)?;
         let mut timer = Self {
@@ -246,6 +263,9 @@ impl Timer {
     }
     pub fn active_round(&self) -> bool {
         matches!(self.state.phase, Phase::Focus { .. })
+    }
+    pub fn round_id(&self) -> Option<&str> {
+        self.state.round_id.as_deref()
     }
     pub fn paused(&self) -> bool {
         matches!(
@@ -349,7 +369,7 @@ impl Timer {
         ensure!((1..=3600).contains(&seconds), "最低目标必须为 1 至 3600 秒");
         let mut next = self.state.clone();
         next.goal_ms = seconds * 1000;
-        self.commit(lib, next, None)
+        self.commit(lib, next, None, now_ms())
     }
 
     pub fn start_strict(&mut self, lib: &Library, now: u64, seconds: u64) -> Result<()> {
@@ -357,8 +377,9 @@ impl Timer {
         ensure!((1..=3600).contains(&seconds), "最低目标必须为 1 至 3600 秒");
         let mut next = self.state.clone();
         next.goal_ms = seconds * 1000;
+        next.round_id = Some(id());
         next.phase = Self::new_focus(now, true);
-        self.commit(lib, next, None)
+        self.commit(lib, next, None, now)
     }
     pub fn resume_strict(&mut self, lib: &Library, now: u64) -> Result<()> {
         ensure!(self.active_round(), "请先开始一轮专注");
@@ -372,7 +393,7 @@ impl Timer {
             *running_since = Some(running_since.unwrap_or(now));
             *strict = true;
         }
-        self.commit(lib, next, None)
+        self.commit(lib, next, None, now)
     }
     fn new_focus(now: u64, strict: bool) -> Phase {
         Phase::Focus {
@@ -387,7 +408,7 @@ impl Timer {
         let mut next = self.state.clone();
         if let Phase::Focus { strict, .. } = &mut next.phase {
             *strict = false;
-            self.commit(lib, next, None)?;
+            self.commit(lib, next, None, now_ms())?;
         }
         Ok(())
     }
@@ -396,15 +417,18 @@ impl Timer {
             lib,
             State {
                 phase: Phase::Ready,
+                round_id: None,
                 ..self.state.clone()
             },
             None,
+            now_ms(),
         )
     }
     pub fn toggle(&mut self, lib: &Library, now: u64) -> Result<Toggle> {
         let mut next = self.state.clone();
         let event = match &mut next.phase {
             Phase::Ready | Phase::Awaiting => {
+                next.round_id = Some(id());
                 next.phase = Self::new_focus(now, false);
                 Toggle::Started
             }
@@ -442,7 +466,7 @@ impl Timer {
                 }
             }
         };
-        self.commit(lib, next, None)?;
+        self.commit(lib, next, None, now)?;
         Ok(event)
     }
     pub fn interrupt(&mut self, lib: &Library, now: u64, distracted: bool) -> Result<()> {
@@ -459,7 +483,7 @@ impl Timer {
             *running_since = None;
             *strict = false;
             *distractions = distractions.saturating_add(u32::from(distracted));
-            self.commit(lib, next, None)?;
+            self.commit(lib, next, None, now)?;
         }
         Ok(())
     }
@@ -469,7 +493,7 @@ impl Timer {
             anyhow::bail!("请先开始专注");
         };
         *distractions = distractions.saturating_add(1);
-        self.commit(lib, next, None)
+        self.commit(lib, next, None, now_ms())
     }
     pub fn tick(&mut self, lib: &Library, now: u64) -> Result<Option<Event>> {
         match self.state.phase {
@@ -481,9 +505,11 @@ impl Timer {
                     lib,
                     State {
                         phase: Phase::Awaiting,
+                        round_id: None,
                         ..self.state.clone()
                     },
                     None,
+                    now,
                 )?;
                 Ok(Some(Event::BreakEnded))
             }
@@ -507,7 +533,7 @@ impl Timer {
                         *running_since = Some(now);
                         *reminded |= reached;
                     }
-                    self.commit(lib, next, None)?;
+                    self.commit(lib, next, None, now)?;
                 }
                 Ok(reached.then_some(Event::GoalReached))
             }
@@ -517,7 +543,7 @@ impl Timer {
     pub fn finish(&mut self, lib: &Library, now: u64) -> Result<()> {
         ensure!(self.active_round(), "当前没有可结束的专注");
         let round = Round {
-            id: id(),
+            id: self.state.round_id.clone().unwrap_or_else(id),
             ended_ms: now,
             goal_ms: self.state.goal_ms,
             actual_ms: self.elapsed_ms(now),
@@ -530,9 +556,10 @@ impl Timer {
                 remaining_ms: BREAK_MS,
                 deadline_ms: Some(now.checked_add(BREAK_MS).context("休息时间超出范围")?),
             },
+            round_id: None,
             ..self.state.clone()
         };
-        self.commit(lib, next, Some(round))
+        self.commit(lib, next, Some(round), now)
     }
     pub fn review(&mut self, lib: &Library, id: &str, fatigue: Option<u8>) -> Result<()> {
         ensure!(fatigue.is_none_or(|n| (1..=3).contains(&n)), "疲劳等级无效");
@@ -554,8 +581,9 @@ impl Timer {
         }
         Ok(())
     }
-    fn commit(&mut self, lib: &Library, next: State, round: Option<Round>) -> Result<()> {
+    fn commit(&mut self, lib: &Library, next: State, round: Option<Round>, now: u64) -> Result<()> {
         next.validate()?;
+        let previous = self.state.clone();
         let serialized = serde_json::to_string(&next)?;
         let mut db = lib.db()?;
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -568,6 +596,45 @@ impl Timer {
             saved.as_deref().unwrap_or_default() == self.saved,
             "计时已被另一个实例更新，请重新打开应用后继续"
         );
+        // Persist interval boundaries in the same transaction as the timer state.
+        // A crashed running segment is later closed at its checkpoint by load();
+        // goal milestones do not split a focus interval.
+        if let Some(previous_round) = previous.round_id.as_deref()
+            && next.round_id.as_deref() != Some(previous_round)
+        {
+            focus_periods::close_open(&tx, previous_round, now)?;
+        }
+        if let Some(round_id) = next.round_id.as_deref() {
+            let previous_running = matches!(
+                previous.phase,
+                Phase::Focus {
+                    running_since: Some(_),
+                    ..
+                }
+            );
+            let next_running = matches!(
+                next.phase,
+                Phase::Focus {
+                    running_since: Some(_),
+                    ..
+                }
+            );
+            let next_focus = matches!(next.phase, Phase::Focus { .. });
+            if next_running {
+                if previous_running && previous.round_id.as_deref() == Some(round_id) {
+                    focus_periods::checkpoint(&tx, round_id, now)?;
+                } else {
+                    focus_periods::open(&tx, round_id, focus_periods::FOCUS, now)?;
+                }
+            } else if next_focus {
+                if previous_running && previous.round_id.as_deref() == Some(round_id) {
+                    focus_periods::close_open(&tx, round_id, now)?;
+                    focus_periods::open(&tx, round_id, focus_periods::PAUSE, now)?;
+                }
+            } else {
+                focus_periods::close_open(&tx, round_id, now)?;
+            }
+        }
         tx.execute(
             "INSERT INTO app_settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
             params![KEY, serialized],

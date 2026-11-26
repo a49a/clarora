@@ -10,13 +10,45 @@ impl AppView {
         cx: &mut Context<Self>,
     ) -> bool {
         let modifiers = event.keystroke.modifiers;
+        if !matches!(self.page.as_str(), "flashcard" | "discover" | "saved")
+            || window.has_active_dialog(cx)
+        {
+            return false;
+        }
+        let contexts = window.context_stack();
+        if contexts
+            .iter()
+            .any(|c| c.contains("Input") || c.contains("PopupMenu"))
+        {
+            return false;
+        }
+        if matches!(self.page.as_str(), "flashcard" | "saved")
+            && modifiers.alt
+            && !modifiers.control
+            && !modifiers.platform
+            && !modifiers.shift
+            && !event.is_held
+        {
+            let filter = match event.keystroke.key.as_str() {
+                "1" => Some("all"),
+                "2" => Some("word"),
+                "3" => Some("sentence"),
+                "4" => Some("clip"),
+                "5" => Some("video"),
+                "6" => Some("ai"),
+                _ => None,
+            };
+            if let Some(filter) = filter {
+                self.handle(Action::Filter(filter.into()), window, cx);
+                return true;
+            }
+        }
         if !matches!(self.page.as_str(), "flashcard" | "discover")
             || !matches!(event.keystroke.key.as_str(), "space" | "r")
             || modifiers.control
             || modifiers.platform
             || modifiers.alt
             || modifiers.shift
-            || window.has_active_dialog(cx)
         {
             return false;
         }
@@ -45,7 +77,76 @@ impl AppView {
         true
     }
 
+    fn sentence_composer(&self, cx: &mut Context<Self>) -> AnyElement {
+        let editing = self.editing.is_some();
+        let front = self.value("front", cx);
+        panel(cx)
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_3()
+                    .flex_wrap()
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap_1()
+                            .child(div().text_lg().font_weight(FontWeight::SEMIBOLD).child(
+                                if editing {
+                                    "编辑卡片"
+                                } else {
+                                    "添加句子卡"
+                                },
+                            ))
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(cx.theme().muted_foreground)
+                                    .child("输入原文，翻译可选；保存后会自动定位到新卡。"),
+                            ),
+                    )
+                    .child(
+                        self.button("composer-cancel", "取消", Action::Composer, cx)
+                            .ghost(),
+                    ),
+            )
+            .child(self.field("front", "原文 *"))
+            .child(self.field("back", "翻译（选填）"))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .flex_wrap()
+                    .child(if editing {
+                        self.button("save-edited-card", "保存修改", Action::SaveEditedCard, cx)
+                            .primary()
+                    } else {
+                        self.button("sentence-save", "保存句子卡", Action::SaveSentence, cx)
+                            .primary()
+                            .disabled(front.trim().is_empty())
+                    })
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(cx.theme().muted_foreground)
+                            .child("只填原文也可以保存；保存后可在闪卡中继续补充翻译。"),
+                    ),
+            )
+            .into_any_element()
+    }
+
     fn saved_cards_view(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let (scope_label, scope_empty) = match self.card_filter.as_str() {
+            "word" => ("单词", "「单词」下还没有卡片"),
+            "sentence" => ("句子", "「句子」下还没有卡片"),
+            "clip" => ("音频片段", "「音频片段」下还没有卡片"),
+            "video" => ("视频片段", "「视频片段」下还没有卡片"),
+            "ai" => ("AI 问答", "「AI 问答」下还没有卡片"),
+            _ => ("全部", "还没有闪卡"),
+        };
         let mut view = div().flex().flex_col().gap_4().w_full();
         view = view.child(
             panel(cx).child(
@@ -71,8 +172,9 @@ impl AppView {
                                     .text_sm()
                                     .text_color(cx.theme().muted_foreground)
                                     .child(format!(
-                                        "共 {} 张卡片 · 回顾全部原文、译文和媒体片段",
-                                        self.cards.len()
+                                        "共 {} 张卡片 · 当前「{}」分类",
+                                        self.cards.len(),
+                                        scope_label
                                     )),
                             ),
                     )
@@ -103,15 +205,86 @@ impl AppView {
                     ),
             ),
         );
+        view = view.child(
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap_3()
+                .flex_wrap()
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .flex_wrap()
+                        .child(
+                            div()
+                                .text_sm()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .child("分类查看"),
+                        )
+                        .children(
+                            [
+                                ("all", "全部", "flashcard"),
+                                ("word", "单词", "ocr"),
+                                ("sentence", "句子", "sentences"),
+                                ("clip", "音频片段", "listening"),
+                                ("video", "视频片段", "video"),
+                                ("ai", "AI 问答", "discover"),
+                            ]
+                            .into_iter()
+                            .map(|(kind, label, icon)| {
+                                self.button(
+                                    format!("saved-filter-{kind}"),
+                                    label,
+                                    Action::Filter(kind.into()),
+                                    cx,
+                                )
+                                .large()
+                                .h_9()
+                                .px_3()
+                                .outline()
+                                .icon(Icon::default().path(format!("ui/{icon}.svg")).size(px(15.)))
+                            }),
+                        ),
+                )
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(cx.theme().muted_foreground)
+                        .child(format!("当前显示：{}", scope_label)),
+                ),
+        );
         if self.cards.is_empty() {
             view = view.child(
                 panel(cx)
-                    .child(div().text_lg().child("还没有闪卡"))
+                    .child(div().text_lg().child(scope_empty))
                     .child(
                         div()
                             .text_sm()
                             .text_color(cx.theme().muted_foreground)
-                            .child("在闪卡复习或随便学学中创建的卡片会集中显示在这里。"),
+                            .child(format!(
+                                "当前查看「{scope_label}」。在闪卡复习或随便学学中创建的卡片会集中显示在这里。"
+                            )),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .flex_wrap()
+                            .when(self.card_filter != "all", |row| {
+                                row.child(
+                                    self.button(
+                                        "saved-empty-all",
+                                        "查看全部",
+                                        Action::Filter("all".into()),
+                                        cx,
+                                    )
+                                    .outline(),
+                                )
+                            })
                     )
                     .child(
                         div()
@@ -144,7 +317,7 @@ impl AppView {
             let kind = match card.kind.as_str() {
                 "word" => "单词",
                 "sentence" => "句子",
-                "clip" => "听力片段",
+                "clip" => "音频片段",
                 "video" => "视频片段",
                 _ => "AI 问答",
             };
@@ -293,13 +466,162 @@ impl AppView {
                                 ),
                         ),
                 );
+                if !discover {
+                    content = content.child(
+                        div().flex().flex_col().gap_2().child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .gap_3()
+                                .flex_wrap()
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .gap_3()
+                                        .child(
+                                            div()
+                                                .text_sm()
+                                                .font_weight(FontWeight::SEMIBOLD)
+                                                .child("复习范围"),
+                                        )
+                                        .child(
+                                            div()
+                                                .flex()
+                                                .items_center()
+                                                .gap_2()
+                                                .flex_wrap()
+                                                .child(
+                                                    self.button(
+                                                        "filter-all",
+                                                        "全部",
+                                                        Action::Filter("all".into()),
+                                                        cx,
+                                                    )
+                                                    .large()
+                                                    .h_9()
+                                                    .px_3()
+                                                    .outline()
+                                                    .icon(
+                                                        Icon::default()
+                                                            .path("ui/flashcard.svg")
+                                                            .size(px(15.)),
+                                                    ),
+                                                )
+                                                .child(
+                                                    div()
+                                                        .w(px(1.))
+                                                        .h(px(22.))
+                                                        .bg(cx.theme().border)
+                                                        .mx_1(),
+                                                )
+                                                .children(
+                                                    [
+                                                        ("word", "单词", "ocr"),
+                                                        ("sentence", "句子", "sentences"),
+                                                    ]
+                                                    .into_iter()
+                                                    .map(|(kind, label, icon)| {
+                                                        self.button(
+                                                            format!("filter-{kind}"),
+                                                            label,
+                                                            Action::Filter(kind.into()),
+                                                            cx,
+                                                        )
+                                                        .large()
+                                                        .h_9()
+                                                        .px_4()
+                                                        .outline()
+                                                        .icon(
+                                                            Icon::default()
+                                                                .path(format!("ui/{icon}.svg"))
+                                                                .size(px(15.)),
+                                                        )
+                                                    }),
+                                                )
+                                                .child(
+                                                    div()
+                                                        .w(px(1.))
+                                                        .h(px(22.))
+                                                        .bg(cx.theme().border)
+                                                        .mx_1(),
+                                                )
+                                                .children(
+                                                    [
+                                                        ("clip", "音频片段", "listening"),
+                                                        ("video", "视频片段", "video"),
+                                                        ("ai", "AI 问答", "discover"),
+                                                    ]
+                                                    .into_iter()
+                                                    .map(|(kind, label, icon)| {
+                                                        self.button(
+                                                            format!("filter-{kind}"),
+                                                            label,
+                                                            Action::Filter(kind.into()),
+                                                            cx,
+                                                        )
+                                                        .large()
+                                                        .h_9()
+                                                        .px_3()
+                                                        .outline()
+                                                        .icon(
+                                                            Icon::default()
+                                                                .path(format!("ui/{icon}.svg"))
+                                                                .size(px(15.)),
+                                                        )
+                                                    }),
+                                                ),
+                                        ),
+                                )
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .gap_1()
+                                        .p_1()
+                                        .rounded_lg()
+                                        .bg(cx.theme().muted)
+                                        .child(
+                                            self.button(
+                                                "due",
+                                                "计划复习",
+                                                Action::ReviewMode(true),
+                                                cx,
+                                            )
+                                            .large()
+                                            .h_9()
+                                            .px_4()
+                                            .selected(self.due)
+                                            .tooltip("只复习今天计划内的卡片"),
+                                        )
+                                        .child(
+                                            self.button(
+                                                "browse",
+                                                "自由浏览",
+                                                Action::ReviewMode(false),
+                                                cx,
+                                            )
+                                            .large()
+                                            .h_9()
+                                            .px_4()
+                                            .selected(!self.due)
+                                            .tooltip("浏览当前范围内的全部卡片"),
+                                        ),
+                                ),
+                        ),
+                    );
+                }
+                if !discover && (self.composer_open || self.editing.is_some()) {
+                    content = content.child(self.sentence_composer(cx));
+                }
                 content = content.child(
                     div()
                         .flex()
                         .gap_2()
                         .flex_wrap()
-                        .child(self.button("previous", "上一条", Action::Previous, cx))
-                        .child(self.button("next", "下一条", Action::Next, cx).primary())
+                        .child(self.button("previous", "← 上一张", Action::Previous, cx))
+                        .child(self.button("next", "下一张 →", Action::Next, cx).primary())
                         .child(
                             self.button(
                                 "review-loop",
@@ -326,36 +648,6 @@ impl AppView {
                             self.cards.len()
                         )),
                 );
-                if !discover && self.cards.is_empty() {
-                    content = content.child(
-                        panel(cx)
-                            .child("还没有可复习的卡片")
-                            .child(
-                                div()
-                                    .text_sm()
-                                    .text_color(cx.theme().muted_foreground)
-                                    .child("先导入词表、收藏一个音频片段，或从一句话开始建立学习资料。"),
-                            )
-                            .child(
-                                div()
-                                    .flex()
-                                    .gap_2()
-                                    .flex_wrap()
-                                    .child(self.button(
-                                        "empty-import-words",
-                                        "导入词表",
-                                        Action::Pick("words".into()),
-                                        cx,
-                                    ))
-                                    .child(self.button(
-                                        "empty-go-listening",
-                                        "去音频学习",
-                                        Action::Page("listening".into()),
-                                        cx,
-                                    )),
-                            ),
-                    );
-                }
                 if discover {
                     content = content.child(
                         div()
@@ -375,38 +667,13 @@ impl AppView {
                             )),
                     );
                 }
-                if !discover {
-                    content = content.child(
-                        div()
-                            .flex()
-                            .gap_2()
-                            .flex_wrap()
-                            .child(self.button("due", "计划复习", Action::ReviewMode(true), cx))
-                            .child(self.button("browse", "自由浏览", Action::ReviewMode(false), cx))
-                            .children(
-                                [
-                                    ("all", "全部"),
-                                    ("word", "单词"),
-                                    ("sentence", "句子"),
-                                    ("clip", "听力片段"),
-                                    ("video", "视频片段"),
-                                    ("ai", "AI 问答"),
-                                ]
-                                .into_iter()
-                                .map(|(kind, label)| {
-                                    self.button(
-                                        format!("filter-{kind}"),
-                                        label,
-                                        Action::Filter(kind.into()),
-                                        cx,
-                                    )
-                                }),
-                            ),
-                    );
-                }
                 if let Some(card) = self.current_card() {
                     let back = if self.revealed {
-                        card.back.clone()
+                        if card.back.trim().is_empty() {
+                            "暂无翻译 · 点击「编辑此卡」可随时补充".into()
+                        } else {
+                            card.back.clone()
+                        }
                     } else {
                         "按空格键翻面查看释义".into()
                     };
@@ -436,13 +703,20 @@ impl AppView {
                                             .gap_2()
                                             .text_xs()
                                             .text_color(cx.theme().primary)
-                                            .child(design::icon("flashcard", cx.theme().primary))
-                                            .child(match card.kind.as_str() {
-                                                "word" => "单词卡片",
-                                                "sentence" => "句子卡片",
-                                                "clip" => "听力片段",
-                                                "video" => "视频片段",
-                                                _ => "AI 问答",
+                                            .child({
+                                                let (icon, label) = match card.kind.as_str() {
+                                                    "word" => ("ocr", "单词"),
+                                                    "sentence" => ("sentences", "句子"),
+                                                    "clip" => ("listening", "音频片段"),
+                                                    "video" => ("video", "视频片段"),
+                                                    _ => ("discover", "AI 问答"),
+                                                };
+                                                div()
+                                                    .flex()
+                                                    .items_center()
+                                                    .gap_2()
+                                                    .child(design::icon(icon, cx.theme().primary))
+                                                    .child(label)
                                             }),
                                     )
                                     .child(
@@ -553,7 +827,7 @@ impl AppView {
                     }
                     if !discover && self.due {
                         content = content.child(
-                            div().flex().gap_3().children(
+                            div().flex().flex_wrap().gap_3().children(
                                 [
                                     ("again", "忘了 · 10 分钟"),
                                     ("hard", "模糊"),
@@ -573,12 +847,84 @@ impl AppView {
                         );
                     }
                 } else {
-                    content =
-                        content.child(div().p_8().text_lg().child(if self.due && !discover {
-                            "今日待复习内容已完成，可切换自由浏览或导入新材料。"
-                        } else {
-                            "还没有学习内容，请导入词条、句子或带字幕的音频。"
-                        }));
+                    let scope = match self.card_filter.as_str() {
+                        "word" => "单词",
+                        "sentence" => "句子",
+                        "clip" => "音频片段",
+                        "video" => "视频片段",
+                        "ai" => "AI 问答",
+                        _ => "全部",
+                    };
+                    let (headline, detail) = if discover {
+                        (
+                            "还没有学习内容".to_string(),
+                            "请导入词条、句子或带字幕的音频。".to_string(),
+                        )
+                    } else if self.due {
+                        (
+                            format!("「{scope}」今日计划中没有可复习卡片"),
+                            "可能已经完成，或今日新卡额度已用完；可切换自由浏览继续查看。"
+                                .to_string(),
+                        )
+                    } else {
+                        (
+                            format!("「{scope}」还没有可复习的卡片"),
+                            "先导入对应资料，或切回全部类型。".to_string(),
+                        )
+                    };
+                    let mut empty = panel(cx)
+                        .child(
+                            div()
+                                .text_lg()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .child(headline),
+                        )
+                        .child(
+                            div()
+                                .text_sm()
+                                .text_color(cx.theme().muted_foreground)
+                                .child(detail),
+                        );
+                    if !discover {
+                        empty = empty.child(
+                            div()
+                                .flex()
+                                .gap_2()
+                                .flex_wrap()
+                                .child(
+                                    self.button(
+                                        "empty-add-sentence",
+                                        "＋ 添加句子",
+                                        Action::Composer,
+                                        cx,
+                                    )
+                                    .primary(),
+                                )
+                                .when(self.due, |row| {
+                                    row.child(self.button(
+                                        "empty-free-browse",
+                                        "自由浏览",
+                                        Action::ReviewMode(false),
+                                        cx,
+                                    ))
+                                })
+                                .when(self.card_filter != "all", |row| {
+                                    row.child(self.button(
+                                        "empty-all-scope",
+                                        "查看全部类型",
+                                        Action::Filter("all".into()),
+                                        cx,
+                                    ))
+                                })
+                                .child(self.button(
+                                    "empty-import-words",
+                                    "导入词表",
+                                    Action::Pick("words".into()),
+                                    cx,
+                                )),
+                        );
+                    }
+                    content = content.child(empty);
                 }
                 content = content.child(
                     div()
@@ -608,6 +954,7 @@ impl AppView {
                     content = content.child(
                         div()
                             .flex()
+                            .flex_wrap()
                             .gap_2()
                             .child(self.button("edit-card", "编辑此卡", Action::EditCard, cx))
                             .child(self.button(
@@ -622,41 +969,6 @@ impl AppView {
                                 Action::Suspend(false),
                                 cx,
                             )),
-                    );
-                }
-                content = content.child(
-                    self.button(
-                        "toggle-composer",
-                        if self.composer_open {
-                            "收起句子编辑"
-                        } else {
-                            "＋ 添加句子卡"
-                        },
-                        Action::Composer,
-                        cx,
-                    )
-                    .ghost(),
-                );
-                if self.composer_open || self.editing.is_some() {
-                    content = content.child(
-                        panel(cx)
-                            .child(if self.editing.is_some() {
-                                "编辑卡片"
-                            } else {
-                                "添加句子卡"
-                            })
-                            .child(self.field("front", "原文"))
-                            .child(self.field("back", "翻译"))
-                            .child(if self.editing.is_some() {
-                                self.button(
-                                    "save-edited-card",
-                                    "保存修改",
-                                    Action::SaveEditedCard,
-                                    cx,
-                                )
-                            } else {
-                                self.button("sentence-save", "保存句子卡", Action::SaveSentence, cx)
-                            }),
                     );
                 }
             }
@@ -1243,7 +1555,7 @@ impl AppView {
                                     .text_sm()
                                     .text_color(cx.theme().muted_foreground)
                                     .child(
-                                        "在「导入视频」中粘贴 B 站、YouTube 或抖音链接；B 站读取选集后可在这里切换。",
+                                        "在「导入视频」中粘贴 B 站、YouTube、抖音、TikTok、微博或 X 链接；B 站读取选集后可在这里切换。",
                                     ),
                             );
                         }
@@ -1442,14 +1754,30 @@ impl AppView {
             }
             "ocr" => {
                 content = content.child(
-                    self.button(
-                        "ocr-image",
-                        "导入图片并识字",
-                        Action::Pick("ocr".into()),
-                        cx,
-                    )
-                    .primary()
-                    .disabled(self.tasks.foreground.is_running()),
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .gap_2()
+                        .child(
+                            self.button(
+                                "ocr-image",
+                                "导入图片并识字",
+                                Action::Pick("ocr".into()),
+                                cx,
+                            )
+                            .primary()
+                            .disabled(self.tasks.foreground.is_running()),
+                        )
+                        .child(
+                            self.button(
+                                "ocr-paste-image",
+                                "粘贴剪贴板图片",
+                                Action::PasteOcrImage,
+                                cx,
+                            )
+                            .outline()
+                            .disabled(self.tasks.foreground.is_running()),
+                        ),
                 );
                 if self.data.ocr.is_empty() {
                     content = content.child(
@@ -1457,7 +1785,7 @@ impl AppView {
                             div()
                                 .text_sm()
                                 .text_color(cx.theme().muted_foreground)
-                                .child("导入一张图片开始识别；结果会保存在本机，可复制或删除。"),
+                                .child("导入一张图片，或复制截图后按 Cmd/Ctrl+V 直接粘贴识别；结果会保存在本机，可复制或删除。"),
                         ),
                     );
                 } else {

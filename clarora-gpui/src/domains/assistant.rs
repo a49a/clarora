@@ -114,13 +114,8 @@ impl Command {
 
             Command::AssistantCurrent => {
                 if app.page == "listening" && app.audio.blind.enabled {
-                    app.attach_current_background_explicit(cx)?;
-                    if !app.assistant.references.is_empty() {
-                        app.report_status(
-                            FeedbackKind::Info,
-                            "已附加当前音频全文；引用预览默认收起，展开会显示字幕".into(),
-                        );
-                    }
+                    app.attach_blind_revealed(window, cx)?;
+                    app.report_status(FeedbackKind::Info, "已引用刚才揭晓的一句原文".into());
                     return Ok(());
                 }
                 if app.page == "video" {

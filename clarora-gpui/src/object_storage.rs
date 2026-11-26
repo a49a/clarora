@@ -291,25 +291,12 @@ pub fn select_profile(lib: &Library, profile_id: &str) -> Result<StorageConfig> 
         .into_iter()
         .find(|profile| profile.id == profile_id)
         .context("存储配置不存在，请刷新后重试")?;
-    lib.set_setting("storage_config", &serde_json::to_string(&profile.config)?)?;
-    lib.set_setting(ACTIVE_PROFILE_KEY, &profile.id)?;
+    let config = serde_json::to_string(&profile.config)?;
+    lib.set_settings(&[
+        ("storage_config", &config),
+        (ACTIVE_PROFILE_KEY, &profile.id),
+    ])?;
     Ok(profile.config)
-}
-
-/// Keep the active profile in sync after editing the shared storage form.
-pub fn sync_active_profile(lib: &Library) -> Result<()> {
-    let (mut profiles, active) = profiles(lib)?;
-    let Some(profile) = profiles.iter_mut().find(|profile| profile.id == active) else {
-        return Ok(());
-    };
-    let config = serde_json::from_str::<StorageConfig>(&lib.setting("storage_config")?)
-        .context("已保存的存储配置格式无效")?
-        .normalized();
-    if profile.config == config {
-        return Ok(());
-    }
-    profile.config = config;
-    lib.set_setting(PROFILES_KEY, &serde_json::to_string(&profiles)?)
 }
 
 #[derive(Clone, Copy, Debug, Serialize, PartialEq, Eq)]
@@ -599,23 +586,14 @@ impl Storage {
             fixture_endpoint: None,
         };
         s.validate()?;
-        if let Ok(normalized) = serde_json::to_string(&s.config)
-            && normalized != raw
-        {
-            // Best-effort migration for legacy R2-style region values. Only
-            // after the normalized configuration is known to be usable.
-            let _ = lib.set_setting("storage_config", &normalized);
-            let _ = sync_active_profile(lib);
-        }
+        // Reading configuration must not mutate it: render/read paths may be
+        // called concurrently from tasks. Legacy aliases are normalized in
+        // memory; an explicit save commits the normalized form.
         Ok(s)
     }
-    /// Persist a config with an existing or fresh credential ID.
-    fn persist(
-        lib: &Library,
-        mut c: StorageConfig,
-        secret: &str,
-        token: &str,
-    ) -> Result<StorageConfig> {
+    /// Validate and assign a credential ID before the caller builds the
+    /// profile-list snapshot that must commit with it.
+    fn prepare(mut c: StorageConfig, secret: &str, token: &str) -> Result<StorageConfig> {
         c = c.normalized();
         let tmp = Self {
             config: c.clone(),
@@ -627,16 +605,36 @@ impl Storage {
         if c.credential_id.is_empty() {
             c.credential_id = id();
         }
-        crate::credentials::store_config(
+        Ok(c)
+    }
+
+    fn entries(c: &StorageConfig, secret: &str, token: &str) -> Vec<(String, String)> {
+        vec![
+            (format!("storage-{}", c.credential_id), secret.into()),
+            (format!("token-{}", c.credential_id), token.into()),
+        ]
+    }
+
+    fn commit(
+        lib: &Library,
+        c: &StorageConfig,
+        secret: &str,
+        token: &str,
+        extra: &[(&str, String)],
+        write_credentials: bool,
+    ) -> Result<()> {
+        let entries = if write_credentials {
+            Self::entries(c, secret, token)
+        } else {
+            Vec::new()
+        };
+        crate::credentials::store_config_with_settings(
             lib,
             "storage_config",
-            &serde_json::to_string(&c)?,
-            &[
-                (format!("storage-{}", c.credential_id), secret.into()),
-                (format!("token-{}", c.credential_id), token.into()),
-            ],
-        )?;
-        Ok(c)
+            &serde_json::to_string(c)?,
+            &entries,
+            extra,
+        )
     }
 
     fn active_credentials(lib: &Library, credential_id: &str) -> Result<(String, String)> {
@@ -650,18 +648,24 @@ impl Storage {
     /// Update the active profile. A blank secret keeps the stored credential so
     /// editing an endpoint or bucket does not require retyping the key.
     pub fn save(lib: &Library, mut c: StorageConfig, secret: &str, token: &str) -> Result<()> {
+        // The settings form submits no credential ID for normal edits. Resolve
+        // the currently active ID before deciding whether this action rotates
+        // credentials; otherwise a blank reuse looks like a new credential and
+        // a rotation forgets to clean the old one.
+        if c.credential_id.is_empty() {
+            let current: StorageConfig =
+                serde_json::from_str(&lib.setting("storage_config")?).unwrap_or_default();
+            c.credential_id = current.credential_id;
+        }
         let rotating = !secret.trim().is_empty();
         let previous = c.credential_id.clone();
+        let mut token_changed = false;
         let (secret, token) = if secret.trim().is_empty() {
-            if c.credential_id.is_empty() {
-                let current: StorageConfig =
-                    serde_json::from_str(&lib.setting("storage_config")?).unwrap_or_default();
-                c.credential_id = current.credential_id;
-            }
             let (secret, stored_token) = Self::active_credentials(lib, &c.credential_id)?;
             let token = if token.trim().is_empty() {
                 stored_token
             } else {
+                token_changed = token != stored_token;
                 token.to_owned()
             };
             (secret, token)
@@ -671,9 +675,24 @@ impl Storage {
             c.credential_id.clear();
             (secret.to_owned(), token.to_owned())
         };
-        Self::persist(lib, c, &secret, &token)?;
-        sync_active_profile(lib)?;
-        if rotating && !previous.is_empty() {
+        if token_changed {
+            // Never overwrite a reused credential name for a token-only edit:
+            // rotate to a new ID and leave the old key untouched until commit.
+            c.credential_id.clear();
+        }
+        let write_credentials = rotating || token_changed || previous != c.credential_id;
+        let persisted = Self::prepare(c, &secret, &token)?;
+        let (mut profiles, active) = profiles(lib)?;
+        let mut extra = Vec::new();
+        if let Some(profile) = profiles.iter_mut().find(|profile| profile.id == active) {
+            profile.config = persisted.clone();
+            extra.push((PROFILES_KEY, serde_json::to_string(&profiles)?));
+        }
+        Self::commit(lib, &persisted, &secret, &token, &extra, write_credentials)?;
+        if (rotating || token_changed)
+            && !previous.is_empty()
+            && previous != persisted.credential_id
+        {
             remove_credentials_if_unused(lib, &previous);
         }
         Ok(())
@@ -707,16 +726,19 @@ impl Storage {
             (secret.to_owned(), token.to_owned())
         };
         c.credential_id.clear();
-        let config = Self::persist(lib, c, &secret, &token)?;
+        let config = Self::prepare(c, &secret, &token)?;
         let profile = StorageProfile {
             id: id(),
             name: name.to_owned(),
-            config,
+            config: config.clone(),
         };
         let mut saved = profiles;
         saved.push(profile.clone());
-        lib.set_setting(PROFILES_KEY, &serde_json::to_string(&saved)?)?;
-        lib.set_setting(ACTIVE_PROFILE_KEY, &profile.id)?;
+        let extra = [
+            (PROFILES_KEY, serde_json::to_string(&saved)?),
+            (ACTIVE_PROFILE_KEY, profile.id.clone()),
+        ];
+        Self::commit(lib, &config, &secret, &token, &extra, true)?;
         Ok(profile)
     }
 
@@ -752,10 +774,16 @@ impl Storage {
             .context("存储配置不存在，请刷新后重试")?;
         let removed = profiles.remove(index);
         let next = profiles.first().cloned().context("至少保留一个存储配置")?;
-        lib.set_setting(PROFILES_KEY, &serde_json::to_string(&profiles)?)?;
+        let serialized = serde_json::to_string(&profiles)?;
         if active == removed.id {
-            lib.set_setting(ACTIVE_PROFILE_KEY, &next.id)?;
-            lib.set_setting("storage_config", &serde_json::to_string(&next.config)?)?;
+            let next_config = serde_json::to_string(&next.config)?;
+            lib.set_settings(&[
+                (PROFILES_KEY, &serialized),
+                (ACTIVE_PROFILE_KEY, &next.id),
+                ("storage_config", &next_config),
+            ])?;
+        } else {
+            lib.set_setting(PROFILES_KEY, &serialized)?;
         }
         remove_credentials_if_unused(lib, &removed.config.credential_id);
         Ok(())

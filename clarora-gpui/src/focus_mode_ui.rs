@@ -80,7 +80,6 @@ impl AppView {
         self.focus_mode.native = Some(guard);
         self.focus_mode.entered = Some(Instant::now());
         self.focus_mode.escape = None;
-        self.close_floating_names(cx);
         if let Some(handle) = self.floating_window.take() {
             let _ = handle.update(cx, |_, window, _| window.remove_window());
         }

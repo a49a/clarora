@@ -35,6 +35,7 @@ impl Command {
                         | Command::Saved(..)
                         | Command::Filter(..)
                         | Command::Favorite
+                        | Command::SaveSentence
                 )),
             ..Effects::default()
         }
@@ -47,9 +48,20 @@ impl Command {
     ) -> Result<()> {
         match self {
             Command::Composer => {
-                app.composer_open = !app.composer_open;
-                if app.composer_open {
-                    app.page_scroll.scroll_to_bottom();
+                if app.editing.is_some() {
+                    app.editing = None;
+                    app.composer_open = false;
+                    window.focus(&app.focus);
+                } else if app.composer_open {
+                    app.composer_open = false;
+                    window.focus(&app.focus);
+                } else {
+                    app.editing = None;
+                    app.composer_open = true;
+                    app.set("front", String::new(), window, cx);
+                    app.set("back", String::new(), window, cx);
+                    app.page_scroll.set_offset(Point::default());
+                    app.inputs["front"].update(cx, |input, cx| input.focus(window, cx));
                 }
             }
 
@@ -59,9 +71,23 @@ impl Command {
             }
 
             Command::ReviewMode(due) => {
+                ensure!(app.page == "flashcard", "请在闪卡复习页切换复习模式");
+                if app.due == due && (app.composer_open || app.editing.is_some()) {
+                    // Re-selecting the current mode must not discard a draft.
+                    return Ok(());
+                }
+                app.pending_card_focus = None;
                 app.due = due;
-                app.refresh();
+                app.lib
+                    .set_setting("flashcard_due", if due { "true" } else { "false" })?;
+                app.index = 0;
+                app.history.clear();
                 app.revealed = false;
+                app.editing = None;
+                app.page_scroll.set_offset(Point::default());
+                app.refresh();
+                app.play_card();
+                window.focus(&app.focus);
             }
 
             Command::ReviewLoop(enabled) => {
@@ -81,16 +107,35 @@ impl Command {
 
             Command::ReviewAll => {
                 app.due = false;
+                app.card_filter = "all".into();
+                app.lib.set_setting("flashcard_due", "false")?;
+                app.lib.set_setting("flashcard_filter", "all")?;
                 app.index = 0;
                 app.history.clear();
                 app.revealed = false;
+                app.editing = None;
+                app.page_scroll.set_offset(Point::default());
                 app.handle(Action::Page("flashcard".into()), window, cx);
+                app.refresh();
                 app.play_card();
             }
 
             Command::Filter(filter) => {
-                app.card_filter = filter;
+                if app.card_filter == filter {
+                    return Ok(());
+                }
+                app.pending_card_focus = None;
+                app.card_filter = filter.clone();
+                if app.page == "flashcard" || app.page == "saved" {
+                    app.lib.set_setting("flashcard_filter", &filter)?;
+                }
+                app.index = 0;
+                app.history.clear();
+                app.revealed = false;
+                app.editing = None;
+                app.page_scroll.set_offset(Point::default());
                 app.refresh();
+                app.play_card();
             }
 
             Command::Flip => app.revealed = !app.revealed,
@@ -174,11 +219,13 @@ impl Command {
             }
 
             Command::EditCard => {
-                app.page_scroll.scroll_to_bottom();
                 let card = app.current_card().context("没有可编辑的卡片")?;
+                app.composer_open = false;
                 app.set("front", card.front.clone(), window, cx);
                 app.set("back", card.back.clone(), window, cx);
                 app.editing = Some(card);
+                app.page_scroll.set_offset(Point::default());
+                app.inputs["front"].update(cx, |input, cx| input.focus(window, cx));
                 app.report_status(
                     FeedbackKind::Info,
                     "在下方编辑原文与翻译，然后保存修改".into(),
@@ -195,13 +242,38 @@ impl Command {
             }
 
             Command::SaveSentence => {
-                documents::save_sentence(
+                let id = documents::save_sentence(
                     &app.lib,
                     &app.value("front", cx),
                     &app.value("back", cx),
                 )?;
+                app.pending_card_focus = Some(id);
+                let mut preference_error = None;
+                if app.card_filter != "all" && app.card_filter != "sentence" {
+                    app.card_filter = "sentence".into();
+                    // The sentence is already committed. A preference failure
+                    // must not leave the form open and invite a duplicate save.
+                    if let Err(error) = app.lib.set_setting("flashcard_filter", "sentence") {
+                        preference_error = Some(error);
+                    }
+                }
+                app.set("front", String::new(), window, cx);
+                app.set("back", String::new(), window, cx);
+                app.composer_open = false;
+                app.editing = None;
+                app.media.release();
+                app.page_scroll.set_offset(Point::default());
+                app.loads.play_pending = true;
                 app.refresh();
-                app.report_status(FeedbackKind::Info, "句子卡已保存".into());
+                window.focus(&app.focus);
+                if let Some(error) = preference_error {
+                    app.report_status(
+                        FeedbackKind::Error,
+                        format!("句子卡已保存，但保存分类偏好失败：{error:#}"),
+                    );
+                } else {
+                    app.report_status(FeedbackKind::Info, "句子卡已保存，正在定位新卡".into());
+                }
             }
 
             Command::Favorite => {

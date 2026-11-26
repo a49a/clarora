@@ -19,8 +19,20 @@ pub(super) enum Outcome {
     },
     Output(String),
     VideoTranslated(PathBuf, String, Vec<Cue>, Vec<Cue>),
-    VideoDownloaded(PathBuf, u64, String, process::VideoSource),
+    VideoDownloaded(
+        PathBuf,
+        Option<clarora_gpui::video_source::Origin>,
+        u64,
+        String,
+        process::VideoSource,
+    ),
     VideoAuthRequired(String, u64, String, process::VideoSource),
+    VideoSourceReady {
+        key: String,
+        path: PathBuf,
+        play: bool,
+        from_start: bool,
+    },
     VideoBatch {
         videos: Vec<video_jobs::DownloadedVideo>,
         failed: Vec<(String, String)>,
@@ -33,14 +45,17 @@ pub(super) enum Outcome {
     KeyPoints(String, Vec<ai::KeyPoint>),
     BackupCreated(String, u32),
     BackupFailed(String),
+    BackupEstimated(
+        clarora_gpui::backup::BackupEstimate,
+        clarora_gpui::backup::BackupEstimate,
+    ),
+    BackupEstimateFailed(String),
     CloudVersions(Vec<backup::BackupVersion>),
     CloudCleanupPlan(backup::CleanupPlan),
     CloudCleaned(backup::CleanupResult, Vec<backup::BackupVersion>),
     CloudSynced(backup::SyncResult, video_library::Collection),
     Recording(PathBuf),
     TtsReady(Row),
-    CommandImported(clarora_gpui::command_import::Report),
-    SpeakingCommandImported(clarora_gpui::command_import::SpeakingReport),
     SpeakingTextReady(String, speaking_ui::PromptText),
     SpeakingGroupTagsReady(String, Vec<String>),
     SpeakingReviewed(String, clarora_gpui::writing::Review),
@@ -69,8 +84,8 @@ impl AppView {
         scope: TaskScope,
         label: &str,
         task: impl FnOnce(Library, Cancel, Reporter) -> Result<Outcome> + Send + 'static,
-    ) {
-        self.begin_correlated(scope, label, None, task);
+    ) -> bool {
+        self.begin_correlated(scope, label, None, task)
     }
     pub(super) fn begin_cloud(
         &mut self,
@@ -114,13 +129,13 @@ impl AppView {
         label: &str,
         request: Option<clarora_gpui::chat_store::Request>,
         task: impl FnOnce(Library, Cancel, Reporter) -> Result<Outcome> + Send + 'static,
-    ) {
+    ) -> bool {
         if self.tasks.foreground.is_running() {
             self.report_status(
                 FeedbackKind::Error,
                 "已有任务正在执行，请完成或取消后重试".into(),
             );
-            return;
+            return false;
         }
         let lib = self.lib.clone();
         if let Err(error) = self.tasks.foreground.spawn(scope, move |cancel, report| {
@@ -130,13 +145,14 @@ impl AppView {
                 self.chat.finish_request(request);
             }
             self.report_status(FeedbackKind::Error, format!("无法启动任务：{error:#}"));
-            return;
+            return false;
         }
         self.tasks.chat_request = request;
         self.tasks.notice = None;
         self.tasks.progress_elapsed = 0;
         self.tasks.retry = self.feedback.retry_candidate.clone();
         self.report_status(FeedbackKind::Progress, label.into());
+        true
     }
     pub(super) fn begin_subtitle(
         &mut self,
@@ -247,6 +263,9 @@ impl AppView {
                             self.feedback.attach_retry(task_retry);
                         }
                     }
+                    // An estimate task may end through a generic error/cancel
+                    // path that never reaches its own completion handler.
+                    self.settings.backup_estimate_loading = false;
                     if import_task {
                         self.video.import_active = false;
                     }

@@ -37,7 +37,7 @@ pub(super) fn install(db: &rusqlite::Connection) -> Result<()> {
                     .collect::<Vec<_>>()
                     .join(",");
                 format!(
-                    "AND ({row}.key IN ({exact}) OR {row}.key LIKE 'reader_progress_%' OR {row}.key LIKE 'key_points_%' OR {row}.key LIKE 'video_subtitles_%')"
+                    "AND {row}.key <> 'video_progress_v1' AND ({row}.key IN ({exact}) OR {row}.key LIKE 'reader_progress_%' OR {row}.key LIKE 'key_points_%' OR {row}.key LIKE 'video_subtitles_%')"
                 )
             } else {
                 String::new()

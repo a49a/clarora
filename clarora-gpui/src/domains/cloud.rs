@@ -22,15 +22,17 @@ impl Command {
         cx: &mut Context<AppView>,
     ) -> Result<()> {
         match self {
-            Command::List => app.begin_scoped(
-                TaskScope::Application,
-                "正在读取备份版本…",
-                move |lib, cancel, _| {
-                    Ok(Outcome::CloudVersions(
-                        backup::Storage::load(&lib)?.versions(&cancel)?,
-                    ))
-                },
-            ),
+            Command::List => {
+                app.begin_scoped(
+                    TaskScope::Application,
+                    "正在读取备份版本…",
+                    move |lib, cancel, _| {
+                        Ok(Outcome::CloudVersions(
+                            backup::Storage::load(&lib)?.versions(&cancel)?,
+                        ))
+                    },
+                );
+            }
 
             Command::TestStorage => {
                 ensure!(
@@ -58,6 +60,7 @@ impl Command {
                 );
                 #[cfg(debug_assertions)]
                 let fixture = app.tasks.backup_fixture;
+                let scope = app.settings.backup_scope;
                 let started =
                     app.begin_cloud("正在整理云备份…", move |lib, cancel, tx| {
                         #[cfg(debug_assertions)]
@@ -71,9 +74,9 @@ impl Command {
                             let _ = tx.send(TaskUpdate::BackupProgress(progress));
                         };
                         let result = if incremental {
-                            storage.upload_incremental(&lib, &cancel, progress)
+                            storage.upload_incremental_scope(&lib, &cancel, scope, progress)
                         } else {
-                            storage.upload_with_progress(&lib, &cancel, progress)
+                            storage.upload_scope(&lib, &cancel, scope, progress)
                         };
                         Ok(match result {
                             Ok(key) => Outcome::BackupCreated(key, if incremental { 3 } else { 2 }),
@@ -96,6 +99,10 @@ impl Command {
 
             Command::Restore(key) => {
                 ensure!(!app.tasks.cloud.is_running(), "请先完成或取消当前云任务");
+                // Persist the in-memory playback position before the restore
+                // replaces the progress map; otherwise it would be lost.
+                app.save_media_position();
+                app.save_video_progress();
                 app.begin_cloud("正在校验并恢复备份…", move |lib, cancel, _| {
                     let count =
                         backup::Storage::load(&lib)?.restore_checked(&lib, &key, &cancel)?;
@@ -108,12 +115,13 @@ impl Command {
             Command::Sync => app.cloud_sync(window, cx)?,
 
             Command::AutoSync => {
-                app.cloud.automatic = !app.cloud.automatic;
+                let automatic = !app.cloud.automatic;
                 app.lib.set_setting(
                     "cloud_auto_sync_v3",
-                    if app.cloud.automatic { "true" } else { "false" },
+                    if automatic { "true" } else { "false" },
                 )?;
-                if app.cloud.automatic {
+                app.cloud.automatic = automatic;
+                if automatic {
                     app.cloud.last_attempt = Instant::now() - Duration::from_secs(300);
                 }
                 app.report_status(
@@ -128,25 +136,25 @@ impl Command {
             }
 
             Command::Retention(which, value) => {
+                let mut retention = app.cloud.retention.clone();
                 match which {
                     0 => {
                         ensure!((1..=10000).contains(&value), "保留份数无效");
-                        app.cloud.retention.keep_last = value;
+                        retention.keep_last = value;
                     }
                     1 => {
                         ensure!(value <= 36500, "保留天数无效");
-                        app.cloud.retention.keep_days = value as u64;
+                        retention.keep_days = value as u64;
                     }
                     2 => {
                         ensure!((1..=36500).contains(&value), "孤立对象宽限无效");
-                        app.cloud.retention.orphan_days = value as u64;
+                        retention.orphan_days = value as u64;
                     }
                     _ => anyhow::bail!("保留策略无效"),
                 }
-                app.lib.set_setting(
-                    "cloud_retention_v3",
-                    &serde_json::to_string(&app.cloud.retention)?,
-                )?;
+                app.lib
+                    .set_setting("cloud_retention_v3", &serde_json::to_string(&retention)?)?;
+                app.cloud.retention = retention;
                 app.cloud.plan = None;
             }
 
@@ -237,6 +245,8 @@ impl Completed {
             }
 
             Completed::CloudSynced(report, videos) => {
+                app.settings.backup_estimate = None;
+                app.settings.backup_estimate_error = None;
                 context.cancelled = false;
                 app.video.collection = videos;
                 if app.video.group != video_library::UNGROUPED
@@ -260,6 +270,10 @@ impl Completed {
                     },
                 );
                 app.cloud.plan = None;
+                // Media selection may have changed migration state; require a
+                // fresh explicit estimate instead of showing a stale one.
+                app.settings.backup_estimate = None;
+                app.settings.backup_estimate_error = None;
                 // A confirmed remote commit wins over a simultaneous cancel.
                 context.cancelled = false;
                 if !app.backups.contains(&key) {
@@ -323,6 +337,11 @@ impl Completed {
                     }
                 }
                 app.focus_notes = focus_notes::list(&app.lib, 100).unwrap_or_default();
+                app.settings.backup_estimate = None;
+                app.settings.backup_estimate_error = None;
+                // The restore just merged per-video progress in SQLite; reload it
+                // so the stale in-memory map cannot write over the merged values.
+                app.video_progress = video_progress::Progress::load(&app.lib);
                 app.refresh_view_data();
                 app.report_status(FeedbackKind::Info, "资料、附件与学习进度已恢复".into());
             }

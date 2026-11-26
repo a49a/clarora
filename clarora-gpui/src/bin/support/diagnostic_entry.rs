@@ -233,7 +233,6 @@ pub fn run(root: &Path, results: &mut Vec<Value>) -> Result<()> {
             "--video-repeat-only",
             "--backup-library-only",
             "--video-render-only",
-            "--command-import-only",
             "--audio-merge-only",
             "--audio-repeat-only",
             "--audio-boundary-only",

@@ -5,6 +5,7 @@ use super::attachments::{
 use super::check_cancel;
 use super::manifest::{Manifest, collect_cancellable, map_manifest, validate};
 use super::restore::finish_restore;
+use super::{BackupScope, MediaPolicy};
 use crate::data::{Library, id};
 use crate::process::Cancel;
 use anyhow::{Context, Result, ensure};
@@ -19,7 +20,15 @@ pub fn export_local(lib: &Library, path: &Path) -> Result<()> {
     export_local_cancellable(lib, path, &crate::process::cancel_token())
 }
 pub fn export_local_cancellable(lib: &Library, path: &Path, cancel: &Cancel) -> Result<()> {
-    let (mut manifest, files) = collect_cancellable(lib, cancel, false)?;
+    export_local_scope(lib, path, BackupScope::Full, cancel)
+}
+pub fn export_local_scope(
+    lib: &Library,
+    path: &Path,
+    scope: BackupScope,
+    cancel: &Cancel,
+) -> Result<()> {
+    let (mut manifest, files) = collect_cancellable(lib, cancel, MediaPolicy::from(scope))?;
     let stamps = attachment_stamps(&files)?;
     let temp = path.with_file_name(format!(
         ".{}-{}.part",
@@ -83,7 +92,8 @@ pub fn import_local_cancellable(lib: &Library, path: &Path, cancel: &Cancel) -> 
         map_manifest(&mut manifest, |reference| {
             check_cancel(cancel)?;
             if let Some(url) = sources.get(reference) {
-                return Ok(crate::bilibili::source_path(lib, url)?
+                return Ok(crate::video_source::Origin::parse_url(url)?
+                    .resolve_restore_path(lib)?
                     .to_string_lossy()
                     .into_owned());
             }

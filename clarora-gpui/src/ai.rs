@@ -611,14 +611,26 @@ pub fn chat(
     )
 }
 pub fn ocr(lib: &Library, path: &Path, cancel: &Cancel) -> Result<String> {
+    ocr_with_name(lib, path, None, cancel)
+}
+
+/// OCR a pasted image while keeping a user-facing record name independent of
+/// the ephemeral temp file.
+pub fn ocr_pasted(lib: &Library, path: &Path, cancel: &Cancel) -> Result<String> {
+    let name = format!(
+        "剪贴板图片-{}.png",
+        chrono::Local::now().format("%Y%m%d-%H%M%S")
+    );
+    ocr_with_name(lib, path, Some(&name), cancel)
+}
+
+fn ocr_with_name(
+    lib: &Library,
+    path: &Path,
+    display_name: Option<&str>,
+    cancel: &Cancel,
+) -> Result<String> {
     ensure!(!cancel.load(Ordering::SeqCst), "已取消");
-    let (c, key) = load_chat(lib)?;
-    let model = if c.vision_model.is_empty() {
-        c.model
-    } else {
-        c.vision_model
-    };
-    ensure!(!model.is_empty(), "请配置视觉模型");
     let bytes = fs::read(path)?;
     ensure!(bytes.len() <= 30 * 1024 * 1024, "图片超过 30 MB");
     let mime = match path
@@ -634,27 +646,58 @@ pub fn ocr(lib: &Library, path: &Path, cancel: &Cancel) -> Result<String> {
         _ => anyhow::bail!("OCR 请使用 JPG、PNG 或 WebP 图片"),
     };
     let encoded = base64::engine::general_purpose::STANDARD.encode(bytes);
-    let base = endpoint_url(&c.base_url)?;
-    let provider = c.provider.clone();
-    let session = crate::ai_chat::session_for(&format!("ocr:{model}:{}", path.display()));
-    let payload = json!({"model":model,"messages":[{"role":"user","content":[{"type":"text","text":"逐字识别图片中的文字，保留段落，不要解释。"},{"type":"image_url","image_url":{"url":format!("data:{mime};base64,{encoded}")}}]}]});
-    let connection_base = base.clone();
-    let value = crate::ai_chat::remote_json(cancel, &connection_base, move |client| async move {
-        let mut request = client
-            .post(format!("{base}/chat/completions"))
-            .json(&payload);
-        request = crate::ai_chat::provider_headers(request, &provider, &session);
-        if !key.is_empty() {
-            request = request.bearer_auth(key);
-        }
-        Ok(request)
-    })?;
-    let text = value["choices"][0]["message"]["content"]
-        .as_str()
-        .context("视觉模型没有返回文字")?
-        .to_string();
+    let data_url = format!("data:{mime};base64,{encoded}");
+    // ChatGPT is the primary multimodal route on this client. The compatible
+    // API path is retained for users who deliberately configure a vision model.
+    let chatgpt = crate::chatgpt::snapshot(lib)?;
+    let chatgpt_ready = chatgpt.enabled
+        && chatgpt
+            .current()
+            .is_some_and(|profile| profile.connected && !profile.model.is_empty());
+    ensure!(
+        !chatgpt.enabled || chatgpt_ready,
+        "ChatGPT 已启用但当前账户未连接或未选择模型。请重新登录 ChatGPT，或关闭 ChatGPT 后使用兼容视觉服务"
+    );
+    let text = if chatgpt_ready {
+        let reply = crate::chatgpt::Client::new(lib).ocr_image(&data_url, cancel, |_| {})?;
+        reply.answer
+    } else {
+        let (c, key) = load_chat(lib)?;
+        let model = if c.vision_model.is_empty() {
+            c.model
+        } else {
+            c.vision_model
+        };
+        ensure!(!model.is_empty(), "请配置视觉模型");
+        ensure!(
+            c.provider != "opencode_go" && c.provider != "deepseek",
+            "当前 AI 服务不支持图片输入。请启用 ChatGPT，或在设置中配置支持视觉模型的兼容服务"
+        );
+        let base = endpoint_url(&c.base_url)?;
+        let provider = c.provider.clone();
+        let session = crate::ai_chat::session_for(&format!("ocr:{model}:{}", path.display()));
+        let payload = json!({"model":model,"messages":[{"role":"user","content":[{"type":"text","text":"逐字识别图片中的文字，保留段落，不要解释。"},{"type":"image_url","image_url":{"url":data_url}}]}]});
+        let connection_base = base.clone();
+        let value =
+            crate::ai_chat::remote_json(cancel, &connection_base, move |client| async move {
+                let mut request = client
+                    .post(format!("{base}/chat/completions"))
+                    .json(&payload);
+                request = crate::ai_chat::provider_headers(request, &provider, &session);
+                if !key.is_empty() {
+                    request = request.bearer_auth(key);
+                }
+                Ok(request)
+            })?;
+        value["choices"][0]["message"]["content"]
+            .as_str()
+            .context("视觉模型没有返回文字")?
+            .to_string()
+    };
+    ensure!(!text.trim().is_empty(), "视觉模型没有返回文字");
     ensure!(!cancel.load(Ordering::SeqCst), "已取消");
-    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    let fallback_name = path.file_name().unwrap_or_default().to_string_lossy();
+    let name = display_name.unwrap_or(&fallback_name);
     save_record(
         lib,
         "ocr",

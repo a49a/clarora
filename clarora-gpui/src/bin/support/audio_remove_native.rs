@@ -3,7 +3,8 @@ use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};
 use std::{fs, path::Path, process::Command, time::Duration};
 pub fn run(root: &Path, results: &mut Vec<Value>) -> Result<()> {
-    let workflow = "音频移除确认弹框/取消/单条与批量/变更保护/附件保留";
+    let workflow =
+        "音频移除确认弹框/取消/单条与批量/变更保护/附件保留/文件夹命名与当前组弹框/删除练习组";
     if !cfg!(debug_assertions)
         || !cfg!(target_os = "macos")
         || std::env::var("CLARORA_GUI_MEMORY_CHECK").as_deref() != Ok("1")

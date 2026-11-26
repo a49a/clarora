@@ -10,14 +10,10 @@ impl AppView {
         let mut content = div().flex().flex_col().gap_5().w_full();
         content = content.child(self.chatgpt_settings(cx));
         content = content.child(panel(cx)
-            .child(div().text_lg().child("悬浮窗与命令导入"))
-            .child(self.field("command", "本机导入命令"))
+            .child(div().text_lg().child("悬浮窗"))
             .child(div().text_sm().text_color(cx.theme().muted_foreground)
-                .child("音频管理和口语题库共用这条命令。每行输出一个本机音频文件的完整路径，点击导入时执行。"))
-            .child(div().flex().gap_2()
-                .child(self.button("save-import-command", "保存导入命令", Action::SaveCommandImport, cx)
-                    .primary().disabled(self.tasks.foreground.is_running()))
-                .child(self.button("settings-floating-import", "显示 / 隐藏悬浮窗", Action::FloatingImport, cx))));
+                .child("在桌面显示置顶小窗口，随时查看专注计时、当前任务进度和最近一次任务结果。快捷键 Cmd/Ctrl+Shift+I。"))
+            .child(self.button("settings-floating-window", "显示 / 隐藏悬浮窗", Action::FloatingWindow, cx)));
         let mut runtime = panel(cx)
             .child(div().text_lg().child("运行环境"))
             .child(if self.settings.runtime.packaged {
@@ -228,7 +224,27 @@ impl AppView {
                 .child(div().text_sm().text_color(cx.theme().muted_foreground)
                     .child("使用云备份需要先填写你自己的存储服务信息。仅在本机保存备份时，直接点击「导出本机备份 ZIP」即可，无需配置以下项目。"))
                 .child(div().text_sm().text_color(cx.theme().muted_foreground)
-                    .child("云备份中的 bilibili 原视频仅保存来源链接，恢复后按需下载；字幕、学习记录和本地视频文件继续备份。本机 ZIP 保留可用视频原文件。"))
+                    .child("默认轻量备份：可重新下载的在线视频只保存来源，字幕、播放进度、点位、问答和独立片段照常备份。本地导入、来源不明或需要临时凭证的视频保留原文件。完整备份同时包含本机视频原件。"))
+                .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).child("备份范围"))
+                .child(div().flex().flex_wrap().gap_2()
+                    .child(self.button("backup-scope-light", "轻量备份", Action::BackupScope(false), cx)
+                        .selected(self.settings.backup_scope == clarora_gpui::backup::BackupScope::Light)
+                        .disabled(self.tasks.foreground.is_running() || self.tasks.cloud.is_running()))
+                    .child(self.button("backup-scope-full", "完整备份", Action::BackupScope(true), cx)
+                        .selected(self.settings.backup_scope == clarora_gpui::backup::BackupScope::Full)
+                        .disabled(self.tasks.foreground.is_running() || self.tasks.cloud.is_running())))
+                .child(div().text_sm().text_color(cx.theme().muted_foreground).child(backup_estimate_label(self)))
+                .child(
+                    div().flex().gap_2().child(
+                        self.button("backup-estimate", "估算备份大小", Action::BackupEstimate, cx)
+                            .outline()
+                            .disabled(
+                                self.tasks.foreground.is_running()
+                                    || self.tasks.cloud.is_running()
+                                    || self.settings.backup_estimate_loading,
+                            ),
+                    ),
+                )
                 .when(!self.data.storage_profiles.is_empty(), |panel| {
                     let active_profile = self
                         .data
@@ -385,5 +401,34 @@ impl AppView {
                 )),
         );
         content.into_any_element()
+    }
+}
+fn backup_estimate_label(app: &AppView) -> String {
+    if app.settings.backup_estimate_loading {
+        return "正在估算备份大小…".into();
+    }
+    if let Some(error) = &app.settings.backup_estimate_error {
+        return format!("暂时无法估算：{error}");
+    }
+    match &app.settings.backup_estimate {
+        Some((light, full)) => format!(
+            "上次估算（资料变化后请重新估算）：轻量 {} · {} 个来源仅保存链接；完整 {} · {} 个来源仅保存链接。",
+            backup_size(light.bytes),
+            light.link_only,
+            backup_size(full.bytes),
+            full.link_only
+        ),
+        None => "尚未估算：点击「估算备份大小」查看两种范围的原始附件量与仅链接来源数。".into(),
+    }
+}
+fn backup_size(bytes: u64) -> String {
+    const MIB: f64 = 1024. * 1024.;
+    const GIB: f64 = 1024. * 1024. * 1024.;
+    if bytes as f64 >= GIB {
+        format!("{:.1} GiB", bytes as f64 / GIB)
+    } else if bytes as f64 >= MIB {
+        format!("{:.1} MiB", bytes as f64 / MIB)
+    } else {
+        format!("{} KiB", bytes.div_ceil(1024))
     }
 }

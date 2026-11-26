@@ -166,6 +166,7 @@ pub(super) struct VideoState {
     pub(super) group: String,
     pub(super) progress_key: Option<String>,
     pub(super) import_group: Option<String>,
+    pub(super) relink: Option<String>,
     pub(super) reading_restore: Option<clarora_gpui::video_progress::Reading>,
     pub(super) transcript_scroll: ListState,
     /// Cross-paragraph selection in the English transcript.
@@ -364,6 +365,7 @@ impl VideoState {
             group: String::new(),
             progress_key: None,
             import_group: None,
+            relink: None,
             reading_restore: None,
             transcript_scroll: ListState::new(0, ListAlignment::Top, px(400.)),
             transcript_selection: None,
@@ -538,12 +540,28 @@ impl TasksState {
 pub(super) struct SettingsState {
     pub(super) secure_credentials: bool,
     pub(super) runtime: clarora_gpui::runtime::Report,
+    pub(super) backup_scope: clarora_gpui::backup::BackupScope,
+    /// Cached preview from an explicit estimate action; rendering must not
+    /// collect the whole library or write migration state.
+    pub(super) backup_estimate: Option<(
+        clarora_gpui::backup::BackupEstimate,
+        clarora_gpui::backup::BackupEstimate,
+    )>,
+    pub(super) backup_estimate_error: Option<String>,
+    pub(super) backup_estimate_loading: bool,
 }
 impl SettingsState {
     pub(super) fn new(lib: &Library) -> Self {
         Self {
             secure_credentials: credentials::secure_mode(lib).unwrap_or(false),
             runtime: clarora_gpui::runtime::inspect(),
+            backup_scope: match lib.setting("backup_scope_v1").ok().as_deref() {
+                Some("full") => clarora_gpui::backup::BackupScope::Full,
+                _ => clarora_gpui::backup::BackupScope::Light,
+            },
+            backup_estimate: None,
+            backup_estimate_error: None,
+            backup_estimate_loading: false,
         }
     }
 }

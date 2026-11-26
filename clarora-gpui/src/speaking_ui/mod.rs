@@ -86,15 +86,6 @@ impl AppView {
         Ok(())
     }
 
-    pub(super) fn speaking_groups(&self) -> &[Group] {
-        &self.speaking.groups
-    }
-
-    pub(super) fn refresh_speaking_groups(&mut self) -> Result<()> {
-        self.speaking.groups = speaking::list_groups(&self.lib)?;
-        Ok(())
-    }
-
     fn speaking_locked(&self) -> bool {
         self.speaking.saving || self.recording.is_some() || self.tasks.foreground.is_running()
     }
@@ -425,118 +416,6 @@ impl AppView {
             }
         })
         .detach();
-    }
-
-    fn start_speaking_command_import(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.speaking_locked() || self.speaking_prompt_audio().is_some() {
-            return;
-        }
-        if self.import_command.trim().is_empty() {
-            self.handle(Action::ConfigureCommandImport, window, cx);
-            return;
-        }
-        if let Err(error) = self.flush_speaking_draft(cx) {
-            self.report_status(FeedbackKind::Error, format!("作答草稿尚未保存：{error:#}"));
-            cx.notify();
-            return;
-        }
-        let Some(current) = &self.speaking.current else {
-            return;
-        };
-        let mut question = current.clone();
-        question.title = self.value("speaking_title", cx);
-        question.answer_draft = self.value("speaking_answer_draft", cx);
-        question.target_words = self.speaking_target_words(cx);
-        question.text = self.value("reference", cx);
-        question.translation = self.speaking_translation(cx).map(str::to_owned);
-        self.start_speaking_command_import_to(current.group_id.clone(), Some(question), window, cx);
-    }
-
-    pub(super) fn start_speaking_command_import_to(
-        &mut self,
-        group: String,
-        question: Option<Question>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if self.speaking_locked() {
-            self.report_status(
-                FeedbackKind::Info,
-                "请先结束当前任务或录音，再导入口语题目".into(),
-            );
-            cx.notify();
-            return;
-        }
-        if self.import_command.trim().is_empty() {
-            self.handle(Action::ConfigureCommandImport, window, cx);
-            return;
-        }
-        match clarora_gpui::command_import::SpeakingRequest::new(
-            &self.lib,
-            &group,
-            &self.import_command,
-            question,
-        ) {
-            Ok(request) => {
-                let label = format!("正在导入口语分组「{}」…", request.group_name());
-                self.begin_scoped(TaskScope::Application, &label, move |lib, cancel, _| {
-                    Ok(Outcome::SpeakingCommandImported(
-                        request.run(&lib, &cancel)?,
-                    ))
-                });
-                if self.tasks.foreground.is_running() {
-                    self.tasks.notice = Some(TaskNotice::new("口语命令导入", &label));
-                }
-            }
-            Err(error) => self.report_status(FeedbackKind::Error, error.to_string()),
-        }
-        cx.notify();
-    }
-
-    pub(super) fn finish_speaking_command_import(
-        &mut self,
-        report: clarora_gpui::command_import::SpeakingReport,
-        cancelled: bool,
-    ) {
-        let count = report.questions.len();
-        for mut question in report.questions {
-            if report.attached
-                && let Some(current) = self
-                    .speaking
-                    .current
-                    .as_ref()
-                    .filter(|item| item.id == question.id)
-            {
-                // The draft may have autosaved after the import worker committed.
-                question.answer_draft.clone_from(&current.answer_draft);
-                question.target_words = current.target_words;
-                self.stop_speaking_prompt();
-                self.speaking.current = Some(question.clone());
-                self.speaking.audio_edit = AudioEdit::Keep;
-            }
-            if let Some(saved) = self
-                .speaking
-                .questions
-                .iter_mut()
-                .find(|saved| saved.id == question.id)
-            {
-                *saved = question;
-            } else {
-                self.speaking.questions.insert(0, question);
-            }
-        }
-        let mut message = if report.attached {
-            "题目音频已导入".to_owned()
-        } else {
-            format!("已在「{}」导入 {count} 道口语题", report.group_name)
-        };
-        if report.failed > 0 {
-            message.push_str(&format!("，{} 个文件未导入", report.failed));
-        }
-        if cancelled {
-            message.push_str("，任务已停止，已导入内容已保留");
-        }
-        self.report_status(FeedbackKind::Info, message);
     }
 
     fn save_speaking_question(&mut self, cx: &mut Context<Self>) {

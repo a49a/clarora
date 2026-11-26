@@ -12,6 +12,8 @@ mod assistant_ui;
 mod audio_boundary_probe;
 mod audio_controller;
 mod audio_current_ui;
+mod audio_directory_ui;
+mod audio_group_ui;
 mod audio_player_ui;
 #[cfg(debug_assertions)]
 mod audio_remove_probe;
@@ -136,8 +138,7 @@ actions!(
         OpenFile,
         ToggleAssistant,
         QuoteSelectedText,
-        ToggleFloatingImport,
-        ImportAudioCommand,
+        ToggleFloatingWindow,
         ToggleNavigation,
         AskAi,
         NewChat,
@@ -255,6 +256,7 @@ struct AppView {
     revealed: bool,
     editing: Option<Card>,
     composer_open: bool,
+    pending_card_focus: Option<String>,
     page_scroll: ScrollHandle,
     due: bool,
     card_filter: String,
@@ -273,6 +275,8 @@ struct AppView {
     timer_retry: Option<Instant>,
     focus_mode: focus_mode_ui::Mode,
     stats_range: u8,
+    /// Selected study day for the focus-period breakdown; empty means today.
+    stats_day: String,
     focus_notes: Vec<focus_notes::Note>,
     focus_note_open: bool,
     focus_note_close_saved: Option<String>,
@@ -296,9 +300,6 @@ struct AppView {
     assistant_columns: u8,
     assistant_width: f32,
     floating_window: Option<AnyWindowHandle>,
-    floating_name_window: Option<AnyWindowHandle>,
-    command_imported: Option<clarora_gpui::command_import::Report>,
-    import_command: String,
 }
 impl AppView {
     fn new(lib: Library, window: &mut Window, cx: &mut Context<Self>) -> Self {
@@ -314,7 +315,7 @@ impl AppView {
             ("library_search", "搜索当前组的音频", false, false),
             ("library_groups", "搜索练习组", false, false),
             ("library_name", "输入名称", false, false),
-            ("group_note", "这组音频的笔记、目标、生词…", true, false),
+            ("audio_note", "这条音频的笔记、目标、生词…", true, false),
             ("library_audio_name", "音频名称", false, false),
             ("group", "练习组名称", false, false),
             ("video_group_name", "视频分组名称", false, false),
@@ -364,7 +365,6 @@ impl AppView {
             ("session_token", "Session Token（可选）", false, true),
             ("prefix", "clarora", false, false),
             ("path_style", "true / false", false, false),
-            ("command", "本机导入命令", true, false),
             ("daily_limit", "每日新卡上限，例如 20", false, false),
         ] {
             inputs.insert(
@@ -373,7 +373,7 @@ impl AppView {
                     let mut input = InputState::new(window, cx).placeholder(placeholder);
                     if key == "question" {
                         input = input.auto_grow(4, 10).soft_wrap(true);
-                    } else if key == "group_note" {
+                    } else if key == "audio_note" {
                         input = input.multi_line(true).rows(5);
                     } else if multi {
                         input = input.multi_line(true).rows(3);
@@ -406,6 +406,20 @@ impl AppView {
             };
         let focus_notes = focus_notes::list(&lib, 100).unwrap_or_default();
         let video_progress = video_progress::Progress::load(&lib);
+        let card_filter = lib
+            .setting("flashcard_filter")
+            .ok()
+            .filter(|value| {
+                matches!(
+                    value.as_str(),
+                    "all" | "word" | "sentence" | "clip" | "video" | "ai"
+                )
+            })
+            .unwrap_or_else(|| "all".into());
+        let due = lib
+            .setting("flashcard_due")
+            .map(|value| value != "false")
+            .unwrap_or(true);
         let mut this = Self {
             #[cfg(debug_assertions)]
             diagnostic: None,
@@ -440,7 +454,6 @@ impl AppView {
                 .filter(|v| v.is_finite() && (0.5..=2.).contains(v))
                 .unwrap_or(1.),
             tts_last: None,
-            import_command: lib.setting("command").unwrap_or_default(),
             review_loop: lib
                 .setting("review_loop")
                 .map(|value| value != "false")
@@ -464,9 +477,10 @@ impl AppView {
             revealed: false,
             editing: None,
             composer_open: false,
+            pending_card_focus: None,
             page_scroll: ScrollHandle::new(),
-            due: true,
-            card_filter: "all".into(),
+            due,
+            card_filter,
             saved_only: false,
             history: vec![],
             output: String::new(),
@@ -479,6 +493,7 @@ impl AppView {
             timer_retry: None,
             focus_mode: focus_mode_ui::Mode::default(),
             stats_range: 0,
+            stats_day: String::new(),
             focus_notes,
             focus_note_open: false,
             focus_note_close_saved: None,
@@ -502,8 +517,6 @@ impl AppView {
             assistant_columns: 0,
             assistant_width: 0.,
             floating_window: None,
-            floating_name_window: None,
-            command_imported: None,
         };
         if let Some(warning) = timer_warning {
             this.report_status(FeedbackKind::Error, warning);
@@ -665,6 +678,11 @@ impl AppView {
             .ok()
             .filter(|p| PAGES.iter().any(|(k, _, _)| k == p))
             .unwrap_or("flashcard".into());
+        if this.page == "discover" {
+            // Discover has its own candidate rules; do not carry the saved
+            // flashcard category filter into a cold-start discover load.
+            this.card_filter = "all".into();
+        }
         this.navigation_open = this.lib.setting("navigation_open").ok().as_deref() != Some("false");
         for key in ["reference", "speaking_title"] {
             cx.subscribe(&this.inputs[key], |_, _, event, cx| {
@@ -705,9 +723,9 @@ impl AppView {
         }));
         this.audio.practice_id = this.lib.setting("library_group").unwrap_or_default();
         this.refresh();
-        if this.lib.setting("floating_import_open").ok().as_deref() == Some("true") {
+        if this.lib.setting("floating_window_open").ok().as_deref() == Some("true") {
             cx.defer_in(window, |this, window, cx| {
-                this.toggle_floating_import(window, cx)
+                this.toggle_floating_window(window, cx)
             });
         }
         match this
@@ -769,7 +787,6 @@ impl AppView {
             ("prefix", "clarora"),
             ("path_style", "false"),
             ("daily_limit", daily_limit.as_str()),
-            ("command", ""),
         ] {
             let value = this
                 .lib
@@ -841,26 +858,25 @@ impl AppView {
             }
         })
         .detach();
-        if let Some(video) = this
-            .video
-            .collection
-            .active()
-            .cloned()
-            .filter(|v| v.path.is_file())
-        {
-            this.video.series = video.series;
-            if let Some(series) = &mut this.video.series {
-                series.current = series
-                    .parts
-                    .iter()
-                    .position(|p| p.path.as_ref() == Some(&video.path));
-            }
-            if this.page == "video" {
-                let _ = this.open_continue(video.path.clone(), false);
+        if let Some(video) = this.video.collection.active().cloned() {
+            if let Some(path) = video.resume_path() {
+                this.video.series = video.series;
+                if let Some(series) = &mut this.video.series {
+                    series.current = series
+                        .parts
+                        .iter()
+                        .position(|p| p.path.as_ref() == Some(&path));
+                }
+                if this.page == "video" {
+                    let _ = this.open_continue(path, false);
+                } else {
+                    this.video.path = Some(path.clone());
+                    this.load_video_subtitles(&path);
+                    this.video.tab = 3;
+                }
             } else {
-                this.video.path = Some(video.path.clone());
-                this.load_video_subtitles(&video.path);
-                this.video.tab = 3;
+                this.video.series = None;
+                this.video.path = None;
             }
         } else {
             this.video.series = None;
@@ -1104,14 +1120,27 @@ impl AppView {
                             FeedbackKind::Error,
                             "选择文件期间练习组已切换，请在目标组重新导入".into(),
                         );
+                    } else if kind == "audio-directory" {
+                        if let Some(path) = paths.into_iter().next()
+                            && let Err(error) =
+                                this.open_audio_directory_import_dialog(path, window, cx)
+                        {
+                            this.report_status(
+                                FeedbackKind::Error,
+                                format!("无法打开文件夹导入确认：{error:#}"),
+                            );
+                        }
                     } else {
                         this.picked(&kind, paths);
                         if kind == "video" {
                             this.video.import_group = None;
                         }
                     }
+                } else if kind == "video-relink" {
+                    this.video.relink = None;
                 } else if kind == "video" {
                     this.video.import_group = None;
+                    this.video.relink = None;
                     if this.video.import_edit.is_some()
                         && let Err(error) = this.open_video_import_dialog(window, cx)
                     {
@@ -1162,6 +1191,80 @@ impl AppView {
                     self.report_status(FeedbackKind::Error, format!("视频导入失败：{e:#}"));
                 }
             }
+            "video-relink" => {
+                let result = (|| -> Result<()> {
+                    let key = self
+                        .video
+                        .relink
+                        .clone()
+                        .context("请重新选择要关联的视频")?;
+                    self.save_media_position();
+                    self.save_video_progress();
+                    let mut videos = video_library::Collection::load(&self.lib)?;
+                    let index = videos
+                        .items
+                        .iter()
+                        .position(|video| video.id == key)
+                        .context("该视频已移出收藏")?;
+                    let path = path.canonicalize().unwrap_or(path);
+                    ensure!(
+                        path.is_file() && std::fs::metadata(&path)?.len() > 0,
+                        "视频文件不存在或为空"
+                    );
+                    ensure!(
+                        !videos
+                            .items
+                            .iter()
+                            .any(|other| other.id != key && other.contains(&path)),
+                        "该文件已属于另一条视频收藏"
+                    );
+                    let old_path = videos.items[index].path.clone();
+                    let old_key = video_progress::item_key(&videos, &old_path);
+                    let had_series = videos.items[index].series.is_some();
+                    {
+                        let video = &mut videos.items[index];
+                        video.path = path.clone();
+                        // A manually linked file may be the only copy available
+                        // when the online source is unavailable.
+                        video.keep_local = true;
+                        if let Some(origin) = &video.origin {
+                            clarora_gpui::video_source::stamp_path(&path, origin);
+                        }
+                        if let Some(series) = &mut video.series {
+                            let current = series.current.unwrap_or(series.requested);
+                            if let Some(part) = series.parts.get_mut(current) {
+                                part.path = Some(path.clone());
+                            }
+                            series.current = Some(current);
+                        }
+                    }
+                    clarora_gpui::clip_marks::relocate_video_source(&self.lib, &old_path, &path)?;
+                    videos.save(&self.lib)?;
+                    if had_series && let Some(series) = videos.items[index].series.as_ref() {
+                        series.save(&self.lib)?;
+                    }
+                    let new_key = video_progress::item_key(&videos, &path);
+                    let mut progress = video_progress::Progress::load(&self.lib);
+                    let mut progress_changed = progress.rekey(&old_key, &new_key);
+                    progress_changed |= progress.remap_path(&old_path, &path);
+                    if progress_changed {
+                        progress.save(&self.lib)?;
+                    }
+                    self.video.collection = videos;
+                    self.video.relink = None;
+                    ensure!(self.open_continue(path, true), "{}", self.status);
+                    self.video.tools_open = false;
+                    self.report_status(
+                        FeedbackKind::Info,
+                        "已关联本地视频，学习资料已接回；轻量备份会保留该文件".into(),
+                    );
+                    Ok(())
+                })();
+                if let Err(error) = result {
+                    self.report_status(FeedbackKind::Error, format!("关联本地视频失败：{error:#}"));
+                }
+            }
+
             "video-subtitle" => {
                 let result = (|| -> Result<()> {
                     ensure!(
@@ -1211,13 +1314,6 @@ impl AppView {
                     documents::import_anki(&lib, &path)?
                 )))
             }),
-            "audio-directory" => {
-                self.begin("正在导入音频文件夹…", move |lib, cancel, _| {
-                    Ok(Outcome::AudioDirectoryImported(
-                        lib.import_audio_directory_cancellable(&path, &cancel)?,
-                    ))
-                });
-            }
             "audio" => {
                 let group = self.audio.practice_id.clone();
                 self.begin("正在导入音频…", move |lib, _, _| {
@@ -1298,12 +1394,16 @@ impl AppView {
                     backup::import_sqlite(&lib, &path)?
                 )))
             }),
-            "restore" => self.begin("正在合并资料备份…", move |lib, cancel, _| {
-                let count = backup::import_local_cancellable(&lib, &path, &cancel)?;
-                let videos = video_library::Collection::load(&lib)
-                    .context("资料已恢复，但重新载入视频库失败，请刷新")?;
-                Ok(Outcome::LibraryRestored(count, videos))
-            }),
+            "restore" => {
+                self.save_media_position();
+                self.save_video_progress();
+                self.begin("正在合并资料备份…", move |lib, cancel, _| {
+                    let count = backup::import_local_cancellable(&lib, &path, &cancel)?;
+                    let videos = video_library::Collection::load(&lib)
+                        .context("资料已恢复，但重新载入视频库失败，请刷新")?;
+                    Ok(Outcome::LibraryRestored(count, videos))
+                })
+            }
             "recording" => {
                 self.recorded = Some(path);
                 self.report_status(FeedbackKind::Info, "已选择录音".into());
@@ -1869,10 +1969,8 @@ fn main() -> Result<()> {
                 KeyBinding::new("ctrl-j", ToggleAssistant, None),
                 KeyBinding::new("cmd-shift-l", QuoteSelectedText, None),
                 KeyBinding::new("ctrl-shift-l", QuoteSelectedText, None),
-                KeyBinding::new("cmd-shift-i", ToggleFloatingImport, None),
-                KeyBinding::new("ctrl-shift-i", ToggleFloatingImport, None),
-                KeyBinding::new("cmd-shift-enter", ImportAudioCommand, None),
-                KeyBinding::new("ctrl-shift-enter", ImportAudioCommand, None),
+                KeyBinding::new("cmd-shift-i", ToggleFloatingWindow, None),
+                KeyBinding::new("ctrl-shift-i", ToggleFloatingWindow, None),
                 KeyBinding::new("cmd-enter", AskAi, None),
                 KeyBinding::new("ctrl-enter", AskAi, None),
                 KeyBinding::new("cmd-n", NewChat, None),
@@ -1936,8 +2034,7 @@ fn main() -> Result<()> {
                     items: vec![
                         MenuItem::action("下载当前表单的本地语音模型", DownloadLocalModel),
                         MenuItem::action("显示或隐藏助手", ToggleAssistant),
-                        MenuItem::action("显示或隐藏导入悬浮窗", ToggleFloatingImport),
-                        MenuItem::action("命令导入音频", ImportAudioCommand),
+                        MenuItem::action("显示或隐藏悬浮窗", ToggleFloatingWindow),
                         MenuItem::action("向当前视频字幕提问", AskVideoCurrent),
                         MenuItem::action("向当前视频的英文全文提问", AskVideoAll),
                         MenuItem::action("新会话", NewChat),

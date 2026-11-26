@@ -1,10 +1,19 @@
 //! Speech commands own their action effects and execution.
 use super::*;
+use std::path::PathBuf;
+
+struct ClipboardImageGuard(PathBuf);
+impl Drop for ClipboardImageGuard {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
 pub(super) enum Command {
     Score,
-    ImportSpeakingGroup(String),
     Record,
     StopRecord,
+    PasteOcrImage,
     OcrDelete(String),
     TtsDownload,
     TtsGenerate,
@@ -13,7 +22,6 @@ pub(super) enum Command {
     TtsPlay,
     GroupCheck,
     Delete,
-    BatchImport,
 }
 impl Command {
     pub(super) fn effects(&self, _app: &AppView) -> Effects {
@@ -26,8 +34,65 @@ impl Command {
         cx: &mut Context<AppView>,
     ) -> Result<()> {
         match self {
-            Command::ImportSpeakingGroup(group) => {
-                app.start_speaking_command_import_to(group, None, window, cx);
+            Command::PasteOcrImage => {
+                ensure!(
+                    !app.tasks.foreground.is_running(),
+                    "请先完成或取消当前任务再识别图片"
+                );
+                let item = cx
+                    .read_from_clipboard()
+                    .context("剪贴板为空，请先复制或截图一张图片")?;
+                let bytes = if let Some(image) = item.entries().iter().find_map(|entry| match entry
+                {
+                    gpui::ClipboardEntry::Image(image) => Some(image.bytes.clone()),
+                    _ => None,
+                }) {
+                    image
+                } else if let Some(path) = item.text() {
+                    // Windows GPUI exposes copied files as CF_HDROP text rather
+                    // than an Image entry. Accept a local image path too.
+                    let path = PathBuf::from(path.trim());
+                    let supported =
+                        path.extension()
+                            .and_then(|ext| ext.to_str())
+                            .is_some_and(|ext| {
+                                ["png", "jpg", "jpeg", "webp", "tif", "tiff", "bmp", "gif"]
+                                    .iter()
+                                    .any(|known| ext.eq_ignore_ascii_case(known))
+                            });
+                    ensure!(supported, "剪贴板中没有可识别的图片文件");
+                    std::fs::read(&path).context("无法读取剪贴板中的图片文件")?
+                } else {
+                    anyhow::bail!("剪贴板中没有图片。请复制截图或图片文件后再试");
+                };
+                ensure!(!bytes.is_empty(), "剪贴板图片为空");
+                ensure!(bytes.len() <= 30 * 1024 * 1024, "剪贴板图片超过 30 MB");
+                // Decode, resize validation and PNG encoding happen inside the
+                // cancellable background task; large screenshots must not block
+                // the UI thread before the progress/cancel UI exists.
+                app.begin(
+                    "正在转换并识别剪贴板图片…",
+                    move |lib, cancel, _| {
+                        ensure!(!cancel.load(std::sync::atomic::Ordering::SeqCst), "已取消");
+                        let decoded = image::load_from_memory(&bytes).context(
+                            "无法读取剪贴板图片；支持 PNG、JPEG、WebP、TIFF、BMP 和 GIF",
+                        )?;
+                        ensure!(
+                            u64::from(decoded.width()) * u64::from(decoded.height()) <= 40_000_000,
+                            "剪贴板图片尺寸过大"
+                        );
+                        let dir = lib.root.join("ocr-clipboard");
+                        std::fs::create_dir_all(&dir)?;
+                        let path = dir.join(format!("{}.png", id()));
+                        if let Err(error) = decoded.save_with_format(&path, image::ImageFormat::Png)
+                        {
+                            let _ = std::fs::remove_file(&path);
+                            return Err(error).context("无法转换剪贴板图片");
+                        }
+                        let _guard = ClipboardImageGuard(path.clone());
+                        ai::ocr_pasted(&lib, &path, &cancel).map(Outcome::Ocr)
+                    },
+                );
             }
             Command::OcrDelete(page_id) => {
                 ensure!(!page_id.is_empty(), "识别记录无效");
@@ -75,7 +140,6 @@ impl Command {
             }
 
             Command::Delete => app.open_speaking_delete_dialog(window, cx)?,
-            Command::BatchImport => app.open_speaking_batch_import_dialog(window, cx)?,
             Command::Score => {
                 let path = app.recorded.clone().context("请先录音或选择录音文件")?;
                 let reference = app.value("reference", cx);

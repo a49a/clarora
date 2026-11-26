@@ -39,10 +39,10 @@ pub mod tts;
 
 pub mod audio_batch;
 pub mod audio_library;
-pub mod command_import;
 
 pub mod video_library;
 pub mod video_progress;
+pub mod video_source;
 
 pub mod video_jobs;
 
@@ -60,6 +60,7 @@ pub mod subtitle_selection;
 pub mod render_images;
 
 pub mod focus_notes;
+pub mod focus_periods;
 pub mod focus_timer;
 
 pub mod chat_controller;

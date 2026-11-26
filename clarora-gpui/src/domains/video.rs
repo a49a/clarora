@@ -41,6 +41,7 @@ pub(super) enum Command {
     VideoAskTranscript,
     VideoSelect(String),
     VideoSelectFromStart(String),
+    VideoRelink(String),
     VideoEpisodes(String),
     VideoRemove(String),
     VideoConfirmRemove,
@@ -581,6 +582,22 @@ impl Command {
                 app.report_status(FeedbackKind::Info, format!("从头播放：{}", video.title));
             }
 
+            Command::VideoRelink(key) => {
+                ensure!(
+                    !app.tasks.foreground.is_running(),
+                    "请完成或取消当前任务后再关联本地文件"
+                );
+                let videos = video_library::Collection::load(&app.lib)?;
+                let video = videos
+                    .items
+                    .iter()
+                    .find(|video| video.id == key)
+                    .context("该视频已移出收藏")?;
+                ensure!(video.origin.is_some(), "这个视频没有可关联的在线来源");
+                app.video.relink = Some(key.clone());
+                app.pick("video-relink", window, cx);
+            }
+
             Command::VideoEpisodes(key) => {
                 ensure!(
                     !app.tasks.foreground.is_running(),
@@ -669,32 +686,7 @@ impl Command {
                 videos.save(&app.lib)?;
                 app.video.collection = videos;
                 app.video.remove = None;
-                if app
-                    .video
-                    .path
-                    .as_ref()
-                    .is_some_and(|path| video.contains(path))
-                {
-                    app.leave_video_fullscreen(window, cx);
-                    app.media.player.command(["stop"]);
-                    app.media.snapshot = Playback::default();
-                    app.media.release();
-                    app.video.path = None;
-                    app.video.series = None;
-                    app.video.set_cues(vec![]);
-                    app.refresh_saved_ranges();
-                    app.video.active = None;
-                    app.video.material = None;
-                    app.video.material_error.clear();
-                    app.media.session.loop_a = None;
-                    app.media.session.loop_b = None;
-                    app.media.session.mode = PlaybackMode::Normal;
-                    app.media.session.end_handled = true;
-                    app.output.clear();
-                    app.chat.reasoning.clear();
-                    app.lib.set_setting("bilibili_series", "")?;
-                    app.lib.set_setting("last_video_position", "")?;
-                }
+                app.clear_removed_video_playback(std::slice::from_ref(&video), window, cx)?;
                 app.video.tab = 3;
                 app.report_status(
                     FeedbackKind::Info,
@@ -1022,9 +1014,9 @@ impl AppView {
                         break;
                     }
                     let result = (|| -> Result<video_jobs::DownloadedVideo> {
-                        match process::normalize_video_link(link)? {
+                        match process::resolve_video_link(link, &cancel)? {
                             process::VideoLink::External(source, url) => {
-                                let path = process::download_external_with(
+                                let (path, used_credentials) = process::download_external_reported(
                                     source,
                                     &lib.root,
                                     &url,
@@ -1035,16 +1027,36 @@ impl AppView {
                                     },
                                     &cancel,
                                 )?;
-                                Ok(video_jobs::DownloadedVideo { path, series: None })
+                                let origin =
+                                    clarora_gpui::video_source::Origin::from_link_for_path(
+                                        &process::VideoLink::External(source, url),
+                                        &path,
+                                        used_credentials,
+                                    )
+                                    .ok();
+                                if let Some(origin) = &origin {
+                                    clarora_gpui::video_source::stamp_path(&path, origin);
+                                }
+                                Ok(video_jobs::DownloadedVideo {
+                                    path,
+                                    series: None,
+                                    origin,
+                                })
                             }
                             process::VideoLink::Bilibili(url) => {
                                 let mut series = bilibili::fetch(&url, &cancel)?;
                                 let index = series.requested;
                                 let path = downloads.obtain(&lib, &series, index, &cancel)?;
                                 series.parts[index].path = Some(path.clone());
+                                let origin =
+                                    clarora_gpui::video_source::Origin::from_bilibili_series(
+                                        &series, index,
+                                    )
+                                    .ok();
                                 Ok(video_jobs::DownloadedVideo {
                                     path,
                                     series: Some(series),
+                                    origin,
                                 })
                             }
                         }
@@ -1075,23 +1087,52 @@ impl AppView {
         source: process::VideoSource,
         url: String,
         browser: Option<process::YoutubeBrowser>,
-        origin: u64,
+        origin_revision: u64,
         group: String,
     ) {
         self.begin_scoped(
             TaskScope::Application,
             &format!("正在下载 {} 视频…", source.label()),
-            move |lib, cancel, _| match process::download_external_with(
-                source, &lib.root, &url, browser, &cancel,
-            ) {
-                Ok(path) => Ok(Outcome::VideoDownloaded(path, origin, group, source)),
-                Err(error)
-                    if source == process::VideoSource::YouTube
-                        && process::is_video_auth_error(&error) =>
+            move |lib, cancel, _| {
+                let (source, url) = match process::resolve_video_link(&url, &cancel)? {
+                    process::VideoLink::External(source, url) => (source, url),
+                    process::VideoLink::Bilibili(_) => {
+                        anyhow::bail!("视频来源在下载前发生了变化")
+                    }
+                };
+                match process::download_external_reported(source, &lib.root, &url, browser, &cancel)
                 {
-                    Ok(Outcome::VideoAuthRequired(url, origin, group, source))
+                    Ok((path, used_credentials)) => {
+                        let video_origin = clarora_gpui::video_source::Origin::from_link_for_path(
+                            &process::VideoLink::External(source, url),
+                            &path,
+                            used_credentials,
+                        )
+                        .ok();
+                        if let Some(origin) = &video_origin {
+                            clarora_gpui::video_source::stamp_path(&path, origin);
+                        }
+                        Ok(Outcome::VideoDownloaded(
+                            path,
+                            video_origin,
+                            origin_revision,
+                            group,
+                            source,
+                        ))
+                    }
+                    Err(error)
+                        if source == process::VideoSource::YouTube
+                            && process::is_video_auth_error(&error) =>
+                    {
+                        Ok(Outcome::VideoAuthRequired(
+                            url,
+                            origin_revision,
+                            group,
+                            source,
+                        ))
+                    }
+                    Err(error) => Err(error),
                 }
-                Err(error) => Err(error),
             },
         );
     }
@@ -1194,7 +1235,67 @@ impl AppView {
         Ok(())
     }
     pub(crate) fn delete_video_group(&mut self, group: &str) -> Result<()> {
+        let (moved, _) = self.delete_video_group_records(group, false)?;
+        self.report_status(
+            FeedbackKind::Info,
+            format!("已删除视频分组；{moved} 个视频变为未分组"),
+        );
+        Ok(())
+    }
+
+    pub(crate) fn delete_video_group_and_videos(
+        &mut self,
+        group: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<()> {
+        let (_, removed) = self.delete_video_group_records(group, true)?;
+        let active = self
+            .video
+            .path
+            .as_ref()
+            .is_some_and(|path| removed.iter().any(|video| video.contains(path)));
+        self.clear_removed_video_playback(&removed, window, cx)?;
+        if active {
+            self.video.tab = 3;
+        }
+        self.report_status(
+            FeedbackKind::Info,
+            format!(
+                "已删除视频分组和 {} 个视频收藏；视频和字幕文件保留",
+                removed.len()
+            ),
+        );
+        Ok(())
+    }
+
+    fn delete_video_group_records(
+        &mut self,
+        group: &str,
+        delete_videos: bool,
+    ) -> Result<(usize, Vec<video_library::Video>)> {
         let mut collection = video_library::Collection::load(&self.lib)?;
+        let removed = if delete_videos {
+            collection
+                .items
+                .iter()
+                .filter(|video| video.group == group)
+                .cloned()
+                .collect::<Vec<_>>()
+        } else {
+            Vec::new()
+        };
+        for video in &removed {
+            if let Some(job) = self
+                .tasks
+                .video_job
+                .as_ref()
+                .filter(|job| job.source_id == video.id)
+            {
+                job.cancel.store(true, Ordering::SeqCst);
+            }
+            collection.remove(&video.id)?;
+        }
         let moved = collection.remove_group(group)?;
         collection.save(&self.lib)?;
         self.video.collection = collection;
@@ -1216,12 +1317,43 @@ impl AppView {
             self.video.group.clear();
             self.lib.set_setting("video_group_filter", "")?;
         }
-        self.report_status(
-            FeedbackKind::Info,
-            format!("已删除视频分组；{moved} 个视频变为未分组"),
-        );
+        Ok((moved, removed))
+    }
+
+    fn clear_removed_video_playback(
+        &mut self,
+        removed: &[video_library::Video],
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<()> {
+        let Some(path) = self.video.path.as_ref() else {
+            return Ok(());
+        };
+        if !removed.iter().any(|video| video.contains(path)) {
+            return Ok(());
+        }
+        self.leave_video_fullscreen(window, cx);
+        self.media.player.command(["stop"]);
+        self.media.snapshot = Playback::default();
+        self.media.release();
+        self.video.path = None;
+        self.video.series = None;
+        self.video.set_cues(vec![]);
+        self.refresh_saved_ranges();
+        self.video.active = None;
+        self.video.material = None;
+        self.video.material_error.clear();
+        self.media.session.loop_a = None;
+        self.media.session.loop_b = None;
+        self.media.session.mode = PlaybackMode::Normal;
+        self.media.session.end_handled = true;
+        self.output.clear();
+        self.chat.reasoning.clear();
+        self.lib.set_setting("bilibili_series", "")?;
+        self.lib.set_setting("last_video_position", "")?;
         Ok(())
     }
+
     fn confirm_video_group_delete(
         &mut self,
         group: String,
@@ -1233,42 +1365,138 @@ impl AppView {
         window.open_dialog(cx, move |dialog, window, cx| {
             let view = view.clone();
             let group = group.clone();
-            dialog
+            let dialog = dialog
                 .title("删除这个视频分组？")
-                .confirm()
-                .w((window.viewport_size().width - px(32.)).min(px(440.)))
-                .button_props(
-                    DialogButtonProps::default()
-                        .cancel_text("取消")
-                        .ok_text("删除分组")
-                        .ok_variant(ButtonVariant::Danger),
-                )
-                .child(div().text_sm().child(format!("分组：{group}")))
+                .w((window.viewport_size().width - px(32.)).min(px(480.)))
+                .margin_top(((window.viewport_size().height - px(280.)) / 2.).max(px(16.)))
+                .child(div().text_sm().child(format!("分组：{group}")));
+            if count == 0 {
+                let confirm = view.clone();
+                return dialog
+                    .confirm()
+                    .button_props(
+                        DialogButtonProps::default()
+                            .cancel_text("取消")
+                            .ok_text("删除分组")
+                            .ok_variant(ButtonVariant::Danger),
+                    )
+                    .child(
+                        div()
+                            .text_sm()
+                            .text_color(cx.theme().muted_foreground)
+                            .child("这个分组没有视频，删除后不会影响其他内容。"),
+                    )
+                    .on_ok(move |_, _, cx| {
+                        confirm
+                            .update(cx, |this, cx| match this.delete_video_group(&group) {
+                                Ok(()) => {
+                                    cx.notify();
+                                    true
+                                }
+                                Err(error) => {
+                                    this.report_status(
+                                        FeedbackKind::Error,
+                                        format!("删除视频分组失败：{error:#}"),
+                                    );
+                                    cx.notify();
+                                    false
+                                }
+                            })
+                            .unwrap_or(true)
+                    });
+            }
+            let keep_view = view.clone();
+            let all_view = view.clone();
+            let keep_group = group.clone();
+            let all_group = group.clone();
+            dialog
+                .overlay_closable(false)
+                .close_button(false)
+                .on_cancel(|_, _, _| true)
                 .child(
                     div()
                         .text_sm()
                         .text_color(cx.theme().muted_foreground)
-                        .child(format!("组内 {count} 个视频不会被删除，只会变为未分组。")),
+                        .child(format!(
+                            "组内 {count} 个视频可以只移出分组，也可以连同收藏一起移除；两种方式都会保留视频和字幕文件。"
+                        )),
                 )
-                .on_ok(move |_, _, cx| {
-                    view.update(cx, |this, cx| match this.delete_video_group(&group) {
-                        Ok(()) => {
-                            cx.notify();
-                            true
-                        }
-                        Err(error) => {
-                            this.report_status(
-                                FeedbackKind::Error,
-                                format!("删除视频分组失败：{error:#}"),
-                            );
-                            cx.notify();
-                            false
-                        }
-                    })
-                    .unwrap_or(true)
+                .footer(move |_, _, _, _| {
+                    vec![
+                        Button::new("video-group-delete-cancel")
+                            .label("取消")
+                            .on_click(|_, window, cx| window.close_dialog(cx))
+                            .into_any_element(),
+                        Button::new("video-group-delete-keep")
+                            .label("仅删除分组")
+                            .on_click({
+                                let view = keep_view.clone();
+                                let group = keep_group.clone();
+                                move |_, window, cx| {
+                                    let close = view
+                                        .update(cx, |this, cx| {
+                                            match this.delete_video_group(&group) {
+                                                Ok(()) => {
+                                                    cx.notify();
+                                                    true
+                                                }
+                                                Err(error) => {
+                                                    this.report_status(
+                                                        FeedbackKind::Error,
+                                                        format!("删除视频分组失败：{error:#}"),
+                                                    );
+                                                    cx.notify();
+                                                    false
+                                                }
+                                            }
+                                        })
+                                        .unwrap_or(true);
+                                    if close {
+                                        window.close_dialog(cx);
+                                    }
+                                }
+                            })
+                            .into_any_element(),
+                        Button::new("video-group-delete-all")
+                            .label(format!("删除分组和 {count} 个视频"))
+                            .danger()
+                            .on_click({
+                                let view = all_view.clone();
+                                let group = all_group.clone();
+                                move |_, window, cx| {
+                                    let close = view
+                                        .update(cx, |this, cx| {
+                                            match this
+                                                .delete_video_group_and_videos(&group, window, cx)
+                                            {
+                                                Ok(()) => {
+                                                    cx.notify();
+                                                    true
+                                                }
+                                                Err(error) => {
+                                                    this.report_status(
+                                                        FeedbackKind::Error,
+                                                        format!(
+                                                            "删除视频分组和视频失败：{error:#}"
+                                                        ),
+                                                    );
+                                                    cx.notify();
+                                                    false
+                                                }
+                                            }
+                                        })
+                                        .unwrap_or(true);
+                                    if close {
+                                        window.close_dialog(cx);
+                                    }
+                                }
+                            })
+                            .into_any_element(),
+                    ]
                 })
         });
     }
+
     fn show_video_auth(
         &mut self,
         url: String,
@@ -1351,8 +1579,20 @@ pub(super) enum Completed {
         group: String,
     },
     VideoTranslated(PathBuf, String, Vec<Cue>, Vec<Cue>),
-    VideoDownloaded(PathBuf, u64, String, process::VideoSource),
+    VideoDownloaded(
+        PathBuf,
+        Option<clarora_gpui::video_source::Origin>,
+        u64,
+        String,
+        process::VideoSource,
+    ),
     VideoAuthRequired(String, u64, String, process::VideoSource),
+    VideoSourceReady {
+        key: String,
+        path: PathBuf,
+        play: bool,
+        from_start: bool,
+    },
     VideoBatch {
         videos: Vec<video_jobs::DownloadedVideo>,
         failed: Vec<(String, String)>,
@@ -1405,7 +1645,45 @@ impl Completed {
                 }
             }
 
-            Completed::VideoDownloaded(path, origin, group, source) => {
+            Completed::VideoSourceReady {
+                key,
+                path,
+                play,
+                from_start,
+            } => {
+                if context.cancelled {
+                    app.report_status(FeedbackKind::Info, "已取消视频下载".into());
+                } else {
+                    match video_library::Collection::load(&app.lib) {
+                        Ok(videos) => {
+                            app.video.collection = videos;
+                            if app.page == "video" && play {
+                                app.save_media_position();
+                                app.save_video_progress();
+                                let opened = if from_start {
+                                    app.open_from_start(path, true)
+                                } else {
+                                    app.open_continue(path, true)
+                                };
+                                if opened {
+                                    app.video.tools_open = false;
+                                    app.report_status(
+                                        FeedbackKind::Info,
+                                        "视频已下载，学习资料已接回".into(),
+                                    );
+                                }
+                            }
+                        }
+                        Err(error) => app.report_status(
+                            FeedbackKind::Error,
+                            format!("视频已下载，但重新载入收藏失败：{error:#}"),
+                        ),
+                    }
+                }
+                let _ = key;
+            }
+
+            Completed::VideoDownloaded(path, video_origin, origin, group, source) => {
                 if context.cancelled {
                     // A finished download stays in the reusable cache; a real cancel
                     // during yt-dlp is cleaned up before it returns.
@@ -1419,13 +1697,18 @@ impl Completed {
                     let result = if activate {
                         app.save_media_position();
                         app.save_video_progress();
-                        app.open_downloaded_video(path, &group)
+                        app.open_downloaded_video_with_origin(path, &group, video_origin)
                             .then_some(())
                             .context(app.status.clone())
                     } else {
                         (|| -> Result<()> {
                             let mut videos = video_library::Collection::load(&app.lib)?;
-                            videos.add_in_group(std::slice::from_ref(&path), None, &group)?;
+                            videos.add_in_group_with_origin(
+                                std::slice::from_ref(&path),
+                                None,
+                                &group,
+                                video_origin.as_ref(),
+                            )?;
                             videos.save(&app.lib)?;
                             app.video.collection = videos;
                             Ok(())
@@ -1465,7 +1748,11 @@ impl Completed {
                     app.report_status(FeedbackKind::Info, "已取消批量视频导入".into());
                 } else {
                     let group = app.resolve_import_group(&group);
-                    let result = (|| -> Result<(usize, Option<PathBuf>)> {
+                    type BatchResult = (
+                        usize,
+                        Option<(PathBuf, Option<clarora_gpui::video_source::Origin>)>,
+                    );
+                    let result = (|| -> Result<BatchResult> {
                         if videos.is_empty() {
                             return Ok((0, None));
                         }
@@ -1473,14 +1760,15 @@ impl Completed {
                         let mut ids = std::collections::BTreeSet::new();
                         let mut first = None;
                         for video in &videos {
-                            let added = collection.add_in_group(
+                            let added = collection.add_in_group_with_origin(
                                 std::slice::from_ref(&video.path),
                                 video.series.as_ref(),
                                 &group,
+                                video.origin.as_ref(),
                             )?;
                             ids.extend(added);
                             if first.is_none() {
-                                first = Some(video.path.clone());
+                                first = Some((video.path.clone(), video.origin.clone()));
                             }
                         }
                         collection.save(&app.lib)?;
@@ -1495,8 +1783,12 @@ impl Completed {
                             if activate {
                                 app.save_media_position();
                                 app.save_video_progress();
-                                if let Some(path) = first {
-                                    app.open_downloaded_video(path, &group);
+                                if let Some((path, video_origin)) = first {
+                                    app.open_downloaded_video_with_origin(
+                                        path,
+                                        &group,
+                                        video_origin,
+                                    );
                                     app.video.tab = 3;
                                     app.video.tools_open = false;
                                 }
@@ -1711,7 +2003,21 @@ pub(super) fn enter(app: &mut AppView) {
     if app.page == "video"
         && let Some(path) = app.video.path.clone()
     {
-        app.open_continue(path, false);
+        let trusted = app
+            .video
+            .collection
+            .active()
+            .and_then(|video| video.origin.as_ref())
+            .is_none_or(|origin| clarora_gpui::video_source::media_matches_origin(&path, origin));
+        if trusted {
+            app.open_continue(path, false);
+        } else {
+            app.video.path = None;
+            app.report_status(
+                FeedbackKind::Error,
+                "视频尚未通过来源校验，请重新下载或重新关联该视频".into(),
+            );
+        }
     }
 }
 

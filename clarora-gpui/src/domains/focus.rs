@@ -36,18 +36,41 @@ impl Command {
         let now = focus_timer::now_ms();
         match self {
             Command::Timer(seconds) => app.timer.set_goal(&app.lib, seconds)?,
-            Command::FocusStart(seconds) => app.start_focus_mode(Some(seconds), window, cx)?,
-            Command::FocusResume => app.start_focus_mode(None, window, cx)?,
-            Command::FocusEmergency => app.emergency_focus_end(window, cx)?,
+            Command::FocusStart(seconds) => {
+                app.start_focus_mode(Some(seconds), window, cx)?;
+                if app.page == "stats" {
+                    app.refresh_view_data();
+                }
+            }
+            Command::FocusResume => {
+                app.start_focus_mode(None, window, cx)?;
+                if app.page == "stats" {
+                    app.refresh_view_data();
+                }
+            }
+            Command::FocusEmergency => {
+                app.emergency_focus_end(window, cx)?;
+                if app.page == "stats" {
+                    app.refresh_view_data();
+                }
+            }
             Command::FocusKeep => app.focus_mode.escape = None,
-            Command::TimerPause => match app.timer.toggle(&app.lib, now)? {
-                focus_timer::Toggle::Started => app.play_timer_chime(timer_chimes::Cue::Start),
-                focus_timer::Toggle::Completed(event) => app.focus_phase_completed(event),
-                focus_timer::Toggle::Paused | focus_timer::Toggle::Resumed => {}
-            },
+            Command::TimerPause => {
+                match app.timer.toggle(&app.lib, now)? {
+                    focus_timer::Toggle::Started => app.play_timer_chime(timer_chimes::Cue::Start),
+                    focus_timer::Toggle::Completed(event) => app.focus_phase_completed(event),
+                    focus_timer::Toggle::Paused | focus_timer::Toggle::Resumed => {}
+                }
+                if app.page == "stats" {
+                    app.refresh_view_data();
+                }
+            }
             Command::TimerReset => {
                 app.timer.reset(&app.lib)?;
                 app.timer_chimes.stop();
+                if app.page == "stats" {
+                    app.refresh_view_data();
+                }
             }
             Command::FocusFinish => {
                 if app.focus_mode.active() && !app.timer.goal_met(now) {

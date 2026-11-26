@@ -86,7 +86,7 @@ impl Storage {
             })
     }
     pub fn upload(&self, lib: &Library, cancel: &crate::process::Cancel) -> Result<String> {
-        self.upload_with_progress(lib, cancel, |_| {})
+        self.upload_scope(lib, cancel, super::BackupScope::Light, |_| {})
     }
     pub fn upload_with_progress(
         &self,
@@ -94,10 +94,20 @@ impl Storage {
         cancel: &Cancel,
         progress: impl Fn(UploadProgress) + Send + Sync + 'static,
     ) -> Result<String> {
+        self.upload_scope(lib, cancel, super::BackupScope::Light, progress)
+    }
+    pub fn upload_scope(
+        &self,
+        lib: &Library,
+        cancel: &Cancel,
+        scope: super::BackupScope,
+        progress: impl Fn(UploadProgress) + Send + Sync + 'static,
+    ) -> Result<String> {
         check_cancel(cancel)?;
         let reporter = Arc::new(UploadReporter::new(progress));
         reporter.update(true, |_| {});
-        let (mut manifest, files) = collect_cancellable(lib, cancel, true)?;
+        let (mut manifest, files) =
+            collect_cancellable(lib, cancel, super::MediaPolicy::from(scope))?;
         let stamps = attachment_stamps(&files)?;
         let bytes_total = files.values().try_fold(0_u64, |sum, path| {
             sum.checked_add(stamps[path].0)
@@ -219,7 +229,8 @@ impl Storage {
             map_manifest(&mut manifest, |reference| {
                 check_cancel(cancel)?;
                 if let Some(url) = sources.get(reference) {
-                    return Ok(crate::bilibili::source_path(lib, url)?
+                    return Ok(crate::video_source::Origin::parse_url(url)?
+                        .resolve_restore_path(lib)?
                         .to_string_lossy()
                         .into_owned());
                 }

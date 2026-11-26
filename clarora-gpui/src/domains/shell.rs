@@ -4,9 +4,10 @@ pub(super) enum Command {
     Page(String),
     Pick(String),
     Navigation,
-    FloatingImport,
+    FloatingWindow,
     Refresh,
     StatsRange(u8),
+    StatsDay(String),
     Shortcuts,
 }
 impl Command {
@@ -45,14 +46,26 @@ impl Command {
                 cx.notify();
             }
 
+            Command::StatsDay(day) => {
+                if !day.is_empty() {
+                    ensure!(
+                        chrono::NaiveDate::parse_from_str(&day, "%Y-%m-%d").is_ok(),
+                        "统计日期无效"
+                    );
+                }
+                app.stats_day = day;
+                cx.notify();
+            }
+
             Command::Pick(kind) => {
                 if kind == "backup" {
                     let picker = cx.prompt_for_new_path(&app.lib.root, Some("clarora-library.zip"));
+                    let scope = app.settings.backup_scope;
                     cx.spawn(async move |this, cx| {
                         if let Ok(Ok(Some(path))) = picker.await {
                             let _ = this.update(cx, |this, cx| {
                                 this.begin("正在备份资料…", move |lib, cancel, _| {
-                                    backup::export_local_cancellable(&lib, &path, &cancel)?;
+                                    backup::export_local_scope(&lib, &path, scope, &cancel)?;
                                     Ok(Outcome::Message("已导出资料与附件".into()))
                                 });
                                 cx.notify();
@@ -74,7 +87,7 @@ impl Command {
                 app.navigation_motion = Some((Instant::now(), from));
             }
 
-            Command::FloatingImport => app.toggle_floating_import(window, cx),
+            Command::FloatingWindow => app.toggle_floating_window(window, cx),
         }
         Ok(())
     }
@@ -105,6 +118,9 @@ fn navigate(
     tasks::leave(app);
     media::leave(app, previous != page);
     app.page = page;
+    if app.page != "flashcard" {
+        app.pending_card_focus = None;
+    }
     if app.page == "speaking" {
         app.reload_speaking_questions(window, cx)?;
     }
@@ -117,6 +133,30 @@ fn navigate(
     app.page_scroll.set_offset(point(px(0.), px(0.)));
     if app.page == "discover" {
         app.card_filter = "all".into();
+    } else if matches!(app.page.as_str(), "flashcard" | "saved") {
+        // Discover temporarily uses the shared card stage with all content.
+        // Restore the user's persisted card scope when coming back.
+        let restored_filter = app
+            .lib
+            .setting("flashcard_filter")
+            .ok()
+            .filter(|value| {
+                matches!(
+                    value.as_str(),
+                    "all" | "word" | "sentence" | "clip" | "video" | "ai"
+                )
+            })
+            .unwrap_or_else(|| "all".into());
+        let restored_due = app
+            .lib
+            .setting("flashcard_due")
+            .map(|value| value != "false")
+            .unwrap_or(true);
+        if restored_filter != app.card_filter || restored_due != app.due {
+            app.pending_card_focus = None;
+        }
+        app.card_filter = restored_filter;
+        app.due = restored_due;
     }
     app.focus.focus(window);
     if app.page == "sentences" {

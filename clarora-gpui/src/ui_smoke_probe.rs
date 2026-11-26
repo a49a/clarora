@@ -25,6 +25,26 @@ pub(super) fn prepare(out: &Path) -> Result<Library> {
         }),
     )?;
     lib.set_setting("last_page", "flashcard")?;
+    let now = clarora_gpui::focus_timer::now_ms() as i64;
+    let mut db = lib.db()?;
+    let tx = db.transaction()?;
+    tx.execute(
+        "INSERT INTO focus_sessions(id,ended_ms,goal_ms,actual_ms,distractions,review_pending) VALUES('ui-smoke-round',?,?,?,0,0)",
+        rusqlite::params![now - 10 * 60_000, 25 * 60_000, 20 * 60_000],
+    )?;
+    tx.execute(
+        "INSERT INTO focus_segments(id,round_id,kind,started_ms,ended_ms,checkpoint_ms) VALUES('ui-smoke-focus','ui-smoke-round','focus',?,?,?)",
+        rusqlite::params![now - 30 * 60_000, now - 10 * 60_000, now - 10 * 60_000],
+    )?;
+    tx.execute(
+        "INSERT INTO focus_segments(id,round_id,kind,started_ms,ended_ms,checkpoint_ms) VALUES('ui-smoke-pause','ui-smoke-round','pause',?,?,?)",
+        rusqlite::params![now - 20 * 60_000, now - 15 * 60_000, now - 15 * 60_000],
+    )?;
+    tx.execute(
+        "INSERT INTO focus_sessions(id,ended_ms,goal_ms,actual_ms,distractions,review_pending) VALUES('ui-smoke-legacy-round',?,?,?,0,0)",
+        rusqlite::params![now - 60 * 60_000, 25 * 60_000, 12 * 60_000],
+    )?;
+    tx.commit()?;
     Ok(lib)
 }
 

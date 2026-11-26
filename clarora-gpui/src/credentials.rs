@@ -96,25 +96,53 @@ pub fn store_sqlite_keys(
     Ok(())
 }
 
-/// Store new credential names and their config reference atomically in ordinary mode.
-pub fn store_config(
+/// Store credential values and several profile/settings rows in one commit.
+pub fn store_config_with_settings(
     lib: &Library,
     setting: &str,
     json: &str,
     entries: &[(String, String)],
+    extra: &[(&str, String)],
 ) -> Result<()> {
     let mut cache = cache().lock().unwrap();
     if secure_mode(lib)? {
+        // Snapshot the previous keychain values first: a reused credential ID
+        // (blank secret, or token-only edit) must be restored if the metadata
+        // transaction fails.
+        let mut previous: Vec<(String, Option<String>)> = Vec::with_capacity(entries.len());
+        for (name, _) in entries {
+            let entry = keyring::Entry::new("Clarora-GPUI", name)?;
+            match entry.get_password() {
+                Ok(value) => previous.push((name.clone(), Some(value))),
+                Err(keyring::Error::NoEntry) => previous.push((name.clone(), None)),
+                // An unreadable snapshot cannot be rolled back safely. Abort
+                // before touching a key that the old config may still need.
+                Err(error) => return Err(error.into()),
+            }
+        }
+        if previous.iter().any(|(_, value)| value.is_some()) {
+            anyhow::bail!("凭证更新必须使用新的凭证 ID，拒绝覆盖已有系统凭证");
+        }
         let result = (|| -> Result<()> {
             for (name, value) in entries {
                 keyring::Entry::new("Clarora-GPUI", name)?.set_password(value)?;
             }
-            lib.set_setting(setting, json)
+            let mut values: Vec<(&str, &str)> = Vec::with_capacity(extra.len() + 1);
+            values.push((setting, json));
+            values.extend(extra.iter().map(|(key, value)| (*key, value.as_str())));
+            lib.set_settings(&values)
         })();
         if result.is_err() {
-            for (name, _) in entries {
-                if let Ok(entry) = keyring::Entry::new("Clarora-GPUI", name) {
-                    let _ = entry.delete_credential();
+            for (name, old) in previous {
+                if let Ok(entry) = keyring::Entry::new("Clarora-GPUI", &name) {
+                    match old {
+                        Some(value) => {
+                            let _ = entry.set_password(&value);
+                        }
+                        None => {
+                            let _ = entry.delete_credential();
+                        }
+                    }
                 }
             }
         } else {
@@ -127,12 +155,33 @@ pub fn store_config(
     let mut db = lib.db()?;
     let tx = db.transaction()?;
     for (name, value) in entries {
-        tx.execute("INSERT INTO local_credentials(name,value)VALUES(?,?) ON CONFLICT(name) DO UPDATE SET value=excluded.value",params![name,value])?;
+        tx.execute(
+            "INSERT INTO local_credentials(name,value)VALUES(?,?) ON CONFLICT(name) DO UPDATE SET value=excluded.value",
+            params![name, value],
+        )?;
     }
-    tx.execute("INSERT INTO app_settings(key,value)VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",params![setting,json])?;
+    for (key, value) in
+        std::iter::once((setting, json)).chain(extra.iter().map(|(k, v)| (*k, v.as_str())))
+    {
+        tx.execute(
+            "INSERT INTO app_settings(key,value)VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+            params![key, value],
+        )?;
+    }
     tx.commit()?;
     Ok(())
 }
+
+/// Store new credential names and their config reference atomically in ordinary mode.
+pub fn store_config(
+    lib: &Library,
+    setting: &str,
+    json: &str,
+    entries: &[(String, String)],
+) -> Result<()> {
+    store_config_with_settings(lib, setting, json, entries, &[])
+}
+
 pub fn set_secure_mode(lib: &Library, enabled: bool) -> Result<()> {
     // Share the session lock so a rotating ChatGPT refresh cannot change storage
     // mode between resolving its key and durably saving the replacement token.

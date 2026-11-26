@@ -100,7 +100,13 @@ impl Completed {
         _cx: &mut Context<AppView>,
     ) {
         match self {
-            Completed::Message(s) => app.report_status(FeedbackKind::Info, s),
+            Completed::Message(s) => {
+                if s.contains("已导出资料与附件") {
+                    app.settings.backup_estimate = None;
+                    app.settings.backup_estimate_error = None;
+                }
+                app.report_status(FeedbackKind::Info, s)
+            }
 
             Completed::Issue(s) => app.report_status(FeedbackKind::Error, s),
         }

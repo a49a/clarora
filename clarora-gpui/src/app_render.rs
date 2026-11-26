@@ -291,19 +291,7 @@ impl Render for AppView {
                     .flex()
                     .gap_3()
                     .items_center()
-                    .child(
-                        div()
-                            .size(px(36.))
-                            .rounded_xl()
-                            .bg(cx.theme().primary)
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .child(
-                                design::icon("meditation", cx.theme().primary_foreground)
-                                    .size(px(24.)),
-                            ),
-                    )
+                    .child(img("branding/clarora-mark.png").size(px(36.)))
                     .child(
                         div()
                             .flex()
@@ -400,11 +388,8 @@ impl Render for AppView {
                 MouseButton::Left,
                 cx.listener(|this, _, _, _| this.subtitle_text.borrow_mut().block_click = false),
             )
-            .on_action(cx.listener(|this, _: &ToggleFloatingImport, window, cx| {
-                this.toggle_floating_import(window, cx);
-            }))
-            .on_action(cx.listener(|this, _: &ImportAudioCommand, window, cx| {
-                this.handle(Action::CommandImport, window, cx);
+            .on_action(cx.listener(|this, _: &ToggleFloatingWindow, window, cx| {
+                this.toggle_floating_window(window, cx);
             }))
             .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, window, cx| {
                 if let Some(start) = this.audio.text_edge_drag {
@@ -571,8 +556,17 @@ impl Render for AppView {
                 if this.page != "flashcard" {
                     this.handle(Action::Page("flashcard".into()), window, cx);
                 }
+                if this.editing.is_some() || this.composer_open {
+                    // Reuse the open composer and its draft; never clear typed text.
+                    this.page_scroll.set_offset(Point::default());
+                    this.inputs["front"].update(cx, |state, cx| state.focus(window, cx));
+                    cx.notify();
+                    return;
+                }
                 this.composer_open = true;
-                this.page_scroll.scroll_to_bottom();
+                this.set("front", String::new(), window, cx);
+                this.set("back", String::new(), window, cx);
+                this.page_scroll.set_offset(Point::default());
                 this.inputs["front"].update(cx, |state, cx| state.focus(window, cx));
                 cx.notify();
             }))
@@ -679,6 +673,22 @@ impl Render for AppView {
                     cx.stop_propagation();
                     return;
                 }
+                if this.page == "ocr"
+                    && event.keystroke.key == "v"
+                    && !event.keystroke.modifiers.alt
+                    && !event.keystroke.modifiers.shift
+                    && (event.keystroke.modifiers.control
+                        || (cfg!(target_os = "macos") && event.keystroke.modifiers.platform))
+                    && !window.has_active_dialog(cx)
+                    && !window
+                        .context_stack()
+                        .iter()
+                        .any(|context| context.contains("Input") || context.contains("PopupMenu"))
+                {
+                    this.handle(Action::PasteOcrImage, window, cx);
+                    cx.stop_propagation();
+                    return;
+                }
                 if event.keystroke.modifiers.control
                     || (cfg!(target_os = "macos") && event.keystroke.modifiers.platform)
                 {
@@ -743,9 +753,15 @@ impl Render for AppView {
                             window,
                             cx,
                         ),
-                        "1" => this.handle(Action::Grade("again".into()), window, cx),
-                        "2" => this.handle(Action::Grade("hard".into()), window, cx),
-                        "3" => this.handle(Action::Grade("good".into()), window, cx),
+                        "1" if !event.keystroke.modifiers.alt => {
+                            this.handle(Action::Grade("again".into()), window, cx)
+                        }
+                        "2" if !event.keystroke.modifiers.alt => {
+                            this.handle(Action::Grade("hard".into()), window, cx)
+                        }
+                        "3" if !event.keystroke.modifiers.alt => {
+                            this.handle(Action::Grade("good".into()), window, cx)
+                        }
                         _ => {}
                     }
                 }
@@ -874,6 +890,32 @@ impl Render for AppView {
                                                     .disabled(self.tasks.foreground.is_running()),
                                                 )
                                             })
+                                            .when(self.page == "flashcard", |row| {
+                                                row.child(
+                                                    self.button(
+                                                        "add-sentence",
+                                                        if self.editing.is_some() {
+                                                            "取消编辑"
+                                                        } else if self.composer_open {
+                                                            "收起添加"
+                                                        } else {
+                                                            "＋ 添加句子"
+                                                        },
+                                                        Action::Composer,
+                                                        cx,
+                                                    )
+                                                    .outline()
+                                                    .h(px(32.))
+                                                    .px_3()
+                                                    .selected(self.composer_open)
+                                                    .tooltip(if cfg!(target_os = "macos") {
+                                                        "手动输入句子加入闪卡 · ⌘⇧N"
+                                                    } else {
+                                                        "手动输入句子加入闪卡 · Ctrl+Shift+N"
+                                                    }),
+                                                )
+                                            })
+                                            .when(self.page == "flashcard", |row| row.flex_wrap())
                                             .when(self.page == "listening", |row| {
                                                 row.child(self.audio_group_header_menu(cx))
                                                     .child(self.audio_current_header_menu(cx))
@@ -920,9 +962,9 @@ impl Render for AppView {
                                     .child(self.computer_focus_control(cx))
                                     .child(
                                         self.button(
-                                            "floating-import-toggle",
+                                            "floating-window-toggle",
                                             "悬浮窗",
-                                            Action::FloatingImport,
+                                            Action::FloatingWindow,
                                             cx,
                                         )
                                         .outline(),
@@ -944,7 +986,7 @@ impl Render for AppView {
             )
             .when_some(assistant, |view, assistant| view.child(assistant))
             .when(self.page == "listening" && self.audio.note_open, |view| {
-                view.child(self.audio_group_note_panel(window, cx))
+                view.child(self.audio_note_panel(window, cx))
             })
             .when(self.focus_note_open, |view| {
                 view.child(self.focus_note_overlay(window, cx))
