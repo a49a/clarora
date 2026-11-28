@@ -1,5 +1,7 @@
 use super::*;
 
+pub(super) const REFOCUS_MESSAGE: &str = "每次分神再回神都是对大脑的训练。";
+
 fn note_html(text: &str) -> SharedString {
     SharedString::from(format!(
         "<p>{}</p>",
@@ -109,6 +111,16 @@ impl AppView {
         } else {
             "待开始"
         };
+        let pending_review = self.timer.recent().first().filter(|r| r.review_pending);
+        let show_refocus_hint =
+            self.timer.active_round() && self.timer.is_running() && pending_review.is_none();
+        let hint_color: Hsla = if fullscreen {
+            rgb(0x9cb0a7).into()
+        } else {
+            cx.theme().muted_foreground
+        };
+        let inline_hint = show_refocus_hint && fullscreen && !compact;
+        let second_row_hint = show_refocus_hint && !inline_hint;
         let row = div()
             .flex()
             .items_center()
@@ -169,6 +181,16 @@ impl AppView {
                     )],
                     cx,
                 ))
+            })
+            .when(inline_hint, |row| {
+                row.child(
+                    div()
+                        .ml_auto()
+                        .min_w_0()
+                        .text_xs()
+                        .text_color(hint_color)
+                        .child(REFOCUS_MESSAGE),
+                )
             });
         div()
             .id("global-focus-timer")
@@ -193,10 +215,22 @@ impl AppView {
             .flex_col()
             .gap_2()
             .child(row)
-            .when_some(
-                self.timer.recent().first().filter(|r| r.review_pending),
-                |bar, round| bar.child(self.focus_review(round, true, cx)),
-            )
+            .when(second_row_hint, |bar| {
+                bar.child(
+                    div()
+                        .id("focus-refocus-message")
+                        .w_full()
+                        .min_w_0()
+                        .when(!compact && !fullscreen, |el| el.pl(px(26.)))
+                        .text_xs()
+                        .line_height(relative(1.35))
+                        .text_color(hint_color)
+                        .child(REFOCUS_MESSAGE),
+                )
+            })
+            .when_some(pending_review, |bar, round| {
+                bar.child(self.focus_review(round, true, cx))
+            })
             .into_any_element()
     }
 

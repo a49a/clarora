@@ -20,7 +20,7 @@ impl AppView {
             .as_ref()
             .map(|p| {
                 self.clip_catalog.ranges(
-                    &clip_marks::Source::video(p),
+                    &clip_marks::Source::video_for(&self.lib, p),
                     &self.video.cues,
                     &p.to_string_lossy(),
                 )

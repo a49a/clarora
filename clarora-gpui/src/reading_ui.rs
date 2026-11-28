@@ -36,8 +36,10 @@ impl AppView {
                             .child("书籍保存在本机，自动记住阅读进度"),
                     ),
             );
+            view = view.child(self.document_link_import_panel(busy, cx));
             view = view.child(self.document_library(busy, cx));
         } else {
+            view = view.child(self.document_link_import_panel(busy, cx));
             let content = if let Some(reading) = reading {
                 div()
                     .w_full()
@@ -60,6 +62,49 @@ impl AppView {
             }
         }
         view.into_any_element()
+    }
+
+    fn document_link_import_panel(&self, busy: bool, cx: &Context<Self>) -> AnyElement {
+        panel(cx)
+            .child(
+                div()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child("从 X / Twitter 链接导入"),
+            )
+            .child(
+                div()
+                    .text_sm()
+                    .text_color(cx.theme().muted_foreground)
+                    .child("粘贴公开推文链接，把正文保存为本机 TXT 书籍；图片和视频不会下载。"),
+            )
+            .child(self.field("document_url", "https://x.com/user/status/…"))
+            .child(
+                div()
+                    .flex()
+                    .gap_2()
+                    .flex_wrap()
+                    .child(
+                        self.button(
+                            "document-url-import",
+                            "导入链接",
+                            Action::ImportDocumentUrl(self.value("document_url", cx)),
+                            cx,
+                        )
+                        .primary()
+                        .disabled(busy),
+                    )
+                    .child(
+                        self.button(
+                            "document-clipboard-import",
+                            "粘贴剪贴板链接",
+                            Action::ImportDocumentClipboard,
+                            cx,
+                        )
+                        .outline()
+                        .disabled(busy),
+                    ),
+            )
+            .into_any_element()
     }
 
     pub(super) fn reading_header_actions(&self, cx: &Context<Self>) -> AnyElement {
@@ -275,14 +320,6 @@ impl AppView {
                 .flex_wrap()
                 .items_center()
                 .child(
-                    self.button("pdf-prev", "上一页", Action::PdfPage(-1), cx)
-                        .disabled(busy || self.pdf_page == 0),
-                )
-                .child(
-                    self.button("pdf-next", "下一页", Action::PdfPage(1), cx)
-                        .disabled(busy || self.pdf_page + 1 >= self.pdf_pages),
-                )
-                .child(
                     self.button("pdf-smaller", "缩小", Action::PdfZoom(-200), cx)
                         .disabled(busy || self.pdf_image.is_none()),
                 )
@@ -396,6 +433,88 @@ impl AppView {
             }))
     }
 
+    pub(super) fn reading_nav_dock(&self, cx: &Context<Self>) -> AnyElement {
+        let busy = self.tasks.foreground.is_running();
+        let (page, total) = if let Some(reading) = &self.ebook_reading {
+            (reading.page + 1, reading.book.pages.len())
+        } else if self.pdf_path.is_some() && self.pdf_pages > 0 {
+            (usize::from(self.pdf_page) + 1, usize::from(self.pdf_pages))
+        } else {
+            return div().into_any_element();
+        };
+        if total == 0 {
+            return div().into_any_element();
+        }
+        let progress = (page as f32 / total as f32).clamp(0., 1.);
+        let mut track = div()
+            .relative()
+            .w(px(96.))
+            .h(px(5.))
+            .rounded_full()
+            .bg(cx.theme().muted);
+        track = track.child(
+            div()
+                .absolute()
+                .left_0()
+                .top_0()
+                .bottom_0()
+                .w(relative(progress))
+                .rounded_full()
+                .bg(cx.theme().primary),
+        );
+        div()
+            .absolute()
+            .bottom(px(14.))
+            .left_0()
+            .right_0()
+            .flex()
+            .justify_center()
+            .child(
+                div()
+                    .occlude()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .px_3()
+                    .py_2()
+                    .rounded_full()
+                    .border_1()
+                    .border_color(cx.theme().border)
+                    .bg(cx.theme().popover.opacity(0.94))
+                    .shadow_lg()
+                    .child(
+                        self.button("dock-prev", "←", Action::PdfPage(-1), cx)
+                            .disabled(busy || page <= 1),
+                    )
+                    .child(
+                        div()
+                            .min_w(px(72.))
+                            .text_center()
+                            .text_sm()
+                            .child(format!("{page} / {total}")),
+                    )
+                    .child(track)
+                    .child(
+                        self.button("dock-next", "→", Action::PdfPage(1), cx)
+                            .disabled(busy || page >= total),
+                    )
+                    .child(
+                        div()
+                            .id("reading-back-to-top")
+                            .cursor_pointer()
+                            .px_2()
+                            .py_1()
+                            .rounded_md()
+                            .hover(|style| style.bg(cx.theme().accent))
+                            .child("↑")
+                            .on_click(cx.listener(|this, _, _, _| {
+                                this.page_scroll.set_offset(point(px(0.), px(0.)));
+                            })),
+                    ),
+            )
+            .into_any_element()
+    }
+
     fn reading_heading(&self, reading: &ebook::Reading, busy: bool, cx: &Context<Self>) -> Div {
         let count = reading.book.pages.len();
         div()
@@ -433,14 +552,6 @@ impl AppView {
                     .gap_2()
                     .flex_wrap()
                     .items_center()
-                    .child(
-                        self.button("ebook-prev", "上一段", Action::PdfPage(-1), cx)
-                            .disabled(busy || reading.page == 0),
-                    )
-                    .child(
-                        self.button("ebook-next", "下一段", Action::PdfPage(1), cx)
-                            .disabled(busy || reading.page + 1 >= count),
-                    )
                     .child(
                         self.button("ebook-smaller", "A−", Action::PdfZoom(-200), cx)
                             .disabled(busy || reading.font_size <= 14),

@@ -293,156 +293,249 @@ pub(super) fn content(app: &AppView, cx: &mut Context<AppView>) -> Div {
     content
 }
 
-fn focus_periods_panel(app: &AppView, day: &str, cx: &Context<AppView>) -> Div {
-    use clarora_gpui::focus_periods::{self, DaySegment};
+#[derive(Clone)]
+struct TimelineBlock {
+    start: f32,
+    width: f32,
+    pause: bool,
+    ongoing: bool,
+    clipped_start: bool,
+    clipped_end: bool,
+}
+
+fn timeline_blocks(
+    segments: &[clarora_gpui::focus_periods::Segment],
+    day: &str,
+) -> (Vec<TimelineBlock>, u64, u64, usize) {
+    use clarora_gpui::focus_periods;
+    let Some((day_start, day_end)) = focus_periods::day_bounds(day) else {
+        return (vec![], 0, 0, 0);
+    };
+    let span = (day_end - day_start).max(1) as f64;
     let now = clarora_gpui::focus_timer::now_ms();
-    let segments = focus_periods::parse(&app.data.focus_segments);
-    let mut groups: std::collections::BTreeMap<String, Vec<DaySegment>> =
-        std::collections::BTreeMap::new();
-    for segment in &segments {
-        if let Some(view) = focus_periods::clip_to_day(segment, day, now) {
-            groups
-                .entry(segment.round_id.clone())
-                .or_default()
-                .push(view);
+    let mut blocks = vec![];
+    let mut focus_ms = 0;
+    let mut pause_ms = 0;
+    let mut rounds = std::collections::BTreeSet::new();
+    for segment in segments {
+        let Some(view) = focus_periods::clip_to_day(segment, day, now) else {
+            continue;
+        };
+        rounds.insert(segment.round_id.clone());
+        focus_ms += view.focus_ms();
+        pause_ms += view.pause_ms();
+        let start = (view.start_ms - day_start) as f64 / span;
+        let width = (view.end_ms - view.start_ms) as f64 / span;
+        blocks.push(TimelineBlock {
+            start: start as f32,
+            width: width.max(0.002) as f32,
+            pause: !segment.is_focus(),
+            ongoing: view.ongoing,
+            clipped_start: view.clipped_start,
+            clipped_end: view.clipped_end,
+        });
+    }
+    blocks.sort_by(|a, b| a.pause.cmp(&b.pause));
+    (blocks, focus_ms, pause_ms, rounds.len())
+}
+
+fn timeline_track(
+    blocks: &[TimelineBlock],
+    legacy: &[(u64, u64, u64)],
+    day: &str,
+    height: f32,
+    cx: &Context<AppView>,
+) -> Div {
+    use clarora_gpui::focus_periods;
+    let Some((day_start, day_end)) = focus_periods::day_bounds(day) else {
+        return div();
+    };
+    let span = (day_end - day_start).max(1) as f64;
+    let now = clarora_gpui::focus_timer::now_ms();
+    let mut track = div()
+        .relative()
+        .w_full()
+        .h(px(height))
+        .min_w_0()
+        .rounded_lg()
+        .bg(cx.theme().muted);
+    for fraction in [0.25_f32, 0.5, 0.75] {
+        track = track.child(
+            div()
+                .absolute()
+                .top_0()
+                .bottom_0()
+                .left(relative(fraction))
+                .w(px(1.))
+                .bg(cx.theme().border.opacity(0.7)),
+        );
+    }
+    let inner_height = (height - 6.).max(6.);
+    for block in blocks {
+        let color = if block.pause {
+            cx.theme().warning
+        } else {
+            cx.theme().primary
+        };
+        let block_height = if block.pause {
+            inner_height * 0.62
+        } else {
+            inner_height
+        };
+        let mut element = div()
+            .absolute()
+            .bottom(px(3.))
+            .left(relative(block.start))
+            .w(relative(block.width))
+            .min_w(px(3.))
+            .h(px(block_height))
+            .rounded_md()
+            .bg(if block.ongoing {
+                color
+            } else if block.pause {
+                color.opacity(0.35)
+            } else {
+                color.opacity(0.8)
+            });
+        if block.clipped_start {
+            element = element.child(
+                div()
+                    .absolute()
+                    .left(px(1.))
+                    .top_0()
+                    .text_xs()
+                    .text_color(cx.theme().background)
+                    .child("⇠"),
+            );
         }
+        if block.ongoing {
+            element = element.border_r_2().border_color(cx.theme().background);
+        }
+        if block.clipped_end {
+            element = element.child(
+                div()
+                    .absolute()
+                    .right(px(1.))
+                    .top_0()
+                    .text_xs()
+                    .text_color(cx.theme().background)
+                    .child("⇢"),
+            );
+        }
+        track = track.child(element);
     }
-    for views in groups.values_mut() {
-        views.sort_by_key(|view| view.start_ms);
+    for (ended, _actual, _) in legacy {
+        if *ended < day_start || *ended >= day_end {
+            continue;
+        }
+        let left = (*ended - day_start) as f64 / span;
+        track = track.child(
+            div()
+                .absolute()
+                .top(px(height / 2. - 4.))
+                .left(relative(left as f32))
+                .w(px(8.))
+                .h(px(8.))
+                .ml(px(-4.))
+                .rounded_full()
+                .border_1()
+                .border_color(cx.theme().muted_foreground),
+        );
     }
-    let segmented_rounds: std::collections::BTreeSet<String> = segments
+    if now >= day_start && now < day_end {
+        let left = (now - day_start) as f64 / span;
+        track = track.child(
+            div()
+                .absolute()
+                .top_0()
+                .bottom_0()
+                .left(relative(left as f32))
+                .w(px(1.))
+                .bg(cx.theme().danger),
+        );
+    }
+    track
+}
+
+fn focus_periods_panel(app: &AppView, day: &str, cx: &Context<AppView>) -> Div {
+    use clarora_gpui::focus_periods;
+    let segments = focus_periods::parse(&app.data.focus_segments);
+    let (blocks, focus_ms, pause_ms, rounds) = timeline_blocks(&segments, day);
+    let segmented: std::collections::BTreeSet<String> = segments
         .iter()
         .map(|segment| segment.round_id.clone())
         .collect();
-    let old_rounds =
-        focus_periods::legacy_rounds_for_day(&app.data.focus_sessions, day, &segmented_rounds);
-
-    let mut entries: Vec<(u64, bool, Vec<DaySegment>, Option<(u64, u64)>)> = Vec::new();
-    for views in groups.into_values() {
-        let Some(first) = views.first() else {
-            continue;
-        };
-        entries.push((first.start_ms, false, views, None));
-    }
-    for (_, ended, actual) in old_rounds {
-        entries.push((ended, true, Vec::new(), Some((ended, actual))));
-    }
-    entries.sort_by_key(|(start, _, _, _)| *start);
-
-    let focus_ms = entries
+    let legacy = focus_periods::legacy_rounds_for_day(&app.data.focus_sessions, day, &segmented);
+    let legacy_total: u64 = legacy.iter().map(|(_, _, actual)| *actual).sum();
+    let legacy_marks: Vec<(u64, u64, u64)> = legacy
         .iter()
-        .map(|(_, _, views, old)| {
-            views
-                .iter()
-                .map(DaySegment::focus_ms)
-                .sum::<u64>()
-                .saturating_add(old.map_or(0, |(_, actual)| actual))
-        })
-        .sum::<u64>();
-    let mut list = div().flex().flex_col().gap_2();
-    if entries.is_empty() {
-        list = list.child(
-            div()
-                .text_sm()
-                .text_color(cx.theme().muted_foreground)
-                .child("这一天还没有专注记录。"),
-        );
+        .map(|(_, ended, actual)| (*ended, *actual, 0))
+        .collect();
+    let timeline = timeline_track(&blocks, &legacy_marks, day, 34., cx);
+    let mut ticks = div()
+        .flex()
+        .justify_between()
+        .w_full()
+        .text_xs()
+        .text_color(cx.theme().muted_foreground);
+    for label in [
+        "04:00", "08:00", "12:00", "16:00", "20:00", "次日00", "次日04",
+    ] {
+        ticks = ticks.child(label);
     }
-    for (index, (start, old, views, old_actual)) in entries.into_iter().enumerate() {
-        if old {
-            let (ended, actual) = old_actual.unwrap_or((start, 0));
-            list = list.child(
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .items_center()
-                    .gap_2()
-                    .child(
-                        div()
-                            .text_sm()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child(format!("第 {} 轮", index + 1)),
-                    )
-                    .child(
-                        div()
-                            .text_sm()
-                            .text_color(cx.theme().muted_foreground)
-                            .child(format!(
-                                "{} 结束 · 实际 {}（旧记录）",
-                                focus_periods::display_time(ended, day),
-                                focus_periods::format_duration(actual)
-                            )),
-                    ),
-            );
-            continue;
-        }
-        let mut group = div().flex().flex_col().gap_1();
-        let crossed = views
-            .iter()
-            .any(|view| view.clipped_start || view.clipped_end);
-        let round_start = views
-            .first()
-            .map(|view| view.segment.started_ms)
-            .map(|start| focus_periods::display_time(start, day))
-            .unwrap_or_default();
-        group = group.child(
+    let mut recent = div().flex().flex_col().gap_1();
+    let today = chrono::Local::now().date_naive();
+    for offset in (0..14).rev() {
+        let date = (today - chrono::Duration::days(offset))
+            .format("%Y-%m-%d")
+            .to_string();
+        let (day_blocks, day_focus, _, _) = timeline_blocks(&segments, &date);
+        let selected = date == day;
+        let is_today = date == clarora_gpui::data::current_study_day();
+        let date_for_click = date.clone();
+        let mut row_track = timeline_track(&day_blocks, &[], &date, 12., cx);
+        row_track = row_track.w(relative(0.82));
+        recent = recent.child(
             div()
+                .id(ElementId::Name(format!("focus-day-{offset}").into()))
                 .flex()
                 .items_center()
                 .gap_2()
+                .px_2()
+                .py_1()
+                .rounded_md()
+                .when(selected, |row| row.bg(cx.theme().accent))
+                .cursor_pointer()
+                .child(div().w(px(66.)).text_xs().child(format!(
+                    "{}{}",
+                    &date[5..],
+                    if is_today { " 今" } else { "" }
+                )))
+                .child(row_track)
                 .child(
                     div()
-                        .text_sm()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .child(format!("第 {} 轮", index + 1)),
+                        .w(px(58.))
+                        .text_xs()
+                        .text_color(cx.theme().muted_foreground)
+                        .child(if day_focus == 0 {
+                            "—".into()
+                        } else {
+                            focus_periods::format_duration(day_focus)
+                        }),
                 )
-                .when(crossed, |this| {
-                    this.child(
-                        div()
-                            .text_xs()
-                            .text_color(cx.theme().muted_foreground)
-                            .child(format!("跨学习日 · 同一轮 · 起始 {round_start}")),
-                    )
-                }),
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.handle(Action::StatsDay(date_for_click.clone()), window, cx);
+                })),
         );
-        for view in views {
-            let start = focus_periods::display_time(view.start_ms, day);
-            let label = if view.ongoing {
-                if view.segment.kind == focus_periods::PAUSE {
-                    format!("{start} 起 · 暂停中")
-                } else {
-                    format!("{start} 起 · 专注中")
-                }
-            } else {
-                let end = focus_periods::display_time(view.end_ms, day);
-                let duration = if view.segment.kind == focus_periods::PAUSE {
-                    view.pause_ms()
-                } else {
-                    view.focus_ms()
-                };
-                format!(
-                    "{start}–{end} {} · {}",
-                    if view.segment.kind == focus_periods::PAUSE {
-                        "暂停"
-                    } else {
-                        "专注"
-                    },
-                    focus_periods::format_duration(duration)
-                )
-            };
-            group = group.child(
-                div()
-                    .text_sm()
-                    .text_color(if view.segment.kind == focus_periods::PAUSE {
-                        cx.theme().muted_foreground
-                    } else {
-                        cx.theme().foreground
-                    })
-                    .child(label),
-            );
-        }
-        list = list.child(group);
     }
+    let summary = format!(
+        "{} · {} 轮 · 专注 {} · 轮内暂停 {} · 旧记录 {}",
+        day,
+        rounds,
+        focus_periods::format_duration(focus_ms + legacy_total),
+        focus_periods::format_duration(pause_ms),
+        legacy.len()
+    );
     panel(cx)
         .child(
             div()
@@ -455,13 +548,36 @@ fn focus_periods_panel(app: &AppView, day: &str, cx: &Context<AppView>) -> Div {
                     div()
                         .text_sm()
                         .text_color(cx.theme().muted_foreground)
-                        .child(format!(
-                            "当天实际专注 {}",
-                            focus_periods::format_duration(focus_ms)
-                        )),
+                        .child(summary),
                 ),
         )
-        .child(list)
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .gap_2()
+                .child("04:00 — 次日 04:00 时间轴")
+                .child(timeline)
+                .child(ticks)
+                .child(
+                    div()
+                        .flex()
+                        .gap_3()
+                        .text_xs()
+                        .text_color(cx.theme().muted_foreground)
+                        .child("▮ 专注")
+                        .child("▯ 轮内暂停")
+                        .child("● 旧记录结束")
+                        .child("红线 现在"),
+                ),
+        )
+        .child(div().h(px(1.)).bg(cx.theme().border))
+        .child(
+            div()
+                .font_weight(FontWeight::SEMIBOLD)
+                .child("最近 14 天分布 · 点击切换日期"),
+        )
+        .child(recent)
 }
 
 fn audio_playback_stats(app: &AppView, cx: &Context<AppView>) -> Div {

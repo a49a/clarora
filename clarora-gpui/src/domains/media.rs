@@ -386,7 +386,7 @@ impl Command {
                 let source = if is_audio {
                     clip_marks::Source::audio(&app.audio.current_id)
                 } else {
-                    clip_marks::Source::video(&path)
+                    clip_marks::Source::video_for(&app.lib, &path)
                 };
                 app.begin_scoped(
                     TaskScope::Application,
@@ -414,7 +414,7 @@ impl Command {
                     .clone();
                 let (front, back) = subtitles::languages(std::slice::from_ref(&cue));
                 ensure!(!front.trim().is_empty(), "本句没有可保存的原文");
-                let source = clip_marks::Source::video(&path);
+                let source = clip_marks::Source::video_for(&app.lib, &path);
                 app.begin_scoped(
                     TaskScope::Application,
                     "正在导出本句…",

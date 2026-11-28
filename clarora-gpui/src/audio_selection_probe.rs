@@ -382,10 +382,16 @@ impl Flow {
             10 => {
                 self.assert_quote(app)?;
                 cases.push(json!({"case":"audio transcript ask AI preserves exact multilingual selection","passed":true}));
-                while !app.assistant.references.is_empty() {
-                    app.handle(Action::AssistantRemove(0), window, cx);
-                }
                 app.handle(Action::Assistant, window, cx);
+                app.chat.history.push(json!({
+                    "role": "user",
+                    "content": "切换盲听前的旧问题",
+                    "references": [{
+                        "text": format!("HIDDEN-FULL-TRANSCRIPT-{}", self.expected),
+                        "kind": "transcript_background",
+                        "source": "audio"
+                    }]
+                }));
                 app.handle(Action::AudioBlind(true), window, cx);
                 Self::draw(window, cx);
             }
@@ -397,11 +403,20 @@ impl Flow {
                     "blind listening leaked prior subtitle selection"
                 );
                 cases.push(json!({"case":"audio blind mode clears selection and offers no hidden subtitle quote","passed":true}));
+                let cleaned = app.outbound_chat_history();
+                let outbound = serde_json::to_string(&clarora_gpui::assistant::messages(
+                    "盲听问题",
+                    &app.assistant.references,
+                    &cleaned,
+                )?)?;
+                ensure!(
+                    cleaned.iter().all(|turn| turn.get("references").is_none())
+                        && !outbound.contains("HIDDEN-FULL-TRANSCRIPT"),
+                    "盲听发送历史仍包含切换前的隐藏全文引用"
+                );
+                cases.push(json!({"case":"blind listening strips hidden transcript references from outbound history","passed":true}));
                 if !app.assistant_open {
                     app.handle(Action::Assistant, window, cx);
-                }
-                while !app.assistant.references.is_empty() {
-                    app.handle(Action::AssistantRemove(0), window, cx);
                 }
                 app.handle(Action::AssistantCurrent, window, cx);
                 ensure!(
@@ -421,6 +436,20 @@ impl Flow {
                     "盲听揭晓后引用区没有原文"
                 );
                 ensure!(app.assistant.expanded, "盲听揭晓后引用预览没有展开");
+                let final_payload = serde_json::to_string(&clarora_gpui::assistant::messages(
+                    "盲听问题",
+                    &app.assistant.references,
+                    &cleaned,
+                )?)?;
+                let hidden_next = app.audio.cues.get(1).map(|cue| cue.text.clone());
+                ensure!(
+                    final_payload.contains(&expected)
+                        && !final_payload.contains("HIDDEN-FULL-TRANSCRIPT")
+                        && hidden_next
+                            .as_deref()
+                            .is_none_or(|text| !final_payload.contains(text)),
+                    "盲听最终负载没有只保留揭晓后的单句引用"
+                );
                 cases.push(json!({"case":"blind listening quotes only the revealed sentence and expands the preview","passed":true}));
                 while !app.assistant.references.is_empty() {
                     app.handle(Action::AssistantRemove(0), window, cx);

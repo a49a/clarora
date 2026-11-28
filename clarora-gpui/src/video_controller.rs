@@ -81,6 +81,59 @@ impl AppView {
         let origin = self.media.session.revision();
         let group = self.video.group.clone();
         let downloads = self.tasks.downloads.clone();
+        let target = match self
+            .video
+            .collection
+            .items
+            .iter()
+            .find(|video| {
+                video
+                    .series
+                    .as_ref()
+                    .is_some_and(|candidate| candidate.base == series.base)
+            })
+            .map(|video| video.id.clone())
+        {
+            Some(favorite) => {
+                let Some(part_number) = series.parts.get(index).map(|part| part.number) else {
+                    return;
+                };
+                let slot = series
+                    .parts
+                    .get(index)
+                    .and_then(|part| part.path.clone())
+                    .or_else(|| {
+                        series.url(index).ok().and_then(|_url| {
+                            clarora_gpui::video_source::Origin::from_bilibili_series(&series, index)
+                                .ok()
+                                .and_then(|origin| origin.restore_path(&self.lib).ok())
+                        })
+                    });
+                let Some(slot) = slot else {
+                    self.report_status(
+                        FeedbackKind::Error,
+                        "无法确定分P下载槽位，请重新读取选集".into(),
+                    );
+                    return;
+                };
+                match clarora_gpui::video_model::ensure_target_slot(
+                    &self.lib,
+                    &favorite,
+                    &clarora_gpui::video_model::PartKey::BilibiliPart(part_number),
+                    &slot,
+                ) {
+                    Ok(target) => Some(target),
+                    Err(error) => {
+                        self.report_status(
+                            FeedbackKind::Error,
+                            format!("无法建立分P任务目标：{error}"),
+                        );
+                        return;
+                    }
+                }
+            }
+            None => None,
+        };
         self.begin_scoped(
             TaskScope::Application,
             &format!("正在准备 P{}…", index + 1),
@@ -90,6 +143,7 @@ impl AppView {
                     series,
                     index,
                     path,
+                    target,
                     origin,
                     from_end,
                     resume,
@@ -186,7 +240,7 @@ impl AppView {
                 Some(group) => (None, group),
                 None => (self.video.series.as_ref(), self.video.group.as_str()),
             };
-            let ids = videos.add_in_group_with_origin(
+            let ids = videos.activate_in_group_with_origin(
                 &[path],
                 series,
                 group,
@@ -205,6 +259,9 @@ impl AppView {
             }
         };
         let path = video.path;
+        // B4: the active playback target is a typed binding, not the current
+        // selected index or Series.base.
+        let _ = clarora_gpui::video_model::record_active(&self.lib, &video.id, &path);
         self.video.progress_key = Some(video_progress::item_key(&self.video.collection, &path));
         self.reset_audio_sentence_request();
         self.reset_video_sentence_request();
@@ -223,7 +280,16 @@ impl AppView {
                 .position(|p| p.path.as_ref() == Some(&path));
             let _ = series.save(&self.lib);
         }
-        let parts_key = self.video.series.as_ref().map(video_progress::series_key);
+        let parts_key = self.video.series.as_ref().map(|series| {
+            clarora_gpui::video_model::parts_key_for_series_lib(
+                &self.lib,
+                &self.video.collection,
+                series,
+            )
+            .ok()
+            .flatten()
+            .unwrap_or_else(|| video_progress::series_key(series))
+        });
         if parts_key != self.video.parts_series_key {
             self.video.parts_series_key = parts_key;
             self.restore_parts_anchor(self.video.parts_series_key.as_deref());
@@ -297,7 +363,8 @@ impl AppView {
     }
     pub(super) fn prepare_video_material(&mut self, scope: video_qa::Scope) -> Result<()> {
         let path = self.media.session.path.as_ref().context("请先打开视频")?;
-        match video_qa::build(
+        match video_qa::build_for_lib(
+            &self.lib,
             path,
             &self.video.cues,
             scope,
@@ -752,9 +819,35 @@ impl AppView {
         {
             return false;
         }
+        let repeat_active = self.video.sentence_repeat.is_some()
+            || self
+                .media
+                .session
+                .video_sentence()
+                .is_some_and(|session| session.total.is_some());
+        let position = self.media.player.snapshot().position;
+        let at_first_sentence = !repeat_active
+            && self
+                .video
+                .cues
+                .first()
+                .is_some_and(|cue| position <= cue.start + 0.05);
+        let at_last_sentence = !repeat_active
+            && self
+                .video
+                .cues
+                .last()
+                .is_some_and(|cue| position >= cue.end - 0.05);
         let action = match event.keystroke.key.as_str() {
             "right" if modifiers.shift => Action::VideoArrow(true, event.is_held),
             "left" if modifiers.shift => Action::VideoArrow(false, event.is_held),
+            // Plain arrows must not leave single-sentence repeat and fall back
+            // to normal seek playback. At the first/last sentence, VideoArrow
+            // also restores the previous/next video confirmation path.
+            "right" if repeat_active || at_last_sentence => Action::VideoArrow(true, event.is_held),
+            "left" if repeat_active || at_first_sentence => {
+                Action::VideoArrow(false, event.is_held)
+            }
             "right" => Action::Seek(SEEK_STEP),
             "left" => Action::Seek(-SEEK_STEP),
             "escape" if self.video.part_confirmation.is_some() => Action::VideoCancelPart,

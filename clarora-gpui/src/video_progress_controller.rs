@@ -7,6 +7,12 @@ use clarora_gpui::{
 };
 
 impl AppView {
+    fn v2_progress_key(&self, path: &Path) -> Option<String> {
+        clarora_gpui::video_model::progress_key_for_path(&self.lib, &self.video.collection, path)
+            .ok()
+            .flatten()
+    }
+
     fn parts_anchor_snapshot(&self) -> Option<(String, PartsAnchor)> {
         let series = self.video.series.as_ref()?;
         if series.parts.is_empty() {
@@ -22,8 +28,16 @@ impl AppView {
         }
         let top = (-offset / PART_ROW_HEIGHT).max(0.);
         let index = (top.floor() as usize).min(series.parts.len() - 1);
+        let key = clarora_gpui::video_model::parts_key_for_series_lib(
+            &self.lib,
+            &self.video.collection,
+            series,
+        )
+        .ok()
+        .flatten()
+        .unwrap_or_else(|| video_progress::series_key(series));
         Some((
-            video_progress::series_key(series),
+            key,
             PartsAnchor {
                 index,
                 offset: (top - index as f32).clamp(0., 0.999_9),
@@ -35,7 +49,24 @@ impl AppView {
         let Some((key, anchor)) = self.parts_anchor_snapshot() else {
             return false;
         };
-        self.video_progress.record_parts_anchor(key, anchor).is_ok()
+        let v2_key = self.video.series.as_ref().and_then(|series| {
+            clarora_gpui::video_model::parts_key_for_series_lib(
+                &self.lib,
+                &self.video.collection,
+                series,
+            )
+            .ok()
+            .flatten()
+        });
+        let old_key = self.video.series.as_ref().map(video_progress::series_key);
+        let ok = self.video_progress.record_parts_anchor(key, anchor).is_ok();
+        if let Some(v2_key) = v2_key {
+            let _ = self.video_progress.record_parts_alias(v2_key, anchor);
+        }
+        if let Some(old_key) = old_key {
+            let _ = self.video_progress.record_parts_alias(old_key, anchor);
+        }
+        ok
     }
 
     pub(super) fn reset_parts_scroll(&self) {
@@ -61,8 +92,24 @@ impl AppView {
             .current
             .unwrap_or(series.requested)
             .min(series.parts.len() - 1);
-        let anchor = key
+        let v2_key = clarora_gpui::video_model::parts_key_for_series_lib(
+            &self.lib,
+            &self.video.collection,
+            series,
+        )
+        .ok()
+        .flatten();
+        let anchor = v2_key
+            .as_deref()
             .and_then(|key| self.video_progress.parts_anchor(key))
+            .or_else(|| {
+                key.filter(|key| Some(*key) != v2_key.as_deref())
+                    .and_then(|key| self.video_progress.parts_anchor(key))
+            })
+            .or_else(|| {
+                self.video_progress
+                    .parts_anchor(&video_progress::series_key(series))
+            })
             .filter(|anchor| anchor.index < series.parts.len());
         self.reset_parts_scroll();
         if let Some(anchor) = anchor {
@@ -191,11 +238,19 @@ impl AppView {
             && self.video.sentence_repeat.is_none();
         let key = video_progress::item_key(&self.video.collection, &path);
         let item = self.progress_item(position, completed);
-        if self.video_progress.record(key.clone(), item).is_err() {
+        let v2_key = self.v2_progress_key(&path);
+        if self
+            .video_progress
+            .record(key.clone(), item.clone())
+            .is_err()
+        {
             if parts_saved {
                 let _ = self.video_progress.save(&self.lib);
             }
             return;
+        }
+        if let Some(v2_key) = v2_key {
+            let _ = self.video_progress.record_alias(v2_key, item);
         }
         let _ = self.video_progress.save(&self.lib);
         self.video.progress_key = Some(key);
@@ -204,7 +259,16 @@ impl AppView {
     fn saved_item(&mut self, path: &Path) -> (String, Option<Item>) {
         let key = video_progress::item_key(&self.video.collection, path);
         self.video_progress.seed_legacy(&self.lib, &key, path);
-        let item = self.video_progress.get(&key).cloned();
+        let v2_key = self.v2_progress_key(path);
+        let v2_item = v2_key
+            .as_ref()
+            .and_then(|key| self.video_progress.get_compatible(key));
+        let old_item = self.video_progress.get_compatible(&key);
+        let item = match (v2_item, old_item) {
+            (Some(v2), Some(old)) if old.updated_ms > v2.updated_ms => Some(old),
+            (Some(v2), _) => Some(v2),
+            (None, old) => old,
+        };
         (key, item)
     }
 
@@ -275,7 +339,15 @@ impl AppView {
         };
         let key = video_progress::item_key(&self.video.collection, &path);
         let item = self.progress_item(playback.duration, true);
-        if self.video_progress.record(key.clone(), item).is_ok() {
+        let v2_key = self.v2_progress_key(&path);
+        if self
+            .video_progress
+            .record(key.clone(), item.clone())
+            .is_ok()
+        {
+            if let Some(v2_key) = v2_key {
+                let _ = self.video_progress.record_alias(v2_key, item);
+            }
             let _ = self.video_progress.save(&self.lib);
             self.video.progress_key = Some(key);
         }
@@ -289,7 +361,19 @@ impl AppView {
             .and_then(|part| part.path.clone())
             .unwrap_or_else(|| video.path.clone());
         let key = video_progress::item_key(&self.video.collection, &path);
-        let item = self.video_progress.get(&key).cloned().or_else(|| {
+        let v2_key = clarora_gpui::video_model::progress_key_for_video(&self.lib, video, &path)
+            .ok()
+            .flatten();
+        let v2_item = v2_key
+            .as_ref()
+            .and_then(|key| self.video_progress.get_compatible(key));
+        let old_item = self.video_progress.get_compatible(&key);
+        let item = match (v2_item, old_item) {
+            (Some(v2), Some(old)) if old.updated_ms > v2.updated_ms => Some(old),
+            (Some(v2), _) => Some(v2),
+            (None, old) => old,
+        }
+        .or_else(|| {
             video_progress::legacy_position(&self.lib, &path).map(|position| Item {
                 position,
                 completed: false,
@@ -303,6 +387,27 @@ impl AppView {
     }
 
     fn part_key(&self, series: &clarora_gpui::bilibili::Series, index: usize) -> Option<String> {
+        if let Some(video) = self
+            .video
+            .collection
+            .items
+            .iter()
+            .filter(|video| {
+                video
+                    .series
+                    .as_ref()
+                    .is_some_and(|old| old.base == series.base)
+            })
+            .min_by_key(|video| {
+                usize::from(Some(video.id.as_str()) != self.video.collection.selected.as_deref())
+            })
+            && let Some(path) = series.parts.get(index).and_then(|part| part.path.as_ref())
+            && let Ok(Some(key)) =
+                clarora_gpui::video_model::progress_key_for_video(&self.lib, video, path)
+            && self.video_progress.get_compatible(&key).is_some()
+        {
+            return Some(key);
+        }
         video_progress::series_item_key(&self.video.collection, series, index).or_else(|| {
             series
                 .parts
@@ -320,7 +425,7 @@ impl AppView {
     ) -> Option<f64> {
         let key = self.part_key(series, index)?;
         self.video_progress
-            .get(&key)
+            .get_compatible(&key)
             .filter(|item| !item.completed && item.position > 0.)
             .map(|item| item.position)
     }
@@ -331,7 +436,7 @@ impl AppView {
         index: usize,
     ) -> Option<Reading> {
         let key = self.part_key(series, index)?;
-        self.video_progress.get(&key).map(|item| {
+        self.video_progress.get_compatible(&key).map(|item| {
             if item.completed {
                 Reading {
                     tab: item.reading.tab,

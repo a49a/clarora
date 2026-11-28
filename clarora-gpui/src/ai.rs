@@ -631,8 +631,10 @@ fn ocr_with_name(
     cancel: &Cancel,
 ) -> Result<String> {
     ensure!(!cancel.load(Ordering::SeqCst), "已取消");
+    let size = fs::metadata(path)?.len();
+    ensure!(size <= 30 * 1024 * 1024, "图片超过 30 MB");
+    ensure!(!cancel.load(Ordering::SeqCst), "已取消");
     let bytes = fs::read(path)?;
-    ensure!(bytes.len() <= 30 * 1024 * 1024, "图片超过 30 MB");
     let mime = match path
         .extension()
         .and_then(|s| s.to_str())
@@ -889,15 +891,35 @@ pub fn transcribe_with_model(
     result
 }
 pub fn translate(lib: &Library, cues: &[Cue], cancel: &Cancel) -> Result<Vec<Cue>> {
-    let payload = cues
+    translate_to(
+        lib,
+        cues,
+        crate::language::TargetLang::from_library(lib),
+        cancel,
+    )
+}
+
+pub fn translate_to(
+    lib: &Library,
+    cues: &[Cue],
+    target: crate::language::TargetLang,
+    cancel: &Cancel,
+) -> Result<Vec<Cue>> {
+    let source = cues
         .iter()
         .enumerate()
-        .map(|(i, c)| json!({"id":i,"text":c.text}))
+        .map(|(i, c)| json!({"id":i,"text":target.source_text(&c.text)}))
         .collect::<Vec<_>>();
+    ensure!(
+        source.iter().all(|row| row["text"]
+            .as_str()
+            .is_some_and(|text| !text.trim().is_empty())),
+        "有字幕缺少可翻译的英文原文"
+    );
     let answer = chat(
         lib,
-        "把每条字幕翻译为中文。只返回 JSON 数组，每个对象包含 id 和 text，保持条数和 id。",
-        &serde_json::to_string(&payload)?,
+        target.prompt(),
+        &serde_json::to_string(&source)?,
         &[],
         cancel,
         |_| {},
@@ -914,18 +936,16 @@ pub fn translate(lib: &Library, cues: &[Cue], cancel: &Cancel) -> Result<Vec<Cue
         .enumerate()
         .map(|(i, c)| {
             ensure!(values[i]["id"].as_u64() == Some(i as u64), "翻译编号不一致");
+            let original = target.source_text(&c.text);
             let translated = values[i]["text"].as_str().context("翻译文字缺失")?;
+            target.validate(&original, translated)?;
             Ok(Cue {
                 start: c.start,
                 end: c.end,
                 text: format!(
                     "{}\n{}",
-                    c.text
-                        .lines()
-                        .filter(|s| !s.chars().any(|c| ('\u{3400}'..='\u{9fff}').contains(&c)))
-                        .collect::<Vec<_>>()
-                        .join("\n"),
-                    translated
+                    original.trim(),
+                    translated.trim().replace(['\r', '\n'], " ")
                 ),
             })
         })
@@ -941,7 +961,10 @@ pub fn key_points(lib: &Library, cues: &[Cue], cancel: &Cancel) -> Result<Vec<Ke
     ensure!(!passage.is_empty(), "请先加载原文字幕");
     let answer = chat(
         lib,
-        "选择最多30个值得学习的原文词汇或短语。只返回JSON数组，每项严格为{\"text\":\"原文中逐字出现的词汇或短语\",\"translation\":\"简短中文解释\"}，不要附加说明或改写原文。",
+        &format!(
+            "选择最多30个值得学习的原文词汇或短语。只返回JSON数组，每项严格为{{\"text\":\"原文中逐字出现的词汇或短语\",\"translation\":\"{}\"}}，不要附加说明或改写原文。",
+            crate::language::TargetLang::from_library(lib).explanation()
+        ),
         &passage,
         &[],
         cancel,

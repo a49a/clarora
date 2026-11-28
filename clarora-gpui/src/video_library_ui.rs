@@ -14,10 +14,11 @@ impl AppView {
             .context("该视频已移出收藏")?
             .clone();
         let trusted_playable = video.playable_path().filter(|path| {
-            video
-                .origin
-                .as_ref()
-                .is_none_or(|origin| clarora_gpui::video_source::media_matches_origin(path, origin))
+            video.keep_local
+                || video.origin.as_ref().is_none_or(|origin| {
+                    clarora_gpui::video_source::verify_media(path, origin)
+                        == clarora_gpui::video_source::MediaEvidence::Verified
+                })
         });
         if trusted_playable.is_some() || !video.can_download() {
             return Ok(false);
@@ -68,12 +69,14 @@ impl AppView {
                         .clone();
                     let origin = video.origin.clone().context("视频来源缺失")?;
                     let target = origin.resolve_restore_path(&lib)?;
+                    let part = clarora_gpui::video_model::PartKey::Single;
+                    let task_target =
+                        clarora_gpui::video_model::ensure_target_slot(&lib, &key, &part, &target)
+                            .map_err(anyhow::Error::msg)?;
                     // A file counts as downloaded only when its sidecar proves
                     // the same source. Legacy/partial files are replaced.
-                    let trusted = target.is_file()
-                        && std::fs::metadata(&target).is_ok_and(|meta| meta.len() > 0)
-                        && clarora_gpui::video_source::Origin::read_sidecar(&target)
-                            .is_some_and(|existing| existing.source_key() == origin.source_key());
+                    let trusted = clarora_gpui::video_source::verify_media(&target, &origin)
+                        == clarora_gpui::video_source::MediaEvidence::Verified;
                     let mut stored_origin = origin.clone();
                     let mut downloaded_credential = false;
                     if !trusted {
@@ -92,7 +95,25 @@ impl AppView {
                                         && existing.requires_credentials
                                 },
                             );
-                        install_downloaded_media(&path, &target, &cancel)?;
+                        anyhow::ensure!(
+                            clarora_gpui::video_model::install_download_at(
+                                &lib,
+                                &task_target,
+                                &path,
+                                Some(&target)
+                            )?,
+                            "视频已下载但目标绑定失效，未写回"
+                        );
+                    } else {
+                        anyhow::ensure!(
+                            clarora_gpui::video_model::install_download_at(
+                                &lib,
+                                &task_target,
+                                &target,
+                                Some(&target)
+                            )?,
+                            "视频已下载但目标绑定失效，未写回"
+                        );
                     }
                     // Inherit a previously recorded credential requirement and
                     // record a browser-assisted download, so later light
@@ -159,7 +180,16 @@ impl AppView {
             .video
             .series
             .as_ref()
-            .map(video_progress::series_key)
+            .map(|series| {
+                clarora_gpui::video_model::parts_key_for_series_lib(
+                    &self.lib,
+                    &self.video.collection,
+                    series,
+                )
+                .ok()
+                .flatten()
+                .unwrap_or_else(|| video_progress::series_key(series))
+            })
             .unwrap_or_default();
         if self.video.parts_series_key.as_deref() != Some(&key) {
             self.video.parts_series_key = Some(key.clone());
@@ -546,42 +576,4 @@ impl AppView {
         }
         body.into_any_element()
     }
-}
-
-/// Publish a downloaded file as the stable media slot without ever exposing a
-/// partially written target file. A non-empty partial file would otherwise be
-/// treated as a finished download on the next retry.
-fn install_downloaded_media(
-    source: &Path,
-    target: &Path,
-    cancel: &process::Cancel,
-) -> anyhow::Result<()> {
-    if source == target {
-        return Ok(());
-    }
-    let parent = target.parent().context("视频缓存路径无效")?;
-    std::fs::create_dir_all(parent)?;
-    let mut temp = tempfile::NamedTempFile::new_in(parent)?;
-    let mut input = std::fs::File::open(source)?;
-    let mut buffer = [0_u8; 64 * 1024];
-    loop {
-        if cancel.load(std::sync::atomic::Ordering::SeqCst) {
-            anyhow::bail!("已取消");
-        }
-        let read = std::io::Read::read(&mut input, &mut buffer)?;
-        if read == 0 {
-            break;
-        }
-        std::io::Write::write_all(temp.as_file_mut(), &buffer[..read])?;
-    }
-    temp.as_file().sync_all()?;
-    #[cfg(windows)]
-    if target.exists() {
-        std::fs::remove_file(target)?;
-    }
-    temp.persist(target)
-        .map_err(|error| anyhow::anyhow!("无法发布下载文件：{}", error.error))?;
-    // Keep the downloader cache (and its `completed` marker) reusable by other
-    // entries instead of moving the file out of the cache.
-    Ok(())
 }

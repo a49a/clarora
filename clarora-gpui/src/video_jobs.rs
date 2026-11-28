@@ -4,7 +4,7 @@ use crate::{
     data::Library,
     process::{self, Cancel},
     subtitles::Cue,
-    video_source, video_subtitles,
+    video_model, video_source, video_subtitles,
 };
 use anyhow::{Context, Result, ensure};
 use serde::Serialize;
@@ -96,9 +96,9 @@ impl Downloads {
                 Ok(path)
             }
         })?;
-        if let Ok(origin) = crate::video_source::Origin::from_bilibili_series(series, index)
-            && crate::bilibili::source_identity(&path).is_some_and(|key| key == origin.source_key())
-        {
+        // The downloader/obtainer has completed this part; record the source
+        // identity here rather than inferring it from the cache path shape.
+        if let Ok(origin) = crate::video_source::Origin::from_bilibili_series(series, index) {
             crate::video_source::stamp_path(&path, &origin);
         }
         Ok(path)
@@ -148,15 +148,17 @@ pub struct Plan {
     pub skip_existing: bool,
     pub mode: Mode,
     pub model: Option<String>,
+    pub targets: Vec<Option<video_model::TargetToken>>,
 }
 impl Plan {
     pub fn all(source_id: String, series: Series) -> Self {
-        let paths = series
+        let paths: Vec<_> = series
             .parts
             .iter()
             .enumerate()
             .map(|(i, p)| (i, p.title.clone(), p.path.clone()))
             .collect();
+        let paths_len = paths.len();
         Self {
             source_id,
             series: Some(series),
@@ -164,6 +166,7 @@ impl Plan {
             skip_existing: true,
             mode: Mode::English,
             model: None,
+            targets: vec![None; paths_len],
         }
     }
     pub fn translate_all(source_id: String, series: Series) -> Self {
@@ -184,7 +187,41 @@ impl Plan {
             skip_existing: false,
             mode: Mode::English,
             model: None,
+            targets: vec![None; 1],
         }
+    }
+    pub fn with_targets(mut self, lib: &Library, favorite_id: &str) -> Result<Self> {
+        let mut targets = Vec::with_capacity(self.paths.len());
+        for (index, _, path) in &self.paths {
+            let target = if let Some(series) = self.series.as_ref() {
+                let part = video_model::PartKey::BilibiliPart(
+                    series.parts.get(*index).map(|p| p.number).unwrap_or(1),
+                );
+                let slot_path = series
+                    .parts
+                    .get(*index)
+                    .and_then(|part| part.path.clone())
+                    .or_else(|| {
+                        series
+                            .url(*index)
+                            .ok()
+                            .and_then(|url| crate::bilibili::source_path(lib, &url).ok())
+                    })
+                    .context("TASK_TARGET_NOT_READY · 无法确定分P下载槽位")?;
+                Some(
+                    video_model::ensure_target_slot(lib, favorite_id, &part, &slot_path)
+                        .map_err(anyhow::Error::msg)?,
+                )
+            } else {
+                match path.as_deref() {
+                    Some(path) => video_model::target_for_path(lib, favorite_id, path)?,
+                    None => None,
+                }
+            };
+            targets.push(target);
+        }
+        self.targets = targets;
+        Ok(self)
     }
 }
 #[derive(Debug, Serialize)]
@@ -203,12 +240,14 @@ pub enum Event {
         source_id: String,
         index: usize,
         path: PathBuf,
+        target: Option<video_model::TargetToken>,
     },
     Ready {
         source_id: String,
         path: PathBuf,
         subtitle: String,
         cues: Vec<Cue>,
+        target: Option<video_model::TargetToken>,
     },
     Finished(Report),
 }
@@ -254,6 +293,19 @@ impl Job {
                 if token.load(Ordering::SeqCst) {
                     break;
                 }
+                if let Some(expected) = plan.targets.get(done).and_then(Option::as_ref) {
+                    let current =
+                        video_model::target_token(&lib, &expected.favorite_id, &expected.part);
+                    if !matches!(current, Ok(Some(ref actual)) if actual == expected) {
+                        let _ = tx.send(Event::Progress(format!(
+                            "已处理 {done}/{} · {title}\nTASK_STALE · 目标收藏/分P/实例已变化，跳过",
+                            report.total
+                        )));
+                        report.failed.push((title.clone(), "TASK_STALE".into()));
+                        continue;
+                    }
+                }
+                let target = plan.targets.get(done).and_then(Clone::clone);
                 let label = if plan.series.is_some() {
                     format!("P{} · {title}", index + 1)
                 } else {
@@ -272,22 +324,54 @@ impl Job {
                 });
                 let result = (|| -> Result<bool> {
                     if mode == Mode::Chinese {
+                        let expected = plan.targets.get(done).and_then(Clone::clone);
                         let path = translation_path(
                             &lib,
                             plan.series.as_ref(),
                             *index,
                             input.as_deref(),
                             &downloads,
+                            expected.as_ref().map(|target| target.instance_id.as_str()),
                         )?;
-                        let translated = video_subtitles::translate_cached_with_progress(
-                            &lib, &path, &token, progress,
-                        )?;
+                        let translated = match expected.as_ref() {
+                            Some(expected) => {
+                                video_subtitles::translate_cached_with_checkpoint_for_instance(
+                                    &lib,
+                                    &path,
+                                    &expected.instance_id,
+                                    expected,
+                                    &token,
+                                    progress,
+                                    || {
+                                        if !video_model::target_is_current(&lib, expected) {
+                                            anyhow::bail!(
+                                                "TASK_STALE · 翻译目标已变化，结果未写回"
+                                            );
+                                        }
+                                        Ok(())
+                                    },
+                                )?
+                            }
+                            None => video_subtitles::translate_cached_with_checkpoint(
+                                &lib,
+                                &path,
+                                &token,
+                                progress,
+                                || Ok(()),
+                            )?,
+                        };
                         if let Some((subtitle, cues)) = translated {
+                            if let Some(expected) = plan.targets.get(done).and_then(Option::as_ref)
+                                && !video_model::target_is_current(&lib, expected)
+                            {
+                                anyhow::bail!("TASK_STALE · 翻译目标已变化，结果未写回");
+                            }
                             let _ = tx.send(Event::Ready {
                                 source_id: plan.source_id.clone(),
                                 path,
                                 subtitle,
                                 cues,
+                                target: target.clone(),
                             });
                             return Ok(true);
                         }
@@ -295,11 +379,46 @@ impl Job {
                         return Ok(false);
                     }
                     let path = if let Some(series) = &plan.series {
-                        let p = downloads.obtain(&lib, series, *index, &token)?;
+                        let mut p = downloads.obtain(&lib, series, *index, &token)?;
+                        if let Some(expected) = plan.targets.get(done).and_then(Option::as_ref) {
+                            // Install into a stable slot with one atomic rename before
+                            // the typed graph records it as available.
+                            if let Some(slot) = series
+                                .parts
+                                .get(*index)
+                                .and_then(|part| part.path.clone())
+                                .or_else(|| {
+                                    series.url(*index).ok().and_then(|url| {
+                                        crate::bilibili::source_path(&lib, &url).ok()
+                                    })
+                                })
+                                && slot != p
+                            {
+                                if let Some(parent) = slot.parent() {
+                                    std::fs::create_dir_all(parent)?;
+                                }
+                                anyhow::ensure!(
+                                    video_model::install_download_at(
+                                        &lib,
+                                        expected,
+                                        &p,
+                                        Some(&slot)
+                                    )?,
+                                    "TASK_STALE · 下载目标已变化或路径冲突，未写回"
+                                );
+                                p = slot;
+                            } else {
+                                anyhow::ensure!(
+                                    video_model::install_download(&lib, expected, &p)?,
+                                    "TASK_STALE · 下载目标已变化或路径冲突，未写回"
+                                );
+                            }
+                        }
                         let _ = tx.send(Event::Downloaded {
                             source_id: plan.source_id.clone(),
                             index: *index,
                             path: p.clone(),
+                            target: plan.targets.get(done).and_then(Clone::clone),
                         });
                         p
                     } else {
@@ -307,24 +426,56 @@ impl Job {
                     };
                     ensure!(!token.load(Ordering::SeqCst), "已取消");
                     if plan.skip_existing {
-                        let existing = video_subtitles::load(&lib, &path)?;
+                        let existing = match plan.targets.get(done).and_then(Option::as_ref) {
+                            Some(expected) => video_subtitles::load_for_instance(
+                                &lib,
+                                &path,
+                                &expected.instance_id,
+                            )?,
+                            None => video_subtitles::load(&lib, &path)?,
+                        };
                         if !existing.is_empty() {
                             progress("已有字幕，跳过");
                             return Ok(false);
                         }
                     }
-                    let (subtitle, cues) = video_subtitles::generate_with_progress_model(
+                    if let Some(expected) = plan.targets.get(done).and_then(Option::as_ref)
+                        && !video_model::target_is_current(&lib, expected)
+                    {
+                        anyhow::bail!("TASK_STALE · 转写目标已变化，未开始生成");
+                    }
+                    let cues = video_subtitles::transcribe_with_progress_model(
                         &lib,
                         &path,
                         &token,
                         plan.model.as_deref(),
                         progress,
                     )?;
+                    // Re-check after the long transcription and before any cache
+                    // write, so a stale target cannot leave a written subtitle.
+                    if let Some(expected) = plan.targets.get(done).and_then(Option::as_ref)
+                        && !video_model::target_is_current(&lib, expected)
+                    {
+                        anyhow::bail!("TASK_STALE · 任务目标已变化，结果未写回");
+                    }
+                    progress("3/3 · 正在保存字幕");
+                    let subtitle = match plan.targets.get(done).and_then(Option::as_ref) {
+                        Some(expected) => video_subtitles::save_for_instance(
+                            &lib,
+                            &path,
+                            &cues,
+                            &token,
+                            &expected.instance_id,
+                            expected,
+                        )?,
+                        None => video_subtitles::save(&lib, &path, &cues, &token)?,
+                    };
                     let _ = tx.send(Event::Ready {
                         source_id: plan.source_id.clone(),
                         path,
                         subtitle,
                         cues,
+                        target: target.clone(),
                     });
                     Ok(true)
                 })();
@@ -357,6 +508,7 @@ fn translation_path(
     index: usize,
     input: Option<&Path>,
     downloads: &Downloads,
+    instance: Option<&str>,
 ) -> Result<PathBuf> {
     let mut candidates = vec![];
     if let Some(input) = input {
@@ -374,7 +526,10 @@ fn translation_path(
         if !path.exists() && crate::bilibili::source_identity(&path).is_none() {
             continue;
         }
-        let cues = video_subtitles::load(lib, &path)?;
+        let cues = match instance {
+            Some(instance) => video_subtitles::load_for_instance(lib, &path, instance)?,
+            None => video_subtitles::load(lib, &path)?,
+        };
         if video_subtitles::has_chinese(&cues) {
             return Ok(path);
         }

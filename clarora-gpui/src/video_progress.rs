@@ -397,6 +397,46 @@ impl Progress {
                 changed = true;
             }
         }
+        // Keep typed keys in step with legacy favorite IDs after a merge.
+        let old_favorite = crate::video_model::favorite_uuid(old_id);
+        let new_favorite = crate::video_model::favorite_uuid(new_id);
+        for (old_prefix, new_prefix) in [
+            (
+                format!("vp:v2:{old_favorite}:"),
+                format!("vp:v2:{new_favorite}:"),
+            ),
+            (
+                format!("parts:v2:{old_favorite}"),
+                format!("parts:v2:{new_favorite}"),
+            ),
+        ] {
+            let mut moved = Vec::new();
+            for (key, item) in &self.state.items {
+                if let Some(rest) = key.strip_prefix(&old_prefix) {
+                    moved.push((format!("{new_prefix}{rest}"), item.clone()));
+                }
+            }
+            for (new_key, item) in moved {
+                if self
+                    .state
+                    .items
+                    .get(&new_key)
+                    .is_none_or(|existing| item.updated_ms >= existing.updated_ms)
+                {
+                    self.state.items.insert(new_key, item);
+                    changed = true;
+                }
+            }
+            self.state
+                .items
+                .retain(|key, _| !key.starts_with(&old_prefix));
+            if let Some(anchor) = self.state.parts.remove(old_prefix.trim_end_matches(':')) {
+                self.state
+                    .parts
+                    .insert(new_prefix.trim_end_matches(':').to_owned(), anchor);
+                changed = true;
+            }
+        }
         // Remove the old keys only after the merge so the iteration above stays valid.
         self.state.items.retain(|key, _| !key.starts_with(&prefix));
         if let Some(recent) = self
@@ -458,10 +498,50 @@ impl Progress {
         self.state.parts.get(key).copied()
     }
 
+    /// Read a typed progress item even when the instance suffix changed during
+    /// restore/sync; favorite and part remain stable in the key.
+    pub fn get_compatible(&self, key: &str) -> Option<Item> {
+        if let Some(item) = self.state.items.get(key) {
+            return Some(item.clone());
+        }
+        let base = key.rsplit_once(':')?.0;
+        if !base.starts_with("vp:v2:") {
+            return None;
+        }
+        let prefix = format!("{base}:");
+        self.state
+            .items
+            .iter()
+            .filter(|(candidate, _)| candidate.starts_with(&prefix))
+            .max_by_key(|(_, item)| item.updated_ms)
+            .map(|(_, item)| item.clone())
+    }
+
     pub fn record_parts_anchor(&mut self, key: String, anchor: PartsAnchor) -> Result<()> {
         ensure!(
             !key.is_empty() && anchor.offset.is_finite() && (0. ..1.).contains(&anchor.offset),
             "选集阅读位置无效"
+        );
+        self.state.parts.insert(key, anchor);
+        Ok(())
+    }
+
+    /// Record a typed `vp:v2` alias without changing the legacy recent key.
+    pub fn record_alias(&mut self, key: String, mut item: Item) -> Result<()> {
+        ensure!(
+            !key.is_empty() && item.position.is_finite() && item.position >= 0.,
+            "视频进度别名无效"
+        );
+        item.updated_ms = now_ms();
+        self.state.items.insert(key, item);
+        Ok(())
+    }
+
+    /// Record a typed `parts:v2` alias without disturbing the legacy anchor.
+    pub fn record_parts_alias(&mut self, key: String, anchor: PartsAnchor) -> Result<()> {
+        ensure!(
+            !key.is_empty() && anchor.offset.is_finite() && (0. ..1.).contains(&anchor.offset),
+            "选集锚点别名无效"
         );
         self.state.parts.insert(key, anchor);
         Ok(())

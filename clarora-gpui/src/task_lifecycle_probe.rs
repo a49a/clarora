@@ -483,6 +483,7 @@ impl Probe {
                     series,
                     index: 1,
                     path: second.clone(),
+                    target: None,
                     origin,
                     from_end: false,
                     resume: false,

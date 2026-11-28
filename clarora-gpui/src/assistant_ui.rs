@@ -285,6 +285,52 @@ impl AppView {
         )
     }
 
+    /// Free-form questions typed in the video AI panel must carry the same
+    /// subtitle material as the explicit "ask current/full transcript" actions.
+    /// Without this, `Command::Chat` sends only the user's typed question (or an
+    /// unrelated selection), so the model has no video context.
+    pub(super) fn ensure_video_question_context(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<()> {
+        if self.page != "video" || self.video.cues.is_empty() {
+            return Ok(());
+        }
+        let Some((source, revision)) = self.subtitle_source() else {
+            return Ok(());
+        };
+        if self.assistant.references.iter().any(|reference| {
+            reference.kind == ReferenceKind::TranscriptBackground
+                && reference.source.as_deref() == Some(source.as_str())
+        }) {
+            return Ok(());
+        }
+        let transcript = if self.video.transcript.text.trim().is_empty() {
+            self.video
+                .cues
+                .iter()
+                .map(|cue| cue.text.as_str())
+                .collect::<Vec<_>>()
+                .join("\n")
+        } else {
+            self.video.transcript.text.clone()
+        };
+        if transcript.trim().is_empty() {
+            return Ok(());
+        }
+        self.add_assistant_reference(
+            Reference {
+                text: transcript,
+                kind: ReferenceKind::TranscriptBackground,
+                source: Some(source),
+                revision: Some(revision),
+            },
+            window,
+            cx,
+        )
+    }
+
     fn current_material_excerpt(&self, cx: &App, include_hidden: bool) -> String {
         match self.page.as_str() {
             "listening" | "video" => {

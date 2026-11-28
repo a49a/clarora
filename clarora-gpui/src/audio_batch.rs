@@ -24,7 +24,7 @@ impl Mode {
     pub fn label(self) -> &'static str {
         match self {
             Self::English => "整组生成英文字幕",
-            Self::Chinese => "整组翻译中文字幕",
+            Self::Chinese => "整组生成译文字幕",
         }
     }
 }
@@ -50,7 +50,7 @@ pub struct Report {
 impl Report {
     pub fn message(&self) -> String {
         let mut message = format!(
-            "{} · 已处理 {}/{} 条，生成英文 {} 条，翻译中文 {} 条，跳过 {} 条，失败 {} 条",
+            "{} · 已处理 {}/{} 条，生成英文 {} 条，生成译文 {} 条，跳过 {} 条，失败 {} 条",
             if self.cancelled {
                 "已取消，完成结果已保留"
             } else {
@@ -84,12 +84,6 @@ fn english(s: &str) -> bool {
 }
 fn has_english(cues: &[Cue]) -> bool {
     cues.iter().any(|c| c.text.lines().any(english))
-}
-fn english_lines(text: &str) -> String {
-    text.lines()
-        .filter(|line| !chinese(line))
-        .collect::<Vec<_>>()
-        .join("\n")
 }
 fn contents(uri: &str) -> Result<Option<Vec<u8>>> {
     if uri.is_empty() {
@@ -139,13 +133,20 @@ impl Input {
         };
         Ok(Self { row, bytes, cues })
     }
-    fn save(&self, lib: &Library, group: &str, cues: &[Cue], cancel: &Cancel) -> Result<()> {
+    fn save(
+        &self,
+        lib: &Library,
+        group: &str,
+        cues: &[Cue],
+        cancel: &Cancel,
+        lang: &str,
+    ) -> Result<()> {
         check(cancel)?;
         ensure!(!cues.is_empty(), "没有有效字幕");
         let path = lib
             .root
             .join("media")
-            .join(format!("audio-batch-{}.srt", id()));
+            .join(format!("audio-batch-{}-{lang}.srt", id()));
         let result = (|| -> Result<()> {
             let mut output = fs::OpenOptions::new()
                 .create_new(true)
@@ -255,7 +256,7 @@ impl Plan {
             }
             report.completed += 1;
             progress(&format!(
-                "已处理 {}/{} · 英文 {} · 中文 {} · 跳过 {} · 失败 {}",
+                "已处理 {}/{} · 英文 {} · 译文 {} · 跳过 {} · 失败 {}",
                 report.completed,
                 report.total,
                 report.english,
@@ -275,6 +276,7 @@ impl Plan {
         report: &mut Report,
         progress: &mut impl FnMut(&str),
     ) -> Result<bool> {
+        let target = crate::language::TargetLang::from_library(lib);
         let key = text(expected, "id");
         let mut input = Input::load(lib, &self.group, &key)?;
         ensure!(
@@ -291,9 +293,12 @@ impl Plan {
             Mode::Chinese
                 if !self.retranslate
                     && !input.cues.is_empty()
-                    && input.cues.iter().all(|c| chinese(&c.text)) =>
+                    && input.cues.iter().all(|c| {
+                        let source = target.source_text(&c.text);
+                        target.has_translation(&c.text, &source)
+                    }) =>
             {
-                progress("已有中文字幕，跳过");
+                progress("已有目标语言字幕，跳过");
                 return Ok(false);
             }
             _ => {}
@@ -336,7 +341,7 @@ impl Plan {
             } else {
                 subtitles::merge(&input.cues, &cues, false)?
             };
-            input.save(lib, &self.group, &cues, cancel)?;
+            input.save(lib, &self.group, &cues, cancel, "en")?;
             report.english += 1;
             changed = true;
             input = Input::load(lib, &self.group, &key)?;
@@ -349,11 +354,12 @@ impl Plan {
             .iter()
             .enumerate()
             .filter(|(_, c)| {
-                let source = english_lines(&c.text);
+                let source = target.source_text(&c.text);
+                let has = source.lines().any(english);
                 if self.retranslate {
-                    source.lines().any(english)
+                    has
                 } else {
-                    !chinese(&c.text) && source.lines().any(english)
+                    has && !target.has_translation(&c.text, &source)
                 }
             })
             .map(|(i, _)| i)
@@ -381,43 +387,32 @@ impl Plan {
                 end += 1;
             }
             progress(&format!(
-                "正在补齐中文字幕 · {offset}/{} 句，已有中文的句子跳过",
+                "正在生成译文字幕 · {offset}/{} 句，已有译文的句子跳过",
                 missing.len()
             ));
             let source = missing[offset..end]
                 .iter()
                 .map(|&i| {
                     let mut cue = input.cues[i].clone();
-                    if self.retranslate {
-                        cue.text = english_lines(&cue.text);
-                    }
+                    cue.text = target.source_text(&cue.text);
                     cue
                 })
                 .collect::<Vec<_>>();
-            let translated = ai::translate(lib, &source, cancel)?;
+            let translated = ai::translate_to(lib, &source, target, cancel)?;
             for (&index, cue) in missing[offset..end].iter().zip(translated) {
-                let chinese = cue
-                    .text
-                    .lines()
-                    .filter(|s| chinese(s))
-                    .collect::<Vec<_>>()
-                    .join("\n");
+                let translated_line = target.translation_line(&cue.text);
                 ensure!(
-                    !chinese.trim().is_empty(),
-                    "模型未返回有效中文，原字幕未覆盖"
+                    !translated_line.trim().is_empty(),
+                    "模型未返回有效译文，原字幕未覆盖"
                 );
-                let original = if self.retranslate {
-                    english_lines(&input.cues[index].text)
-                } else {
-                    input.cues[index].text.clone()
-                };
-                output[index].text = format!("{original}\n{chinese}");
+                let original = target.source_text(&input.cues[index].text);
+                output[index].text = format!("{original}\n{translated_line}");
             }
             offset = end;
         }
         check(cancel)?;
         progress("正在保存双语字幕");
-        input.save(lib, &self.group, &output, cancel)?;
+        input.save(lib, &self.group, &output, cancel, target.code())?;
         report.translated += 1;
         Ok(true)
     }

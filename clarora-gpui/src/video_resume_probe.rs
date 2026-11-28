@@ -465,12 +465,46 @@ impl Probe {
                     return Ok(false);
                 }
                 window.focus(&app.focus);
+                // Free-form questions in the video AI panel must carry subtitle
+                // background, not only the typed question.
+                app.assistant.references.clear();
+                app.ensure_video_question_context(window, cx)?;
+                ensure!(
+                    app.assistant.references.iter().any(|reference| {
+                        reference.kind
+                            == clarora_gpui::assistant::ReferenceKind::TranscriptBackground
+                            && !reference.text.trim().is_empty()
+                    }),
+                    "视频 AI 自由提问缺少字幕背景"
+                );
+                app.assistant.references.clear();
                 ensure!(
                     app.handle_video_arrow_key(&Self::key("right", false), window, cx),
                     "方向键未路由"
                 );
                 ensure!(app.video.part_confirmation.is_none(), "普通句子误弹切P确认");
                 app.handle(Action::VideoSentenceRepeat(Some(2), Some(3)), window, cx);
+                app.handle_video_arrow_key(&Self::plain_key("left", false), window, cx);
+                ensure!(
+                    app.video.sentence_repeat.is_some()
+                        && app
+                            .media
+                            .session
+                            .video_sentence()
+                            .is_some_and(|s| s.total.is_some() && s.index == 1),
+                    "普通左右键退出单句重复并回到正常播放"
+                );
+                app.handle(Action::VideoSentenceRepeat(Some(2), Some(3)), window, cx);
+                // At the last sentence, plain right must still reach the
+                // previous/next-video confirmation path, not silently stop.
+                app.handle_video_arrow_key(&Self::plain_key("right", false), window, cx);
+                ensure!(
+                    app.video.part_confirmation.is_some()
+                        && app.video.path.as_ref() == Some(&path)
+                        && app.video.sentence_repeat.is_some(),
+                    "单句重复末句普通右键不再提示切换下一个视频"
+                );
+                app.handle_video_arrow_key(&Self::key("escape", false), window, cx);
                 app.handle_video_arrow_key(&Self::key("right", false), window, cx);
                 ensure!(
                     app.video.part_confirmation.is_some() && app.video.path.as_ref() == Some(&path),
@@ -548,6 +582,27 @@ impl Probe {
                 }
                 window.focus(&app.focus);
                 app.handle(Action::VideoSentenceRepeat(Some(2), Some(3)), window, cx);
+                app.handle_video_arrow_key(&Self::plain_key("left", false), window, cx);
+                ensure!(
+                    app.video.sentence_repeat.is_some()
+                        && app
+                            .media
+                            .session
+                            .video_sentence()
+                            .is_some_and(|s| s.total.is_some() && s.index == 1),
+                    "普通左右键退出单句重复并回到正常播放"
+                );
+                app.handle(Action::VideoSentenceRepeat(Some(2), Some(3)), window, cx);
+                // At the last sentence, plain right must still reach the
+                // previous/next-video confirmation path, not silently stop.
+                app.handle_video_arrow_key(&Self::plain_key("right", false), window, cx);
+                ensure!(
+                    app.video.part_confirmation.is_some()
+                        && app.video.path.as_ref() == Some(&path)
+                        && app.video.sentence_repeat.is_some(),
+                    "单句重复末句普通右键不再提示切换下一个视频"
+                );
+                app.handle_video_arrow_key(&Self::key("escape", false), window, cx);
                 app.handle_video_arrow_key(&Self::key("right", false), window, cx);
                 let original = app.video.series.as_ref().unwrap().base.clone();
                 app.video.series.as_mut().unwrap().base =
@@ -759,6 +814,7 @@ impl Probe {
                         series,
                         index: 0,
                         path: target,
+                        target: None,
                         origin,
                         from_end: false,
                         resume: false,
@@ -792,6 +848,7 @@ impl Probe {
                         series,
                         index: 1,
                         path: target,
+                        target: None,
                         origin,
                         from_end: false,
                         resume: false,
@@ -822,6 +879,7 @@ impl Probe {
                         series,
                         index: 1,
                         path: target,
+                        target: None,
                         origin,
                         from_end: false,
                         resume: false,
@@ -1013,6 +1071,7 @@ impl Probe {
                         series,
                         index: 1,
                         path: target,
+                        target: None,
                         origin,
                         from_end: true,
                         resume: false,
@@ -1045,6 +1104,7 @@ impl Probe {
                         series,
                         index: 0,
                         path: target,
+                        target: None,
                         origin,
                         from_end: true,
                         resume: false,

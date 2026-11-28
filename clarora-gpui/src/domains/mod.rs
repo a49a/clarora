@@ -151,6 +151,8 @@ pub(super) enum Action {
     ChatSession(String),
     ToggleReasoning,
     PdfOpen(PathBuf),
+    ImportDocumentUrl(String),
+    ImportDocumentClipboard,
     Favorite,
     Transcribe,
     TranscribeStronger,
@@ -204,6 +206,7 @@ pub(super) enum Action {
     SaveAiProfile,
     SaveTranscription,
     SaveDailyLimit,
+    TranslationLang(String),
     SelectAiProfile(String),
     SelectAiProvider(String),
     CredentialMode(bool),
@@ -220,6 +223,8 @@ pub(super) enum Action {
     CloudBackup,
     BackupScope(bool),
     BackupEstimate,
+    CacheReport,
+    CacheClear(bool),
     CloudRestore(String),
     CloudSync,
     CloudAutoSync,
@@ -427,6 +432,12 @@ impl From<Action> for Command {
             Action::ChatSession(v0) => Routed::Assistant(assistant::Command::ChatSession(v0)),
             Action::ToggleReasoning => Routed::Assistant(assistant::Command::ToggleReasoning),
             Action::PdfOpen(v0) => Routed::Reading(reading::Command::PdfOpen(v0)),
+            Action::ImportDocumentUrl(v0) => {
+                Routed::Reading(reading::Command::ImportDocumentUrl(v0))
+            }
+            Action::ImportDocumentClipboard => {
+                Routed::Reading(reading::Command::ImportDocumentClipboard)
+            }
             Action::Favorite => Routed::Cards(cards::Command::Favorite),
             Action::Transcribe => Routed::Audio(audio::Command::Transcribe),
             Action::TranscribeStronger => Routed::Audio(audio::Command::TranscribeStronger),
@@ -487,6 +498,7 @@ impl From<Action> for Command {
             Action::SaveAi => Routed::Settings(settings::Command::SaveAi),
             Action::SaveTranscription => Routed::Settings(settings::Command::SaveTranscription),
             Action::SaveDailyLimit => Routed::Settings(settings::Command::SaveDailyLimit),
+            Action::TranslationLang(v0) => Routed::Settings(settings::Command::TranslationLang(v0)),
             Action::SaveAiProfile => Routed::Settings(settings::Command::SaveAiProfile),
             Action::SelectAiProfile(v0) => Routed::Settings(settings::Command::SelectAiProfile(v0)),
             Action::SelectAiProvider(v0) => {
@@ -514,6 +526,8 @@ impl From<Action> for Command {
             Action::CloudBackup => Routed::Cloud(cloud::Command::Backup),
             Action::BackupScope(v0) => Routed::Settings(settings::Command::BackupScope(v0)),
             Action::BackupEstimate => Routed::Settings(settings::Command::EstimateBackup),
+            Action::CacheReport => Routed::Settings(settings::Command::CacheReport),
+            Action::CacheClear(v0) => Routed::Settings(settings::Command::CacheClear(v0)),
             Action::CloudRestore(v0) => Routed::Cloud(cloud::Command::Restore(v0)),
             Action::CloudSync => Routed::Cloud(cloud::Command::Sync),
             Action::CloudAutoSync => Routed::Cloud(cloud::Command::AutoSync),
@@ -673,6 +687,7 @@ pub(super) fn complete(
             series,
             index,
             path,
+            target,
             origin,
             from_end,
             resume,
@@ -681,6 +696,7 @@ pub(super) fn complete(
             series,
             index,
             path,
+            target,
             origin,
             from_end,
             resume,
@@ -688,9 +704,20 @@ pub(super) fn complete(
         }
         .apply(app, context, window, cx),
         Outcome::Output(v0) => assistant::Completed::Output(v0).apply(app, context, window, cx),
-        Outcome::VideoTranslated(v0, v1, v2, v3) => {
-            video::Completed::VideoTranslated(v0, v1, v2, v3).apply(app, context, window, cx)
+        Outcome::VideoTranslated {
+            video,
+            path,
+            source,
+            cues,
+            favorite_id,
+        } => video::Completed::VideoTranslated {
+            video,
+            path,
+            source,
+            cues,
+            favorite_id,
         }
+        .apply(app, context, window, cx),
         Outcome::VideoDownloaded(path, video_origin, origin, group, source) => {
             video::Completed::VideoDownloaded(path, video_origin, origin, group, source)
                 .apply(app, context, window, cx)

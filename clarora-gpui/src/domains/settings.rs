@@ -6,6 +6,7 @@ pub(super) enum Command {
     SaveAiProfile,
     SaveTranscription,
     SaveDailyLimit,
+    TranslationLang(String),
     SelectAiProfile(String),
     SelectAiProvider(String),
     CredentialMode(bool),
@@ -19,6 +20,8 @@ pub(super) enum Command {
     SelectModel(String),
     BackupScope(bool),
     EstimateBackup,
+    CacheReport,
+    CacheClear(bool),
     Theme,
 }
 impl Command {
@@ -266,6 +269,21 @@ impl Command {
                 );
             }
 
+            Command::TranslationLang(code) => {
+                ensure!(matches!(code.as_str(), "zh" | "es"), "不支持的翻译目标语言");
+                app.lib
+                    .set_setting(clarora_gpui::language::SETTING, &code)?;
+                app.refresh();
+                app.report_status(
+                    FeedbackKind::Info,
+                    if code == "es" {
+                        "翻译与 AI 语言已切换为 Español".into()
+                    } else {
+                        "翻译与 AI 语言已切换为中文".into()
+                    },
+                );
+            }
+
             Command::SaveDailyLimit => {
                 let limit = app.value("daily_limit", cx);
                 let limit: usize = limit.parse().context("每日新卡上限无效")?;
@@ -334,6 +352,46 @@ impl Command {
                         format!("已切换到“{name}”")
                     },
                 );
+            }
+
+            Command::CacheReport => {
+                let report = clarora_gpui::local_cache::report(&app.lib)?;
+                app.settings.cache_report = Some(report.clone());
+                app.settings.cache_cleanup_armed = false;
+                app.report_status(
+                    FeedbackKind::Info,
+                    format!(
+                        "本地音视频文件：{} 个，共 {:.1} MB",
+                        report.files,
+                        report.bytes as f64 / 1_048_576.
+                    ),
+                );
+            }
+
+            Command::CacheClear(confirm) => {
+                if !confirm {
+                    app.settings.cache_cleanup_armed = true;
+                    app.settings.cache_report = Some(clarora_gpui::local_cache::report(&app.lib)?);
+                    app.report_status(
+                        FeedbackKind::Info,
+                        "再次点击「确认清理」才会删除本地音视频文件；资料库记录和云端备份会保留"
+                            .into(),
+                    );
+                } else if app.settings.cache_cleanup_armed {
+                    let report = clarora_gpui::local_cache::clear(&app.lib)?;
+                    app.settings.cache_cleanup_armed = false;
+                    app.settings.cache_report = Some(clarora_gpui::local_cache::report(&app.lib)?);
+                    app.report_status(
+                        FeedbackKind::Info,
+                        format!(
+                            "已清理本地音视频 {} 个，释放 {:.1} MB；资料库记录和云端备份未删除",
+                            report.files,
+                            report.bytes as f64 / 1_048_576.
+                        ),
+                    );
+                } else {
+                    anyhow::bail!("请先点「清理本地音视频」再确认");
+                }
             }
 
             Command::ChatGpt(command) => app.handle_chatgpt(command, cx)?,

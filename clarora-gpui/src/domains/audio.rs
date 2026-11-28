@@ -212,8 +212,10 @@ impl Command {
                 if enabled {
                     // Blind mode must not send or re-add a hidden transcript
                     // captured before the mode switch.
+                    app.cancel_chat_task();
                     app.assistant.references.clear();
                     app.assistant.pending = None;
+                    app.assistant.offer = None;
                     app.assistant.draft_initialized = false;
                     app.persist_assistant_references()?;
                     if app.media.session.loop_a.is_none() || app.media.session.loop_b.is_none() {

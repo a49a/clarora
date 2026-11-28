@@ -513,9 +513,24 @@ impl Render for Cover {
             .justify_center()
             .gap_4()
             .child(div().text_2xl().child("正在电脑专注"))
-            .child(format!(
-                "返回学习窗口继续学习，或按 {EXIT_SHORTCUT} 退出专注"
-            ))
+            .child(
+                div()
+                    .id("focus-cover-refocus-message")
+                    .max_w(px(420.))
+                    .text_sm()
+                    .text_center()
+                    .text_color(Hsla::from(rgb(0x7dd8b5)).opacity(0.85))
+                    .child(super::focus_ui::REFOCUS_MESSAGE),
+            )
+            .child(
+                div()
+                    .text_sm()
+                    .text_center()
+                    .text_color(Hsla::from(rgb(0xf0f5f1)).opacity(0.8))
+                    .child(format!(
+                        "返回学习窗口继续学习，或按 {EXIT_SHORTCUT} 退出专注"
+                    )),
+            )
             .child(
                 Button::new("return-focus-main")
                     .label("返回学习窗口")

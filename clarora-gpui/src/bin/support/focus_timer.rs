@@ -474,7 +474,7 @@ pub fn run(root: &Path, results: &mut Vec<Value>) -> Result<()> {
         focus_periods::clip_to_day(&midnight_segments[0], first_day, late + 31 * MINUTE)
             .context("midnight segment clipped away")?;
     ensure!(
-        midnight_view.ongoing == false
+        !midnight_view.ongoing
             && midnight_view.focus_ms() == 30 * MINUTE
             && focus_periods::clip_to_day(&midnight_segments[0], second_day, late + 31 * MINUTE)
                 .is_none()

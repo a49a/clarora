@@ -5,6 +5,8 @@ pub(super) enum Command {
     PdfPage(i32),
     PdfZoom(i32),
     DocumentCopy,
+    ImportDocumentUrl(String),
+    ImportDocumentClipboard,
 }
 impl Command {
     pub(super) fn effects(&self, _app: &AppView) -> Effects {
@@ -29,6 +31,42 @@ impl Command {
                 } else {
                     app.load_pdf(path, 0, app.pdf_width);
                 }
+            }
+
+            Command::ImportDocumentUrl(url) => {
+                ensure!(
+                    !app.tasks.foreground.is_running(),
+                    "已有任务正在执行，请完成或取消后重试"
+                );
+                let url = url.trim().to_owned();
+                ensure!(!url.is_empty(), "请先粘贴 X / Twitter 链接");
+                app.begin(
+                    "正在导入 X / Twitter 链接…",
+                    move |lib, cancel, _| {
+                        let path = clarora_gpui::twitter_doc::import(&lib, &url, &cancel)?;
+                        Ok(Outcome::Ebook(ebook::open(&lib, &path, false, &cancel)?))
+                    },
+                );
+            }
+
+            Command::ImportDocumentClipboard => {
+                ensure!(
+                    !app.tasks.foreground.is_running(),
+                    "已有任务正在执行，请完成或取消后重试"
+                );
+                let url = cx
+                    .read_from_clipboard()
+                    .and_then(|item| item.text())
+                    .unwrap_or_default();
+                ensure!(!url.trim().is_empty(), "剪贴板里没有文本链接");
+                let url = url.trim().to_owned();
+                app.begin(
+                    "正在导入 X / Twitter 链接…",
+                    move |lib, cancel, _| {
+                        let path = clarora_gpui::twitter_doc::import(&lib, &url, &cancel)?;
+                        Ok(Outcome::Ebook(ebook::open(&lib, &path, false, &cancel)?))
+                    },
+                );
             }
 
             Command::DocumentCopy => {
@@ -141,6 +179,7 @@ impl Completed {
                 app.pdf_bookmarks = page.bookmarks;
                 app.reading_toc_open = false;
                 app.reading_library_open = false;
+                app.page_scroll.set_offset(point(px(0.), px(0.)));
                 let _ = app.lib.set_setting(
                     "pdf_current",
                     &json!({"path":app.pdf_path,"page":app.pdf_page,"width":app.pdf_width})

@@ -47,11 +47,49 @@ impl AppView {
             );
         }
         content = content.child(runtime);
+        let translation_lang = self
+            .lib
+            .setting("translation_target_lang")
+            .unwrap_or_else(|_| "zh".into());
         content = content.child(
             panel(cx)
                 .child("本机资料、学习与外观")
                 .child(self.lib.root.to_string_lossy().to_string())
                 .child(self.button("theme", "切换深浅主题", Action::Theme, cx))
+                .child(div().text_lg().child("翻译与 AI 语言 · Idioma"))
+                .child(
+                    div()
+                        .text_sm()
+                        .text_color(cx.theme().muted_foreground)
+                        .child("切换到 Español 后，英文原文会翻译成西班牙语；已有字幕不会被覆盖。"),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .flex_wrap()
+                        .child(
+                            self.button(
+                                "translation-lang-zh",
+                                "中文 (简体)",
+                                Action::TranslationLang("zh".into()),
+                                cx,
+                            )
+                            .outline()
+                            .selected(translation_lang == "zh"),
+                        )
+                        .child(
+                            self.button(
+                                "translation-lang-es",
+                                "Español",
+                                Action::TranslationLang("es".into()),
+                                cx,
+                            )
+                            .outline()
+                            .selected(translation_lang == "es"),
+                        ),
+                )
                 .child(self.field("daily_limit", "每日新卡上限"))
                 .child(
                     self.button(
@@ -61,6 +99,61 @@ impl AppView {
                         cx,
                     )
                     .outline(),
+                ),
+        );
+        let cache = self.settings.cache_report.clone().unwrap_or_default();
+        let cache_dirs = clarora_gpui::local_cache::directories(&self.lib)
+            .into_iter()
+            .map(|path| path.to_string_lossy().into_owned())
+            .collect::<Vec<_>>()
+            .join("\n");
+        content = content.child(
+            panel(cx)
+                .child(div().text_lg().child("本地音视频存储"))
+                .child(
+                    div()
+                        .text_sm()
+                        .text_color(cx.theme().muted_foreground)
+                        .child("清理只删除本机 audio/video 文件；视频收藏、音频记录、字幕和云端备份都保留。清理后播放需重新下载或从云端恢复。"),
+                )
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(cx.theme().muted_foreground)
+                        .child(cache_dirs),
+                )
+                .child(
+                    div()
+                        .text_sm()
+                        .child(format!(
+                            "可清理：{} 个文件，约 {:.1} MB",
+                            cache.files,
+                            cache.bytes as f64 / 1_048_576.
+                        )),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .gap_2()
+                        .flex_wrap()
+                        .child(
+                            self.button("cache-report", "统计本地缓存", Action::CacheReport, cx)
+                                .outline(),
+                        )
+                        .child(
+                            self.button(
+                                "cache-clear",
+                                if self.settings.cache_cleanup_armed {
+                                    "确认清理本地音视频"
+                                } else {
+                                    "清理本地音视频"
+                                },
+                                Action::CacheClear(self.settings.cache_cleanup_armed),
+                                cx,
+                            )
+                            .outline()
+                            .selected(self.settings.cache_cleanup_armed),
+                        ),
                 ),
         );
         let credential_locked = self.tasks.foreground.is_running()
@@ -371,7 +464,7 @@ impl AppView {
                     format!("restore-{i}"),
                     format!(
                         "恢复合并 · {created} · {}",
-                        if version.format_version == 3 {
+                        if matches!(version.format_version, 3 | 4) {
                             "增量备份"
                         } else {
                             "旧版备份"

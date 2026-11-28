@@ -81,6 +81,22 @@ impl AppView {
             .map(|model| (model, current))
     }
 
+    fn video_source_for_path(&self, path: &std::path::Path) -> Option<&video_library::Video> {
+        let selected = self.video.collection.selected.as_deref();
+        self.video
+            .collection
+            .items
+            .iter()
+            .find(|video| Some(video.id.as_str()) == selected && video.contains(path))
+            .or_else(|| {
+                self.video
+                    .collection
+                    .items
+                    .iter()
+                    .find(|video| video.contains(path))
+            })
+    }
+
     pub(super) fn begin_background_subtitles_stronger(&mut self, model: &str) -> Result<()> {
         ensure!(
             self.tasks.video_job.is_none(),
@@ -89,16 +105,11 @@ impl AppView {
         ensure!(!self.tasks.foreground.is_running(), "请先完成当前前台任务");
         ensure!(self.page == "video", "请先进入视频学习");
         let path = self.video.path.clone().context("请先选择视频")?;
-        let source = self
-            .video
-            .collection
-            .items
-            .iter()
-            .find(|v| v.contains(&path))
-            .context("请先导入视频")?;
+        let source = self.video_source_for_path(&path).context("请先导入视频")?;
         let model_label = self.transcription_model_label(Some(model));
         let title = format!("用 {model_label} 重新生成字幕 · {}", source.title);
-        let mut plan = video_jobs::Plan::current(source.id.clone(), path);
+        let mut plan = video_jobs::Plan::current(source.id.clone(), path)
+            .with_targets(&self.lib, &source.id)?;
         plan.skip_existing = false;
         plan.model = Some(model.into());
         self.video.repeat_resume = self.video.sentence_repeat.map(Some);
@@ -126,31 +137,30 @@ impl AppView {
         ensure!(!self.tasks.foreground.is_running(), "请先完成当前前台任务");
         ensure!(self.page == "video", "请先进入视频学习");
         let path = self.video.path.clone().context("请先选择视频")?;
-        let videos = &self.video.collection;
-        let source = videos
-            .items
-            .iter()
-            .find(|v| v.contains(&path))
-            .context("请先导入视频")?;
+        let source = self.video_source_for_path(&path).context("请先导入视频")?;
+        let source_id = source.id.clone();
+        let source_title = source.title.clone();
+        let stored = source.series.clone();
         let (plan, title) = if all {
-            let stored = source.series.as_ref().context("当前视频没有分P选集")?;
+            let stored = stored.context("当前视频没有分P选集")?;
             let series = self
                 .video
                 .series
                 .as_ref()
                 .filter(|s| s.base == stored.base)
-                .unwrap_or(stored)
+                .unwrap_or(&stored)
                 .clone();
-            let title = format!("生成全部 {} P 字幕 · {}", series.parts.len(), source.title);
-            (video_jobs::Plan::all(source.id.clone(), series), title)
+            let title = format!("生成全部 {} P 字幕 · {}", series.parts.len(), source_title);
+            (video_jobs::Plan::all(source_id.clone(), series), title)
         } else {
             (
-                video_jobs::Plan::current(source.id.clone(), path),
+                video_jobs::Plan::current(source_id.clone(), path),
                 "生成当前视频字幕".into(),
             )
         };
         self.video.repeat_resume = self.video.sentence_repeat.map(Some);
         self.tasks.video_error.clear();
+        let plan = plan.with_targets(&self.lib, &source_id)?;
         self.tasks.video_notice = Some(
             TaskNotice::new(&title, "后台队列已开始，可继续切换分P和播放")
                 .with_model(self.transcription_model_label(None)),
@@ -169,24 +179,21 @@ impl AppView {
         );
         ensure!(!self.tasks.foreground.is_running(), "请先完成当前前台任务");
         ensure!(self.page == "video", "请先进入视频学习");
-        let path = self.video.path.as_ref().context("请先选择视频")?;
-        let source = self
-            .video
-            .collection
-            .items
-            .iter()
-            .find(|v| v.contains(path))
-            .context("请先导入视频")?;
-        let stored = source.series.as_ref().context("当前视频没有分P选集")?;
+        let path = self.video.path.clone().context("请先选择视频")?;
+        let source = self.video_source_for_path(&path).context("请先导入视频")?;
+        let source_id = source.id.clone();
+        let source_title = source.title.clone();
+        let stored = source.series.clone().context("当前视频没有分P选集")?;
         let series = self
             .video
             .series
             .as_ref()
             .filter(|s| s.base == stored.base)
-            .unwrap_or(stored)
+            .unwrap_or(&stored)
             .clone();
-        let title = format!("全部 {} P 翻译中文 · {}", series.parts.len(), source.title);
-        let plan = video_jobs::Plan::translate_all(source.id.clone(), series);
+        let title = format!("全部 {} P 翻译中文 · {}", series.parts.len(), source_title);
+        let plan = video_jobs::Plan::translate_all(source_id.clone(), series)
+            .with_targets(&self.lib, &source_id)?;
         self.tasks.video_error.clear();
         self.tasks.video_notice = Some(TaskNotice::new(
             &title,
@@ -240,8 +247,16 @@ impl AppView {
                     source_id,
                     index,
                     path,
+                    target,
                 } => {
                     let saved = (|| -> Result<()> {
+                        if let Some(target) = &target
+                            && !clarora_gpui::video_model::install_download(
+                                &self.lib, target, &path,
+                            )?
+                        {
+                            anyhow::bail!("TASK_STALE：下载目标已变化");
+                        }
                         let mut videos = video_library::Collection::load(&self.lib)?;
                         let Some(base) = videos.cache_part(&source_id, index, &path)? else {
                             return Ok(());
@@ -266,7 +281,25 @@ impl AppView {
                     path,
                     subtitle,
                     cues,
+                    target,
                 } => {
+                    if let Some(target) = &target
+                        && (!clarora_gpui::video_model::target_is_current(&self.lib, target)
+                            || target.favorite_id
+                                != clarora_gpui::video_model::favorite_uuid(&source_id)
+                            || self
+                                .video
+                                .collection
+                                .selected
+                                .as_deref()
+                                .is_some_and(|selected| selected != source_id))
+                    {
+                        self.report_status(
+                            FeedbackKind::Info,
+                            "TASK_STALE：字幕结果对应的目标或当前收藏已变化".into(),
+                        );
+                        continue;
+                    }
                     if self.page == "video"
                         && self.media.session.is_video()
                         && self.video.path.as_ref() == Some(&path)

@@ -366,6 +366,12 @@ impl AppView {
             ("prefix", "clarora", false, false),
             ("path_style", "true / false", false, false),
             ("daily_limit", "每日新卡上限，例如 20", false, false),
+            (
+                "document_url",
+                "X / Twitter 链接，例如 https://x.com/user/status/…",
+                false,
+                false,
+            ),
         ] {
             inputs.insert(
                 key.into(),
@@ -596,7 +602,14 @@ impl AppView {
         ));
         this.video.series = bilibili::Series::load(&this.lib).unwrap_or(None);
         if let Some(series) = &this.video.series {
-            let key = video_progress::series_key(series);
+            let key = clarora_gpui::video_model::parts_key_for_series_lib(
+                &this.lib,
+                &this.video.collection,
+                series,
+            )
+            .ok()
+            .flatten()
+            .unwrap_or_else(|| video_progress::series_key(series));
             this.video.parts_series_key = Some(key.clone());
             this.restore_parts_anchor(Some(&key));
         }
@@ -1045,6 +1058,13 @@ impl AppView {
             }
         }
     }
+    pub(crate) fn outbound_chat_history(&self) -> Vec<Value> {
+        if self.audio.blind.enabled {
+            clarora_gpui::assistant::strip_hidden_references(&self.chat.history)
+        } else {
+            self.chat.history.clone()
+        }
+    }
     fn current_card(&self) -> Option<Card> {
         self.cards.get(self.index).cloned()
     }
@@ -1227,9 +1247,9 @@ impl AppView {
                         // A manually linked file may be the only copy available
                         // when the online source is unavailable.
                         video.keep_local = true;
-                        if let Some(origin) = &video.origin {
-                            clarora_gpui::video_source::stamp_path(&path, origin);
-                        }
+                        // A manual relink is user-association evidence, not a
+                        // download proof. keep_local preserves the file without
+                        // writing a forged download sidecar.
                         if let Some(series) = &mut video.series {
                             let current = series.current.unwrap_or(series.requested);
                             if let Some(part) = series.parts.get_mut(current) {

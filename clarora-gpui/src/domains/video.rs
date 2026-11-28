@@ -941,11 +941,53 @@ impl AppView {
                         series.requested = index;
                     }
                     let index = series.requested;
+                    let target = match video_library::Collection::load(&lib) {
+                        Ok(videos) => {
+                            let favorite = videos
+                                .items
+                                .iter()
+                                .find(|video| {
+                                    video
+                                        .series
+                                        .as_ref()
+                                        .is_some_and(|candidate| candidate.base == series.base)
+                                })
+                                .map(|video| video.id.clone());
+                            match favorite {
+                                Some(favorite) => {
+                                    let part = clarora_gpui::video_model::PartKey::BilibiliPart(
+                                        series.parts.get(index).context("分P不存在")?.number,
+                                    );
+                                    let slot = series
+                                        .parts
+                                        .get(index)
+                                        .and_then(|part| part.path.clone())
+                                        .or_else(|| {
+                                            series.url(index).ok().and_then(|_url| {
+                                                clarora_gpui::video_source::Origin::from_bilibili_series(&series, index)
+                                                    .ok()
+                                                    .and_then(|origin| origin.restore_path(&lib).ok())
+                                            })
+                                        })
+                                        .context("无法确定分P下载槽位")?;
+                                    Some(
+                                        clarora_gpui::video_model::ensure_target_slot(
+                                            &lib, &favorite, &part, &slot,
+                                        )
+                                        .map_err(anyhow::Error::msg)?,
+                                    )
+                                }
+                                None => None,
+                            }
+                        }
+                        Err(_) => None,
+                    };
                     let path = downloads.obtain(&lib, &series, index, &cancel)?;
                     Ok(Outcome::PartVideo {
                         series,
                         index,
                         path,
+                        target,
                         origin,
                         from_end: false,
                         resume: false,
@@ -1573,12 +1615,19 @@ pub(super) enum Completed {
         series: bilibili::Series,
         index: usize,
         path: PathBuf,
+        target: Option<clarora_gpui::video_model::TargetToken>,
         origin: u64,
         from_end: bool,
         resume: bool,
         group: String,
     },
-    VideoTranslated(PathBuf, String, Vec<Cue>, Vec<Cue>),
+    VideoTranslated {
+        video: PathBuf,
+        path: String,
+        source: Vec<Cue>,
+        cues: Vec<Cue>,
+        favorite_id: String,
+    },
     VideoDownloaded(
         PathBuf,
         Option<clarora_gpui::video_source::Origin>,
@@ -1618,7 +1667,14 @@ impl Completed {
                 if let Err(e) = series.save(&app.lib) {
                     app.report_status(FeedbackKind::Error, format!("保存分P列表失败：{e}"));
                 }
-                let key = video_progress::series_key(&series);
+                let key = clarora_gpui::video_model::parts_key_for_series_lib(
+                    &app.lib,
+                    &app.video.collection,
+                    &series,
+                )
+                .ok()
+                .flatten()
+                .unwrap_or_else(|| video_progress::series_key(&series));
                 app.video.series = Some(series);
                 if app.video.parts_series_key.as_deref() != Some(&key) {
                     app.video.parts_series_key = Some(key);
@@ -1842,6 +1898,7 @@ impl Completed {
                 mut series,
                 index,
                 path,
+                target,
                 origin,
                 from_end,
                 resume,
@@ -1871,6 +1928,14 @@ impl Completed {
                         series.current = Some(index);
                     }
                     let saved = (|| -> Result<()> {
+                        if let Some(target) = &target {
+                            anyhow::ensure!(
+                                clarora_gpui::video_model::install_download_at(
+                                    &app.lib, target, &path, None
+                                )?,
+                                "视频已下载但目标绑定失效，未写回"
+                            );
+                        }
                         let mut videos = video_library::Collection::load(&app.lib)?;
                         if activate || !videos.cache_series_part(&series, index, &path)? {
                             videos.add_in_group(
@@ -1954,7 +2019,13 @@ impl Completed {
                 app.report_status(FeedbackKind::Info, "片段已存为闪卡，字幕已加下划线".into());
             }
 
-            Completed::VideoTranslated(video, path, source, cues) if !context.cancelled => {
+            Completed::VideoTranslated {
+                video,
+                path,
+                source,
+                cues,
+                favorite_id,
+            } if !context.cancelled => {
                 let same_source = app.video.cues.len() == source.len()
                     && app
                         .video
@@ -1962,9 +2033,23 @@ impl Completed {
                         .iter()
                         .zip(&source)
                         .all(|(a, b)| a.start == b.start && a.end == b.end && a.text == b.text);
+                let favorite_matches = favorite_id.is_empty()
+                    || app.video.collection.selected.as_deref() == Some(favorite_id.as_str());
+                let selected_matches =
+                    app.video
+                        .collection
+                        .selected
+                        .as_ref()
+                        .is_none_or(|selected| {
+                            app.video.collection.items.iter().any(|candidate| {
+                                &candidate.id == selected && candidate.contains(&video)
+                            })
+                        });
                 if app.page == "video"
                     && app.media.session.path.as_ref() == Some(&video)
                     && same_source
+                    && selected_matches
+                    && favorite_matches
                 {
                     app.video.set_cues(cues);
                     app.refresh_saved_ranges();
@@ -2026,20 +2111,55 @@ impl AppView {
         let video = self.media.session.path.clone().context("请先打开视频")?;
         video_subtitles::english_source(&self.video.cues)?;
         let source = self.video.cues.clone();
+        let selected = self.video.collection.selected.clone();
+        let favorite = self
+            .video
+            .collection
+            .items
+            .iter()
+            .find(|candidate| {
+                candidate.contains(&video)
+                    && selected
+                        .as_ref()
+                        .is_none_or(|selected| &candidate.id == selected)
+            })
+            .or_else(|| {
+                self.video
+                    .collection
+                    .items
+                    .iter()
+                    .find(|candidate| candidate.contains(&video))
+            })
+            .map(|candidate| candidate.id.clone());
+        let favorite_id = favorite.clone().unwrap_or_default();
+        let target = match favorite {
+            Some(favorite) => {
+                clarora_gpui::video_model::target_for_path(&self.lib, &favorite, &video)?
+            }
+            None => None,
+        };
         self.begin_subtitle(
             "生成中文字幕",
             "正在准备英文字幕…",
             move |lib, cancel, tx| {
-                let (path, cues) = video_subtitles::translate_with_progress(
-                    &lib,
-                    &video,
-                    &source,
-                    &cancel,
-                    |stage| {
-                        let _ = tx.send(TaskUpdate::SubtitleProgress(stage.into()));
-                    },
-                )?;
-                Ok(Outcome::VideoTranslated(video, path, source, cues))
+                let progress = |stage: &str| {
+                    let _ = tx.send(TaskUpdate::SubtitleProgress(stage.into()));
+                };
+                let (path, cues) = match target.as_ref() {
+                    Some(expected) => video_subtitles::translate_with_progress_for_target(
+                        &lib, &video, &source, &cancel, expected, progress,
+                    )?,
+                    None => video_subtitles::translate_with_progress(
+                        &lib, &video, &source, &cancel, progress,
+                    )?,
+                };
+                Ok(Outcome::VideoTranslated {
+                    video,
+                    path,
+                    source,
+                    cues,
+                    favorite_id,
+                })
             },
         );
         Ok(())

@@ -161,7 +161,7 @@ impl Render for AppView {
         let page_body = if narrow_assistant {
             assistant.take().expect("narrow assistant")
         } else {
-            div()
+            let scroll = div()
                 .id("page-scroll")
                 .track_scroll(&self.page_scroll)
                 .flex_1()
@@ -173,8 +173,23 @@ impl Render for AppView {
                 .when(self.page == "video" || self.page == "listening", |v| {
                     v.p_4()
                 })
-                .child(content)
-                .into_any_element()
+                .when(
+                    self.page == "pdf" && (self.pdf_path.is_some() || self.ebook_reading.is_some()),
+                    |view| view.pb(px(88.)),
+                )
+                .child(content);
+            if self.page == "pdf" && (self.pdf_path.is_some() || self.ebook_reading.is_some()) {
+                div()
+                    .relative()
+                    .flex_1()
+                    .min_w_0()
+                    .min_h_0()
+                    .child(scroll)
+                    .child(self.reading_nav_dock(cx))
+                    .into_any_element()
+            } else {
+                scroll.into_any_element()
+            }
         };
         let mut links = div()
             .id("navigation-scroll")

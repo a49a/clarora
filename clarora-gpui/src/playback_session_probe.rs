@@ -546,6 +546,7 @@ impl Probe {
                     series,
                     index: 0,
                     path: late,
+                    target: None,
                     origin: self.old_revision,
                     from_end: false,
                     resume: false,

@@ -9,6 +9,236 @@ impl Drop for ClipboardImageGuard {
     }
 }
 
+enum ClipboardSource {
+    Bytes(Vec<u8>),
+    Path(PathBuf),
+}
+
+fn supported_image_path(path: &Path) -> bool {
+    path.extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| {
+            ["png", "jpg", "jpeg", "webp", "tif", "tiff", "bmp", "gif"]
+                .iter()
+                .any(|known| ext.eq_ignore_ascii_case(known))
+        })
+}
+
+/// GPUI may expose Windows `CF_HDROP` files as one concatenated string and
+/// macOS can prefer text over an image entry. Accept single paths, line/NUL
+/// lists, and path-shaped fragments without trusting arbitrary clipboard text.
+fn clipboard_image_paths(text: &str) -> Vec<PathBuf> {
+    let trimmed = text.trim();
+    let mut paths = Vec::new();
+    if !trimmed.is_empty() {
+        paths.push(PathBuf::from(trimmed));
+    }
+    for line in text.split(['\n', '\r', '\0']) {
+        let line = line.trim().trim_matches('"');
+        if !line.is_empty() && !paths.iter().any(|path| path.as_os_str() == line) {
+            paths.push(PathBuf::from(line));
+        }
+    }
+    let pattern = regex::Regex::new(
+        r#"(?i)(?:[A-Za-z]:\\|/)[^\r\n\x00]*?\.(?:png|jpe?g|webp|tiff?|bmp|gif)"#,
+    )
+    .expect("clipboard path regex");
+    for found in pattern.find_iter(text) {
+        let candidate = PathBuf::from(found.as_str().trim_matches('"'));
+        if !paths.iter().any(|path| path == &candidate) {
+            paths.push(candidate);
+        }
+    }
+    paths
+}
+
+#[cfg(target_os = "macos")]
+fn native_clipboard_image() -> Option<Vec<u8>> {
+    use objc2_app_kit::{NSPasteboard, NSPasteboardTypePNG, NSPasteboardTypeTIFF};
+    let board = NSPasteboard::generalPasteboard();
+    for kind in [unsafe { NSPasteboardTypePNG }, unsafe {
+        NSPasteboardTypeTIFF
+    }] {
+        if let Some(data) = board.dataForType(kind) {
+            if data.length() == 0 || data.length() > 30 * 1024 * 1024 {
+                continue;
+            }
+            let bytes = data.to_vec();
+            if !bytes.is_empty() {
+                return Some(bytes);
+            }
+        }
+    }
+    None
+}
+
+#[cfg(target_os = "macos")]
+fn native_clipboard_paths() -> Vec<PathBuf> {
+    use objc2_app_kit::{NSPasteboard, NSPasteboardTypeFileURL};
+    use objc2_foundation::{NSString, NSURL};
+    let board = NSPasteboard::generalPasteboard();
+    let Some(data) = board.dataForType(unsafe { NSPasteboardTypeFileURL }) else {
+        return Vec::new();
+    };
+    let Some(text) = String::from_utf8(data.to_vec()).ok() else {
+        return Vec::new();
+    };
+    text.lines()
+        .filter_map(|line| {
+            let string = NSString::from_str(line.trim());
+            let url = NSURL::URLWithString(&string)?;
+            // Finder uses reference URLs (`/.file/id=...`); resolving
+            // symlinks/producing the file-path URL yields the real path.
+            let resolved = url
+                .filePathURL()
+                .or_else(|| url.URLByResolvingSymlinksInPath())?;
+            let path = resolved.path()?;
+            Some(PathBuf::from(path.to_string()))
+        })
+        .collect()
+}
+
+#[cfg(windows)]
+struct ClipboardGuard;
+#[cfg(windows)]
+impl Drop for ClipboardGuard {
+    fn drop(&mut self) {
+        unsafe { windows_sys::Win32::System::DataExchange::CloseClipboard() };
+    }
+}
+
+#[cfg(windows)]
+fn open_clipboard() -> Option<ClipboardGuard> {
+    let opened =
+        unsafe { windows_sys::Win32::System::DataExchange::OpenClipboard(std::ptr::null_mut()) };
+    (opened != 0).then_some(ClipboardGuard)
+}
+
+#[cfg(windows)]
+fn native_clipboard_paths() -> Vec<PathBuf> {
+    use windows_sys::Win32::System::{
+        DataExchange::GetClipboardData,
+        Memory::{GlobalLock, GlobalSize, GlobalUnlock},
+    };
+    const CF_HDROP: u32 = 15;
+    let _guard = match open_clipboard() {
+        Some(guard) => guard,
+        None => return Vec::new(),
+    };
+    let handle = unsafe { GetClipboardData(CF_HDROP) };
+    if handle.is_null() {
+        return Vec::new();
+    }
+    let size = unsafe { GlobalSize(handle) };
+    if size < 20 {
+        return Vec::new();
+    }
+    let pointer = unsafe { GlobalLock(handle) };
+    if pointer.is_null() {
+        return Vec::new();
+    }
+    let bytes = unsafe { std::slice::from_raw_parts(pointer.cast::<u8>(), size) };
+    let mut paths = Vec::new();
+    let offset = u32::from_le_bytes(bytes[0..4].try_into().unwrap_or([0; 4])) as usize;
+    let wide = u32::from_le_bytes(bytes[16..20].try_into().unwrap_or([0; 4])) != 0;
+    if offset < bytes.len() {
+        let body = &bytes[offset..];
+        if wide {
+            let units: Vec<u16> = body
+                .chunks_exact(2)
+                .map(|pair| u16::from_le_bytes([pair[0], pair[1]]))
+                .collect();
+            let text = String::from_utf16_lossy(&units);
+            for part in text.split('\0') {
+                if !part.is_empty() {
+                    paths.push(PathBuf::from(part));
+                }
+            }
+        } else {
+            let text = String::from_utf8_lossy(body);
+            for part in text.split('\0') {
+                if !part.is_empty() {
+                    paths.push(PathBuf::from(part));
+                }
+            }
+        }
+    }
+    unsafe { GlobalUnlock(handle) };
+    paths
+}
+
+#[cfg(windows)]
+fn native_clipboard_image() -> Option<Vec<u8>> {
+    use windows_sys::Win32::System::{
+        DataExchange::GetClipboardData,
+        Memory::{GlobalLock, GlobalSize, GlobalUnlock},
+    };
+    let _guard = open_clipboard()?;
+    for format in [17u32, 8u32] {
+        let handle = unsafe { GetClipboardData(format) };
+        if handle.is_null() {
+            continue;
+        }
+        let size = unsafe { GlobalSize(handle) };
+        if size < 40 || size > 30 * 1024 * 1024 {
+            continue;
+        }
+        let pointer = unsafe { GlobalLock(handle) };
+        if pointer.is_null() {
+            continue;
+        }
+        let dib = unsafe { std::slice::from_raw_parts(pointer.cast::<u8>(), size) };
+        let bmp = dib_to_bmp(dib);
+        unsafe { GlobalUnlock(handle) };
+        if bmp.is_some() {
+            return bmp;
+        }
+    }
+    None
+}
+
+#[cfg(windows)]
+fn dib_to_bmp(dib: &[u8]) -> Option<Vec<u8>> {
+    if dib.len() < 40 {
+        return None;
+    }
+    let header = u32::from_le_bytes(dib[0..4].try_into().ok()?) as usize;
+    let bits = u16::from_le_bytes(dib[14..16].try_into().ok()?) as u32;
+    let colors = u32::from_le_bytes(dib[32..36].try_into().ok()?) as usize;
+    let palette = if header >= 40 && bits <= 8 {
+        let count = if colors == 0 {
+            1usize << bits.min(8)
+        } else {
+            colors
+        };
+        count.saturating_mul(4)
+    } else {
+        0
+    };
+    let offset = 14usize.saturating_add(header).saturating_add(palette);
+    let size = 14usize.checked_add(dib.len())?;
+    if offset > size {
+        return None;
+    }
+    let mut bmp = Vec::with_capacity(size);
+    bmp.extend_from_slice(b"BM");
+    bmp.extend_from_slice(&(size as u32).to_le_bytes());
+    bmp.extend_from_slice(&[0, 0, 0, 0]);
+    bmp.extend_from_slice(&(offset as u32).to_le_bytes());
+    bmp.extend_from_slice(dib);
+    (bmp.len() <= 30 * 1024 * 1024).then_some(bmp)
+}
+
+#[cfg(not(any(target_os = "macos", windows)))]
+fn native_clipboard_image() -> Option<Vec<u8>> {
+    None
+}
+
+#[cfg(not(any(target_os = "macos", windows)))]
+fn native_clipboard_paths() -> Vec<PathBuf> {
+    Vec::new()
+}
+
 pub(super) enum Command {
     Score,
     Record,
@@ -39,57 +269,87 @@ impl Command {
                     !app.tasks.foreground.is_running(),
                     "请先完成或取消当前任务再识别图片"
                 );
-                let item = cx
-                    .read_from_clipboard()
-                    .context("剪贴板为空，请先复制或截图一张图片")?;
-                let bytes = if let Some(image) = item.entries().iter().find_map(|entry| match entry
-                {
-                    gpui::ClipboardEntry::Image(image) => Some(image.bytes.clone()),
-                    _ => None,
-                }) {
-                    image
-                } else if let Some(path) = item.text() {
-                    // Windows GPUI exposes copied files as CF_HDROP text rather
-                    // than an Image entry. Accept a local image path too.
-                    let path = PathBuf::from(path.trim());
-                    let supported =
-                        path.extension()
-                            .and_then(|ext| ext.to_str())
-                            .is_some_and(|ext| {
-                                ["png", "jpg", "jpeg", "webp", "tif", "tiff", "bmp", "gif"]
-                                    .iter()
-                                    .any(|known| ext.eq_ignore_ascii_case(known))
-                            });
-                    ensure!(supported, "剪贴板中没有可识别的图片文件");
-                    std::fs::read(&path).context("无法读取剪贴板中的图片文件")?
-                } else {
-                    anyhow::bail!("剪贴板中没有图片。请复制截图或图片文件后再试");
-                };
-                ensure!(!bytes.is_empty(), "剪贴板图片为空");
-                ensure!(bytes.len() <= 30 * 1024 * 1024, "剪贴板图片超过 30 MB");
-                // Decode, resize validation and PNG encoding happen inside the
-                // cancellable background task; large screenshots must not block
-                // the UI thread before the progress/cancel UI exists.
+                const MAX_BYTES: u64 = 30 * 1024 * 1024;
+                const MAX_PIXELS: u64 = 40_000_000;
+                let item = cx.read_from_clipboard();
+                let native_paths = native_clipboard_paths();
+                let mut source = None;
+                if let Some(item) = item.as_ref() {
+                    if let Some(image) = item.entries().iter().find_map(|entry| match entry {
+                        gpui::ClipboardEntry::Image(image) => Some(image.bytes.clone()),
+                        _ => None,
+                    }) {
+                        ensure!(image.len() as u64 <= MAX_BYTES, "剪贴板图片超过 30 MB");
+                        source = Some(ClipboardSource::Bytes(image));
+                    } else {
+                        let text_paths = item
+                            .text()
+                            .map(|text| clipboard_image_paths(&text))
+                            .unwrap_or_default();
+                        if let Some(path) = text_paths
+                            .into_iter()
+                            .chain(native_paths.iter().cloned())
+                            .find(|path| supported_image_path(path) && path.is_file())
+                        {
+                            source = Some(ClipboardSource::Path(path));
+                        }
+                    }
+                }
+                if source.is_none() {
+                    source = native_paths
+                        .into_iter()
+                        .find(|path| supported_image_path(path) && path.is_file())
+                        .map(ClipboardSource::Path)
+                        .or_else(|| native_clipboard_image().map(ClipboardSource::Bytes));
+                }
+                let source = source.context("剪贴板中没有图片。请复制截图或图片文件后再试")?;
+                // Reading a file, checking dimensions before full decode, and
+                // PNG encoding all happen inside the cancellable background
+                // task; the UI thread only inspects the clipboard entry.
                 app.begin(
                     "正在转换并识别剪贴板图片…",
                     move |lib, cancel, _| {
                         ensure!(!cancel.load(std::sync::atomic::Ordering::SeqCst), "已取消");
+                        let bytes = match source {
+                            ClipboardSource::Bytes(bytes) => bytes,
+                            ClipboardSource::Path(path) => {
+                                let size = std::fs::metadata(&path)
+                                    .with_context(|| {
+                                        format!("无法读取剪贴板图片：{}", path.display())
+                                    })?
+                                    .len();
+                                ensure!(size <= MAX_BYTES, "剪贴板图片超过 30 MB");
+                                std::fs::read(&path).context("无法读取剪贴板中的图片文件")?
+                            }
+                        };
+                        ensure!(!bytes.is_empty(), "剪贴板图片为空");
+                        ensure!(bytes.len() as u64 <= MAX_BYTES, "剪贴板图片超过 30 MB");
+                        let reader = image::ImageReader::new(std::io::Cursor::new(&bytes))
+                            .with_guessed_format()
+                            .context("无法判断剪贴板图片格式")?;
+                        let (width, height) =
+                            reader.into_dimensions().context("无法读取剪贴板图片尺寸")?;
+                        ensure!(
+                            u64::from(width) * u64::from(height) <= MAX_PIXELS,
+                            "剪贴板图片尺寸过大"
+                        );
                         let decoded = image::load_from_memory(&bytes).context(
                             "无法读取剪贴板图片；支持 PNG、JPEG、WebP、TIFF、BMP 和 GIF",
                         )?;
+                        let mut png = Vec::new();
+                        decoded
+                            .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+                            .context("无法转换剪贴板图片")?;
                         ensure!(
-                            u64::from(decoded.width()) * u64::from(decoded.height()) <= 40_000_000,
-                            "剪贴板图片尺寸过大"
+                            png.len() as u64 <= MAX_BYTES,
+                            "转换后的图片超过 30 MB，请先缩小截图后重试"
                         );
                         let dir = lib.root.join("ocr-clipboard");
                         std::fs::create_dir_all(&dir)?;
                         let path = dir.join(format!("{}.png", id()));
-                        if let Err(error) = decoded.save_with_format(&path, image::ImageFormat::Png)
-                        {
-                            let _ = std::fs::remove_file(&path);
-                            return Err(error).context("无法转换剪贴板图片");
-                        }
                         let _guard = ClipboardImageGuard(path.clone());
+                        std::fs::write(&path, &png)
+                            .with_context(|| format!("无法写入临时图片：{}", path.display()))?;
                         ai::ocr_pasted(&lib, &path, &cancel).map(Outcome::Ocr)
                     },
                 );

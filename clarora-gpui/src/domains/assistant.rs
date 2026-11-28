@@ -229,6 +229,9 @@ impl Command {
                 let session_id = app.chat.id.clone();
                 let context = app.chat.context.clone();
                 app.assistant.draft_initialized = true;
+                if app.page == "video" {
+                    app.ensure_video_question_context(window, cx)?;
+                }
                 let question = app.value("question", cx);
                 let references = app.assistant.references.clone();
                 clarora_gpui::assistant::validate(&references)?;
@@ -243,6 +246,9 @@ impl Command {
                     clarora_gpui::assistant::plain_reference(&app.reference(cx))
                 };
                 let video_material = if !global && app.page == "video" {
+                    if app.video.material.is_none() {
+                        app.prepare_video_material(video_qa::Scope::All)?;
+                    }
                     Some(app.video.material.clone().context(
                         if app.video.material_error.is_empty() {
                             "请先生成字幕并选择提问范围".to_string()
@@ -253,7 +259,7 @@ impl Command {
                 } else {
                     None
                 };
-                let history = app.chat.history.clone();
+                let history = app.outbound_chat_history();
                 ensure!(!question.trim().is_empty(), "请输入问题");
                 app.chat.output.clear();
                 app.chat.reasoning.clear();
