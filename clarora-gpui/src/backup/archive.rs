@@ -226,6 +226,8 @@ pub fn import_local_cancellable(lib: &Library, path: &Path, cancel: &Cancel) -> 
             mapped.insert(key.clone(), path.clone());
             Ok(path)
         })?;
+        let book_files = crate::backup::restore::prepare_book_files(lib, &manifest, cancel)?;
+        adopted.extend(book_files.clone());
         if adopted.is_empty() {
             finish_restore(lib, &mut manifest, &stage, cancel)
         } else {
@@ -239,7 +241,7 @@ pub fn import_local_cancellable(lib: &Library, path: &Path, cancel: &Cancel) -> 
                 })
                 .collect();
             let mut imported = 0usize;
-            crate::backup::local_commit::commit(&lib.root, changes, |tx| {
+            let committed = crate::backup::local_commit::commit(&lib.root, changes, |tx| {
                 imported = crate::backup::restore::finish_restore_with_tx(
                     lib,
                     &mut manifest,
@@ -248,7 +250,13 @@ pub fn import_local_cancellable(lib: &Library, path: &Path, cancel: &Cancel) -> 
                     tx,
                 )?;
                 Ok(())
-            })?;
+            });
+            if let Err(error) = committed {
+                for path in &book_files {
+                    let _ = fs::remove_file(path);
+                }
+                return Err(error);
+            }
             crate::backup::restore::prune_restore_stage(lib, &stage);
             Ok(imported)
         }

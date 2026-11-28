@@ -246,21 +246,32 @@ pub struct SnapshotV4 {
     pub origins: BTreeMap<String, crate::video_source::Origin>,
 }
 
+#[cfg(test)]
 pub fn snapshot_v4(
     manifest: &Manifest,
     attachments: BTreeMap<String, crate::backup::attachments::Attachment>,
+) -> SnapshotV4 {
+    snapshot_v4_with_context(manifest, attachments, "local", 1, None)
+}
+
+pub fn snapshot_v4_with_context(
+    manifest: &Manifest,
+    attachments: BTreeMap<String, crate::backup::attachments::Attachment>,
+    vault_id: &str,
+    vault_epoch: u64,
+    parent: Option<String>,
 ) -> SnapshotV4 {
     let graph = upgrade_v2_to_v3(manifest).graph;
     SnapshotV4 {
         format_version: 4,
         head: SnapshotHead {
             id: manifest.id.clone(),
-            parent: None,
+            parent,
             created_at: manifest.created_at.clone(),
         },
         vault: SnapshotVault {
-            id: "local".into(),
-            epoch: 1,
+            id: vault_id.to_owned(),
+            epoch: vault_epoch,
         },
         graph,
         records: manifest.data.clone(),
@@ -279,6 +290,24 @@ pub fn downgrade_snapshot_v4(
     BTreeMap<String, crate::backup::attachments::Attachment>,
 )> {
     ensure!(snapshot.format_version == 4, "云快照版本不是 4");
+    ensure!(
+        snapshot.graph.attachments.len() == snapshot.files.len()
+            && snapshot.graph.sidecars == snapshot.sidecars
+            && snapshot.graph.origins == snapshot.origins
+            && snapshot.attachments.keys().eq(snapshot.files.keys()),
+        "v4 快照索引不一致"
+    );
+    let mut references = BTreeSet::new();
+    for attachment in &snapshot.graph.attachments {
+        ensure!(
+            references.insert(attachment.reference.clone()),
+            "v4 附件引用重复"
+        );
+        ensure!(
+            snapshot.files.get(&attachment.reference) == Some(&attachment.path),
+            "v4 附件索引与 files 不一致"
+        );
+    }
     let manifest = Manifest {
         version: 2,
         id: snapshot.head.id,
@@ -376,6 +405,19 @@ mod tests {
         assert_eq!(back.id, "a");
         assert!(attachments.is_empty());
         assert_eq!(back.library.unwrap().settings["last_page"], "reader");
+    }
+
+    #[test]
+    fn v4_rejects_inconsistent_indexes() {
+        let manifest: Manifest = serde_json::from_value(json!({
+            "version":2,"id":"a","createdAt":"now","data":{},"files":{}
+        }))
+        .unwrap();
+        let mut snapshot = snapshot_v4(&manifest, BTreeMap::new());
+        snapshot
+            .files
+            .insert("media:1".into(), "media/1.mp4".into());
+        assert!(downgrade_snapshot_v4(snapshot).is_err());
     }
 
     #[test]

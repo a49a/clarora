@@ -288,6 +288,9 @@ impl Storage {
                 Ok(path)
             })?;
             let files = restore_files(&root)?;
+            let mut files = files;
+            let book_files = crate::backup::restore::prepare_book_files(lib, &manifest, cancel)?;
+            files.extend(book_files.clone());
             if files.is_empty() {
                 finish_restore(lib, &mut manifest, &root, cancel)
             } else {
@@ -301,7 +304,7 @@ impl Storage {
                     })
                     .collect();
                 let mut imported = 0usize;
-                crate::backup::local_commit::commit(&lib.root, changes, |tx| {
+                let committed = crate::backup::local_commit::commit(&lib.root, changes, |tx| {
                     imported = crate::backup::restore::finish_restore_with_tx(
                         lib,
                         &mut manifest,
@@ -310,7 +313,13 @@ impl Storage {
                         tx,
                     )?;
                     Ok(())
-                })?;
+                });
+                if let Err(error) = committed {
+                    for path in &book_files {
+                        let _ = fs::remove_file(path);
+                    }
+                    return Err(error);
+                }
                 crate::backup::restore::prune_restore_stage(lib, &root);
                 Ok(imported)
             }

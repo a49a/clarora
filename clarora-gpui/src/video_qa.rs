@@ -72,6 +72,28 @@ pub fn build_for_instance(
     build_inner(video, cues, scope, position, embedded, Some(instance), None)
 }
 
+/// Same as `build_for_db`, but with explicit archive/collection origin evidence.
+pub fn build_for_db_with_origin(
+    origin: &crate::video_source::Origin,
+    db: &rusqlite::Connection,
+    video: &Path,
+    cues: &[Cue],
+    scope: Scope,
+    position: f64,
+    embedded: &str,
+) -> Result<Material> {
+    let instance = crate::video_model::instance_for_path_in(db, video)?;
+    build_inner(
+        video,
+        cues,
+        scope,
+        position,
+        embedded,
+        instance.as_deref(),
+        Some(origin),
+    )
+}
+
 /// Same as `build_for_lib`, but visible on a caller's transaction.
 pub fn build_for_db(
     db: &rusqlite::Connection,

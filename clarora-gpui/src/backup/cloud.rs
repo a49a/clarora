@@ -22,6 +22,10 @@ pub struct Remote {
     pub created_at: String,
     #[serde(default)]
     pub objects: BTreeSet<String>,
+    /// Snapshot format version. Missing on catalog entries written before v4;
+    /// callers fall back to reading the snapshot body for those legacy rows.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub format_version: Option<u32>,
 }
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Pin {
@@ -31,11 +35,12 @@ pub struct Pin {
 }
 fn decode_snapshot(raw: &[u8]) -> Result<Snapshot> {
     let value: serde_json::Value = serde_json::from_slice(raw)?;
-    if value
+    let version = value
         .get("format_version")
         .and_then(serde_json::Value::as_u64)
-        == Some(4)
-    {
+        .context("云快照缺少 format_version")?;
+    ensure!(matches!(version, 3 | 4), "不支持的云快照版本：{version}");
+    if version == 4 {
         let v4: crate::backup::compat::SnapshotV4 = serde_json::from_value(value)?;
         let (manifest, attachments) = crate::backup::compat::downgrade_snapshot_v4(v4)?;
         return Ok(Snapshot {
@@ -368,6 +373,7 @@ impl<'a> Session<'a> {
             length: bytes.len() as u64,
             created_at: time(),
             objects,
+            format_version: None,
         };
         ensure!(remote.length <= LIMIT as u64, "云清单过大");
         ensure!(
@@ -749,20 +755,34 @@ impl Storage {
             check_cancel(cancel)?;
             reporter.update(true, |p| p.stage = UploadStage::Publishing);
             let snapshot_id = prepared.snapshot.manifest.id.clone();
-            let remote = session.put_remote(
-                "snapshots",
-                &snapshot_id,
-                if std::env::var("CLARORA_V4_D2_V3").is_ok_and(|value| value == "1") {
-                    serde_json::to_vec(&prepared.snapshot)?
-                } else {
-                    serde_json::to_vec(&crate::backup::compat::snapshot_v4(
-                        &prepared.snapshot.manifest,
-                        prepared.snapshot.attachments.clone(),
-                    ))?
-                },
-                BTreeSet::new(),
-            )?;
+            let legacy_v3 = std::env::var("CLARORA_V4_D2_V3").is_ok_and(|value| value == "1");
+            let catalog = session.catalog()?.0;
+            let vault_id = catalog.vault_id.clone();
+            let vault_epoch = catalog.epoch;
+            let parent = catalog
+                .snapshots
+                .iter()
+                .max_by(|a, b| a.1.created_at.cmp(&b.1.created_at).then(a.0.cmp(b.0)))
+                .map(|(id, _)| id.clone());
+            let bytes = if legacy_v3 {
+                serde_json::to_vec(&prepared.snapshot)?
+            } else {
+                serde_json::to_vec(&crate::backup::compat::snapshot_v4_with_context(
+                    &prepared.snapshot.manifest,
+                    prepared.snapshot.attachments.clone(),
+                    &vault_id,
+                    vault_epoch,
+                    parent,
+                ))?
+            };
+            let mut remote =
+                session.put_remote("snapshots", &snapshot_id, bytes, BTreeSet::new())?;
+            remote.format_version = Some(if legacy_v3 { 3 } else { 4 });
             let commit = session.mutate(|c| {
+                ensure!(
+                    c.vault_id == vault_id && c.epoch == vault_epoch,
+                    "云备份目录已变化，请重试"
+                );
                 ensure!(
                     c.pins.contains_key(&pin),
                     "备份任务已过期，请重试以续传已完成分块"
@@ -794,16 +814,17 @@ impl Storage {
         let (catalog, _) = session.catalog()?;
         let mut versions = Vec::new();
         for remote in catalog.snapshots.values() {
-            let format_version = session
-                .remote_bytes(remote)
-                .ok()
-                .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
-                .and_then(|value| {
+            let format_version = match remote.format_version {
+                Some(version) => version,
+                None => {
+                    let bytes = session.remote_bytes(remote)?;
+                    let value: serde_json::Value = serde_json::from_slice(&bytes)?;
                     value
                         .get("format_version")
                         .and_then(serde_json::Value::as_u64)
-                })
-                .map_or(3, |version| version as u32);
+                        .context("云快照缺少 format_version")? as u32
+                }
+            };
             versions.push(BackupVersion {
                 key: remote.key.clone(),
                 created_at: remote.created_at.clone(),
@@ -849,6 +870,10 @@ impl Storage {
         let result = (|| {
             session.download(&mut snapshot, lib, &root)?;
             let files = restore_files(&root)?;
+            let mut files = files;
+            let book_files =
+                crate::backup::restore::prepare_book_files(lib, &snapshot.manifest, cancel)?;
+            files.extend(book_files.clone());
             if files.is_empty() {
                 finish_restore(lib, &mut snapshot.manifest, &root, cancel)
             } else {
@@ -862,7 +887,7 @@ impl Storage {
                     })
                     .collect();
                 let mut imported = 0usize;
-                crate::backup::local_commit::commit(&lib.root, changes, |tx| {
+                let committed = crate::backup::local_commit::commit(&lib.root, changes, |tx| {
                     imported = crate::backup::restore::finish_restore_with_tx(
                         lib,
                         &mut snapshot.manifest,
@@ -871,7 +896,13 @@ impl Storage {
                         tx,
                     )?;
                     Ok(())
-                })?;
+                });
+                if let Err(error) = committed {
+                    for path in &book_files {
+                        let _ = fs::remove_file(path);
+                    }
+                    return Err(error);
+                }
                 crate::backup::restore::prune_restore_stage(lib, &root);
                 Ok(imported)
             }
@@ -1059,6 +1090,17 @@ impl Storage {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rejects_unknown_snapshot_version() {
+        let raw = serde_json::to_vec(&serde_json::json!({
+            "format_version": 5,
+            "manifest": {},
+            "attachments": {}
+        }))
+        .unwrap();
+        assert!(decode_snapshot(&raw).is_err());
+    }
 
     #[test]
     fn decodes_v4_snapshot_into_v3_restore_shape() {

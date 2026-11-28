@@ -19,6 +19,93 @@ use std::{
     time::Duration,
 };
 
+/// Copy restored books before the local commit file plan is built. The
+/// subsequent merge sees existing hash-matched targets and does not create
+/// duplicate files, so the paths can be adopted by `local_commit`.
+pub(super) fn prepare_book_files(
+    lib: &Library,
+    manifest: &Manifest,
+    cancel: &Cancel,
+) -> Result<Vec<PathBuf>> {
+    let mut created = Vec::new();
+    let result = (|| -> Result<()> {
+        let Some(library) = &manifest.library else {
+            return Ok(());
+        };
+        let mut existing = BTreeMap::new();
+        for entry in fs::read_dir(lib.root.join("pdf"))? {
+            let path = entry?.path();
+            if path.is_file() && crate::ebook::supported(&path) {
+                existing.insert(
+                    (
+                        file_hash(&path, cancel)?,
+                        path.extension()
+                            .map(|s| s.to_string_lossy().to_ascii_lowercase())
+                            .unwrap_or_default(),
+                    ),
+                    path,
+                );
+            }
+        }
+        for book in &library.books {
+            check_cancel(cancel)?;
+            let original = PathBuf::from(&book.path);
+            if !original.is_file() {
+                continue;
+            }
+            let hash = file_hash(&original, cancel)?;
+            let ext = Path::new(&book.name)
+                .extension()
+                .context("书籍扩展名无效")?
+                .to_string_lossy()
+                .to_ascii_lowercase();
+            ensure!(
+                original
+                    .extension()
+                    .is_some_and(|s| s.to_string_lossy().eq_ignore_ascii_case(&ext)),
+                "书籍附件格式不一致"
+            );
+            if existing.contains_key(&(hash.clone(), ext.clone())) {
+                continue;
+            }
+            let candidate = lib.root.join("pdf").join(&book.name);
+            let target = if candidate.exists() {
+                let mut stem = Path::new(&book.name)
+                    .file_stem()
+                    .unwrap_or_default()
+                    .to_string_lossy()
+                    .into_owned();
+                while stem.len() > 180 {
+                    stem.pop();
+                }
+                lib.root
+                    .join("pdf")
+                    .join(format!("{}-{}.{}", stem, &hash[..32], ext))
+            } else {
+                candidate
+            };
+            if target.exists() {
+                continue;
+            }
+            let input = fs::File::open(&original)?;
+            let length = input.metadata()?.len();
+            let mut output = StagedAttachment::new(&target, Some(&hash))?;
+            output.copy(input, cancel)?;
+            output.finish(&target, Some(length), cancel)?;
+            existing.insert((hash, ext), target.clone());
+            created.push(target);
+        }
+        Ok(())
+    })();
+    if let Err(error) = result {
+        for path in &created {
+            let _ = fs::remove_file(path);
+        }
+        return Err(error);
+    }
+    Ok(created)
+}
+
 pub(super) fn finish_restore(
     lib: &Library,
     manifest: &mut Manifest,
@@ -863,8 +950,25 @@ fn prepare_library(
                 )?,
                 None => crate::video_qa::build(Path::new(&binding.path), &cues, scope, 0., "")?,
             };
-            let instance =
-                crate::video_qa::build_for_db(db, Path::new(&binding.path), &cues, scope, 0., "")?;
+            let instance = match &origin {
+                Some(origin) => crate::video_qa::build_for_db_with_origin(
+                    origin,
+                    db,
+                    Path::new(&binding.path),
+                    &cues,
+                    scope,
+                    0.,
+                    "",
+                )?,
+                None => crate::video_qa::build_for_db(
+                    db,
+                    Path::new(&binding.path),
+                    &cues,
+                    scope,
+                    0.,
+                    "",
+                )?,
+            };
             let legacy_context = material_context(&binding.page, &legacy.key);
             let instance_context = material_context(&binding.page, &instance.key);
             // Prefer the destination instance even for old backups without
