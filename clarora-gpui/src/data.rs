@@ -142,9 +142,18 @@ impl Library {
             tx.commit()?;
         }
         tracking::install(&db)?;
+        tracking::install_video_model(&db)?;
         for dir in ["media", "pdf", "models", "downloads", "recordings"] {
             fs::create_dir_all(this.root.join(dir))?;
         }
+        crate::backup::local_commit::recover(&this.root)?;
+        // Explicit one-time legacy migration at open. Snapshot/query paths are
+        // then read-only; a corrupt legacy collection must not prevent opening
+        // the library, so migration errors are left to the next explicit load.
+        // Phase B: migrate the raw pre-dedupe favorites before any legacy
+        // read path gets a chance to collapse independent same-source entries.
+        crate::video_model::ensure_migrated(&this)?;
+        let _ = crate::video_library::Collection::load(&this);
         Ok(this)
     }
     pub fn db(&self) -> Result<Connection> {

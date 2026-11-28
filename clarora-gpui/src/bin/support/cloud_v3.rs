@@ -707,8 +707,11 @@ pub fn run(parent: &Library, results: &mut Vec<Value>) -> Result<()> {
     clarora_gpui::video_subtitles::save(&vb, &remote_path, &new_cues, &cancel)?;
     vs.synchronize(&vb, &cancel, |_| {})?;
     vs.synchronize(&va, &cancel, |_| {})?;
+    let loaded = clarora_gpui::video_subtitles::load(&va, &path)?;
     ensure!(
-        clarora_gpui::video_subtitles::load(&va, &path)?[0].text == "Newer subtitle edit.",
+        loaded
+            .first()
+            .is_some_and(|cue| cue.text == "Newer subtitle edit."),
         "subtitle sync used network arrival instead of actual save time"
     );
     let mut groups = clarora_gpui::video_library::Collection::load(&va)?;

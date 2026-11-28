@@ -18,12 +18,16 @@ const ORIGIN: &str = "clip_origin";
 pub struct Source {
     pub page: String,
     pub key: String,
+    /// Concrete MediaInstance for new video clips; legacy clips leave it None.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub instance_id: Option<String>,
 }
 impl Source {
     pub fn audio(id: &str) -> Self {
         Self {
             page: "listening".into(),
             key: id.into(),
+            instance_id: None,
         }
     }
     pub fn video(path: &Path) -> Self {
@@ -34,7 +38,15 @@ impl Source {
                 .unwrap_or_else(|_| path.to_path_buf())
                 .to_string_lossy()
                 .into_owned(),
+            instance_id: None,
         }
+    }
+    pub fn video_for(lib: &Library, path: &Path) -> Self {
+        let mut source = Self::video(path);
+        source.instance_id = crate::video_model::instance_for_path(lib, path)
+            .ok()
+            .flatten();
+        source
     }
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -42,6 +54,9 @@ struct Origin {
     source: Source,
     start: f64,
     end: f64,
+    /// B3: the concrete MediaInstance this clip was cut from, when known.
+    #[serde(default)]
+    instance_id: Option<String>,
 }
 #[derive(Clone, Debug, Serialize)]
 pub struct Saved {
@@ -90,7 +105,13 @@ impl Catalog {
                 let mut origin = serde_json::from_str::<Origin>(&text(&r, "payload"))
                     .context("片段来源数据损坏")?;
                 if origin.source.page == "video" {
+                    let instance = origin
+                        .source
+                        .instance_id
+                        .clone()
+                        .or(origin.instance_id.clone());
                     origin.source = Source::video(Path::new(&origin.source.key));
+                    origin.source.instance_id = instance;
                 }
                 Ok((text(&r, "id"), origin))
             })
@@ -127,7 +148,14 @@ impl Catalog {
                 continue;
             }
             let found = if let Some(origin) = origin {
-                if origin.source != *source
+                if source.instance_id.is_some()
+                    && origin.instance_id.is_some()
+                    && source.instance_id != origin.instance_id
+                {
+                    continue;
+                }
+                if origin.source.page != source.page
+                    || origin.source.key != source.key
                     || !origin.start.is_finite()
                     || !origin.end.is_finite()
                     || origin.start < 0.
@@ -208,11 +236,19 @@ pub fn save(
     };
     let key = id();
     let output = lib.root.join("media").join(format!("{key}.mp4"));
+    let mut source = source;
     let result = (|| {
         process::clip(path, &output, a, b, cancel)?;
         ensure!(!cancel.load(Ordering::SeqCst), "已取消");
         let mut db = lib.db()?;
         let tx = db.transaction()?;
+        let instance_id = if kind == "video" {
+            crate::video_model::instance_for_path(lib, path)
+                .ok()
+                .flatten()
+        } else {
+            None
+        };
         let row = if kind == "clip" {
             json!({"id":key,"en_text":front,"zh_text":back,"audio_uri":output.to_string_lossy(),"start_ms":0,"end_ms":((b-a)*1000.) as u64,"created_at":now()})
         } else {
@@ -224,10 +260,12 @@ pub fn save(
             row.as_object().context("片段记录无效")?,
             false,
         )?;
+        source.instance_id = instance_id.clone();
         let payload = serde_json::to_string(&Origin {
             source,
             start: a,
             end: b,
+            instance_id,
         })?;
         data::insert(
             &tx,
@@ -295,6 +333,10 @@ pub fn relocate_video_source(lib: &Library, old: &Path, new: &Path) -> Result<()
         let mut origin: Origin = serde_json::from_str(&text(&row, "payload"))?;
         if origin.source.page == "video" && origin.source.key == old {
             origin.source.key = new.clone();
+            origin.instance_id = crate::video_model::instance_for_path(lib, Path::new(&new))
+                .ok()
+                .flatten();
+            origin.source.instance_id = origin.instance_id.clone();
             tx.execute(
                 "UPDATE ai_records SET payload=? WHERE id=?",
                 rusqlite::params![serde_json::to_string(&origin)?, text(&row, "id")],

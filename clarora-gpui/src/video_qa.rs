@@ -35,40 +35,150 @@ pub fn build(
     position: f64,
     embedded: &str,
 ) -> Result<Material> {
-    let (path, identity, filename) =
-        if let Some(origin) = crate::video_source::Origin::read_sidecar(video) {
-            let filename = if origin.platform == crate::video_source::Platform::Bilibili {
-                video
-                    .file_name()
-                    .context("视频名称无效")?
-                    .to_string_lossy()
-                    .into_owned()
-            } else {
-                format!("{} · {}", origin.platform.label(), origin.id)
-            };
-            (
-                video.to_path_buf(),
-                crate::video_source::qa_identity(video).context("视频来源标识缺失")?,
-                filename,
-            )
-        } else if let Some(identity) = crate::video_source::qa_identity(video) {
-            let filename = video
+    build_inner(video, cues, scope, position, embedded, None, None)
+}
+
+/// Build material bound to the video's MediaInstance, so two same-source
+/// instances cannot share QA context keys.
+pub fn build_for_lib(
+    lib: &crate::data::Library,
+    video: &Path,
+    cues: &[Cue],
+    scope: Scope,
+    position: f64,
+    embedded: &str,
+) -> Result<Material> {
+    let instance = crate::video_model::instance_for_path(lib, video)?;
+    build_inner(
+        video,
+        cues,
+        scope,
+        position,
+        embedded,
+        instance.as_deref(),
+        None,
+    )
+}
+
+/// Build material for an explicit instance carried by a backup/context binding.
+pub fn build_for_instance(
+    video: &Path,
+    cues: &[Cue],
+    scope: Scope,
+    position: f64,
+    embedded: &str,
+    instance: &str,
+) -> Result<Material> {
+    build_inner(video, cues, scope, position, embedded, Some(instance), None)
+}
+
+/// Same as `build_for_lib`, but visible on a caller's transaction.
+pub fn build_for_db(
+    db: &rusqlite::Connection,
+    video: &Path,
+    cues: &[Cue],
+    scope: Scope,
+    position: f64,
+    embedded: &str,
+) -> Result<Material> {
+    let instance = crate::video_model::instance_for_path_in(db, video)?;
+    build_inner(
+        video,
+        cues,
+        scope,
+        position,
+        embedded,
+        instance.as_deref(),
+        None,
+    )
+}
+
+/// Backup contexts use instance identity only for libraries that already went
+/// through the Phase B migration; legacy libraries keep historical keys.
+pub fn build_for_backup(
+    lib: &crate::data::Library,
+    video: &Path,
+    cues: &[Cue],
+    scope: Scope,
+    position: f64,
+    embedded: &str,
+) -> Result<Material> {
+    if crate::video_model::instance_for_path(lib, video)?.is_some() {
+        build_for_lib(lib, video, cues, scope, position, embedded)
+    } else {
+        build(video, cues, scope, position, embedded)
+    }
+}
+
+/// Build material from archive/collection origin evidence instead of a path
+/// sidecar. Restore and migration paths use this so QA keys survive a moved or
+/// not-yet-downloaded media slot.
+pub fn build_for_origin(
+    origin: &crate::video_source::Origin,
+    video: &Path,
+    cues: &[Cue],
+    scope: Scope,
+    position: f64,
+    embedded: &str,
+) -> Result<Material> {
+    build_inner(video, cues, scope, position, embedded, None, Some(origin))
+}
+
+fn build_inner(
+    video: &Path,
+    cues: &[Cue],
+    scope: Scope,
+    position: f64,
+    embedded: &str,
+    instance: Option<&str>,
+    origin_override: Option<&crate::video_source::Origin>,
+) -> Result<Material> {
+    let (path, mut identity, filename) = if let Some(origin) = origin_override
+        .cloned()
+        .or_else(|| crate::video_source::Origin::read_sidecar(video))
+    {
+        let filename = if origin.platform == crate::video_source::Platform::Bilibili {
+            video
                 .file_name()
                 .context("视频名称无效")?
                 .to_string_lossy()
-                .into_owned();
-            (video.to_path_buf(), identity, filename)
+                .into_owned()
         } else {
-            let path = video.canonicalize()?;
-            let meta = std::fs::metadata(&path)?;
-            let identity = format!("{}:{}:{:?}", path.display(), meta.len(), meta.modified()?);
-            let filename = path
-                .file_name()
-                .context("视频名称无效")?
-                .to_string_lossy()
-                .into_owned();
-            (path, identity, filename)
+            format!("{} · {}", origin.platform.label(), origin.id)
         };
+        let identity = if origin_override.is_some() {
+            let key = origin.source_key();
+            if origin.platform == crate::video_source::Platform::Bilibili {
+                format!("bilibili:{key}")
+            } else {
+                format!("source:{key}")
+            }
+        } else {
+            crate::video_source::qa_identity(video)
+                .with_context(|| format!("视频来源标识缺失：{}", video.display()))?
+        };
+        (video.to_path_buf(), identity, filename)
+    } else if let Some(identity) = crate::video_source::qa_identity(video) {
+        let filename = video
+            .file_name()
+            .context("视频名称无效")?
+            .to_string_lossy()
+            .into_owned();
+        (video.to_path_buf(), identity, filename)
+    } else {
+        let path = video.canonicalize()?;
+        let meta = std::fs::metadata(&path)?;
+        let identity = format!("{}:{}:{:?}", path.display(), meta.len(), meta.modified()?);
+        let filename = path
+            .file_name()
+            .context("视频名称无效")?
+            .to_string_lossy()
+            .into_owned();
+        (path, identity, filename)
+    };
+    if let Some(instance) = instance {
+        identity = format!("instance:{instance}");
+    }
     let (label, body, scope_id) = scope_body(cues, scope, position, embedded)?;
     ensure!(
         body.chars().count() <= 160000,

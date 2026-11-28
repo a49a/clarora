@@ -244,10 +244,44 @@ pub fn languages(cues: &[Cue]) -> (String, String) {
         .collect::<Vec<_>>()
         .join("\n");
     if en.is_empty() {
-        (zh, String::new())
-    } else {
-        (en, zh)
+        return (zh, String::new());
     }
+    if zh.is_empty() {
+        // Spanish (and other Latin-script) bilingual files have no CJK: use
+        // the first line as source and the remaining line(s) as translation
+        // when most cues are genuinely bilingual.
+        let bilingual = cues
+            .iter()
+            .filter(|cue| {
+                cue.text
+                    .lines()
+                    .filter(|line| !line.trim().is_empty())
+                    .count()
+                    >= 2
+            })
+            .count();
+        if !cues.is_empty() && bilingual * 2 >= cues.len() {
+            let source = cues
+                .iter()
+                .filter_map(|cue| cue.text.lines().next())
+                .collect::<Vec<_>>()
+                .join(
+                    "
+",
+                );
+            let translation = cues
+                .iter()
+                .flat_map(|cue| cue.text.lines().skip(1))
+                .filter(|line| !line.trim().is_empty())
+                .collect::<Vec<_>>()
+                .join(
+                    "
+",
+                );
+            return (source, translation);
+        }
+    }
+    (en, zh)
 }
 
 /// A boundary anchored inside a word cell; wraps with that word in the native UI.

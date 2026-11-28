@@ -15,6 +15,29 @@ use std::{
     sync::Arc,
 };
 
+fn restore_files(root: &std::path::Path) -> Result<Vec<std::path::PathBuf>> {
+    fn walk(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) -> Result<()> {
+        for entry in std::fs::read_dir(dir)? {
+            let entry = entry?;
+            let path = entry.path();
+            if path.is_dir() {
+                walk(&path, out)?;
+            } else if path.is_file()
+                && !path
+                    .file_name()
+                    .and_then(|name| name.to_str())
+                    .is_some_and(|name| name.starts_with('.'))
+            {
+                out.push(path);
+            }
+        }
+        Ok(())
+    }
+    let mut out = Vec::new();
+    walk(root, &mut out)?;
+    Ok(out)
+}
+
 impl Storage {
     pub fn list(&self) -> Result<Vec<String>> {
         self.list_cancellable(&crate::process::cancel_token())
@@ -264,7 +287,33 @@ impl Storage {
                 paths.insert(key.clone(), path.clone());
                 Ok(path)
             })?;
-            finish_restore(lib, &mut manifest, &root, cancel)
+            let files = restore_files(&root)?;
+            if files.is_empty() {
+                finish_restore(lib, &mut manifest, &root, cancel)
+            } else {
+                let changes = files
+                    .iter()
+                    .map(|path| crate::backup::local_commit::FileChange {
+                        kind: crate::backup::local_commit::Kind::Adopt,
+                        target: path.clone(),
+                        staged: None,
+                        had_target: false,
+                    })
+                    .collect();
+                let mut imported = 0usize;
+                crate::backup::local_commit::commit(&lib.root, changes, |tx| {
+                    imported = crate::backup::restore::finish_restore_with_tx(
+                        lib,
+                        &mut manifest,
+                        &root,
+                        cancel,
+                        tx,
+                    )?;
+                    Ok(())
+                })?;
+                crate::backup::restore::prune_restore_stage(lib, &root);
+                Ok(imported)
+            }
         })();
         if result.is_err() {
             let _ = fs::remove_dir_all(root);

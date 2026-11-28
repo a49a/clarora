@@ -122,6 +122,7 @@ fn legacy_cues(lib: &Library, path: &Path) -> Option<Vec<crate::subtitles::Cue>>
 
 /// Result of stamping one media file: `(old_context, new_context)` pairs for
 /// legacy per-device video Q&A conversations that must follow the new identity.
+#[allow(dead_code)]
 fn migrate_stamped_media(
     lib: &Library,
     path: &Path,
@@ -172,7 +173,8 @@ fn migrate_stamped_media(
     if stale_slot {
         return Vec::new();
     }
-    video_source::stamp_path(path, origin);
+    // Read-only migration must not write evidence; explicit download/restore
+    // completion owns stamping after byte verification.
     let mut contexts = Vec::new();
     if let Some(old) = old_subtitle_key
         && let Ok(new) = crate::video_subtitles::identity_key(path)
@@ -221,6 +223,7 @@ fn migrate_stamped_media(
     contexts
 }
 
+#[allow(dead_code)]
 fn migrate_qa_contexts(lib: &Library, pairs: &[(String, String)]) -> Result<()> {
     if pairs.is_empty() {
         return Ok(());
@@ -320,16 +323,88 @@ impl Collection {
         Ok(Some(collection))
     }
 
+    /// Read-only view for snapshots: infer legacy origins in memory but do not
+    /// dedupe, migrate external rows, or persist the collection.
+    pub fn load_read_only(lib: &Library) -> Result<Self> {
+        if let Some(mut projected) = crate::video_model::projection(lib)? {
+            projected.sync_groups();
+            return Ok(projected);
+        }
+        let settings = Self::saved_settings(&lib.db()?)?;
+        if let Some(mut c) = Self::from_settings(&settings)? {
+            c.group_parts();
+            c.sync_groups();
+            c.backfill_origins(lib)?;
+            return Ok(c);
+        }
+        let legacy = lib.setting("recent_videos")?;
+        let paths: Vec<PathBuf> = if legacy.is_empty() {
+            vec![]
+        } else {
+            serde_json::from_str(&legacy).context("旧视频列表损坏，未覆盖")?
+        };
+        let series = bilibili::Series::load(lib).ok().flatten();
+        let mut c = Self::default();
+        for path in paths {
+            ensure!(path.is_absolute(), "旧视频路径不是绝对路径");
+            if c.items
+                .iter()
+                .any(|v| normalized(&v.path) == normalized(&path))
+            {
+                continue;
+            }
+            let associated = series
+                .as_ref()
+                .filter(|s| {
+                    s.parts.iter().any(|p| {
+                        p.path
+                            .as_ref()
+                            .is_some_and(|p| normalized(p) == normalized(&path))
+                    })
+                })
+                .cloned();
+            c.items.push(Video {
+                id: id(),
+                title: title(&path, associated.as_ref()),
+                path,
+                series: associated,
+                origin: None,
+                keep_local: false,
+                group: String::new(),
+            });
+        }
+        c.group_parts();
+        c.backfill_origins(lib)?;
+        Ok(c)
+    }
+
     pub fn load(lib: &Library) -> Result<Self> {
+        if let Some(mut projected) = crate::video_model::projection(lib)? {
+            projected.sync_groups();
+            if projected.selected.is_none() {
+                projected.selected = projected
+                    .items
+                    .iter()
+                    .find(|video| video.path.is_file())
+                    .or_else(|| projected.items.first())
+                    .map(|video| video.id.clone());
+            }
+            return Ok(projected);
+        }
         let settings = Self::saved_settings(&lib.db()?)?;
         if let Some(mut c) = Self::from_settings(&settings)? {
             let before = serde_json::to_string(&c)?;
             c.group_parts();
             c.sync_groups();
             c.backfill_origins(lib)?;
-            c.dedupe_source_duplicates(lib)?;
-            if !settings.contains_key(GROUPS_KEY) || serde_json::to_string(&c)? != before {
-                c.save(lib)?;
+            if crate::video_model::has_legacy_migration(lib) {
+                // B2 migrated the raw pre-dedupe favorites. Do not collapse
+                // independent same-source favorites during read projection.
+            } else {
+                c.dedupe_source_duplicates(lib)?;
+                if !settings.contains_key(GROUPS_KEY) || serde_json::to_string(&c)? != before {
+                    c.save(lib)?;
+                }
             }
             return Ok(c);
         }
@@ -385,8 +460,7 @@ impl Collection {
     /// series keeps its part identity, and external downloads are accepted only
     /// when the cache directory name hashes to a candidate canonical URL.
     /// Unknown local files intentionally remain full-backup entries.
-    fn backfill_origins(&mut self, lib: &Library) -> Result<()> {
-        let mut qa_migrations = Vec::new();
+    fn backfill_origins(&mut self, _lib: &Library) -> Result<()> {
         for video in &mut self.items {
             if video.origin.is_none() {
                 video.origin = video
@@ -407,31 +481,14 @@ impl Collection {
                     })
                     .or_else(|| video_source::Origin::from_cached_path(&video.path));
             }
-            if let Some(origin) = &video.origin {
-                qa_migrations.extend(migrate_stamped_media(lib, &video.path, origin));
-                if let Some(origin) = &mut video.origin
-                    && crate::video_source::Origin::read_sidecar(&video.path).is_some_and(
-                        |existing| {
-                            existing.source_key() == origin.source_key()
-                                && existing.requires_credentials
-                        },
-                    )
-                {
-                    origin.requires_credentials = true;
-                }
-            }
-            if let Some(series) = &video.series {
-                for (index, part) in series.parts.iter().enumerate() {
-                    if let (Some(path), Ok(origin)) = (
-                        part.path.as_ref(),
-                        video_source::Origin::from_bilibili_series(series, index),
-                    ) {
-                        qa_migrations.extend(migrate_stamped_media(lib, path, &origin));
-                    }
-                }
+            if let Some(origin) = &mut video.origin
+                && crate::video_source::Origin::read_sidecar(&video.path).is_some_and(|existing| {
+                    existing.source_key() == origin.source_key() && existing.requires_credentials
+                })
+            {
+                origin.requires_credentials = true;
             }
         }
-        migrate_qa_contexts(lib, &qa_migrations)?;
         Ok(())
     }
     /// Merge legacy favorites that point at the same online source through
@@ -792,7 +849,11 @@ impl Collection {
         let mut paths = BTreeSet::new();
         for v in &self.items {
             ensure!(!v.id.is_empty(), "视频收藏包含空标识");
-            ensure!(v.path.is_absolute(), "视频收藏包含非绝对路径");
+            ensure!(
+                v.path.is_absolute(),
+                "视频收藏包含非绝对路径：{}",
+                v.path.display()
+            );
             ensure!(!v.title.trim().is_empty(), "视频收藏包含空标题");
             ensure!(ids.insert(&v.id), "视频收藏包含重复标识");
             ensure!(paths.insert(&v.path), "视频收藏包含重复路径");
@@ -859,6 +920,7 @@ impl Collection {
                 rusqlite::params![key, value],
             )?;
         }
+        crate::video_model::sync_in(db, self)?;
         Ok(())
     }
     /// Validate the whole import before changing the collection; preserve input ordering.
@@ -886,6 +948,29 @@ impl Collection {
         series: Option<&bilibili::Series>,
         group: &str,
         origin: Option<&video_source::Origin>,
+    ) -> Result<Vec<String>> {
+        self.add_in_group_with_origin_mode(paths, series, group, origin, false)
+    }
+
+    /// Select/open a specific part: unlike an import, this must make the
+    /// requested path current even when another part of the favorite was.
+    pub fn activate_in_group_with_origin(
+        &mut self,
+        paths: &[PathBuf],
+        series: Option<&bilibili::Series>,
+        group: &str,
+        origin: Option<&video_source::Origin>,
+    ) -> Result<Vec<String>> {
+        self.add_in_group_with_origin_mode(paths, series, group, origin, true)
+    }
+
+    fn add_in_group_with_origin_mode(
+        &mut self,
+        paths: &[PathBuf],
+        series: Option<&bilibili::Series>,
+        group: &str,
+        origin: Option<&video_source::Origin>,
+        activate_part: bool,
     ) -> Result<Vec<String>> {
         let group = if group == UNGROUPED { "" } else { group.trim() };
         ensure!(
@@ -950,6 +1035,14 @@ impl Collection {
                                 .is_some_and(|old| old.source_key() == origin.source_key())
                         }))
             }) {
+                let same_series_base = associated.as_ref().is_some_and(|incoming| {
+                    existing
+                        .series
+                        .as_ref()
+                        .is_some_and(|old| old.base == incoming.base)
+                });
+                let preserve_current =
+                    !activate_part && same_series_base && existing.path.is_file();
                 if let Some(series) = associated {
                     if let Some(old) = &mut existing.series {
                         merge_series(old, &series);
@@ -958,12 +1051,43 @@ impl Collection {
                     }
                     existing.title = title(&path, existing.series.as_ref());
                 }
+                let part_switch = activate_part && same_series_base;
                 if normalized(&existing.path) != path
-                    && !(existing.keep_local && usable_media(&existing.path))
+                    && !preserve_current
+                    && (part_switch || !(existing.keep_local && usable_media(&existing.path)))
                 {
                     existing.path = path.clone();
                 }
+                let protected_kept = normalized(&existing.path) != path
+                    && existing.keep_local
+                    && !part_switch
+                    && !preserve_current;
                 if let Some(mut origin) = origin {
+                    if protected_kept {
+                        // Keep the user-protected local file and do not forge a
+                        // download sidecar for the newly opened source.
+                        if !added.contains(&existing.id) {
+                            added.push(existing.id.clone());
+                        }
+                        continue;
+                    }
+                    if preserve_current {
+                        // Keep the previous favorite path, but select the part
+                        // the user actually opened and record its evidence.
+                        if let Some(series) = &mut existing.series
+                            && let Some(index) = series.parts.iter().position(|part| {
+                                part.path
+                                    .as_ref()
+                                    .is_some_and(|part| normalized(part) == path)
+                            })
+                        {
+                            series.current = Some(index);
+                        }
+                        if !added.contains(&existing.id) {
+                            added.push(existing.id.clone());
+                        }
+                        continue;
+                    }
                     if existing
                         .origin
                         .as_ref()
@@ -975,37 +1099,13 @@ impl Collection {
                     {
                         origin.requires_credentials = true;
                     }
-                    video_source::stamp_path(&existing.path, &origin);
                     existing.origin = Some(origin);
-                }
-                if let Some(series) = &existing.series {
-                    for (index, part) in series.parts.iter().enumerate() {
-                        if let (Some(path), Ok(origin)) = (
-                            part.path.as_ref(),
-                            video_source::Origin::from_bilibili_series(series, index),
-                        ) {
-                            video_source::stamp_path(path, &origin);
-                        }
-                    }
                 }
                 existing.sync_part();
                 if !added.contains(&existing.id) {
                     added.push(existing.id.clone());
                 }
                 continue;
-            }
-            if let Some(origin) = &origin {
-                video_source::stamp_path(&path, origin);
-            }
-            if let Some(series) = &associated {
-                for (index, part) in series.parts.iter().enumerate() {
-                    if let (Some(path), Ok(origin)) = (
-                        part.path.as_ref(),
-                        video_source::Origin::from_bilibili_series(series, index),
-                    ) {
-                        video_source::stamp_path(path, &origin);
-                    }
-                }
             }
             let key = id();
             next.items.push(Video {
@@ -1045,6 +1145,19 @@ impl Collection {
                 video.path = path;
                 video.sync_part();
             }
+        }
+        if activate_part
+            && let Some((id, path)) = added.iter().find_map(|id| {
+                next.items
+                    .iter()
+                    .find(|v| &v.id == id)
+                    .map(|v| (id.clone(), v.path.clone()))
+            })
+            && let Some(video) = next.items.iter_mut().find(|v| v.id == id)
+            && video.contains(&path)
+        {
+            video.path = path;
+            video.sync_part();
         }
         next.sync_groups();
         next.validate()?;
@@ -1261,7 +1374,8 @@ impl Video {
     /// favorite's own file, then any cached part for an incomplete download.
     pub fn resume_path(&self) -> Option<PathBuf> {
         let trusted = |path: &Path, origin: Option<&video_source::Origin>| {
-            origin.is_none_or(|origin| video_source::media_matches_origin(path, origin))
+            self.keep_local
+                || origin.is_none_or(|origin| video_source::media_matches_origin(path, origin))
         };
         if let Some(series) = &self.series {
             let current = series.current.unwrap_or(series.requested);

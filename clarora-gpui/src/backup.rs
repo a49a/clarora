@@ -17,7 +17,9 @@ use std::{
 mod archive;
 mod attachments;
 pub mod cloud;
+mod compat;
 mod legacy;
+pub mod local_commit;
 mod manifest;
 mod restore;
 pub mod sync;

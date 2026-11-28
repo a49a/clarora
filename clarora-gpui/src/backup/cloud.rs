@@ -29,6 +29,47 @@ pub struct Pin {
     pub objects: BTreeSet<String>,
     pub snapshot: Option<String>,
 }
+fn decode_snapshot(raw: &[u8]) -> Result<Snapshot> {
+    let value: serde_json::Value = serde_json::from_slice(raw)?;
+    if value
+        .get("format_version")
+        .and_then(serde_json::Value::as_u64)
+        == Some(4)
+    {
+        let v4: crate::backup::compat::SnapshotV4 = serde_json::from_value(value)?;
+        let (manifest, attachments) = crate::backup::compat::downgrade_snapshot_v4(v4)?;
+        return Ok(Snapshot {
+            format_version: 3,
+            manifest,
+            attachments,
+        });
+    }
+    Ok(serde_json::from_value(value)?)
+}
+
+fn restore_files(root: &std::path::Path) -> Result<Vec<std::path::PathBuf>> {
+    fn walk(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) -> Result<()> {
+        for entry in std::fs::read_dir(dir)? {
+            let entry = entry?;
+            let path = entry.path();
+            if path.is_dir() {
+                walk(&path, out)?;
+            } else if path.is_file()
+                && !path
+                    .file_name()
+                    .and_then(|name| name.to_str())
+                    .is_some_and(|name| name.starts_with('.'))
+            {
+                out.push(path);
+            }
+        }
+        Ok(())
+    }
+    let mut out = Vec::new();
+    walk(root, &mut out)?;
+    Ok(out)
+}
+
 #[derive(Clone, Serialize, Deserialize, Default)]
 pub struct Catalog {
     pub format_version: u32,
@@ -107,8 +148,13 @@ fn utc(s: &str) -> Result<chrono::DateTime<chrono::Utc>> {
 }
 impl Catalog {
     fn empty() -> Self {
+        let format_version = if std::env::var("CLARORA_V4_D2_V3").is_ok_and(|value| value == "1") {
+            3
+        } else {
+            4
+        };
         Self {
-            format_version: 3,
+            format_version,
             vault_id: id(),
             ..Default::default()
         }
@@ -235,7 +281,7 @@ impl<'a> Session<'a> {
     }
     fn validate_catalog(&self, c: &Catalog) -> Result<()> {
         ensure!(
-            c.format_version == 3
+            matches!(c.format_version, 3 | 4)
                 && valid_id(&c.vault_id)
                 && c.blobs.len() <= 100000
                 && c.snapshots.len() <= 100000
@@ -706,7 +752,14 @@ impl Storage {
             let remote = session.put_remote(
                 "snapshots",
                 &snapshot_id,
-                serde_json::to_vec(&prepared.snapshot)?,
+                if std::env::var("CLARORA_V4_D2_V3").is_ok_and(|value| value == "1") {
+                    serde_json::to_vec(&prepared.snapshot)?
+                } else {
+                    serde_json::to_vec(&crate::backup::compat::snapshot_v4(
+                        &prepared.snapshot.manifest,
+                        prepared.snapshot.attachments.clone(),
+                    ))?
+                },
                 BTreeSet::new(),
             )?;
             let commit = session.mutate(|c| {
@@ -739,15 +792,24 @@ impl Storage {
     pub fn versions(&self, cancel: &Cancel) -> Result<Vec<BackupVersion>> {
         let session = Session::new(self, cancel)?;
         let (catalog, _) = session.catalog()?;
-        let mut versions = catalog
-            .snapshots
-            .values()
-            .map(|r| BackupVersion {
-                key: r.key.clone(),
-                created_at: r.created_at.clone(),
-                format_version: 3,
-            })
-            .collect::<Vec<_>>();
+        let mut versions = Vec::new();
+        for remote in catalog.snapshots.values() {
+            let format_version = session
+                .remote_bytes(remote)
+                .ok()
+                .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
+                .and_then(|value| {
+                    value
+                        .get("format_version")
+                        .and_then(serde_json::Value::as_u64)
+                })
+                .map_or(3, |version| version as u32);
+            versions.push(BackupVersion {
+                key: remote.key.clone(),
+                created_at: remote.created_at.clone(),
+                format_version,
+            });
+        }
         for key in self.list_cancellable(cancel)? {
             if catalog.retired_legacy.contains(&key) {
                 continue;
@@ -779,14 +841,40 @@ impl Storage {
             .values()
             .find(|r| r.key == key)
             .context("备份版本不存在或已清理")?;
-        let mut snapshot: Snapshot = serde_json::from_slice(&session.remote_bytes(remote)?)?;
+        let mut snapshot = decode_snapshot(&session.remote_bytes(remote)?)?;
         session.validate_snapshot(&mut snapshot)?;
         let pin = session.pin(object_keys(&snapshot), Some(key.into()))?;
         let root = lib.root.join("media").join(format!("restored-{}", id()));
         fs::create_dir_all(&root)?;
         let result = (|| {
             session.download(&mut snapshot, lib, &root)?;
-            finish_restore(lib, &mut snapshot.manifest, &root, cancel)
+            let files = restore_files(&root)?;
+            if files.is_empty() {
+                finish_restore(lib, &mut snapshot.manifest, &root, cancel)
+            } else {
+                let changes = files
+                    .iter()
+                    .map(|path| crate::backup::local_commit::FileChange {
+                        kind: crate::backup::local_commit::Kind::Adopt,
+                        target: path.clone(),
+                        staged: None,
+                        had_target: false,
+                    })
+                    .collect();
+                let mut imported = 0usize;
+                crate::backup::local_commit::commit(&lib.root, changes, |tx| {
+                    imported = crate::backup::restore::finish_restore_with_tx(
+                        lib,
+                        &mut snapshot.manifest,
+                        &root,
+                        cancel,
+                        tx,
+                    )?;
+                    Ok(())
+                })?;
+                crate::backup::restore::prune_restore_stage(lib, &root);
+                Ok(imported)
+            }
         })();
         if result.is_err() {
             let _ = fs::remove_dir_all(&root);
@@ -822,14 +910,13 @@ impl Storage {
                 || utc(&version.created_at)? >= cutoff
                 || protected.contains(&version.key);
             let mut keys = BTreeSet::new();
-            if version.format_version == 3 {
+            if matches!(version.format_version, 3 | 4) {
                 let remote = catalog
                     .snapshots
                     .values()
                     .find(|r| r.key == version.key)
                     .context("快照目录变化")?;
-                let mut snapshot: Snapshot =
-                    serde_json::from_slice(&session.remote_bytes(remote)?)?;
+                let mut snapshot = decode_snapshot(&session.remote_bytes(remote)?)?;
                 session.validate_snapshot(&mut snapshot)?;
                 keys = object_keys(&snapshot);
             } else {
@@ -966,5 +1053,28 @@ impl Storage {
             objects_deleted: deleted,
             bytes_freed: plan.bytes,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn decodes_v4_snapshot_into_v3_restore_shape() {
+        let manifest: Manifest = serde_json::from_value(serde_json::json!({
+            "version": 2,
+            "id": "snapshot",
+            "createdAt": "now",
+            "files": {},
+            "data": {}
+        }))
+        .unwrap();
+        let v4 = crate::backup::compat::snapshot_v4(&manifest, BTreeMap::new());
+        let raw = serde_json::to_vec(&v4).unwrap();
+        let decoded = decode_snapshot(&raw).unwrap();
+        assert_eq!(decoded.format_version, 3);
+        assert_eq!(decoded.manifest.id, "snapshot");
+        assert!(decoded.attachments.is_empty());
     }
 }

@@ -47,3 +47,117 @@ CREATE TABLE IF NOT EXISTS focus_notes (
 );
 
 CREATE INDEX IF NOT EXISTS focus_notes_created ON focus_notes(created_ms DESC);
+
+
+-- V4 Phase B: stable source/part/instance identity. The legacy JSON settings
+-- remain the read projection until B3/B4, but all new writes go through these
+-- typed tables.
+CREATE TABLE IF NOT EXISTS video_origins (
+    platform TEXT NOT NULL,
+    work_id TEXT NOT NULL,
+    PRIMARY KEY (platform, work_id)
+);
+CREATE TABLE IF NOT EXISTS video_parts (
+    platform TEXT NOT NULL,
+    work_id TEXT NOT NULL,
+    part_key TEXT NOT NULL,
+    title TEXT NOT NULL DEFAULT '',
+    ord INTEGER NOT NULL DEFAULT 0,
+    provider_media_id TEXT,
+    PRIMARY KEY (platform, work_id, part_key),
+    FOREIGN KEY (platform, work_id) REFERENCES video_origins(platform, work_id) ON DELETE CASCADE
+);
+CREATE TABLE IF NOT EXISTS video_instances (
+    instance_id TEXT PRIMARY KEY,
+    platform TEXT,
+    work_id TEXT,
+    part_key TEXT,
+    expected_sha256 TEXT,
+    expected_length INTEGER,
+    retention TEXT NOT NULL DEFAULT 'redownloadable' CHECK (retention IN ('redownloadable','protected')),
+    provenance TEXT NOT NULL,
+    attachment_id TEXT,
+    locator_id TEXT,
+    created_ms INTEGER NOT NULL,
+    CHECK (
+        (platform IS NULL AND work_id IS NULL AND part_key IS NULL)
+        OR (platform IS NOT NULL AND work_id IS NOT NULL AND part_key IS NOT NULL)
+    ),
+    FOREIGN KEY (platform, work_id, part_key) REFERENCES video_parts(platform, work_id, part_key)
+);
+CREATE INDEX IF NOT EXISTS video_instances_origin ON video_instances(platform, work_id, part_key);
+CREATE INDEX IF NOT EXISTS video_instances_sha ON video_instances(expected_sha256);
+CREATE TABLE IF NOT EXISTS video_instance_protections (
+    instance_id TEXT NOT NULL,
+    claim_id TEXT NOT NULL,
+    created_ms INTEGER NOT NULL,
+    released_by TEXT,
+    PRIMARY KEY (instance_id, claim_id),
+    FOREIGN KEY (instance_id) REFERENCES video_instances(instance_id) ON DELETE CASCADE
+);
+CREATE TABLE IF NOT EXISTS video_favorites (
+    favorite_id TEXT PRIMARY KEY,
+    legacy_id TEXT,
+    origin_json TEXT,
+    series_json TEXT,
+    platform TEXT,
+    work_id TEXT,
+    merge_class TEXT NOT NULL DEFAULT 'auto' CHECK (merge_class IN ('auto','independent')),
+    title TEXT NOT NULL DEFAULT '',
+    created_revision TEXT NOT NULL,
+    created_ms INTEGER NOT NULL,
+    FOREIGN KEY (platform, work_id) REFERENCES video_origins(platform, work_id) ON DELETE SET NULL
+);
+CREATE INDEX IF NOT EXISTS video_favorites_origin ON video_favorites(platform, work_id);
+CREATE TABLE IF NOT EXISTS video_favorite_parts (
+    favorite_id TEXT NOT NULL,
+    part_key TEXT NOT NULL,
+    instance_id TEXT NOT NULL,
+    label TEXT NOT NULL DEFAULT '',
+    ord INTEGER NOT NULL DEFAULT 0,
+    binding_revision TEXT NOT NULL,
+    PRIMARY KEY (favorite_id, part_key, instance_id),
+    FOREIGN KEY (favorite_id) REFERENCES video_favorites(favorite_id) ON DELETE CASCADE,
+    FOREIGN KEY (instance_id) REFERENCES video_instances(instance_id) ON DELETE RESTRICT
+);
+CREATE INDEX IF NOT EXISTS video_favorite_parts_instance ON video_favorite_parts(instance_id);
+CREATE TABLE IF NOT EXISTS video_favorite_groups (
+    favorite_id TEXT NOT NULL,
+    group_name TEXT NOT NULL,
+    PRIMARY KEY (favorite_id),
+    FOREIGN KEY (favorite_id) REFERENCES video_favorites(favorite_id) ON DELETE CASCADE
+);
+CREATE TABLE IF NOT EXISTS video_device_state (
+    singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
+    device_id TEXT NOT NULL,
+    active_favorite_id TEXT,
+    active_part_key TEXT,
+    active_instance_id TEXT,
+    player_revision INTEGER NOT NULL DEFAULT 0,
+    updated_ms INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS video_legacy_unresolved (
+    import_namespace TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    legacy_key TEXT NOT NULL,
+    raw_sha256 TEXT NOT NULL,
+    candidate TEXT NOT NULL DEFAULT '',
+    error_code TEXT NOT NULL,
+    created_ms INTEGER NOT NULL,
+    PRIMARY KEY (import_namespace, kind, legacy_key, raw_sha256)
+);
+CREATE TABLE IF NOT EXISTS video_locations (
+    location_id TEXT PRIMARY KEY,
+    instance_id TEXT NOT NULL,
+    device_path TEXT NOT NULL,
+    file_sha256 TEXT,
+    length INTEGER,
+    available INTEGER NOT NULL DEFAULT 1,
+    verified INTEGER NOT NULL DEFAULT 0,
+    updated_ms INTEGER NOT NULL,
+    FOREIGN KEY (instance_id) REFERENCES video_instances(instance_id) ON DELETE CASCADE
+);
+CREATE INDEX IF NOT EXISTS video_locations_instance ON video_locations(instance_id);
+CREATE INDEX IF NOT EXISTS video_locations_device_path ON video_locations(device_path);
+
+CREATE TABLE IF NOT EXISTS local_commit_markers (operation_id TEXT PRIMARY KEY, created_ms INTEGER NOT NULL);

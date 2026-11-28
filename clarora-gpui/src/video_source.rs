@@ -20,6 +20,18 @@ const LEGACY_SIDECAR: &str = ".clarora-video-source.json";
 const SIDECAR_VERSION: u8 = 1;
 const SIDECAR_SUFFIX: &str = ".clarora-video-source.json";
 
+/// Evidence classification for a media path. Only `Verified` may be used as
+/// source evidence; the other states keep the caller from laundering stale or
+/// malformed bytes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MediaEvidence {
+    Verified,
+    Absent,
+    Invalid,
+    Unreadable,
+    Mismatch,
+}
+
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[serde(rename_all = "lowercase")]
 pub enum Platform {
@@ -362,10 +374,16 @@ impl Origin {
     }
 
     pub fn read_sidecar(path: &Path) -> Option<Self> {
-        if let Some(origin) = Self::read_sidecar_file(&Self::sidecar_path(path)?) {
-            return Some(origin);
+        let sidecar = Self::sidecar_path(path)?;
+        match fs::read(&sidecar) {
+            Ok(_) => Self::read_sidecar_file(&sidecar),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                Self::read_legacy_sidecar(path)
+            }
+            // A malformed or unreadable per-file sidecar must not be laundered
+            // through the legacy directory-level fallback.
+            Err(_) => None,
         }
-        Self::read_legacy_sidecar(path)
     }
 
     /// An old directory-level sidecar cannot distinguish several media files in
@@ -428,10 +446,10 @@ impl Origin {
             .join("video.mp4"))
     }
 
+    /// Return the download destination without writing evidence. Evidence is
+    /// stamped only by an explicit verified download/restore completion.
     pub fn ensure_restore_slot(&self, lib: &Library) -> Result<PathBuf> {
-        let path = self.restore_path(lib)?;
-        self.write_sidecar(&path)?;
-        Ok(path)
+        self.restore_path(lib)
     }
 
     fn cache_folder(&self) -> &'static str {
@@ -464,26 +482,12 @@ impl Origin {
                 if !playable(&path) {
                     continue;
                 }
-                if self.platform == Platform::Bilibili {
-                    if media_matches_origin(&path, self) {
-                        return Some(path);
-                    }
-                    continue;
+                // A cached file is reusable only when its sidecar proves the
+                // exact source identity. Path shape and cache directory names
+                // are locators, never source evidence.
+                if verify_media(&path, self) == MediaEvidence::Verified {
+                    return Some(path);
                 }
-                // A cached file proves its own source when it already has a
-                // sidecar. Without one, trust only the downloader cache layout:
-                // the directory name is sha256 of the exact URL used, which also
-                // pins the media index for X `/video/<n>` sources.
-                if let Some(origin) = Self::read_sidecar(&path) {
-                    if origin.source_key() == self.source_key() {
-                        return Some(path);
-                    }
-                    continue;
-                }
-                if !verified_cache_file(&path, self.platform, &self.url) {
-                    continue;
-                }
-                return Some(path);
             }
         }
         None
@@ -491,18 +495,6 @@ impl Origin {
 
     fn pending_path(&self, stable: &Path) -> PathBuf {
         stable.with_file_name(format!(".pending-{}.mp4", self.source_key()))
-    }
-
-    /// Write the sidecar while preserving an existing credential requirement
-    /// recorded for the same source.
-    fn write_sidecar_preserving(&self, path: &Path) -> Result<()> {
-        let mut stored = self.clone();
-        if Self::read_sidecar(path).is_some_and(|existing| {
-            existing.source_key() == self.source_key() && existing.requires_credentials
-        }) {
-            stored.requires_credentials = true;
-        }
-        stored.write_sidecar(path)
     }
 
     pub fn pending_restore_path(&self, lib: &Library) -> Result<PathBuf> {
@@ -513,7 +505,8 @@ impl Origin {
     /// source slot with a sidecar so learning data can be re-linked.
     pub fn resolve_restore_path(&self, lib: &Library) -> Result<PathBuf> {
         if let Some(path) = self.cached_copy(lib) {
-            self.write_sidecar_preserving(&path)?;
+            // Resolution is read-only. The caller stamps only after an
+            // explicit verified download/restore completes.
             return Ok(path);
         }
         let stable = self.restore_path(lib)?;
@@ -533,54 +526,14 @@ impl Origin {
                 // must redownload into a trustworthy slot.
                 return Ok(pending);
             }
-            self.write_sidecar(&pending)?;
+            // A pending slot is only a destination. Its identity is stamped
+            // after a verified download/restore, never when it is reserved.
             return Ok(pending);
         }
-        let collection = crate::video_library::Collection::load(lib).ok();
-        if let Some(collection) = collection {
-            for video in &collection.items {
-                for candidate in video
-                    .series
-                    .as_ref()
-                    .map(|series| {
-                        series
-                            .parts
-                            .iter()
-                            .enumerate()
-                            .filter_map(|(index, part)| {
-                                let path = part.path.clone()?;
-                                Some((path, index))
-                            })
-                            .collect::<Vec<_>>()
-                    })
-                    .unwrap_or_default()
-                {
-                    let (path, index) = candidate;
-                    if let Some(series) = &video.series
-                        && let Ok(origin) = Self::from_bilibili_series(series, index)
-                        && origin.source_key() == self.source_key()
-                        && playable(&path)
-                        && media_matches_origin(&path, self)
-                    {
-                        self.write_sidecar_preserving(&path)?;
-                        return Ok(path);
-                    }
-                }
-                let candidate = video
-                    .origin
-                    .clone()
-                    .or_else(|| Self::from_cached_path(&video.path));
-                if let Some(origin) = candidate
-                    && origin.source_key() == self.source_key()
-                    && let Some(path) = video.playable_path()
-                    && media_matches_origin(&path, self)
-                {
-                    self.write_sidecar_preserving(&path)?;
-                    return Ok(path);
-                }
-            }
-        }
-        self.ensure_restore_slot(lib)
+        // Resolution is a read-only query over verified local evidence. A
+        // caller that needs a destination gets the stable slot and stamps it
+        // only after the bytes have been re-downloaded and verified.
+        self.restore_path(lib)
     }
 }
 
@@ -605,28 +558,6 @@ fn is_download_cache_path(path: &Path) -> bool {
     path.ancestors()
         .take(5)
         .any(|ancestor| ancestor.file_name().is_some_and(|name| name == "downloads"))
-}
-
-/// The downloader names its directory `[v2-]<sha256(url)>` (and marks a
-/// finished v2 directory with a `completed` file). Both are required here.
-fn verified_cache_file(path: &Path, platform: Platform, url: &str) -> bool {
-    let Some((cached_platform, key)) = cache_identity(path) else {
-        return false;
-    };
-    if cached_platform != platform || key != sha256(url) {
-        return false;
-    }
-    let Some(directory) = path.parent() else {
-        return false;
-    };
-    let name = directory
-        .file_name()
-        .and_then(|name| name.to_str())
-        .unwrap_or_default();
-    if name.starts_with("v2-") && !directory.join("completed").is_file() {
-        return false;
-    }
-    true
 }
 
 /// Downloader cache layout: `downloads/<platform-folder>/[v2-]<sha256(url)>/`.
@@ -708,115 +639,103 @@ pub fn qa_identity(path: &Path) -> Option<String> {
 /// True when the media itself proves the expected source: an identity sidecar,
 /// the bilibili cache layout, or a verified downloader cache entry. A plain
 /// non-empty file at a stable slot does not count.
+fn legacy_media_evidence(path: &Path, origin: &Origin) -> MediaEvidence {
+    if !playable(path) {
+        return MediaEvidence::Invalid;
+    }
+    if !is_download_cache_path(path) {
+        return MediaEvidence::Absent;
+    }
+    let Some(parent) = path.parent() else {
+        return MediaEvidence::Absent;
+    };
+    let raw = match fs::read(parent.join(LEGACY_SIDECAR)) {
+        Ok(raw) => raw,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return MediaEvidence::Absent;
+        }
+        Err(_) => return MediaEvidence::Unreadable,
+    };
+    let Ok(sidecar) = serde_json::from_slice::<Sidecar>(&raw) else {
+        return MediaEvidence::Invalid;
+    };
+    if sidecar.version != SIDECAR_VERSION || sidecar.origin.validate().is_err() {
+        return MediaEvidence::Invalid;
+    }
+    let mut media = 0_usize;
+    let entries = match fs::read_dir(parent) {
+        Ok(entries) => entries,
+        Err(_) => return MediaEvidence::Unreadable,
+    };
+    for entry in entries.flatten() {
+        let candidate = entry.path();
+        if candidate.is_file() && playable(&candidate) {
+            media += 1;
+            if media > 1 {
+                return MediaEvidence::Invalid;
+            }
+        }
+    }
+    if media != 1 {
+        return MediaEvidence::Invalid;
+    }
+    if sidecar.origin.source_key() == origin.source_key() {
+        MediaEvidence::Verified
+    } else {
+        MediaEvidence::Mismatch
+    }
+}
+
+pub fn verify_media(path: &Path, origin: &Origin) -> MediaEvidence {
+    match fs::metadata(path) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return MediaEvidence::Absent;
+        }
+        Err(_) => return MediaEvidence::Unreadable,
+        Ok(meta) if !meta.is_file() || meta.len() == 0 => return MediaEvidence::Invalid,
+        Ok(_) => {}
+    }
+    let Some(sidecar_path) = Origin::sidecar_path(path) else {
+        return MediaEvidence::Invalid;
+    };
+    match fs::read(&sidecar_path) {
+        Ok(raw) => {
+            let Ok(sidecar) = serde_json::from_slice::<Sidecar>(&raw) else {
+                return MediaEvidence::Invalid;
+            };
+            if sidecar.version != SIDECAR_VERSION || sidecar.origin.validate().is_err() {
+                return MediaEvidence::Invalid;
+            }
+            if sidecar.origin.source_key() == origin.source_key() {
+                MediaEvidence::Verified
+            } else {
+                MediaEvidence::Mismatch
+            }
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            // A legacy directory sidecar is still only a locator: a malformed
+            // or mismatched one must stay distinguishable from missing evidence.
+            legacy_media_evidence(path, origin)
+        }
+        Err(_) => MediaEvidence::Unreadable,
+    }
+}
+
 pub fn media_matches_origin(path: &Path, origin: &Origin) -> bool {
-    if let Some(existing) = Origin::read_sidecar(path) {
-        return existing.source_key() == origin.source_key();
-    }
-    if origin.platform == Platform::Bilibili {
-        // Bilibili cache paths are predictable, so path shape alone is only a
-        // locator; an existing byte needs an identity sidecar.
-        return Origin::read_sidecar(path)
-            .is_some_and(|existing| existing.source_key() == origin.source_key());
-    }
-    verified_cache_file(path, origin.platform, &origin.url)
+    verify_media(path, origin) == MediaEvidence::Verified
 }
 
 /// Write the sidecar beside a downloaded/restored file without failing the
 /// user-visible operation when a cache directory is read-only.
 pub fn stamp_path(path: &Path, origin: &Origin) {
     let mut stored = origin.clone();
-    // Never downgrade a known credential requirement while stamping/reusing.
     if Origin::read_sidecar(path).is_some_and(|existing| {
         existing.source_key() == origin.source_key() && existing.requires_credentials
     }) {
         stored.requires_credentials = true;
     }
+    if Origin::read_sidecar(path).as_ref() == Some(&stored) {
+        return;
+    }
     let _ = stored.write_sidecar(path);
-}
-
-fn is_pending_slot(path: &Path) -> bool {
-    path.file_name()
-        .and_then(|name| name.to_str())
-        .is_some_and(|name| name.starts_with(".pending-"))
-}
-
-fn is_stale_canonical_slot(lib: &Library, path: &Path, origin: &Origin) -> bool {
-    if !path.is_file() || media_matches_origin(path, origin) {
-        return false;
-    }
-    is_pending_slot(path)
-        || origin.restore_path(lib).is_ok_and(|stable| {
-            stable.canonicalize().unwrap_or(stable)
-                == path.canonicalize().unwrap_or_else(|_| path.to_path_buf())
-        })
-}
-
-/// Stamp restored/imported media, but never launder a pre-existing unverified
-/// file at the source's canonical slot.
-pub fn stamp_library(videos: &crate::video_library::Collection, lib: &Library) {
-    for video in &videos.items {
-        if let Some(origin) = &video.origin
-            && !is_stale_canonical_slot(lib, &video.path, origin)
-        {
-            stamp_path(&video.path, origin);
-        }
-        if let Some(series) = &video.series {
-            stamp_series(series, lib);
-        }
-    }
-}
-
-/// Snapshot sidecar files for a set of media paths so a failed transaction can
-/// restore exactly what existed before stamping.
-pub fn sidecar_backup(paths: &[PathBuf]) -> Result<Vec<(PathBuf, Option<Vec<u8>>)>> {
-    let mut seen = std::collections::BTreeSet::new();
-    let mut entries = Vec::new();
-    for path in paths {
-        let Some(sidecar) = Origin::sidecar_path(path) else {
-            continue;
-        };
-        if !seen.insert(sidecar.clone()) {
-            continue;
-        }
-        match std::fs::read(&sidecar) {
-            Ok(bytes) => entries.push((sidecar, Some(bytes))),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                entries.push((sidecar, None));
-            }
-            Err(error) => {
-                return Err(error)
-                    .with_context(|| format!("无法读取来源旁车：{}", sidecar.display()));
-            }
-        }
-    }
-    Ok(entries)
-}
-
-pub fn sidecar_restore(entries: Vec<(PathBuf, Option<Vec<u8>>)>) {
-    for (sidecar, bytes) in entries {
-        match bytes {
-            Some(bytes) => {
-                if let Some(parent) = sidecar.parent()
-                    && std::fs::create_dir_all(parent).is_ok()
-                {
-                    let _ = std::fs::write(&sidecar, bytes);
-                }
-            }
-            None => {
-                let _ = std::fs::remove_file(&sidecar);
-            }
-        }
-    }
-}
-
-pub fn stamp_series(series: &bilibili::Series, lib: &Library) {
-    for (index, part) in series.parts.iter().enumerate() {
-        if let (Some(path), Ok(origin)) = (
-            part.path.as_ref(),
-            Origin::from_bilibili_series(series, index),
-        ) && !is_stale_canonical_slot(lib, path, &origin)
-        {
-            stamp_path(path, &origin);
-        }
-    }
 }

@@ -16,6 +16,7 @@ use std::{
 };
 
 #[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Manifest {
     pub version: u32,
     pub id: String,
@@ -26,6 +27,13 @@ pub struct Manifest {
     /// Re-downloadable Bilibili originals; never object-storage file keys.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub sources: BTreeMap<String, String>,
+    /// Sidecar evidence per file/source reference, stored as a ZIP entry name.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub sidecars: BTreeMap<String, String>,
+    /// Authoritative origin evidence captured by source key. Restore may write
+    /// sidecars from this map when the archive did not carry one.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub origins: BTreeMap<String, crate::video_source::Origin>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub library: Option<LibraryState>,
 }
@@ -57,6 +65,9 @@ pub struct ContextBinding {
     pub context: String,
     pub page: String,
     pub path: String,
+    /// Typed media instance captured with the backup context.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub instance_id: Option<String>,
     /// None = ordinary material path, -1 = all video subtitles, >=0 = subtitle index.
     pub cue: Option<i64>,
 }
@@ -261,14 +272,21 @@ fn library_state(
             contexts.insert(context.to_string());
         }
     }
-    let known_sources = source_paths(&state)?;
     let mut add = |page: &str, path: &Path, cue: Option<i64>, material: &str| {
         let context = material_context(page, material);
         if contexts.contains(&context) {
+            let instance_id = if page == "video" {
+                crate::video_model::instance_for_path(lib, path)
+                    .ok()
+                    .flatten()
+            } else {
+                None
+            };
             state.contexts.push(ContextBinding {
                 context,
                 page: page.into(),
                 path: path.to_string_lossy().into_owned(),
+                instance_id,
                 cue,
             });
         }
@@ -292,13 +310,11 @@ fn library_state(
     for video in video_paths {
         check_cancel(cancel)?;
         add("video", &video, None, &video.to_string_lossy());
-        let key = match crate::video_subtitles::identity_key(&video) {
-            Ok(key) => key,
-            Err(_) if known_sources.contains_key(&video) && !video.is_file() => continue,
-            Err(error) => return Err(error),
+        let Some(subtitle) = crate::video_subtitles::setting_for(lib, &video)? else {
+            continue;
         };
-        if let Some(subtitle) = settings.get(&key).filter(|s| !s.is_empty()) {
-            let path = PathBuf::from(subtitle);
+        if !subtitle.is_empty() {
+            let path = PathBuf::from(&subtitle);
             ensure!(path.starts_with(lib.root.join("media")), "字幕缓存路径无效");
             let cues = crate::subtitles::parse(
                 &fs::read_to_string(&path).context("视频字幕缓存缺失，未备份")?,
@@ -308,14 +324,21 @@ fn library_state(
                 subtitle: subtitle.clone(),
             });
             if !contexts.is_empty()
-                && let Ok(material) =
-                    crate::video_qa::build(&video, &cues, crate::video_qa::Scope::All, 0., "")
+                && let Ok(material) = crate::video_qa::build_for_backup(
+                    lib,
+                    &video,
+                    &cues,
+                    crate::video_qa::Scope::All,
+                    0.,
+                    "",
+                )
             {
                 add("video", &video, Some(-1), &material.key);
             }
             for index in 0..if contexts.is_empty() { 0 } else { cues.len() } {
                 check_cancel(cancel)?;
-                if let Ok(material) = crate::video_qa::build(
+                if let Ok(material) = crate::video_qa::build_for_backup(
+                    lib,
                     &video,
                     &cues,
                     crate::video_qa::Scope::Cue(index),
@@ -416,7 +439,8 @@ pub(super) fn source_origins(
                 let index = series
                     .parts
                     .iter()
-                    .position(|p| p.path.as_ref() == Some(&video.path));
+                    .position(|p| p.path.as_ref() == Some(&video.path))
+                    .or_else(|| (series.parts.len() > 1).then_some(0));
                 if let Some(index) = index
                     && let Ok(origin) =
                         crate::video_source::Origin::from_bilibili_series(series, index)
@@ -481,12 +505,17 @@ pub(super) fn collect_cancellable(
     check_cancel(cancel)?;
     // Portable backups backfill source metadata before taking the snapshot.
     // Revision sync keeps its existing path-based behavior and fingerprint.
-    if policy != MediaPolicy::SyncLegacy {
-        let _ = crate::video_library::Collection::load(lib)?;
-    }
+    let loaded_videos = if policy != MediaPolicy::SyncLegacy {
+        Some(crate::video_library::Collection::load_read_only(lib)?)
+    } else {
+        None
+    };
     let (data, settings) = lib.vault_with_settings()?;
     let sync = policy == MediaPolicy::SyncLegacy;
     let mut library = library_state(lib, &data, &settings, cancel, sync)?;
+    if let Some(videos) = loaded_videos {
+        library.videos = Some(videos);
+    }
     // Merge duplicate favorites on real paths before media references hide them,
     // and move dependent learning data along with the surviving favorite.
     let mut data = data;
@@ -494,6 +523,23 @@ pub(super) fn collect_cancellable(
     if let Some(videos) = &mut library.videos {
         let (_, paths) = videos.merge_duplicate_sources_in_memory();
         remap_library_paths(&mut library, &mut data, &paths)?;
+    }
+    let mut origins = BTreeMap::new();
+    if let Some(videos) = &library.videos {
+        for video in &videos.items {
+            if let Some(origin) = &video.origin {
+                origins.insert(origin.source_key(), origin.clone());
+            }
+            if let Some(series) = &video.series {
+                for index in 0..series.parts.len() {
+                    if let Ok(origin) =
+                        crate::video_source::Origin::from_bilibili_series(series, index)
+                    {
+                        origins.insert(origin.source_key(), origin);
+                    }
+                }
+            }
+        }
     }
     let mut source_origins = source_origins(&library)?;
     for (path, origin) in source_origins.clone() {
@@ -508,6 +554,8 @@ pub(super) fn collect_cancellable(
         data,
         files: BTreeMap::new(),
         sources: BTreeMap::new(),
+        sidecars: BTreeMap::new(),
+        origins,
         library: Some(library),
     };
     let mut paths = BTreeMap::new();
@@ -526,17 +574,17 @@ pub(super) fn collect_cancellable(
         let untrusted_existing = origin.is_some_and(|(origin, _)| {
             original.is_file() && !crate::video_source::media_matches_origin(&original, origin)
         });
-        if untrusted_existing && origin.is_some_and(|(_, keep_local)| *keep_local) && !sync {
-            anyhow::bail!(
-                "受保护原件未通过来源校验，无法安全备份：{}；请重新下载或重新关联",
-                original.file_name().unwrap_or_default().to_string_lossy()
-            );
-        }
+        // A protected/local file without verified source evidence is still the
+        // user's only copy. Attach its bytes instead of treating it as a
+        // re-downloadable source; missing files are rejected below.
         let linkable = origin.is_some_and(|(origin, keep_local)| {
             // Existing bytes that do not prove their source are never attached:
             // another device must download them through the verified pipeline.
             if untrusted_existing {
-                return true;
+                // Keep a protected original's bytes; a replaceable, non-protected
+                // cache remains a source link. Credential-protected unknowns are
+                // attached rather than downgraded to an anonymous link.
+                return !origin.requires_credentials && !*keep_local;
             }
             match policy {
                 MediaPolicy::Light => !origin.requires_credentials && !*keep_local,
@@ -594,7 +642,7 @@ pub(super) fn valid_extension(ext: &str) -> bool {
 }
 pub fn validate(manifest: &mut Manifest) -> Result<()> {
     ensure!(
-        manifest.version == 2
+        matches!(manifest.version, 2 | 3)
             && manifest.id.len() <= 128
             && regex::Regex::new(r"^[a-z0-9-]+$")?.is_match(&manifest.id),
         "备份版本或标识错误"

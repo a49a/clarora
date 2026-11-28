@@ -374,7 +374,7 @@ fn capture(lib: &Library, scope: &str, cancel: &Cancel) -> Result<Local> {
         let raw = paths
             .get(&subtitle.video)
             .or_else(|| source_paths_local.get(&subtitle.video))
-            .and_then(|path| crate::video_subtitles::identity_key(path).ok())
+            .and_then(|path| crate::video_subtitles::identity_key_for(lib, path).ok())
             .map(|key| ("app_settings".into(), json!([key]).to_string()));
         add(
             "subtitle",
@@ -493,7 +493,10 @@ fn capture(lib: &Library, scope: &str, cancel: &Cancel) -> Result<Local> {
                     "subtitle" => {
                         let uri = old.identity.as_str()?;
                         let path = paths.get(uri).or_else(|| source_paths_local.get(uri))?;
-                        Some(json!([crate::video_subtitles::identity_key(path).ok()?]).to_string())
+                        Some(
+                            json!([crate::video_subtitles::identity_key_for(lib, path).ok()?])
+                                .to_string(),
+                        )
                     }
                     _ => None,
                 }?;
@@ -1357,6 +1360,8 @@ fn snapshot(state: &Envelope) -> Result<(Snapshot, BTreeMap<String, String>)> {
             .collect(),
         files: BTreeMap::new(),
         sources: BTreeMap::new(),
+        sidecars: BTreeMap::new(),
+        origins: BTreeMap::new(),
         library: Some(LibraryState::default()),
     };
     for entry in state.records.values().filter(|e| e.value.is_some()) {

@@ -893,8 +893,9 @@ pub fn download_external_reported(
         use sha2::{Digest, Sha256};
         hex::encode(Sha256::digest(url.as_bytes()))
     };
-    let existed = published_video(&cache.join(format!("v2-{key}"))).is_some()
-        || legacy_video(&cache.join(&key)).is_some();
+    let existed = published_video(&cache.join(format!("v2-{key}")))
+        .or_else(|| legacy_video(&cache.join(&key)))
+        .is_some_and(|path| cache_source_matches(&path, &url));
     let path = download_youtube_with(root, input, browser, cancel)?;
     Ok((path, browser.is_some() && !existed))
 }
@@ -904,6 +905,13 @@ struct DownloadCache<'a> {
     stage_prefix: &'a str,
     noun: &'a str,
 }
+fn cache_source_matches(path: &Path, url: &str) -> bool {
+    let Ok(origin) = crate::video_source::Origin::parse_url(url) else {
+        return false;
+    };
+    crate::video_source::verify_media(path, &origin) == crate::video_source::MediaEvidence::Verified
+}
+
 fn download_cached(
     root: &Path,
     cache: DownloadCache<'_>,
@@ -922,7 +930,13 @@ fn download_cached(
     let key = hex::encode(Sha256::digest(url.as_bytes()));
     let directory = cache.join(format!("v2-{key}"));
     if let Some(path) = published_video(&directory).or_else(|| legacy_video(&cache.join(key))) {
-        return path.canonicalize().map_err(Into::into);
+        // Reuse a cache hit only when it proves this exact source, not merely
+        // that some sidecar exists.
+        if cache_source_matches(&path, url) {
+            return path.canonicalize().map_err(Into::into);
+        }
+        // Old or incomplete cache entries are redownloaded instead of being
+        // stamped by the caller as if they came from this request.
     }
     fs::create_dir_all(&cache)?;
     let stage = tempfile::Builder::new()
@@ -954,9 +968,13 @@ fn download_cached(
             }
         }
     }
-    if let Some(path) = published_video(&directory) {
+    if let Some(path) = published_video(&directory)
+        && cache_source_matches(&path, url)
+    {
         return path.canonicalize().map_err(Into::into);
     }
+    // Re-checked under the publish lock: an unverified cache left by an older
+    // build is retired below instead of being returned as fresh.
     // A stale cache can remain after the user removes its media file.
     let retired = if directory.try_exists()? {
         let retired = tempfile::tempdir_in(&cache)?;

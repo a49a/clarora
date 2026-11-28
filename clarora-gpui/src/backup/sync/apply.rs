@@ -59,6 +59,105 @@ pub(super) fn prepare(
     ))
 }
 
+fn video_binding_key(video: &crate::video_library::Video) -> Option<String> {
+    if let Some(origin) = &video.origin {
+        return Some(format!("origin:{}", origin.source_key()));
+    }
+    video
+        .series
+        .as_ref()
+        .map(|series| format!("series:{}", series.base))
+}
+
+fn rebase_local_videos(
+    collection: &mut crate::video_library::Collection,
+    local: &crate::video_library::Collection,
+) {
+    for video in &mut collection.items {
+        let Some(key) = video_binding_key(video) else {
+            continue;
+        };
+        let Some(existing) = local
+            .items
+            .iter()
+            .find(|candidate| video_binding_key(candidate).as_deref() == Some(key.as_str()))
+        else {
+            continue;
+        };
+        video.id = existing.id.clone();
+        video.path = existing.path.clone();
+        video.keep_local = existing.keep_local;
+        if let (Some(series), Some(local_series)) = (&mut video.series, &existing.series) {
+            for (index, part) in series.parts.iter_mut().enumerate() {
+                let local_part = local_series
+                    .parts
+                    .iter()
+                    .find(|candidate| candidate.number == part.number)
+                    .or_else(|| local_series.parts.get(index));
+                part.path = local_part.and_then(|candidate| candidate.path.clone());
+            }
+        }
+    }
+}
+
+fn rebase_subtitle_paths(
+    library: &mut crate::backup::manifest::LibraryState,
+    local: &crate::video_library::Collection,
+) {
+    let mut paths = HashMap::new();
+    for video in &library
+        .videos
+        .as_ref()
+        .map(|v| v.items.clone())
+        .unwrap_or_default()
+    {
+        let Some(key) = video_binding_key(video) else {
+            continue;
+        };
+        let Some(existing) = local
+            .items
+            .iter()
+            .find(|candidate| video_binding_key(candidate).as_deref() == Some(key.as_str()))
+        else {
+            continue;
+        };
+        paths.insert(
+            video.path.to_string_lossy().into_owned(),
+            existing.path.to_string_lossy().into_owned(),
+        );
+        if let (Some(remote), Some(local_series)) = (&video.series, &existing.series) {
+            for part in &remote.parts {
+                if let Some(path) = &part.path
+                    && let Some(local_part) = local_series
+                        .parts
+                        .iter()
+                        .find(|candidate| candidate.number == part.number)
+                        .or_else(|| local_series.parts.get(part.number as usize))
+                    && let Some(local_path) = &local_part.path
+                {
+                    paths.insert(
+                        path.to_string_lossy().into_owned(),
+                        local_path.to_string_lossy().into_owned(),
+                    );
+                }
+            }
+        }
+    }
+    for subtitle in &mut library.subtitles {
+        if let Some(path) = paths.get(&subtitle.video) {
+            subtitle.video = path.clone();
+        }
+    }
+    if let Some(position) = library.settings.get_mut("last_video_position")
+        && let Ok(mut value) = serde_json::from_str::<serde_json::Value>(position)
+        && let Some(path) = value.get("path").and_then(serde_json::Value::as_str)
+        && let Some(local) = paths.get(path)
+    {
+        value["path"] = serde_json::json!(local);
+        *position = value.to_string();
+    }
+}
+
 fn alias_target(aliases: &BTreeMap<String, String>, start: &str) -> String {
     let mut current = start.to_owned();
     for _ in 0..16 {
@@ -70,7 +169,7 @@ fn alias_target(aliases: &BTreeMap<String, String>, start: &str) -> String {
     current
 }
 
-fn rebind(manifest: &mut Manifest, cancel: &Cancel) -> Result<()> {
+fn rebind(manifest: &mut Manifest, db: &rusqlite::Connection, cancel: &Cancel) -> Result<()> {
     let Some(library) = &mut manifest.library else {
         return Ok(());
     };
@@ -84,18 +183,12 @@ fn rebind(manifest: &mut Manifest, cancel: &Cancel) -> Result<()> {
                 .find(|s| s.video == binding.path)
                 .context("同步材料缺少字幕")?;
             let cues = crate::subtitles::parse(&fs::read_to_string(&subtitle.subtitle)?);
-            crate::video_qa::build(
-                Path::new(&binding.path),
-                &cues,
-                if cue < 0 {
-                    crate::video_qa::Scope::All
-                } else {
-                    crate::video_qa::Scope::Cue(cue as usize)
-                },
-                0.,
-                "",
-            )?
-            .key
+            let scope = if cue < 0 {
+                crate::video_qa::Scope::All
+            } else {
+                crate::video_qa::Scope::Cue(cue as usize)
+            };
+            crate::video_qa::build_for_db(db, Path::new(&binding.path), &cues, scope, 0., "")?.key
         } else {
             binding.path.clone()
         };
@@ -154,7 +247,7 @@ pub(super) fn run(
     tx.execute_batch("PRAGMA defer_foreign_keys=ON;")?;
     let mut created = vec![];
     let mut moved = vec![];
-    let mut sidecar_snapshot: Option<Vec<(PathBuf, Option<Vec<u8>>)>> = None;
+    let mut synced_subtitles: Vec<(String, String)> = vec![];
     let mut progress_id_map = BTreeMap::new();
     let outcome = (|| -> Result<(usize, usize)> {
         let mut manifest = prepared.snapshot.manifest.clone();
@@ -165,26 +258,6 @@ pub(super) fn run(
             .map(|collection| collection.merge_duplicate_sources_in_memory_preserving_protected())
             .unwrap_or_default();
         progress_id_map = video_id_map;
-        {
-            let mut sidecar_paths = Vec::new();
-            if let Some(collection) = manifest.library.as_ref().and_then(|l| l.videos.as_ref()) {
-                for video in &collection.items {
-                    sidecar_paths.push(video.path.clone());
-                    if let Some(series) = &video.series {
-                        sidecar_paths
-                            .extend(series.parts.iter().filter_map(|part| part.path.clone()));
-                    }
-                    if let Some(origin) = &video.origin {
-                        sidecar_paths.extend(origin.restore_path(lib).ok());
-                        sidecar_paths.extend(origin.pending_restore_path(lib).ok());
-                        sidecar_paths.extend(origin.cached_copy(lib));
-                    }
-                }
-            }
-            sidecar_paths.extend(local.source_paths.values().cloned());
-            sidecar_paths.extend(local.paths.values().cloned());
-            sidecar_snapshot = Some(crate::video_source::sidecar_backup(&sidecar_paths)?);
-        }
         let mut mapping = HashMap::new();
         let reverse = refs
             .iter()
@@ -338,9 +411,6 @@ pub(super) fn run(
                 })
                 .filter(|id| collection.items.iter().any(|v| &v.id == id));
             collection.selected = selected;
-            // Rebind Q&A/subtitle material must see the source identity, not a
-            // path-derived identity that is about to be replaced by a sidecar.
-            crate::video_source::stamp_library(collection, lib);
             // A reused cache sidecar may know a credential requirement that the
             // synced collection origin lacks; never let a later light export
             // drop a file that actually needs credentials.
@@ -357,7 +427,31 @@ pub(super) fn run(
                 }
             }
         }
-        rebind(&mut manifest, cancel)?;
+        if let Some(library) = manifest.library.as_mut() {
+            let local_videos = crate::video_library::Collection::load(lib).ok();
+            if let Some(local_videos) = &local_videos {
+                rebase_subtitle_paths(library, local_videos);
+            }
+            if let Some(collection) = library.videos.as_mut() {
+                if let Some(local_videos) = &local_videos {
+                    rebase_local_videos(collection, local_videos);
+                }
+                collection.save_in(&tx)?;
+            }
+        }
+        synced_subtitles = manifest
+            .library
+            .as_ref()
+            .map(|library| {
+                library
+                    .subtitles
+                    .iter()
+                    .map(|subtitle| (subtitle.video.clone(), subtitle.subtitle.clone()))
+                    .collect()
+            })
+            .unwrap_or_default();
+        crate::backup::restore::remap_clip_instance_ids(&tx, &mut manifest.data)?;
+        rebind(&mut manifest, &tx, cancel)?;
         let existing_words = local.prepared.snapshot.manifest.data["words"]
             .iter()
             .map(|r| (text(r, "word"), r.get("id").cloned().unwrap_or(Value::Null)))
@@ -424,12 +518,29 @@ pub(super) fn run(
             tx.execute("INSERT INTO app_settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",rusqlite::params![key,value])?;
         }
         tx.execute(
-            "DELETE FROM app_settings WHERE key LIKE 'video_subtitles_%'",
+            "DELETE FROM app_settings WHERE key LIKE 'video_subtitles_%' OR key LIKE 'sub:v2:%'",
             [],
         )?;
         for subtitle in &library.subtitles {
-            let key = crate::video_subtitles::identity_key(Path::new(&subtitle.video))?;
+            let video = Path::new(&subtitle.video);
+            let key = crate::video_subtitles::identity_key_in(&tx, video)?;
             tx.execute("INSERT INTO app_settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",rusqlite::params![key,subtitle.subtitle])?;
+            // A later instance projection may change the stable instance id.
+            // Keep the path identity as a bridge so the projection can migrate
+            // the subtitle to the new instance key instead of losing it.
+            for legacy in [
+                crate::video_subtitles::identity_key(video).ok(),
+                crate::video_subtitles::legacy_identity_key(video).ok(),
+                Some(crate::video_subtitles::path_identity_key(video)),
+            ]
+            .into_iter()
+            .flatten()
+            {
+                if legacy == key {
+                    continue;
+                }
+                tx.execute("INSERT INTO app_settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",rusqlite::params![legacy,subtitle.subtitle])?;
+            }
         }
         let max_time = state
             .records
@@ -459,10 +570,11 @@ pub(super) fn run(
             Err(error)
         }
     };
+    if result.is_ok() {
+        crate::video_subtitles::write_instance_settings(lib, &synced_subtitles)?;
+        crate::video_subtitles::migrate_path_subtitles(lib)?;
+    }
     if result.is_err() {
-        if let Some(entries) = sidecar_snapshot.take() {
-            crate::video_source::sidecar_restore(entries);
-        }
         for path in created {
             let _ = fs::remove_file(path);
         }

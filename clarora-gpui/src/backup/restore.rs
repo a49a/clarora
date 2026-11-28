@@ -16,7 +16,7 @@ use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
     fs,
     path::{Path, PathBuf},
-    time::{Duration, Instant},
+    time::Duration,
 };
 
 pub(super) fn finish_restore(
@@ -24,6 +24,30 @@ pub(super) fn finish_restore(
     manifest: &mut Manifest,
     stage: &Path,
     cancel: &Cancel,
+) -> Result<usize> {
+    finish_restore_inner(lib, manifest, stage, cancel, None)
+}
+
+pub(super) fn finish_restore_with_tx(
+    lib: &Library,
+    manifest: &mut Manifest,
+    stage: &Path,
+    cancel: &Cancel,
+    tx: &rusqlite::Transaction<'_>,
+) -> Result<usize> {
+    finish_restore_inner(lib, manifest, stage, cancel, Some(tx))
+}
+
+pub(super) fn prune_restore_stage(lib: &Library, stage: &Path) {
+    prune_stage(lib, stage);
+}
+
+fn finish_restore_inner(
+    lib: &Library,
+    manifest: &mut Manifest,
+    stage: &Path,
+    cancel: &Cancel,
+    tx: Option<&rusqlite::Transaction<'_>>,
 ) -> Result<usize> {
     let mut created = vec![];
     let result = (|| {
@@ -101,21 +125,26 @@ pub(super) fn finish_restore(
         map_manifest(manifest, |path| {
             Ok(relocated.get(path).cloned().unwrap_or_else(|| path.into()))
         })?;
-        merge_snapshot(lib, &manifest.data, manifest.library.as_ref(), cancel)
+        match tx {
+            Some(tx) => {
+                merge_snapshot_tx(lib, tx, &manifest.data, manifest.library.as_ref(), cancel)
+            }
+            None => {
+                merge_snapshot_via_commit(lib, &manifest.data, manifest.library.as_ref(), cancel)
+            }
+        }
     })();
     if result.is_err() {
         for path in created {
             let _ = fs::remove_file(path);
         }
     }
-    if result.is_ok() {
+    if result.is_ok() && tx.is_none() {
         prune_stage(lib, stage);
-        if let Ok(videos) = crate::video_library::Collection::load(lib) {
-            crate::video_source::stamp_library(&videos, lib);
-        }
     }
     result
 }
+
 fn references(value: &Value, path: &str, depth: u8) -> bool {
     if depth > 8 {
         return false;
@@ -148,6 +177,20 @@ fn prune_stage(lib: &Library, stage: &Path) {
             let value = path.to_string_lossy();
             if path.is_file() && !references(&data, &value, 0) && !references(&settings, &value, 0)
             {
+                let sidecar_base = path.file_name().and_then(|name| {
+                    name.to_str()
+                        .and_then(|name| name.strip_suffix(".clarora-video-source.json"))
+                        .map(|base| {
+                            let base = base.strip_prefix('.').unwrap_or(base);
+                            path.with_file_name(base)
+                        })
+                });
+                if sidecar_base.as_ref().is_some_and(|base| {
+                    let base = base.to_string_lossy();
+                    references(&data, &base, 0) || references(&settings, &base, 0)
+                }) {
+                    continue;
+                }
                 let _ = fs::remove_file(path);
             }
         }
@@ -162,37 +205,39 @@ fn merge_cancellable(
     data: &BTreeMap<String, Vec<Row>>,
     cancel: &Cancel,
 ) -> Result<usize> {
-    merge_snapshot(lib, data, None, cancel)
+    merge_snapshot_via_commit(lib, data, None, cancel)
 }
-fn merge_snapshot(
+pub(super) fn merge_with_tx(
+    lib: &Library,
+    data: &BTreeMap<String, Vec<Row>>,
+    tx: &rusqlite::Transaction<'_>,
+) -> Result<usize> {
+    merge_snapshot_tx(lib, tx, data, None, &crate::process::cancel_token())
+}
+
+fn merge_snapshot_via_commit(
     lib: &Library,
     original_data: &BTreeMap<String, Vec<Row>>,
     library: Option<&LibraryState>,
     cancel: &Cancel,
 ) -> Result<usize> {
+    let mut imported = 0usize;
+    crate::backup::local_commit::commit_db(&lib.root, |tx| {
+        imported = merge_snapshot_tx(lib, tx, original_data, library, cancel)?;
+        Ok(())
+    })?;
+    Ok(imported)
+}
+
+fn merge_snapshot_tx(
+    lib: &Library,
+    tx: &rusqlite::Transaction<'_>,
+    original_data: &BTreeMap<String, Vec<Row>>,
+    library: Option<&LibraryState>,
+    cancel: &Cancel,
+) -> Result<usize> {
     check_cancel(cancel)?;
-    let db = lib.db()?;
-    // Acquire the writer before reading: a deferred WAL transaction cannot safely
-    // retry an upgrade from a read snapshot when another writer owns the database.
-    db.busy_timeout(Duration::from_millis(50))?;
-    let waiting = Instant::now();
-    let tx = loop {
-        check_cancel(cancel)?;
-        // This is a fresh connection with no outer transaction; runtime checking
-        // allows the failed BEGIN attempts to share a borrow across this loop.
-        match rusqlite::Transaction::new_unchecked(&db, rusqlite::TransactionBehavior::Immediate) {
-            Ok(tx) => break tx,
-            Err(error) => {
-                check_cancel(cancel)?;
-                if error.sqlite_error_code() != Some(rusqlite::ErrorCode::DatabaseBusy)
-                    || waiting.elapsed() >= Duration::from_secs(10)
-                {
-                    return Err(error.into());
-                }
-            }
-        }
-    };
-    check_cancel(cancel)?;
+    crate::backup::check_cancel(cancel)?;
     tx.busy_timeout(Duration::from_secs(10))?;
     let mut data = original_data.clone();
     for table in OPTIONAL_TABLES {
@@ -203,7 +248,7 @@ fn merge_snapshot(
     crate::focus_periods::seal_open_for_snapshot(&mut data);
     let mut library = library.cloned();
     if let Some(library) = &mut library {
-        prepare_library(lib, &tx, &mut data, library, cancel)?;
+        prepare_library(lib, tx, &mut data, library, cancel)?;
     }
     let data = &data;
     let mut mapping: HashMap<(String, String), String> = HashMap::new();
@@ -237,7 +282,7 @@ fn merge_snapshot(
                         ],
                     )?;
                 } else {
-                    insert(&tx, table, &row, true)?;
+                    insert(tx, table, &row, true)?;
                 }
             }
             continue;
@@ -299,9 +344,9 @@ fn merge_snapshot(
             }
             let key = if let Some(existing) = existing {
                 if table == "focus_segments" {
-                    merge_focus_segment(&tx, &existing, &row)?;
+                    merge_focus_segment(tx, &existing, &row)?;
                 } else if table == "focus_sessions" {
-                    merge_focus_round(&tx, &existing, &row)?;
+                    merge_focus_round(tx, &existing, &row)?;
                 }
                 if table == "listening_practices" || table == "listening_audios" {
                     let target = if table == "listening_practices" {
@@ -324,14 +369,14 @@ fn merge_snapshot(
                     && text(&row, "kind") == "chat"
                     && let Some(library) = &library
                 {
-                    repair_chat_context(&tx, &existing, &text(&row, "payload"), library)?;
+                    repair_chat_context(tx, &existing, &text(&row, "payload"), library)?;
                 }
                 existing
             } else {
                 if table == "words" {
                     row.remove("id");
                 }
-                insert(&tx, table, &row, false)?;
+                insert(tx, table, &row, false)?;
                 imported += 1;
                 if table == "words" {
                     tx.last_insert_rowid().to_string()
@@ -358,7 +403,7 @@ fn merge_snapshot(
             "DELETE FROM review_schedule WHERE card_kind=? AND card_id=?",
             rusqlite::params![kind, key],
         )?;
-        insert(&tx, "review_schedule", &row, false)?;
+        insert(tx, "review_schedule", &row, false)?;
     }
     for row in data.get("study_stats").context("缺少统计记录")? {
         check_cancel(cancel)?;
@@ -377,14 +422,12 @@ fn merge_snapshot(
             row.insert("key".into(), json!(key));
             row.insert("payload".into(), json!(payload.to_string()));
         }
-        insert(&tx, "discover_favorites", &row, true)?;
+        insert(tx, "discover_favorites", &row, true)?;
     }
     if let Some(library) = &mut library {
-        merge_library(lib, &tx, library, &mapping, cancel)?;
+        merge_library(lib, tx, library, &mapping, cancel)?;
     }
-    // Once commit starts, return its actual result; a late cancel cannot undo it.
     check_cancel(cancel)?;
-    tx.commit()?;
     Ok(imported)
 }
 fn repair_chat_context(
@@ -482,7 +525,7 @@ fn merge_video_progress(db: &rusqlite::Connection, existing: &str, incoming: &st
     Ok(())
 }
 fn prepare_library(
-    lib: &Library,
+    _lib: &Library,
     db: &rusqlite::Connection,
     data: &mut BTreeMap<String, Vec<Row>>,
     library: &mut LibraryState,
@@ -700,21 +743,55 @@ fn prepare_library(
             )?;
         }
         current.validate()?;
+        // Materialize locations before clip/QA remapping reads them.
+        current.save_in(db)?;
+        if initially_empty && !current.items.is_empty() {
+            db.execute(
+                "INSERT INTO app_settings(key,value) VALUES('video_model_v1','1') ON CONFLICT(key) DO UPDATE SET value='1'",
+                [],
+            )?;
+        }
         library.videos = Some(current);
         if let Some(value) = library.settings.get_mut("video_progress_v1")
             && let Ok(mut state) = serde_json::from_str::<Value>(value)
         {
+            let favorite_map = video_ids
+                .iter()
+                .map(|(old, new)| {
+                    (
+                        crate::video_model::favorite_uuid(old),
+                        crate::video_model::favorite_uuid(new),
+                    )
+                })
+                .collect::<HashMap<_, _>>();
             let remap = |key: &str| -> String {
-                let Some(rest) = key.strip_prefix("v:") else {
-                    return key.to_owned();
-                };
-                let Some((id, part)) = rest.split_once(':') else {
-                    return key.to_owned();
-                };
-                match video_ids.get(id) {
-                    Some(mapped) if mapped != id => format!("v:{mapped}:{part}"),
-                    _ => key.to_owned(),
+                if let Some(rest) = key.strip_prefix("v:") {
+                    let Some((id, part)) = rest.split_once(':') else {
+                        return key.to_owned();
+                    };
+                    return match video_ids.get(id) {
+                        Some(mapped) if mapped != id => format!("v:{mapped}:{part}"),
+                        _ => key.to_owned(),
+                    };
                 }
+                if let Some(rest) = key.strip_prefix("vp:v2:") {
+                    let Some((favorite, tail)) = rest.split_once(':') else {
+                        return key.to_owned();
+                    };
+                    return match favorite_map.get(favorite) {
+                        Some(mapped) if mapped != favorite => {
+                            format!("vp:v2:{mapped}:{tail}")
+                        }
+                        _ => key.to_owned(),
+                    };
+                }
+                if let Some(favorite) = key.strip_prefix("parts:v2:") {
+                    return match favorite_map.get(favorite) {
+                        Some(mapped) if mapped != favorite => format!("parts:v2:{mapped}"),
+                        _ => key.to_owned(),
+                    };
+                }
+                key.to_owned()
             };
             if let Some(recent) = state.get_mut("recent")
                 && let Some(key) = recent.as_str()
@@ -728,6 +805,13 @@ fn prepare_library(
                 }
                 *items = remapped;
             }
+            if let Some(parts) = state.get_mut("parts").and_then(Value::as_object_mut) {
+                let mut remapped = serde_json::Map::new();
+                for (key, anchor) in std::mem::take(parts) {
+                    remapped.insert(remap(&key), anchor);
+                }
+                *parts = remapped;
+            }
             *value = state.to_string();
         }
     }
@@ -736,8 +820,9 @@ fn prepare_library(
         Ok(mapped.get(path).cloned().unwrap_or_else(|| path.into()))
     })?;
     crate::clip_marks::map_sources(data, &mapped)?;
+    remap_clip_instance_ids(db, data)?;
     if let Some(videos) = &library.videos {
-        crate::video_source::stamp_library(videos, lib);
+        videos.save_in(db)?;
     }
     let mut contexts = HashMap::new();
     for binding in &mut library.contexts {
@@ -749,18 +834,50 @@ fn prepare_library(
                 .find(|s| s.video == binding.path)
                 .context("备份材料缺少视频字幕")?;
             let cues = crate::subtitles::parse(&fs::read_to_string(&subtitle.subtitle)?);
-            crate::video_qa::build(
-                Path::new(&binding.path),
-                &cues,
-                if cue < 0 {
-                    crate::video_qa::Scope::All
-                } else {
-                    crate::video_qa::Scope::Cue(cue as usize)
-                },
-                0.,
-                "",
-            )?
-            .key
+            let scope = if cue < 0 {
+                crate::video_qa::Scope::All
+            } else {
+                crate::video_qa::Scope::Cue(cue as usize)
+            };
+            let origin = library.videos.as_ref().and_then(|videos| {
+                videos.items.iter().find_map(|video| {
+                    if video.path == Path::new(&binding.path) {
+                        return video.origin.clone();
+                    }
+                    let series = video.series.as_ref()?;
+                    let index = series
+                        .parts
+                        .iter()
+                        .position(|part| part.path.as_deref() == Some(Path::new(&binding.path)))?;
+                    crate::video_source::Origin::from_bilibili_series(series, index).ok()
+                })
+            });
+            let legacy = match &origin {
+                Some(origin) => crate::video_qa::build_for_origin(
+                    origin,
+                    Path::new(&binding.path),
+                    &cues,
+                    scope,
+                    0.,
+                    "",
+                )?,
+                None => crate::video_qa::build(Path::new(&binding.path), &cues, scope, 0., "")?,
+            };
+            let instance =
+                crate::video_qa::build_for_db(db, Path::new(&binding.path), &cues, scope, 0., "")?;
+            let legacy_context = material_context(&binding.page, &legacy.key);
+            let instance_context = material_context(&binding.page, &instance.key);
+            // Prefer the destination instance even for old backups without
+            // instance_id: the context map rewrites the historical hash, and
+            // keeping legacy.key would make the record invisible after the
+            // empty restore sets video_model_v1.
+            if instance.key != legacy.key {
+                instance.key
+            } else if binding.context == legacy_context || binding.context == instance_context {
+                legacy.key
+            } else {
+                instance.key
+            }
         } else {
             binding.path.clone()
         };
@@ -904,8 +1021,36 @@ fn merge_focus_round(db: &rusqlite::Connection, id: &str, incoming: &Row) -> Res
     Ok(())
 }
 
+pub(crate) fn remap_clip_instance_ids(
+    db: &rusqlite::Connection,
+    data: &mut BTreeMap<String, Vec<Row>>,
+) -> Result<()> {
+    for row in data
+        .get_mut("ai_records")
+        .into_iter()
+        .flatten()
+        .filter(|row| text(row, "kind") == "clip_origin")
+    {
+        let Ok(mut payload) = serde_json::from_str::<Value>(&text(row, "payload")) else {
+            continue;
+        };
+        if payload["source"]["page"].as_str() != Some("video") {
+            continue;
+        }
+        let Some(path) = payload["source"]["key"].as_str() else {
+            continue;
+        };
+        if let Some(instance) = crate::video_model::instance_for_path_in(db, Path::new(path))? {
+            payload["instance_id"] = json!(instance);
+            payload["source"]["instance_id"] = json!(instance);
+            row.insert("payload".into(), json!(payload.to_string()));
+        }
+    }
+    Ok(())
+}
+
 fn merge_library(
-    lib: &Library,
+    _lib: &Library,
     db: &rusqlite::Connection,
     library: &mut LibraryState,
     mapping: &HashMap<(String, String), String>,
@@ -913,14 +1058,17 @@ fn merge_library(
 ) -> Result<()> {
     if let Some(videos) = &library.videos {
         videos.save_in(db)?;
-        crate::video_source::stamp_library(videos, lib);
         if let Some(series) = videos.active().and_then(|v| v.series.as_ref()) {
             preserve_setting(db, "bilibili_series", &serde_json::to_string(series)?)?;
         }
     }
     for subtitle in &library.subtitles {
         check_cancel(cancel)?;
-        let key = crate::video_subtitles::identity_key(Path::new(&subtitle.video))?;
+        let key = crate::video_subtitles::identity_key_in(db, Path::new(&subtitle.video))?;
+        let existing = setting_in(db, &key)?;
+        if existing.is_empty() || !usable_file(Path::new(&existing)) {
+            crate::video_subtitles::clear_v2_for_path(db, Path::new(&subtitle.video))?;
+        }
         preserve_setting(db, &key, &subtitle.subtitle)?;
     }
     for (key, value) in &library.settings {
@@ -1012,6 +1160,7 @@ pub fn import_sqlite(lib: &Library, path: &Path) -> Result<usize> {
     let stage = lib.root.join("media").join(format!("imported-{}", id()));
     fs::create_dir_all(&stage)?;
     let mut paths: HashMap<String, String> = HashMap::new();
+    let mut adopted: Vec<PathBuf> = Vec::new();
     let result = (|| {
         map_media(&mut data, |uri| {
             if let Some(path) = paths.get(uri) {
@@ -1038,19 +1187,34 @@ pub fn import_sqlite(lib: &Library, path: &Path) -> Result<usize> {
             );
             let target = stage.join(format!("{}.{}", id(), ext));
             fs::copy(&original, &target)?;
+            adopted.push(target.clone());
             let path = target.to_string_lossy().to_string();
             paths.insert(uri.into(), path.clone());
             Ok(path)
         })?;
-        merge(lib, &data)
+        if adopted.is_empty() {
+            merge(lib, &data)
+        } else {
+            let changes = adopted
+                .iter()
+                .map(|path| crate::backup::local_commit::FileChange {
+                    kind: crate::backup::local_commit::Kind::Adopt,
+                    target: path.clone(),
+                    staged: None,
+                    had_target: false,
+                })
+                .collect();
+            let mut imported = 0usize;
+            crate::backup::local_commit::commit(&lib.root, changes, |tx| {
+                imported = merge_with_tx(lib, &data, tx)?;
+                Ok(())
+            })?;
+            prune_stage(lib, &stage);
+            Ok(imported)
+        }
     })();
     if result.is_err() {
         let _ = fs::remove_dir_all(&stage);
-    } else {
-        prune_stage(lib, &stage);
-        if let Ok(videos) = crate::video_library::Collection::load(lib) {
-            crate::video_source::stamp_library(&videos, lib);
-        }
     }
     result
 }
