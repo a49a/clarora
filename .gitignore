@@ -45,3 +45,4 @@ clarora-app/bilibili-native-report/
 # Rust desktop build outputs
 clarora-gpui/target/
 clarora-gpui/e2e-artifacts/
+clarora-gpui/light/
