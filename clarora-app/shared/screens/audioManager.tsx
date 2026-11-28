@@ -18,6 +18,7 @@ import {
   renameListeningPractice,
   renameListeningAudio,
 } from '../data/database';
+import { getTranslationTargetLang } from '../data/languageSettings';
 import { classifySubtitleLanguage, parseSubtitleCues, SubtitleCue, type SubtitleLanguage } from '../data/subtitles';
 import { getActiveAsrEngine, listAsrEngines, updateAsrEngine, type AsrEngineInfo } from '../services/ai';
 import { useAppTheme } from '../ui/ThemeContext';
@@ -196,7 +197,7 @@ export default function AudioManagerScreen({ onStartStudy, ...selection }: Audio
           if (!audio.subtitle_uri || subtitleKindCache.current[cacheKey]) continue;
           try {
             const content = await FileSystem.readAsStringAsync(audio.subtitle_uri);
-            const kind = classifySubtitleLanguage(parseSubtitleCues(content));
+            const kind = classifySubtitleLanguage(parseSubtitleCues(content), audio.subtitle_uri);
             subtitleKindCache.current[cacheKey] = kind;
             if (cancelled) return;
             setSubtitleKinds((prev) => ({ ...prev, [audio.id]: kind }));
@@ -291,8 +292,9 @@ export default function AudioManagerScreen({ onStartStudy, ...selection }: Audio
   const handleTranslateSubtitle = useCallback(async () => {
     if (!selectedAudio?.subtitle_uri) return;
     const currentName = getFileNameFromUri(selectedAudio.subtitle_uri);
-    if (/_zh\.srt$/i.test(currentName)) {
-      Alert.alert('重新翻译', '当前字幕已是翻译版本，重新翻译会覆盖旧的中文翻译。继续吗？', [
+    const lang = await getTranslationTargetLang();
+    if (new RegExp(`_${lang}\\.srt$`, 'i').test(currentName)) {
+      Alert.alert('重新翻译', `当前字幕已是${lang === 'es' ? '西班牙语' : '中文'}翻译版本，重新翻译会生成新的双语字幕文件。继续吗？`, [
         { text: '取消', style: 'cancel' },
         { text: '重新翻译', onPress: () => void runTranslate() },
       ]);

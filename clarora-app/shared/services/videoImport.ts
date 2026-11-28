@@ -99,6 +99,17 @@ export function extractVideoLink(input: string): string | null {
   return id ?? null;
 }
 
+/** Auto-popup must only accept a copied HTTP(S) Bilibili link, never a bare
+ * BV/av token or a long note that merely contains one. */
+export function isAutomaticClipboardLink(text: string): boolean {
+  const trimmed = text.trim();
+  if (!trimmed || trimmed.length > 2048) return false;
+  // Bilibili's copy/share caption usually wraps the URL, so accept any short
+  // text whose extracted link is an HTTP(S) Bilibili URL. Bare BV/av stays out.
+  const link = extractVideoLink(trimmed);
+  return !!link && /^https?:\/\//i.test(link);
+}
+
 function partFromQuery(query: string | undefined): number {
   if (!query) return 1;
   const match = /(?:^|&)(?:p|part)=([1-9][0-9]{0,4})(?:&|$)/.exec(query);

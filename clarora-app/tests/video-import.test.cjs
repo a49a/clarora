@@ -81,6 +81,15 @@ test('extract link supports b23, full URL, share caption and BV id', () => {
   assert.equal(api.extractVideoLink('随便聊聊'), null);
 });
 
+test('auto clipboard mode only accepts copied Bilibili HTTP links', () => {
+  const { api } = setup();
+  assert.equal(api.isAutomaticClipboardLink('【标题】 https://b23.tv/aBc123?share_source=copy 复制链接'), true);
+  assert.equal(api.isAutomaticClipboardLink('https://www.bilibili.com/video/BV1xx411c7mD?p=2'), true);
+  assert.equal(api.isAutomaticClipboardLink('BV1xx411c7mD'), false);
+  assert.equal(api.isAutomaticClipboardLink('https://example.com/video/BV1xx411c7mD'), false);
+  assert.equal(api.isAutomaticClipboardLink('x'.repeat(2049) + ' https://b23.tv/aBc123'), false);
+});
+
 test('parse keeps valid p and drops tracking parameters', () => {
   const { api } = setup();
   const parsed = api.parseVideoLink('https://m.bilibili.com/video/av12345/?p=3&share_source=copy');

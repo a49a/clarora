@@ -100,7 +100,7 @@ export type SubtitleLanguage = "bilingual" | "chinese" | "original";
  * - chinese：整体以中文为主（replace 模式的翻译结果）
  * - original：其余情况
  */
-export function classifySubtitleLanguage(cues: SubtitleCue[]): SubtitleLanguage {
+export function classifySubtitleLanguage(cues: SubtitleCue[], uri?: string): SubtitleLanguage {
   if (!cues.length) return "original";
   let withChinese = 0;
   let bilingual = 0;
@@ -111,6 +111,15 @@ export function classifySubtitleLanguage(cues: SubtitleCue[]): SubtitleLanguage 
   }
   if (bilingual / cues.length >= 0.3) return "bilingual";
   if (withChinese / cues.length >= 0.6) return "chinese";
+  // Spanish bilingual files carry the target language in the filename and
+  // use two-line cues without CJK, so they need a separate heuristic.
+  if (/[-_]es\.srt$/i.test(uri ?? "")) {
+    const latinBilingual = cues.filter(cue => {
+      const lines = cue.text.split("\n").map(line => line.trim()).filter(Boolean);
+      return lines.length >= 2 && !CJK_PATTERN.test(lines.slice(1).join("\n"));
+    }).length;
+    if (latinBilingual / cues.length >= 0.3) return "bilingual";
+  }
   return "original";
 }
 

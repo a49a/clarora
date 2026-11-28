@@ -1,5 +1,7 @@
 # Clarora — Language Learning Tools
 
+Languages / Idiomas: [简体中文](README.md) · **English** · [Español](README.es.md)
+
 - **Flashcards & Review**: Vocabulary, audio clips, AI Q&A cards; SM-2 spaced repetition; text, directory, and Anki import (Anki deck support on macOS / Windows desktop; mobile import not supported — cards imported on desktop are distributed via Sync & Backup).
 - **Audio & Video Learning**: Per-sentence subtitles, playback speed, looping, bilingual subtitle merging, clip favorites, audio management, and native playback.
 - **Discover**: Mixed recommendations from local learning content, with favorites and audio clip preloading.

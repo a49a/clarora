@@ -1481,7 +1481,7 @@ export default function ListeningScreen({
                   triggerRef={subtitleSettingsTriggerRef} onBackdropPress={handleSettingsBackdropPress} suppressReturnFocus={chatOpen}
                   align="right" label="字幕" title="字幕与阅读设置">
                   {selectedAudio && <StudySubtitleToolbar
-                    kind={classifySubtitleLanguage(subtitleCues)} hasSubtitles={subtitleCues.length > 0}
+                    kind={classifySubtitleLanguage(subtitleCues, selectedAudio?.subtitle_uri)} hasSubtitles={subtitleCues.length > 0}
                     busy={!!aiStatus || switchingAudio} status={aiStatus}
                     onEnglish={() => void handleUploadSubtitle("en")}
                     onChinese={() => void handleUploadSubtitle("zh")}
@@ -1559,7 +1559,7 @@ export default function ListeningScreen({
           <>
           {!!aiStatus && <Text accessibilityLiveRegion="polite" style={styles.studyStatus}>{aiStatus}</Text>}
           {selectedAudio && subtitleCues.length === 0 && <StudySubtitleToolbar
-            kind={classifySubtitleLanguage(subtitleCues)} hasSubtitles={false}
+            kind={classifySubtitleLanguage(subtitleCues, selectedAudio?.subtitle_uri)} hasSubtitles={false}
             busy={!!aiStatus || switchingAudio} status={null}
             onEnglish={() => void handleUploadSubtitle("en")} onChinese={() => void handleUploadSubtitle("zh")}
             onTranslate={() => void runTranslate()} onGenerate={() => void handleAiSubtitle()}

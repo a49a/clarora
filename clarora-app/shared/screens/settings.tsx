@@ -4,10 +4,13 @@ import { Details } from '../ui/Details';
 import { SecretInput } from '../ui/SecretInput';
 import { useAppTheme } from '../ui/ThemeContext';
 import { getSetting, setSetting } from '../data/database';
+import { targetLabel, type TargetLang } from '../data/language';
+import { getTranslationTargetLang, setTranslationTargetLang } from '../data/languageSettings';
 import { loadStorageConfig, saveStorageConfig, DEFAULT_STORAGE, type StorageConfig } from '../services/objectStorage';
 import { listBackups, uploadLibrary, type BackupInfo } from '../services/librarySync';
 import { hasRestorePoint, inspectBackup, runRestore, resumePendingRestore, restoreFromCheckpoint, type RestorePreview } from '../services/restoreCoordinator';
 import { loadAiConfig, saveAiConfig, DEFAULT_AI, LOCAL_ASR_MODELS, AI_PROVIDERS, downloadLocalModel, deleteLocalModel, localModelDownloaded, type AiConfig, type AiProvider } from '../services/ai';
+import { loadClipboardMode, saveClipboardMode, type ClipboardImportMode } from '../services/videoImportSettings';
 
 export default function SettingsScreen() {
   const { theme } = useAppTheme();
@@ -32,9 +35,11 @@ export default function SettingsScreen() {
   const [status, setStatus] = useState('');
   const [aiStatus, setAiStatus] = useState('');
   const [savedAiKey, setSavedAiKey] = useState(false);
+  const [translationLang, setTranslationLang] = useState<TargetLang>('zh');
   const [fontSize, setFontSize] = useState(24);
   const [scrollSpeed, setScrollSpeed] = useState('normal');
   const [localReady, setLocalReady] = useState<Record<string, boolean>>({});
+  const [clipboardMode, setClipboardMode] = useState<ClipboardImportMode>('hint');
   useEffect(() => {
     let mounted = true;
     if (Platform.OS === 'macos' || Platform.OS === 'windows') {
@@ -56,9 +61,9 @@ export default function SettingsScreen() {
   };
   useEffect(() => {
     let mounted = true;
-    Promise.all([loadStorageConfig(), loadAiConfig().catch((error: Error) => { if (mounted) setAiStatus(error.message); return loadAiConfig({ includeSecrets: false }); }), getSetting('flashcard_font_size'), getSetting('scroll_speed')]).then(([s, a, f, speed]) => {
+    Promise.all([loadStorageConfig(), loadAiConfig().catch((error: Error) => { if (mounted) setAiStatus(error.message); return loadAiConfig({ includeSecrets: false }); }), getSetting('flashcard_font_size'), getSetting('scroll_speed'), getTranslationTargetLang(), loadClipboardMode()]).then(([s, a, f, speed, lang, clipboard]) => {
       if (!mounted) return;
-      setStorage(s); setAi(a); setSavedAiKey(!!a.apiKey); setFontSize(Number(f) || 24); setScrollSpeed(speed || 'normal'); setReady(true);
+      setStorage(s); setAi(a); setSavedAiKey(!!a.apiKey); setFontSize(Number(f) || 24); setScrollSpeed(speed || 'normal'); setTranslationLang(lang); setClipboardMode(clipboard); setReady(true);
     }).catch(() => { if (mounted) setStatus('设置读取失败，请重新打开设置页'); });
     return () => { mounted = false; };
   }, []);
@@ -138,9 +143,30 @@ export default function SettingsScreen() {
       <Text style={styles.label}>外观</Text>
       <Text style={styles.hint}>与桌面客户端使用同一套深林配色，明暗跟随系统外观。</Text>
     </View>
+    <View style={styles.section}>
+      <Text style={styles.label}>视频导入 · 剪贴板链接识别</Text>
+      <Text style={styles.hint}>在 B 站复制分享链接后回到 Clarora：优先使用 B 站「分享 → 更多 → Clarora」最稳定。这里决定剪贴板链接的提示方式。</Text>
+      <View style={styles.row}>
+        {([
+          ['hint', '仅提示条（推荐）'],
+          ['auto', '识别到 B 站链接自动弹出'],
+          ['off', '关闭'],
+        ] as const).map(([mode, label]) => (
+          <View key={mode}>{button(label, () => { void run(async () => { await saveClipboardMode(mode); setClipboardMode(mode); return mode === 'auto' ? '已开启自动弹出；iOS 首次读取剪贴板可能显示系统粘贴确认' : mode === 'off' ? '已关闭剪贴板链接识别' : '已切换为仅提示条'; }); }, clipboardMode === mode)}</View>
+        ))}
+      </View>
+      {clipboardMode === 'auto' ? <Text style={styles.hint}>自动弹出只在检测到新的剪贴板链接时触发一次；iOS 可能显示系统粘贴确认，Android 12+ 会显示系统粘贴提示。</Text> : null}
+    </View>
     <View style={styles.section}><Text style={styles.label}>卡片文字大小 · {fontSize}</Text><View style={styles.row}>
       {[-2, 2].map(delta => <View key={delta}>{button(delta < 0 ? 'A−' : 'A+', () => { const size = Math.max(16, Math.min(34, fontSize + delta)); void run(async () => { await setSetting('flashcard_font_size', String(size)); setFontSize(size); return '文字大小已保存'; }); })}</View>)}
     </View></View>
+    <View style={styles.section}>
+      <Text style={styles.label}>翻译与 AI 语言 · Idioma</Text>
+      <Text style={styles.hint}>切换到 Español 后，英文字幕会翻译成西班牙语；已有字幕文件不会被覆盖。</Text>
+      <View style={styles.row}>
+        {(['zh', 'es'] as const).map(lang => <View key={lang}>{button(targetLabel(lang), () => { void run(async () => { await setTranslationTargetLang(lang); setTranslationLang(lang); return `翻译语言已切换为 ${targetLabel(lang)}`; }); }, translationLang === lang)}</View>)}
+      </View>
+    </View>
     <Details title="同步与备份 · 自有存储" initialOpen><View style={styles.section}>
       <Text style={styles.hint}>在各设备配置相同的 Bucket 和资料库前缀。先在一台设备备份，再在另一台选择版本合并。每次备份保留独立版本。</Text>
       <View style={styles.row}>{(['s3', 'oss'] as const).map(provider => <View key={provider}>{button(provider === 's3' ? 'S3 兼容存储' : '阿里云 OSS', () => selectStorageProvider(provider), storage.provider === provider)}</View>)}</View>

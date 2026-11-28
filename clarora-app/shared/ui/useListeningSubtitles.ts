@@ -1,5 +1,6 @@
 import { useCallback, useRef, useState } from 'react';
 import { type ListeningAudio, updateAudioSubtitle } from '../data/database';
+import { getTranslationTargetLang } from '../data/languageSettings';
 import { mergeSubtitleLanguage, serializeSubtitleCues, parseSubtitleCues, type SubtitleCue } from '../data/subtitles';
 import { DocumentPicker, FileSystem } from '../services/platform';
 import {
@@ -133,22 +134,23 @@ export function useListeningSubtitles({
     const jobIdRef: { current: string | null } = { current: null };
     try {
       const fileName = getFileNameFromUri(selectedAudio.subtitle_uri ?? '');
+      const lang = await getTranslationTargetLang();
       setAiStatus('正在上传字幕…');
       const { jobId } = await translateSubtitlesFile(selectedAudio.subtitle_uri, fileName, {
-        lang: 'zh',
+        lang,
         mode: 'bilingual',
       });
       jobIdRef.current = jobId;
       const srt = await waitForTranslation(jobId, (message) => setAiStatus(message));
       const dir = (await FileSystem.getDocumentDirectoryAsync()) + 'listening/';
       await FileSystem.makeDirectoryAsync(dir);
-      const srtUri = `${dir}${Date.now()}_zh.srt`;
+      const srtUri = `${dir}${Date.now()}_${lang}.srt`;
       await FileSystem.writeFileAsync(srtUri, srt);
       await updateAudioSubtitle(selectedAudio.id, srtUri);
       await onSaved?.({ ...selectedAudio, subtitle_uri: srtUri });
       await refreshPractices();
       setAiStatus(null);
-      showToast('已生成中英双语字幕');
+      showToast(lang === 'es' ? '已生成英西双语字幕' : '已生成中英双语字幕');
       onPreview?.(parseSubtitleCues(srt));
     } catch (e: any) {
       setAiStatus(null);

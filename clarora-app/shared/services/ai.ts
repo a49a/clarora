@@ -1,4 +1,5 @@
 import { getSetting, setSetting, saveAiRecord, listAiRecords, deleteAiRecord } from '../data/database';
+import { normalizeTargetLang, sourceText, translationPrompt, validateTranslation, type TargetLang } from '../data/language';
 import { newVaultId } from '../data/vault';
 import { parseSubtitleCues, serializeSubtitleCues } from '../data/subtitles';
 import { SECRET_NAMES, discardGeneration, isDevBuild, secretGeneration, secretStore, setSecretsAtomic, versionedSecretName } from './secrets';
@@ -448,21 +449,24 @@ export async function waitForSubtitles(jobId: string, onProgress?: (progress: nu
   onProgress?.(1); return result;
 }
 export async function deleteJob(jobId: string) { subtitleJobs.delete(jobId); localSubtitleJobs.delete(jobId); }
-export async function translateSubtitlesFile(uri: string, _name: string, opts: { lang?: string; provider?: string; mode?: 'replace' | 'bilingual' } = {}) {
+export async function translateSubtitlesFile(uri: string, _name: string, opts: { lang?: TargetLang; provider?: string; mode?: 'replace' | 'bilingual' } = {}) {
   const text = await FileSystem.readAsStringAsync(uri);
+  const lang = normalizeTargetLang(opts.lang ?? await getSetting('translation_target_lang'));
   let cues = parseSubtitleCues(text);
   if (!cues.length) cues = text.split(/\r?\n/).filter(s => s.trim()).map((text, i) => ({ id: String(i), start: i * 3, end: (i + 1) * 3, text }));
   if (!cues.length) throw new Error('字幕文件为空');
   const translated = [];
   for (let start = 0; start < cues.length; start += 20) {
     const batch = cues.slice(start, start + 20);
-    const result = await askAboutPassage(JSON.stringify(batch.map(c => c.text)), `将每项字幕翻译成${opts.lang || '简体中文'}。只返回等长的 JSON 字符串数组，保持顺序，不增删条目。`);
+    const source = batch.map(cue => sourceText(cue.text, lang));
+    const result = await askAboutPassage(JSON.stringify(source), translationPrompt(lang));
     const values = JSON.parse(result.replace(/^\s*```(?:json)?\s*/, '').replace(/\s*```\s*$/, ''));
     if (!Array.isArray(values) || values.length !== batch.length || values.some(v => typeof v !== 'string' || !v.trim())) throw new Error('翻译结果与字幕数量不符，未修改原字幕');
-    translated.push(...batch.map((cue, i) => ({ ...cue, text: opts.mode === 'bilingual' ? `${cue.text}\n${values[i]}` : values[i] })));
+    values.forEach((value, index) => validateTranslation(source[index], value, lang));
+    translated.push(...batch.map((cue, i) => ({ ...cue, text: opts.mode === 'bilingual' ? `${source[i]}\n${values[i].trim()}` : values[i].trim() })));
   }
   const jobId = newVaultId(); subtitleJobs.set(jobId, serializeSubtitleCues(translated));
-  return { jobId, lang: opts.lang || 'zh' };
+  return { jobId, lang };
 }
 export async function waitForTranslation(jobId: string, onStatus?: (message: string) => void) { onStatus?.('翻译完成'); return waitForSubtitles(jobId); }
 export async function getActiveAsrEngine() {

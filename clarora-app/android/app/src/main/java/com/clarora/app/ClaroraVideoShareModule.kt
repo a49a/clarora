@@ -1,8 +1,11 @@
 package com.clarora.app
 
+import android.content.ClipDescription
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import android.os.Build
+import android.view.textclassifier.TextClassifier
 import com.facebook.react.bridge.Arguments
 import com.facebook.react.bridge.Promise
 import com.facebook.react.bridge.ReactApplicationContext
@@ -86,9 +89,29 @@ class ClaroraVideoShareModule(private val context: ReactApplicationContext) :
 
   @ReactMethod
   fun hasClipboardUrl(promise: Promise) {
-    // Android intentionally has no automatic clipboard hint. Reading the
-    // clipboard here would violate the "only after tapping paste" rule.
-    promise.resolve(false)
+    // Describe the clip without reading its text: Android 12+ would show a
+    // system "pasted from clipboard" toast if we read the content here.
+    val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+    val description = clipboard?.primaryClipDescription
+    if (description == null) {
+      promise.resolve(false)
+      return
+    }
+    val isText = description.hasMimeType(ClipDescription.MIMETYPE_TEXT_PLAIN) ||
+      description.hasMimeType(ClipDescription.MIMETYPE_TEXT_HTML) ||
+      description.hasMimeType(ClipDescription.MIMETYPE_TEXT_INTENT)
+    if (!isText) {
+      promise.resolve(false)
+      return
+    }
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+      description.classificationStatus == ClipDescription.CLASSIFICATION_COMPLETE
+    ) {
+      val score = description.getConfidenceScore(TextClassifier.TYPE_URL)
+      promise.resolve(score >= 0.5f)
+      return
+    }
+    promise.resolve(true)
   }
 
   @ReactMethod
@@ -98,15 +121,23 @@ class ClaroraVideoShareModule(private val context: ReactApplicationContext) :
 
   @ReactMethod
   fun getClipboardChangeCount(promise: Promise) {
-    promise.resolve(0)
+    val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+    val timestamp = clipboard?.primaryClipDescription?.timestamp ?: 0L
+    // Use a double: Android timestamps are millis and exceed 32-bit Int.
+    promise.resolve(timestamp.toDouble())
   }
 
   @ReactMethod
   fun getClipboardSnapshot(promise: Promise) {
+    val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+    val before = clipboard?.primaryClipDescription?.timestamp ?: 0L
+    val text = clipboardText() ?: ""
+    val after = clipboard?.primaryClipDescription?.timestamp ?: 0L
+    val verified = before > 0L && before == after
     val map = Arguments.createMap().apply {
-      putString("text", clipboardText() ?: "")
-      putInt("changeCount", 0)
-      putBoolean("verified", false)
+      putString("text", if (verified) text else "")
+      putDouble("changeCount", after.toDouble())
+      putBoolean("verified", verified)
     }
     promise.resolve(map)
   }

@@ -335,13 +335,13 @@ function Shell() {
               borderColor: theme.border,
               backgroundColor: theme.surface,
             }}
-            accessibilityLabel="剪贴板可能有视频链接"
+            accessibilityLabel="检测到剪贴板有链接"
           >
             <Text style={{ flex: 1, color: theme.textSecondary, fontSize: 12 }}>
-              剪贴板可能有视频链接
+              检测到剪贴板有链接
             </Text>
             <Pressable accessibilityRole="button" accessibilityLabel="粘贴剪贴板视频链接" onPress={() => void videoImport.pasteClipboard()}>
-              <Text style={{ color: theme.accent, fontWeight: "700", fontSize: 12 }}>粘贴链接</Text>
+              <Text style={{ color: theme.accent, fontWeight: "700", fontSize: 12 }}>粘贴导入</Text>
             </Pressable>
             <Pressable accessibilityRole="button" accessibilityLabel="忽略剪贴板提示" onPress={videoImport.dismissClipboard}>
               <Text style={{ color: theme.textMuted, fontSize: 12 }}>忽略</Text>

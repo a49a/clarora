@@ -4,10 +4,19 @@ import {
   ackPendingShare,
   clipboardChangeCount,
   hasPossibleClipboardUrl,
+  isAutomaticClipboardLink,
   readClipboardSnapshot,
   subscribePendingShares,
   takePendingShares,
 } from "../services/videoImport";
+import {
+  loadClipboardMode,
+  loadClipboardToken,
+  normalizeClipboardMode,
+  saveClipboardToken,
+  subscribeClipboardMode,
+  type ClipboardImportMode,
+} from "../services/videoImportSettings";
 import type { VideoImportRequest } from "./VideoImportSheet";
 
 /**
@@ -28,10 +37,29 @@ export function useVideoImportInbox(enabled: boolean) {
   const consumeInFlightRef = useRef(false);
   const consumeAgainRef = useRef(false);
   const interactionSeqRef = useRef(0);
+  const clipboardModeRef = useRef<ClipboardImportMode>("hint");
+  const clipboardTokenRef = useRef("");
 
   useEffect(() => {
     requestRef.current = request;
   }, [request]);
+
+  useEffect(() => {
+    if (!enabled) return;
+    let active = true;
+    void Promise.all([loadClipboardMode(), loadClipboardToken()]).then(([mode, token]) => {
+      if (!active) return;
+      clipboardModeRef.current = normalizeClipboardMode(mode);
+      clipboardTokenRef.current = token;
+    });
+    const unsubscribe = subscribeClipboardMode((mode) => {
+      clipboardModeRef.current = normalizeClipboardMode(mode);
+    });
+    return () => {
+      active = false;
+      unsubscribe();
+    };
+  }, [enabled]);
 
   const showRequest = useCallback((next: VideoImportRequest) => {
     // Publish to the ref synchronously; share events can otherwise consume a
@@ -86,6 +114,8 @@ export function useVideoImportInbox(enabled: boolean) {
     clipboardUsedRef.current = snapshot.verified;
     if (snapshot.verified && snapshot.changeCount > 0) {
       clipboardUsedCountRef.current = snapshot.changeCount;
+      clipboardTokenRef.current = `${Platform.OS}:${snapshot.changeCount}`;
+      void saveClipboardToken(clipboardTokenRef.current);
     }
     const text = snapshot.text;
     setClipboardHint(false);
@@ -101,6 +131,8 @@ export function useVideoImportInbox(enabled: boolean) {
     const hintVersion = clipboardHintVersionRef.current;
     if (hintVersion && hintVersion > 0) {
       clipboardDismissedCountRef.current = hintVersion;
+      clipboardTokenRef.current = `${Platform.OS}:${hintVersion}`;
+      void saveClipboardToken(clipboardTokenRef.current);
     }
     clipboardHintVersionRef.current = null;
     clipboardUsedRef.current = false;
@@ -155,39 +187,52 @@ export function useVideoImportInbox(enabled: boolean) {
     };
 
     const checkClipboard = async () => {
-      if (Platform.OS !== "ios" || requestRef.current || clipboardUsedRef.current) return;
+      if (requestRef.current || clipboardUsedRef.current) return;
+      const mode = clipboardModeRef.current;
+      if (mode === "off") return;
       const detection = ++clipboardDetectionSeqRef.current;
       const before = await clipboardChangeCount();
       if (before <= 0 || clipboardDismissedCountRef.current === before) return;
-      if (await hasPossibleClipboardUrl()) {
-        // Detection is asynchronous. Only publish a hint when both samples are
-        // valid and identical; otherwise the dismissed version would be a guess.
-        const after = await clipboardChangeCount();
+      const token = `${Platform.OS}:${before}`;
+      if (clipboardTokenRef.current === token) return;
+      if (!(await hasPossibleClipboardUrl())) return;
+      const after = await clipboardChangeCount();
+      if (detection !== clipboardDetectionSeqRef.current) return;
+      if (after <= 0 || after !== before) return;
+      if (!active || requestRef.current || clipboardDismissedCountRef.current === before) return;
+      if (mode === "auto") {
+        // Explicit opt-in only: iOS may show a system paste prompt here.
+        const snapshot = await readClipboardSnapshot();
         if (detection !== clipboardDetectionSeqRef.current) return;
-        if (after <= 0 || after !== before) return;
-        if (
-          active &&
-          !requestRef.current &&
-          !clipboardUsedRef.current &&
-          clipboardDismissedCountRef.current !== before
-        ) {
-          clipboardHintVersionRef.current = before;
-          setClipboardHint(true);
+        if (!snapshot.verified) return;
+        clipboardTokenRef.current = token;
+        void saveClipboardToken(token);
+        if (isAutomaticClipboardLink(snapshot.text) && !requestRef.current) {
+          ++interactionSeqRef.current;
+          setClipboardHint(false);
+          showRequest({ input: snapshot.text, source: "paste" });
         }
+        return;
       }
+      clipboardHintVersionRef.current = before;
+      setClipboardHint(true);
     };
 
     consumeRef.current();
+    const initial = setTimeout(() => void checkClipboard(), 120);
     const unsubscribeShares = subscribePendingShares(() => {
       consumeRef.current();
     });
     const appStateSubscription = AppState.addEventListener("change", (state) => {
       if (state !== "active") return;
       consumeRef.current();
-      void checkClipboard();
+      // Android needs the activity window to regain focus before the clip
+      // description is available; a short delay avoids a false empty read.
+      setTimeout(() => void checkClipboard(), 180);
     });
     return () => {
       active = false;
+      clearTimeout(initial);
       consumeRef.current = () => {};
       unsubscribeShares();
       appStateSubscription.remove();
