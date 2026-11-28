@@ -320,6 +320,82 @@ fn article_blocks(article: &Value) -> Vec<ArticleBlock> {
     blocks
 }
 
+fn tweet_photo_urls(value: &Value) -> Vec<ArticleImage> {
+    let tweet = value.get("tweet").unwrap_or(&Value::Null);
+    let arrays = [
+        tweet.pointer("/media/photos"),
+        value.pointer("/media/photos"),
+        tweet.get("media_extended"),
+        tweet.get("mediaURLs"),
+        value.get("mediaURLs"),
+        value.get("media_extended"),
+    ];
+    let mut images = vec![];
+    for array in arrays.into_iter().flatten() {
+        let Some(items) = array.as_array() else {
+            continue;
+        };
+        for item in items {
+            let kind = item.get("type").and_then(Value::as_str).unwrap_or("");
+            if matches!(kind, "video" | "gif") {
+                continue;
+            }
+            let url = item.as_str().or_else(|| {
+                item.get("url")
+                    .or_else(|| item.get("media_url_https"))
+                    .or_else(|| item.get("mediaURL"))
+                    .and_then(Value::as_str)
+            });
+            let Some(url) = url else {
+                continue;
+            };
+            if url.contains(".mp4") || images.iter().any(|image: &ArticleImage| image.url == url) {
+                continue;
+            }
+            let alt = item
+                .get("altText")
+                .or_else(|| item.get("ext_alt_text"))
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_owned();
+            images.push(ArticleImage {
+                url: url.to_owned(),
+                alt,
+            });
+        }
+    }
+    images
+}
+
+fn tweet_blocks(value: &Value) -> Vec<ArticleBlock> {
+    let tweet = value.get("tweet").unwrap_or(&Value::Null);
+    let text = tweet
+        .get("text")
+        .or_else(|| tweet.get("full_text"))
+        .or_else(|| value.get("text"))
+        .or_else(|| value.get("full_text"))
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim();
+    let mut blocks = vec![];
+    for paragraph in text.split("\n\n").map(str::trim).filter(|p| !p.is_empty()) {
+        blocks.push(ArticleBlock {
+            heading: None,
+            text: paragraph.to_owned(),
+            images: vec![],
+        });
+    }
+    let photos = tweet_photo_urls(value);
+    if !photos.is_empty() {
+        blocks.push(ArticleBlock {
+            heading: None,
+            text: String::new(),
+            images: photos,
+        });
+    }
+    blocks
+}
+
 fn xml_escape(value: &str) -> String {
     value
         .replace('&', "&amp;")
@@ -400,19 +476,31 @@ fn fn_check_cancel(cancel: &Cancel) -> Result<()> {
 
 fn write_epub(lib: &Library, value: &Value, input: &str, cancel: &Cancel) -> Result<PathBuf> {
     let article = value.pointer("/tweet/article").unwrap_or(&Value::Null);
-    let title = article
+    let mut title = article
         .get("title")
         .and_then(Value::as_str)
-        .unwrap_or("X / Twitter article")
+        .unwrap_or("")
         .trim()
         .to_owned();
     let author = value
         .pointer("/tweet/author/name")
+        .or_else(|| value.get("user_name"))
+        .or_else(|| value.get("user_screen_name"))
         .and_then(Value::as_str)
         .unwrap_or("X / Twitter")
         .to_owned();
     let mut blocks = article_blocks(article);
+    if blocks.is_empty() {
+        blocks = tweet_blocks(value);
+    }
     ensure!(!blocks.is_empty(), "推文没有可阅读正文");
+    if title.is_empty() {
+        title = blocks
+            .iter()
+            .find(|block| !block.text.is_empty())
+            .map(|block| block.text.chars().take(80).collect())
+            .unwrap_or_else(|| "X / Twitter post".into());
+    }
     let id = crate::data::id();
     let tmp_dir = lib.root.join("pdf").join(format!(".x-import-{id}"));
     fs::create_dir_all(&tmp_dir)?;
@@ -461,6 +549,8 @@ fn write_epub(lib: &Library, value: &Value, input: &str, cancel: &Cancel) -> Res
                         "png"
                     } else if name.ends_with(".gif") {
                         "gif"
+                    } else if name.ends_with(".webp") {
+                        "webp"
                     } else {
                         "jpeg"
                     }
@@ -539,7 +629,8 @@ pub fn import(lib: &Library, input: &str, cancel: &Cancel) -> Result<PathBuf> {
             cancel,
         )
     })?;
-    if value.pointer("/tweet/article").is_some() {
+    let has_photos = !tweet_photo_urls(&value).is_empty();
+    if value.pointer("/tweet/article").is_some() || has_photos {
         return write_epub(lib, &value, input, cancel);
     }
     let (title, author, text) = api_text(&value).context("推文没有可阅读正文")?;
@@ -643,6 +734,35 @@ mod tests {
         assert_eq!(blocks[1].images.len(), 1);
         assert_eq!(blocks[1].images[0].url, "https://pbs.twimg.com/a.jpg");
         assert_eq!(blocks[2].text, "after");
+    }
+
+    #[test]
+    fn plain_tweet_photos_become_blocks() {
+        let value = serde_json::json!({
+            "tweet": {
+                "text": "First paragraph.\n\nSecond paragraph.",
+                "media": {"photos": [
+                    {"url": "https://pbs.twimg.com/media/a.jpg"},
+                    {"url": "https://pbs.twimg.com/media/b.jpg"}
+                ]}
+            }
+        });
+        let blocks = tweet_blocks(&value);
+        assert_eq!(blocks.len(), 3);
+        assert_eq!(blocks[0].text, "First paragraph.");
+        assert_eq!(blocks[2].images.len(), 2);
+    }
+
+    #[test]
+    fn plain_vxtwitter_shape_keeps_text_and_photos() {
+        let value = serde_json::json!({
+            "text": "Top-level vx text.",
+            "user_name": "someone",
+            "mediaURLs": ["https://pbs.twimg.com/media/c.jpg"]
+        });
+        let blocks = tweet_blocks(&value);
+        assert_eq!(blocks[0].text, "Top-level vx text.");
+        assert_eq!(blocks[1].images.len(), 1);
     }
 
     #[test]

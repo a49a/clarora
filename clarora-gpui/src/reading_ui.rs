@@ -39,7 +39,9 @@ impl AppView {
             view = view.child(self.document_link_import_panel(busy, cx));
             view = view.child(self.document_library(busy, cx));
         } else {
-            view = view.child(self.document_link_import_panel(busy, cx));
+            if reading.is_none() && self.pdf_path.is_none() {
+                view = view.child(self.document_link_import_panel(busy, cx));
+            }
             let content = if let Some(reading) = reading {
                 div()
                     .w_full()
@@ -75,7 +77,7 @@ impl AppView {
                 div()
                     .text_sm()
                     .text_color(cx.theme().muted_foreground)
-                    .child("粘贴公开推文链接，把正文保存为本机 TXT 书籍；图片和视频不会下载。"),
+                    .child("粘贴公开推文链接，把正文保存为本机书籍；长文或带图推文会生成图文 EPUB 并下载插图，视频不会下载。"),
             )
             .child(self.field("document_url", "https://x.com/user/status/…"))
             .child(

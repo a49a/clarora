@@ -652,6 +652,22 @@ impl Render for AppView {
                     cx,
                 )
             }))
+            .on_action(cx.listener(|this, _: &ReadingPageUp, window, cx| {
+                if window.focused(cx) == Some(this.focus.clone())
+                    && this.page == "pdf"
+                    && (this.pdf_path.is_some() || this.ebook_reading.is_some())
+                {
+                    this.handle(Action::PdfPage(-1), window, cx);
+                }
+            }))
+            .on_action(cx.listener(|this, _: &ReadingPageDown, window, cx| {
+                if window.focused(cx) == Some(this.focus.clone())
+                    && this.page == "pdf"
+                    && (this.pdf_path.is_some() || this.ebook_reading.is_some())
+                {
+                    this.handle(Action::PdfPage(1), window, cx);
+                }
+            }))
             .on_action(cx.listener(|this, _: &Backward, window, cx| {
                 if this.page == "writing" {
                     return;
