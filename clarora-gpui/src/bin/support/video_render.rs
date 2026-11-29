@@ -392,6 +392,48 @@ pub fn run(lib: &Library, results: &mut Vec<Value>) -> Result<()> {
         &mut traces,
         |s| s.path == fixture.to_string_lossy() && s.frame.is_some() && s.position > 0.1,
     )?;
+    let canonical = fixture.canonicalize()?;
+    #[cfg(windows)]
+    ensure!(canonical.to_string_lossy().starts_with(r"\\?\"));
+    let before = player.snapshot();
+    player.open_range(&canonical, 0., 0., true);
+    wait(
+        &player,
+        "canonical library path publishes matching frames",
+        &mut traces,
+        |s| {
+            s.load_revision > before.load_revision
+                && s.frame_revision > before.frame_revision
+                && s.path == canonical.to_string_lossy()
+                && s.frame.is_some()
+                && s.paused
+        },
+    )?;
+    let repeat = player.repeat_sentence(&fixture, 0.5, 2.5, None)?;
+    wait(
+        &player,
+        "canonical library path supports sentence repeat",
+        &mut traces,
+        |s| {
+            s.sentence_repeat
+                .as_ref()
+                .is_some_and(|state| state.request_id == repeat)
+                && s.frame.is_some()
+        },
+    )?;
+    player.seek_sentence_repeat(&canonical, repeat, 1.5)?;
+    wait(
+        &player,
+        "canonical library path supports repeat seek",
+        &mut traces,
+        |s| {
+            s.sentence_repeat
+                .as_ref()
+                .is_some_and(|state| state.request_id == repeat)
+                && (1.4..2.2).contains(&s.position)
+        },
+    )?;
+    player.clear_sentence_repeat();
     if let Some(sample) = std::env::var_os("CLARORA_VIDEO_RENDER_SAMPLE") {
         let sample = std::path::PathBuf::from(sample).canonicalize()?;
         // Non-round viewport dimensions exercise the actual imported video's

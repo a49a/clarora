@@ -837,6 +837,35 @@ unsafe fn native_path(api: &Api, handle: Handle) -> String {
     unsafe { (api.node_free)(&mut node) };
     path
 }
+/// mpv removes the extended-length prefix from Windows paths reported by its
+/// path property. Only accept aliases of the same drive or UNC path.
+fn matches_native_path(requested: &str, native: &str) -> bool {
+    if requested == native {
+        return true;
+    }
+    #[cfg(windows)]
+    return is_windows_path_alias(requested, native) || is_windows_path_alias(native, requested);
+    #[cfg(not(windows))]
+    false
+}
+
+#[cfg(windows)]
+fn is_windows_path_alias(extended: &str, ordinary: &str) -> bool {
+    if let Some(unc) = extended.strip_prefix(r"\\?\UNC\") {
+        return unc.split_once('\\').is_some_and(|(server, rest)| {
+            !server.is_empty() && !rest.is_empty() && ordinary.strip_prefix(r"\\") == Some(unc)
+        });
+    }
+    extended.strip_prefix(r"\\?\").is_some_and(|drive| {
+        drive
+            .as_bytes()
+            .first()
+            .is_some_and(u8::is_ascii_alphabetic)
+            && drive.as_bytes().get(1..3) == Some(b":\\")
+            && drive == ordinary
+    })
+}
+
 unsafe fn prepare_sentence_repeat(
     api: &Api,
     handle: Handle,
@@ -844,7 +873,7 @@ unsafe fn prepare_sentence_repeat(
 ) -> Result<()> {
     unsafe {
         ensure!(
-            native_path(api, handle) == state.path,
+            matches_native_path(&state.path, &native_path(api, handle)),
             "当前视频已切换，请重新选择字幕句"
         );
         let mut duration = 0.;
@@ -1056,6 +1085,7 @@ fn worker(
         shared.lock().unwrap().initialized = true;
         let mut last_sample = Instant::now() - Duration::from_secs(1);
         let mut video_ready = false;
+        let mut requested_path: Option<String> = None;
         let mut subtitle_is_bitmap = false;
         let mut subtitles_visible = true;
         let mut sentence_repeat: Option<RunningSentenceRepeat> = None;
@@ -1092,6 +1122,12 @@ fn worker(
                     let status = (api.command)(handle, pointers.as_ptr());
                     if status < 0 {
                         shared.lock().unwrap().error = format!("播放命令失败 ({status})");
+                    } else if args.first().is_some_and(|arg| arg == "stop") {
+                        requested_path = None;
+                    } else if args.first().is_some_and(|arg| arg == "loadfile")
+                        && args.get(2).is_none_or(|mode| mode == "replace")
+                    {
+                        requested_path = args.get(1).cloned();
                     }
                 }
                 Ok(Message::Set(key, value)) => {
@@ -1186,8 +1222,8 @@ fn worker(
                     if let Some(repeat) = sentence_repeat.as_mut().filter(|repeat| {
                         !repeat.state.finished
                             && repeat.state.request_id == request_id
-                            && repeat.state.path == path
-                            && native_path(&api, handle) == path
+                            && matches_native_path(&repeat.state.path, &path)
+                            && matches_native_path(&path, &native_path(&api, handle))
                     }) && let Err(error) =
                         seek_running_sentence_repeat(&api, handle, repeat, time)
                     {
@@ -1369,14 +1405,18 @@ fn worker(
                     ensure!(status >= 0, "无法设置字幕显示方式 ({status})");
                     subtitle_is_bitmap = bitmap;
                 }
-                let mut media_path = String::new();
-                if (api.property)(handle, c"path".as_ptr(), 6, &mut node as *mut _ as _) >= 0 {
-                    media_path = node_json(&node).as_str().unwrap_or("").into();
-                    (api.node_free)(&mut node);
+                let mut media_path = native_path(&api, handle);
+                // Preserve the caller's path identity once mpv confirms the
+                // equivalent path. Session and frame guards use that identity.
+                if let Some(requested) = &requested_path
+                    && media_path != *requested
+                    && matches_native_path(requested, &media_path)
+                {
+                    media_path.clone_from(requested);
                 }
                 if sentence_repeat
                     .as_ref()
-                    .is_some_and(|repeat| repeat.state.path != media_path)
+                    .is_some_and(|repeat| !matches_native_path(&repeat.state.path, &media_path))
                 {
                     clear_native_sentence_repeat(&api, handle)?;
                     sentence_repeat = None;
