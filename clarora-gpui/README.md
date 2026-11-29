@@ -49,7 +49,16 @@ cargo run --manifest-path clarora-gpui/Cargo.toml --locked
 
 也可以在仓库根目录统一执行 `npm run gpui`（macOS / Windows 相同，需要 Node；脚本会自动调用 `dev.sh` 或 `dev.ps1`）。macOS 仍可直接运行 `sh clarora-gpui/scripts/dev.sh` 或 `make gpui`，Windows 仍可直接运行 `powershell -File clarora-gpui/scripts/dev.ps1`。首次启动需要联网安装固定版本的 PDFium，之后直接复用本机文件。Windows 的开发启动使用系统自带的 PowerShell、`curl.exe` 和 `tar.exe`，无需安装 Python。Windows 会编译并启动 `clarora-gpui/target/debug/clarora-gpui.exe`，构建时自动为 GPUI 窗口线程预留足够的栈空间。macOS 会打包带 Dock 图标的调试 `.app` 再启动。
 
-开发启动脚本会提示缺失或不可用的 Cargo、macOS 开发工具和首次安装 PDFium 所需的工具。Windows 构建若报告缺少 `link.exe` 或 Windows SDK，请用 Visual Studio Installer 安装「使用 C++ 的桌面开发」工作负载及 Windows SDK。
+Windows 开发启动会加载已安装的 Visual Studio x64 环境，检查 Rust、MSVC 和 Windows SDK。交互终端确认后可补装缺项并继续启动。缺少 `ffmpeg`、`ffprobe`、`yt-dlp` 或 libmpv 时也可补装到开发输出目录。只缺媒体组件时可以跳过并继续打开应用。Visual Studio 安装器可能请求管理员权限，要求重启时可重启后再次运行原命令。
+
+无交互终端可显式执行 Windows 安装或诊断命令：
+
+```powershell
+powershell -ExecutionPolicy Bypass -File clarora-gpui/scripts/setup-windows-dev.ps1 -CheckOnly
+powershell -ExecutionPolicy Bypass -File clarora-gpui/scripts/setup-windows-dev.ps1 -Install -Source Auto
+```
+
+`Auto` 根据 Windows 地区选择下载源，也可用 `CLARORA_DEV_SOURCE=CN` 或 `Official` 指定。大陆优先使用中科大 Rust 镜像和上海交大 Cargo 镜像。团队可设置 `CLARORA_DEV_MIRROR` 为可信的 HTTPS 制品目录，按 `<锁定条目名>/<上游文件名>` 放置 PDFium 和媒体原归档。也可用 `CLARORA_DEV_CACHE` 指定缓存目录，文件名为 `<锁定条目名>-<SHA-256>`。替代来源沿用锁文件的 SHA-256 校验。Visual Studio 和 Windows SDK 由微软安装器提供，首次安装 Build Tools 可用 `CLARORA_DEV_VS_LAYOUT` 指定企业离线布局。已有 Visual Studio 实例通过该实例的 Installer 安装源补装。
 
 macOS 媒体工具：
 

@@ -1,17 +1,20 @@
 ﻿param(
-    [Parameter(Mandatory = $true)][string]$Output
+    [Parameter(Mandatory = $true)][string]$Output,
+    [ValidateSet('Auto','CN','Official')][string]$Source = 'Official',
+    [string]$Cache
 )
 $ErrorActionPreference = 'Stop'
 $Output = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Output)
 $target = Join-Path $Output 'pdfium.dll'
 if (Test-Path -LiteralPath $target -PathType Leaf) { return }
 
-$missingTools = @('curl.exe', 'tar.exe' | Where-Object {
-    -not (Get-Command $_ -CommandType Application -ErrorAction SilentlyContinue)
-})
-if ($missingTools.Count -gt 0) {
-    throw "无法准备 PDFium，找不到 $($missingTools -join '、')。请确认这些 Windows 自带工具可用、系统目录已加入 PATH，再打开终端重试。"
+. (Join-Path $PSScriptRoot 'windows-dev-assets.ps1')
+$tar = Get-DevSystemTool 'tar.exe'
+$Source = Get-DevSource $Source
+if (-not $Cache -and $env:CLARORA_DEV_CACHE) {
+    $Cache = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($env:CLARORA_DEV_CACHE)
 }
+if (-not $Cache) { $Cache = Join-Path $PSScriptRoot '../target/windows-dev-cache' }
 
 $lock = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'windows-runtime-lock.json') -Raw -Encoding UTF8 |
     ConvertFrom-Json
@@ -23,14 +26,8 @@ Write-Host "正在安装固定版本 PDFium ($($pin.version))"
 $staging = Join-Path $Output ('.pdfium-' + [Guid]::NewGuid().ToString('N'))
 $null = [IO.Directory]::CreateDirectory($staging)
 try {
-    $archive = Join-Path $staging 'pdfium.tgz'
-    & curl.exe --disable --fail --location --silent --show-error --max-time 60 --output $archive $pin.url
-    if ($LASTEXITCODE -ne 0) { throw "PDFium download failed (curl exit $LASTEXITCODE). Check access to $($pin.url) and retry." }
-    if ((Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash -ne $pin.sha256) {
-        throw 'PDFium archive SHA-256 does not match the pinned release.'
-    }
-
-    & tar.exe -xzf $archive -C $staging -- bin/pdfium.dll LICENSE licenses
+    $archive = Get-DevArtifact $pin $Cache $Source
+    & $tar -xzf $archive -C $staging -- bin/pdfium.dll LICENSE licenses
     if ($LASTEXITCODE -ne 0) { throw "PDFium extraction failed (tar exit $LASTEXITCODE)." }
 
     $dll = Join-Path $staging 'bin/pdfium.dll'
