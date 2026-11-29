@@ -1610,6 +1610,17 @@ impl AppView {
                         }),
                 );
             }
+            let instructions = if cfg!(windows) {
+                format!(
+                    "请先在这台电脑上用 Firefox 打开 {} 并登录，再点 Firefox 重试。",
+                    source.label()
+                )
+            } else {
+                format!(
+                    "请先在浏览器中打开 {} 并登录或刷新页面，再选择该浏览器重试。",
+                    source.label()
+                )
+            };
             dialog
                 .title(format!("{} 需要浏览器验证", source.label()))
                 .alert()
@@ -1619,15 +1630,7 @@ impl AppView {
                         .ok_text("关闭")
                         .ok_variant(ButtonVariant::Secondary),
                 )
-                .child(
-                    div()
-                        .text_sm()
-                        .child(format!(
-                            "请先在浏览器中打开 {} 并登录或刷新页面，再选择该浏览器重试。",
-                            source.label()
-                        )),
-                )
-                .child(div().text_sm().child("选择已登录对应网站的浏览器："))
+                .child(div().text_sm().child(instructions))
                 .child(browsers)
                 .child(div().text_xs().text_color(cx.theme().muted_foreground).child(
                     "Cookie 由本机 yt-dlp 使用。应用会记住浏览器，你可在「导入视频」弹窗中清除。",

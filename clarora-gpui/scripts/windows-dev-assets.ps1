@@ -96,8 +96,9 @@ function Get-DevMediaReport([string]$Exe) {
             }
         } finally { $process.Dispose() }
         $data = Get-Content -LiteralPath $report -Raw -Encoding UTF8 | ConvertFrom-Json
-        $components = @($data.components | Where-Object name -In @('ffmpeg', 'ffprobe', 'yt-dlp', 'libmpv'))
-        if ($components.Count -ne 4) { throw 'Clarora 的媒体检查报告不完整。' }
+        $names = @('ffmpeg', 'ffprobe', 'yt-dlp', 'deno', 'libmpv')
+        $components = @($data.components | Where-Object name -In $names)
+        if ($components.Count -ne $names.Count) { throw 'Clarora 的媒体检查报告不完整。' }
         return $components
     } finally {
         Remove-Item -LiteralPath $report -Force -ErrorAction SilentlyContinue
@@ -168,6 +169,18 @@ function Install-DevMedia([string]$Exe, [string]$Source, [string]$Cache) {
                 }
                 Publish-DevFile $copy $destination -KeepExisting:($name -ne 'yt-dlp')
             }
+        }
+        if ('deno' -in $missing) {
+            $dir = Expand-DevArtifact $assets.deno $Cache $Source (Join-Path $stage 'deno')
+            $binary = Get-ChildItem -LiteralPath $dir -Recurse -File -Filter 'deno.exe' | Select-Object -First 1
+            if (-not $binary) { throw 'Deno 归档中缺少 deno.exe。' }
+            $pin = $assets['deno-license']
+            $license = Join-Path $dir $pin.filename
+            Copy-Item -LiteralPath (Get-DevArtifact $pin $Cache $Source) -Destination $license
+            Publish-DevFile $license (Join-Path $licenses "deno/$($pin.filename)") -KeepExisting
+            $local = Join-Path $output 'deno.exe'
+            $destination = if (Test-Path -LiteralPath $local -PathType Leaf) { $local } else { Join-Path $tools 'deno.exe' }
+            Publish-DevFile $binary.FullName $destination
         }
         if ('libmpv' -in $missing) {
             $mpv = Expand-DevArtifact $assets.mpv $Cache $Source (Join-Path $stage 'mpv')

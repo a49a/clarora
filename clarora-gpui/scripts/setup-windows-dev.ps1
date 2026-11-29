@@ -77,7 +77,7 @@ try {
                 exit 0
             }
         }
-        Write-Host '首次构建后会检查 ffmpeg、ffprobe、yt-dlp 和 libmpv。'
+        Write-Host '首次构建后会检查 ffmpeg、ffprobe、yt-dlp、Deno 和 libmpv。'
         exit 0
     }
 

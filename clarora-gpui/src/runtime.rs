@@ -179,9 +179,13 @@ pub fn check(output: &Path) -> Result<Report> {
                         .collect())
                 })
             }
+            "deno" => process::check_deno(
+                component.path.as_ref().context("Deno 路径缺失")?,
+                &process::cancel_token(),
+            ),
             name => process::run(
                 component.path.as_ref().context("组件路径缺失")?,
-                &[if name == "yt-dlp" || name == "deno" {
+                &[if name == "yt-dlp" {
                     "--version"
                 } else {
                     "-version"

@@ -49,7 +49,7 @@ cargo run --manifest-path clarora-gpui/Cargo.toml --locked
 
 也可以在仓库根目录统一执行 `npm run gpui`（macOS / Windows 相同，需要 Node；脚本会自动调用 `dev.sh` 或 `dev.ps1`）。macOS 仍可直接运行 `sh clarora-gpui/scripts/dev.sh` 或 `make gpui`，Windows 仍可直接运行 `powershell -File clarora-gpui/scripts/dev.ps1`。首次启动需要联网安装固定版本的 PDFium，之后直接复用本机文件。Windows 的开发启动使用系统自带的 PowerShell、`curl.exe` 和 `tar.exe`，无需安装 Python。Windows 会编译并启动 `clarora-gpui/target/debug/clarora-gpui.exe`，构建时自动为 GPUI 窗口线程预留足够的栈空间。macOS 会打包带 Dock 图标的调试 `.app` 再启动。
 
-Windows 开发启动会加载已安装的 Visual Studio x64 环境，检查 Rust、MSVC 和 Windows SDK。交互终端确认后可补装缺项并继续启动。缺少 `ffmpeg`、`ffprobe`、`yt-dlp` 或 libmpv 时也可补装到开发输出目录。只缺媒体组件时可以跳过并继续打开应用。Visual Studio 安装器可能请求管理员权限，要求重启时可重启后再次运行原命令。
+Windows 开发启动会加载已安装的 Visual Studio x64 环境，检查 Rust、MSVC 和 Windows SDK。交互终端确认后可补装缺项并继续启动。缺少 `ffmpeg`、`ffprobe`、`yt-dlp`、Deno 或 libmpv 时也可补装到开发输出目录。只缺媒体组件时可以跳过并继续打开应用。Visual Studio 安装器可能请求管理员权限，要求重启时可重启后再次运行原命令。
 
 无交互终端可显式执行 Windows 安装或诊断命令：
 
@@ -81,7 +81,7 @@ Windows PowerShell：
 ./clarora-gpui/target/package/clarora-gpui.exe
 ```
 
-将匹配架构的 `mpv-2.dll` 及其依赖放在 EXE 旁；将 `ffmpeg.exe`、`ffprobe.exe`、`yt-dlp.exe` 放在 EXE 旁的 `tools/`，或加入 PATH。Windows 程序是普通桌面 EXE，不使用现有 React Native Windows 的 UWP 下载伴随进程。两平台共享下载实现；进程组取消分别使用 Unix 进程组、Windows Job Object。
+将匹配架构的 `mpv-2.dll` 及其依赖放在 EXE 旁；将 `ffmpeg.exe`、`ffprobe.exe`、`yt-dlp.exe`、`deno.exe` 放在 EXE 旁的 `tools/`，或加入 PATH。Windows 程序是普通桌面 EXE，不使用现有 React Native Windows 的 UWP 下载伴随进程。两平台共享下载实现；进程组取消分别使用 Unix 进程组、Windows Job Object。
 
 完整 Windows 分发使用 `prepare-windows-runtime.ps1` 和 `build-windows.ps1 -Distribution -Installer`，收齐工具、ASR／TTS、PDFium、DLL 和许可证后生成 ZIP 与按用户安装的安装器。详细参数与验证命令见[安装包流程](scripts/PACKAGING.md)。分发包只加载包内运行库，不借用开发机 PATH；设置页的“运行环境”及 `--runtime-check /absolute/report.json` 可检查组件，后者不打开学习资料库。
 
@@ -441,6 +441,8 @@ cmake --build clarora-gpui/target/native --config Release
 
 ## YouTube、抖音、TikTok、微博、X、Facebook 和 Instagram 单视频导入
 
+Windows 上新下载 YouTube 视频需要 Deno 2.3.0 或更新版本，用于运行 yt-dlp 的 YouTube 挑战求解脚本。完整安装包含 Deno 和内置 EJS 脚本的官方 yt-dlp。开发环境可运行 `npm run gpui` 并确认补装缺少的组件。
+
 在「视频学习 → 导入视频」弹窗中粘贴作品链接或分享文案，点击「下载并导入」。
 
 - YouTube 支持 `watch?v=`、`youtu.be`、Shorts、Live、embed、移动端与音乐站。带播放列表参数的 watch 链接按单个视频导入。Live 链接适用于已结束的直播回放，正在直播的流可能持续下载。
@@ -457,7 +459,7 @@ YouTube、TikTok、微博、X、Facebook 和 Instagram 使用 yt-dlp 下载，�
 
 YouTube、抖音、TikTok、微博、X、Facebook 和 Instagram 下载结果记录平台、稳定作品 ID 和规范化链接；默认轻量备份只保存可重新下载的来源，恢复后点击“下载并播放”。手工关联的本地兜底文件会在收藏中显示“已保留本地原件”，并始终随轻量备份保留；其来源 sidecar 写入同目录的 `.<文件名>.clarora-video-source.json`。下载受网络、地区和视频可用性影响。
 
-YouTube 要求浏览器验证时，先在浏览器中登录 YouTube，再选择该浏览器让 yt-dlp 重试。应用会记住选择，可以在「导入视频」中清除。Windows 如果提示无法读取 Edge 或 Chrome 的 Cookie，请完全退出对应浏览器后重试。若提示无法解密，可改选已登录 YouTube 的 Firefox。
+YouTube 要求浏览器验证时，先在浏览器中登录 YouTube，再选择该浏览器让 yt-dlp 重试。Windows 上的登录导入使用 Firefox，旧版保存的 Chrome、Edge、Brave 等浏览器选择会自动忽略。应用会记住 Firefox 登录来源，可以在「导入视频」中清除。macOS 可以从验证弹窗里的浏览器按需选择。
 
 ## 视频收藏与切换
 

@@ -158,10 +158,37 @@ pub fn run(lib: &Library, results: &mut Vec<Value>) -> Result<()> {
         !process::is_video_auth_error(&anyhow::anyhow!("ERROR: [youtube] fixture: Private video")),
         "普通下载失败被误判为登录验证"
     );
+    use process::YoutubeBrowser;
     ensure!(
-        process::YoutubeBrowser::from_id("chrome") == Some(process::YoutubeBrowser::Chrome)
-            && process::YoutubeBrowser::from_id("bogus").is_none(),
+        YoutubeBrowser::from_id("firefox") == Some(YoutubeBrowser::Firefox)
+            && YoutubeBrowser::from_id("bogus").is_none(),
         "浏览器标识解析错误"
+    );
+    #[cfg(windows)]
+    {
+        ensure!(
+            process::YOUTUBE_BROWSERS == [YoutubeBrowser::Firefox]
+                && ["chrome", "edge", "brave", "vivaldi", "safari"]
+                    .into_iter()
+                    .all(|id| YoutubeBrowser::from_id(id).is_none()),
+            "Windows 只能选择 Firefox，旧浏览器偏好应忽略"
+        );
+        let error = process::download_youtube_with(
+            &lib.root,
+            CANONICAL,
+            Some(YoutubeBrowser::Edge),
+            &process::cancel_token(),
+        )
+        .expect_err("Windows 接受了 Edge 登录会话");
+        ensure!(
+            error.to_string().contains("Firefox"),
+            "Windows 未兼容的浏览器缺少 Firefox 切换提示"
+        );
+    }
+    #[cfg(not(windows))]
+    ensure!(
+        YoutubeBrowser::from_id("chrome") == Some(YoutubeBrowser::Chrome),
+        "Chrome 浏览器标识解析错误"
     );
 
     subtitle_track(lib, results)?;
@@ -643,6 +670,11 @@ case "$*" in
     *AUTHFIXTURE*)
         echo "ERROR: [youtube] AUTHFIXTURE: Sign in to confirm you’re not a bot. Use --cookies-from-browser or --cookies for the authentication." >&2
         exit 7 ;;
+    *EJSFAILURE1*)
+        [ "$browser" = firefox ] || exit 6
+        echo "WARNING: [youtube] EJSFAILURE1: n challenge solving failed" >&2
+        echo "ERROR: [youtube] EJSFAILURE1: Requested format is not available" >&2
+        exit 7 ;;
     *COOKIEFIXTU*)
         [ "$browser" = edge ] || { echo "expected --cookies-from-browser edge" >&2; exit 6; } ;;
     *EDGECOPY001*|*EDGEDPAPI01*|*EDGENOFILE1*|*EDGEPRIVATE|*CHROMECOPY1*)
@@ -708,6 +740,22 @@ printf '"%s"\n' "$file"
         ensure!(
             fs::read_dir(&cache)?.count() == cached,
             "登录验证失败未清理临时目录"
+        );
+        let ejs_error = process::download_external_reported(
+            process::VideoSource::YouTube,
+            &lib.root,
+            "https://youtu.be/EJSFAILURE1",
+            Some(process::YoutubeBrowser::Firefox),
+            &process::cancel_token(),
+        )
+        .unwrap_err();
+        let ejs_detail = format!("{ejs_error:#}");
+        ensure!(
+            ejs_detail.contains("JavaScript 挑战")
+                && ejs_detail.contains("n challenge solving failed")
+                && !process::is_video_auth_error(&ejs_error)
+                && fs::read_dir(&cache)?.count() == cached,
+            "挑战失败应提供诊断、保留工具错误并清理临时目录：{ejs_detail}"
         );
         let (cookie_path, used_browser) = process::download_external_reported(
             process::VideoSource::YouTube,

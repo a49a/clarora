@@ -57,6 +57,34 @@ pub fn tool(name: &str) -> Result<PathBuf> {
         .find(|p| p.is_file())
         .with_context(|| format!("未找到 {binary}，请安装并加入 PATH"))
 }
+pub(crate) fn check_deno(executable: &Path, cancel: &Cancel) -> Result<String> {
+    let output = run(
+        executable,
+        &["--version".into()],
+        cancel,
+        Duration::from_secs(15),
+    )?;
+    let line = output.lines().next().unwrap_or_default();
+    let mut version = line.split_whitespace();
+    let name = version.next();
+    let numbers = version
+        .next()
+        .and_then(|release| release.split(['-', '+']).next())
+        .and_then(|release| {
+            let mut parts = release.split('.');
+            Some((
+                parts.next()?.parse::<u32>().ok()?,
+                parts.next()?.parse::<u32>().ok()?,
+                parts.next()?.parse::<u32>().ok()?,
+            ))
+        });
+    ensure!(
+        name == Some("deno") && numbers.is_some_and(|numbers| numbers >= (2, 3, 0)),
+        "yt-dlp 需要 Deno 2.3.0 或更新版本，检测结果：{line}"
+    );
+    Ok(line.to_owned())
+}
+
 fn drain(mut stream: impl Read) -> Vec<u8> {
     let mut tail = vec![];
     let mut chunk = [0u8; 8192];
@@ -414,17 +442,10 @@ impl YoutubeBrowser {
         }
     }
     pub fn from_id(id: &str) -> Option<Self> {
-        let browser = [
-            Self::Brave,
-            Self::Chrome,
-            Self::Edge,
-            Self::Firefox,
-            Self::Safari,
-            Self::Vivaldi,
-        ]
-        .into_iter()
-        .find(|browser| browser.id() == id)?;
-        YOUTUBE_BROWSERS.contains(&browser).then_some(browser)
+        YOUTUBE_BROWSERS
+            .iter()
+            .copied()
+            .find(|browser| browser.id() == id)
     }
 }
 #[cfg(target_os = "macos")]
@@ -437,13 +458,7 @@ pub const YOUTUBE_BROWSERS: &[YoutubeBrowser] = &[
     YoutubeBrowser::Vivaldi,
 ];
 #[cfg(target_os = "windows")]
-pub const YOUTUBE_BROWSERS: &[YoutubeBrowser] = &[
-    YoutubeBrowser::Chrome,
-    YoutubeBrowser::Edge,
-    YoutubeBrowser::Firefox,
-    YoutubeBrowser::Brave,
-    YoutubeBrowser::Vivaldi,
-];
+pub const YOUTUBE_BROWSERS: &[YoutubeBrowser] = &[YoutubeBrowser::Firefox];
 #[cfg(not(any(target_os = "macos", target_os = "windows")))]
 pub const YOUTUBE_BROWSERS: &[YoutubeBrowser] = &[YoutubeBrowser::Chrome, YoutubeBrowser::Firefox];
 pub fn is_video_auth_error(error: &anyhow::Error) -> bool {
@@ -744,6 +759,11 @@ fn describe_browser_download_error(
             "{name} 的 Cookie 无法解密。请在「导入视频」中清除浏览器选择，再改用已登录 YouTube 的 Firefox 重试。"
         )
     } else if detail.contains(&format!("could not find {} cookies database", browser.id())) {
+        if cfg!(windows) {
+            return anyhow::anyhow!(
+                "未找到 {name} 的 Cookie。请在同一台 Windows 电脑上用 Firefox 登录 YouTube 后重试。"
+            );
+        }
         anyhow::anyhow!(
             "未找到 {name} 的 Cookie。请用 {name} 登录 YouTube 后重试，也可在「导入视频」中清除浏览器选择并改用其他浏览器。"
         )
@@ -868,6 +888,13 @@ fn download_youtube_cached(
     browser: Option<YoutubeBrowser>,
     cancel: &Cancel,
 ) -> Result<(PathBuf, bool)> {
+    #[cfg(windows)]
+    if let Some(browser) = browser {
+        ensure!(
+            YOUTUBE_BROWSERS.contains(&browser),
+            "Windows 上的 YouTube 登录导入使用 Firefox，请在 Firefox 登录后重试。"
+        );
+    }
     let url = normalize_youtube(input)?;
     download_cached(
         root,
@@ -879,11 +906,17 @@ fn download_youtube_cached(
         &url,
         cancel,
         |directory| {
-            if cfg!(windows) && crate::runtime::packaged() {
-                ensure!(
-                    tool("deno").is_ok(),
-                    "YouTube 下载需要外部 JavaScript runtime；安装包缺少 tools/deno.exe"
-                );
+            if cfg!(windows) {
+                check_cancel(cancel)?;
+                let hint = if crate::runtime::packaged() {
+                    "YouTube 导入需要可用的 Deno，请修复或重装完整的 Clarora 安装包。"
+                } else {
+                    "YouTube 导入需要可用的 Deno，请重新运行 npm run gpui 并确认补装。"
+                };
+                let deno = tool("deno").context(hint)?;
+                let version = check_deno(&deno, cancel);
+                check_cancel(cancel)?;
+                version.context(hint)?;
             }
             download_into(
                 directory,
@@ -892,6 +925,13 @@ fn download_youtube_cached(
                 &["--socket-timeout", "30"],
                 cancel,
             )
+            .map_err(|error| {
+                if error.to_string().contains("challenge solving failed") {
+                    error.context("YouTube 的 JavaScript 挑战求解失败。请检查 Deno，并更新带有内置 EJS 脚本的官方 yt-dlp。")
+                } else {
+                    error
+                }
+            })
         },
     )
 }
