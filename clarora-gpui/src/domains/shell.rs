@@ -55,6 +55,7 @@ impl Command {
                     );
                 }
                 app.stats_day = day;
+                app.stats_hour = None;
                 cx.notify();
             }
 

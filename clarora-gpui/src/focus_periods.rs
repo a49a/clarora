@@ -1,10 +1,11 @@
 //! Durable focus/pause intervals inside a focus round, and study-day views.
 use crate::data::{self, Row, text};
 use anyhow::{Context, Result, ensure};
-use chrono::{DateTime, Datelike, Local, NaiveDate, TimeZone};
+use chrono::{DateTime, Local, NaiveDate, Offset, TimeZone, Timelike};
 use rusqlite::Connection;
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
+use std::ops::Range;
 
 pub const FOCUS: &str = "focus";
 pub const PAUSE: &str = "pause";
@@ -153,15 +154,18 @@ pub fn parse(rows: &[Row]) -> Vec<Segment> {
         .collect()
 }
 
+pub(crate) fn study_start(date: NaiveDate) -> Option<DateTime<Local>> {
+    let wall = date.and_hms_opt(4, 0, 0)?;
+    (0..=180).find_map(|minute| {
+        let time = wall.checked_add_signed(chrono::Duration::minutes(minute))?;
+        Local.from_local_datetime(&time).earliest()
+    })
+}
+
 pub fn day_bounds(day: &str) -> Option<(u64, u64)> {
     let date = NaiveDate::parse_from_str(day, "%Y-%m-%d").ok()?;
-    let start = Local
-        .with_ymd_and_hms(date.year(), date.month(), date.day(), 4, 0, 0)
-        .single()?;
-    let next = date.succ_opt()?;
-    let end = Local
-        .with_ymd_and_hms(next.year(), next.month(), next.day(), 4, 0, 0)
-        .single()?;
+    let start = study_start(date)?;
+    let end = study_start(date.succ_opt()?)?;
     Some((
         u64::try_from(start.timestamp_millis()).ok()?,
         u64::try_from(end.timestamp_millis()).ok()?,
@@ -223,6 +227,132 @@ pub fn clip_to_day(segment: &Segment, day: &str, now: u64) -> Option<DaySegment>
         clipped_start: started < day_start,
         clipped_end: ended > day_end,
     })
+}
+
+pub const CLOCK_HOUR_MS: u64 = 3_600_000;
+
+#[derive(Default)]
+pub struct FocusHour {
+    pub duration_ms: u64,
+    pub elapsed_ms: u64,
+    pub focus_ms: u64,
+    /// Clock offsets for drawing. Both occurrences of a repeated minute share a position.
+    pub elapsed_spans: Vec<Range<u64>>,
+    pub focus_spans: Vec<Range<u64>>,
+}
+
+fn merge_spans(spans: &mut Vec<Range<u64>>) {
+    spans.sort_unstable_by_key(|span| span.start);
+    let mut merged = 0;
+    for index in 0..spans.len() {
+        let span = spans[index].clone();
+        if merged > 0 && spans[merged - 1].end >= span.start {
+            spans[merged - 1].end = spans[merged - 1].end.max(span.end);
+        } else {
+            spans[merged] = span;
+            merged += 1;
+        }
+    }
+    spans.truncate(merged);
+}
+
+impl FocusHour {
+    fn add_portion(&mut self, start: u64, end: u64, offset: u64, now: u64, focus: &[Range<u64>]) {
+        self.duration_ms += end - start;
+        let observed = end.min(now);
+        if observed <= start {
+            return;
+        }
+        self.elapsed_ms += observed - start;
+        self.elapsed_spans.push(offset..offset + observed - start);
+        for span in focus.iter().take_while(|span| span.start < observed) {
+            let from = span.start.max(start);
+            let to = span.end.min(observed);
+            if from < to {
+                self.focus_ms += to - from;
+                self.focus_spans
+                    .push((offset + from - start)..(offset + to - start));
+            }
+        }
+    }
+}
+
+fn local_time_at(ms: u64) -> Option<DateTime<Local>> {
+    DateTime::from_timestamp_millis(i64::try_from(ms).ok()?).map(|time| time.with_timezone(&Local))
+}
+
+/// Walk a day with a UTC offset change in local-clock pieces. A repeated
+/// hour can contain two pieces with the same clock offsets. Missing clock
+/// minutes have no pieces, so they can never appear as recorded focus.
+fn add_transition_hours(
+    hours: &mut [FocusHour; 24],
+    day: &str,
+    start: u64,
+    end: u64,
+    now: u64,
+    focus: &[Range<u64>],
+) -> Option<()> {
+    let day_clock = NaiveDate::parse_from_str(day, "%Y-%m-%d")
+        .ok()?
+        .and_hms_opt(4, 0, 0)?;
+    let mut at = start;
+    while at < end {
+        let local = local_time_at(at)?;
+        let clock = local.naive_local();
+        let offset =
+            u64::from(local.minute()) * 60_000 + u64::from(local.second()) * 1_000 + at % 1_000;
+        let mut limit = end.min(at + CLOCK_HOUR_MS - offset);
+        let zone_offset = local.offset().fix();
+        if local_time_at(limit - 1)?.offset().fix() != zone_offset {
+            // Find the first instant with the new offset before the next wall hour.
+            let (mut old, mut new) = (at, limit - 1);
+            while new - old > 1 {
+                let middle = old + (new - old) / 2;
+                if local_time_at(middle)?.offset().fix() == zone_offset {
+                    old = middle;
+                } else {
+                    new = middle;
+                }
+            }
+            limit = new;
+        }
+        let local_hour = clock.with_minute(0)?.with_second(0)?.with_nanosecond(0)?;
+        let column = (local_hour - day_clock).num_hours().rem_euclid(24) as usize;
+        hours[column].add_portion(at, limit, offset, now, focus);
+        at = limit;
+    }
+    Some(())
+}
+
+/// Use local clock minutes for the visual axis, and actual elapsed time for duration totals.
+pub fn hourly_focus(segments: &[Segment], day: &str, now: u64) -> [FocusHour; 24] {
+    let mut hours = std::array::from_fn(|_| FocusHour::default());
+    let Some((start, end)) = day_bounds(day) else {
+        return hours;
+    };
+    let mut focus = segments
+        .iter()
+        .filter(|segment| segment.is_focus())
+        .filter_map(|segment| {
+            let from = segment.started_ms.max(start);
+            let to = segment.ended_ms.unwrap_or(now).min(end).min(now);
+            (from < to).then_some(from..to)
+        })
+        .collect();
+    merge_spans(&mut focus);
+    if end - start == 24 * CLOCK_HOUR_MS {
+        for (column, hour) in hours.iter_mut().enumerate() {
+            let from = start + column as u64 * CLOCK_HOUR_MS;
+            hour.add_portion(from, from + CLOCK_HOUR_MS, 0, now, &focus);
+        }
+    } else {
+        let _ = add_transition_hours(&mut hours, day, start, end, now, &focus);
+        for hour in &mut hours {
+            merge_spans(&mut hour.elapsed_spans);
+            merge_spans(&mut hour.focus_spans);
+        }
+    }
+    hours
 }
 
 /// Format a local time, prefixing the clock after midnight as "次日" relative to

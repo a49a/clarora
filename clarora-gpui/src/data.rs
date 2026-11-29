@@ -56,15 +56,20 @@ pub fn now() -> String {
 /// Learning days roll over at 04:00 local time, not midnight. Activity from
 /// 00:00–03:59 belongs to the previous day's statistics.
 pub fn study_day(time: DateTime<Local>) -> String {
-    (time - chrono::Duration::hours(4))
-        .format("%Y-%m-%d")
-        .to_string()
+    study_date_at(time).format("%Y-%m-%d").to_string()
+}
+fn study_date_at(time: DateTime<Local>) -> chrono::NaiveDate {
+    let date = time.date_naive();
+    if crate::focus_periods::study_start(date).is_some_and(|start| time < start) {
+        return date.pred_opt().unwrap_or(date);
+    }
+    date
 }
 pub fn current_study_day() -> String {
     study_day(Local::now())
 }
 pub fn current_study_date() -> chrono::NaiveDate {
-    (Local::now() - chrono::Duration::hours(4)).date_naive()
+    study_date_at(Local::now())
 }
 fn sql(v: &Value) -> SqlValue {
     match v {

@@ -513,6 +513,122 @@ pub fn run(root: &Path, results: &mut Vec<Value>) -> Result<()> {
         "study day boundary: 23:50–00:20 stays in the original day; 03:50–04:10 is 10 + 10 minutes in the same round"
     ));
 
+    // A late start must stay at its recorded minute within the cell.
+    // A pause leaves a gap, midnight and 04:00 split the displayed spans,
+    // overlapping synced records count once, and focus stops at now.
+    let hours = focus_periods::hourly_focus(&midnight_segments, first_day, late + 15 * MINUTE);
+    ensure!(
+        hours[19].focus_ms == 10 * MINUTE
+            && hours[19].focus_spans.as_slice()
+                == std::slice::from_ref(&(50 * MINUTE..60 * MINUTE))
+            && hours[20].focus_ms == 5 * MINUTE
+            && hours[20].focus_spans.as_slice() == std::slice::from_ref(&(0..5 * MINUTE))
+            && hours[20].elapsed_ms == 5 * MINUTE
+            && hours[21].elapsed_ms == 0,
+        "hourly matrix miscounted midnight, current hour or future hours"
+    );
+    let previous_hours =
+        focus_periods::hourly_focus(&cross_segments, "2026-11-30", early + 21 * MINUTE);
+    let current_hours =
+        focus_periods::hourly_focus(&cross_segments, "2026-12-01", early + 21 * MINUTE);
+    ensure!(
+        previous_hours[23].focus_ms == 10 * MINUTE
+            && previous_hours[23].focus_spans.as_slice()
+                == std::slice::from_ref(&(50 * MINUTE..60 * MINUTE))
+            && current_hours[0].focus_ms == 10 * MINUTE
+            && current_hours[0].focus_spans.as_slice() == std::slice::from_ref(&(0..10 * MINUTE))
+            && current_hours[0].elapsed_ms == 11 * MINUTE,
+        "hourly matrix did not split focus at 04:00"
+    );
+    let mut overlapping = segments.clone();
+    overlapping.extend(segments.iter().cloned());
+    let hours = focus_periods::hourly_focus(&overlapping, &day, start + 60 * MINUTE);
+    ensure!(
+        hours[5].focus_ms == 42 * MINUTE
+            && hours[5].focus_spans.as_slice()
+                == [10 * MINUTE..35 * MINUTE, 43 * MINUTE..60 * MINUTE]
+            && hours[6].focus_ms == 6 * MINUTE
+            && hours[6].focus_spans.as_slice() == std::slice::from_ref(&(0..6 * MINUTE)),
+        "hourly matrix misplaced focus, filled pauses or duplicated an overlapping round"
+    );
+    cases.push(json!(
+        "hourly focus matrix: minute positions, pause gaps, midnight, 04:00, and overlaps"
+    ));
+
+    let utc_ms = |year, month, day, hour, minute| {
+        chrono::Utc
+            .with_ymd_and_hms(year, month, day, hour, minute, 0)
+            .single()
+            .unwrap()
+            .timestamp_millis() as u64
+    };
+    if let Ok(zone) = std::env::var("CLARORA_FOCUS_DST_ZONE") {
+        let completed_interval = |from, to| focus_periods::Segment {
+            id: "offset-fixture".into(),
+            round_id: "offset-round".into(),
+            kind: focus_periods::FOCUS.into(),
+            started_ms: from,
+            ended_ms: Some(to),
+            checkpoint_ms: to,
+        };
+        match zone.as_str() {
+            "Antarctica/Troll" => {
+                let before_gap = utc_ms(2026, 3, 29, 0, 30);
+                let hours = focus_periods::hourly_focus(
+                    &[completed_interval(before_gap, before_gap + 30 * MINUTE)],
+                    "2026-03-28",
+                    utc_ms(2026, 3, 30, 0, 0),
+                );
+                ensure!(
+                    hours[20].focus_spans.as_slice()
+                        == std::slice::from_ref(&(30 * MINUTE..60 * MINUTE))
+                        && hours[21].duration_ms == 0
+                        && hours[22].duration_ms == 0
+                        && hours[23].duration_ms == 60 * MINUTE,
+                    "two-hour clock jump lost or misplaced the adjacent valid hour"
+                );
+                let first = utc_ms(2026, 10, 24, 23, 10);
+                let second = utc_ms(2026, 10, 25, 1, 40);
+                let hours = focus_periods::hourly_focus(
+                    &[
+                        completed_interval(first, first + 10 * MINUTE),
+                        completed_interval(second, second + 10 * MINUTE),
+                    ],
+                    "2026-10-24",
+                    utc_ms(2026, 10, 26, 0, 0),
+                );
+                ensure!(
+                    hours[21].duration_ms == 120 * MINUTE
+                        && hours[21].focus_ms == 20 * MINUTE
+                        && hours[21].focus_spans.as_slice()
+                            == [10 * MINUTE..20 * MINUTE, 40 * MINUTE..50 * MINUTE],
+                    "repeated wall-clock hour misplaced minutes or lost actual elapsed focus"
+                );
+            }
+            "Asia/Baku" => {
+                let first = utc_ms(2015, 3, 29, 0, 0);
+                let segment = completed_interval(first, first + 20 * MINUTE);
+                let hours = focus_periods::hourly_focus(
+                    std::slice::from_ref(&segment),
+                    "2015-03-29",
+                    first + 40 * MINUTE,
+                );
+                ensure!(
+                    hours[0].duration_ms == 0
+                        && hours[1].focus_ms == 20 * MINUTE
+                        && focus_periods::clip_to_day(&segment, "2015-03-29", first + 40 * MINUTE)
+                            .is_some()
+                        && focus_periods::study_day_of(first).as_deref() == Some("2015-03-29"),
+                    "skipped 04:00 disagrees between hourly focus, detail and current study day"
+                );
+            }
+            _ => anyhow::bail!("unknown DST fixture: {zone}"),
+        }
+        cases.push(json!(format!(
+            "clock transition at local hour boundaries ({zone})"
+        )));
+    }
+
     // Crash while paused must not create a duplicate interval or count offline
     // time as focus.
     let paused_crash = Library::open(root.join("paused-crash"))?;

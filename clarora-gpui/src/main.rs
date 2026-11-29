@@ -282,6 +282,7 @@ struct AppView {
     stats_range: u8,
     /// Selected study day for the focus-period breakdown; empty means today.
     stats_day: String,
+    stats_hour: Option<usize>,
     focus_notes: Vec<focus_notes::Note>,
     focus_note_open: bool,
     focus_note_close_saved: Option<String>,
@@ -706,6 +707,7 @@ impl AppView {
             focus_mode: focus_mode_ui::Mode::default(),
             stats_range: 0,
             stats_day: String::new(),
+            stats_hour: None,
             focus_notes,
             focus_note_open: false,
             focus_note_close_saved: None,

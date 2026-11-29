@@ -160,40 +160,9 @@ pub(super) fn content(app: &AppView, cx: &mut Context<AppView>) -> Div {
             .outline()
             .selected(selected_day == clarora_gpui::data::current_study_day()),
         );
-    let mut day_chips = div().flex().gap_1().flex_wrap();
-    for offset in (0..7).rev() {
-        let date = (today - chrono::Duration::days(offset))
-            .format("%Y-%m-%d")
-            .to_string();
-        day_chips = day_chips.child(
-            app.button(
-                format!("stats-day-{date}"),
-                (today - chrono::Duration::days(offset))
-                    .format("%m-%d")
-                    .to_string(),
-                Action::StatsDay(date.clone()),
-                cx,
-            )
-            .small()
-            .outline()
-            .selected(date == selected_day),
-        );
-    }
     content = content
-        .child(
-            div()
-                .flex()
-                .flex_col()
-                .gap_2()
-                .child(
-                    div()
-                        .text_sm()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .child("选择学习日"),
-                )
-                .child(day_nav)
-                .child(day_chips),
-        )
+        .child(hourly_focus_panel(app, today, &selected_day, cx))
+        .child(day_nav)
         .child(focus_periods_panel(app, &selected_day, cx));
     let mut heatmap = div().flex().gap_1().flex_wrap().max_w(px(650.));
     for day in (0..119).rev() {
@@ -359,7 +328,8 @@ fn timeline_track(
         .min_w_0()
         .rounded_lg()
         .bg(cx.theme().muted);
-    for fraction in [0.25_f32, 0.5, 0.75] {
+    for tick in 1..6 {
+        let fraction = tick as f32 / 6.;
         track = track.child(
             div()
                 .absolute()
@@ -457,6 +427,229 @@ fn timeline_track(
     track
 }
 
+fn hourly_focus_panel(
+    app: &AppView,
+    today: chrono::NaiveDate,
+    selected_day: &str,
+    cx: &mut Context<AppView>,
+) -> Div {
+    use clarora_gpui::focus_periods::{
+        CLOCK_HOUR_MS, format_duration, hourly_focus, legacy_rounds_for_day, parse,
+    };
+    let theme = cx.theme().clone();
+    let segments = parse(&app.data.focus_segments);
+    let segmented = segments
+        .iter()
+        .map(|segment| segment.round_id.clone())
+        .collect();
+    let now = clarora_gpui::focus_timer::now_ms();
+    let row = || div().flex().items_center().gap(px(3.));
+    let date_cell = || {
+        div()
+            .w(px(80.))
+            .flex_shrink_0()
+            .text_xs()
+            .whitespace_nowrap()
+    };
+    let hour_cell = || div().flex_1().min_w_0();
+    let mut group_labels = row().child(date_cell());
+    let mut header = row().child(date_cell().child("学习日"));
+    for index in 0..24 {
+        let label = match index {
+            0 => "当日",
+            20 => "次日",
+            _ => "",
+        };
+        group_labels = group_labels.child(hour_cell().relative().h(px(16.)).when(
+            !label.is_empty(),
+            |cell| {
+                cell.child(
+                    div()
+                        .absolute()
+                        .left_0()
+                        .w(px(48.))
+                        .text_xs()
+                        .whitespace_nowrap()
+                        .child(label),
+                )
+            },
+        ));
+        header = header.child(
+            hour_cell()
+                .text_center()
+                .text_xs()
+                .child(format!("{:02}", (index + 4) % 24)),
+        );
+    }
+    let mut matrix = div()
+        .flex()
+        .flex_col()
+        .min_w(px(716.))
+        .gap(px(3.))
+        .child(group_labels)
+        .child(header);
+    let mut detail = "点选任意小时查看已专注和未记录的时长。".to_owned();
+
+    for offset in (0..14).rev() {
+        let date = (today - chrono::Duration::days(offset)).to_string();
+        let selected = date == selected_day;
+        let has_legacy =
+            !legacy_rounds_for_day(&app.data.focus_sessions, &date, &segmented).is_empty();
+        let date_label = format!(
+            "{}{}{}",
+            &date[5..],
+            if offset == 0 { " 今" } else { "" },
+            if has_legacy { " *" } else { "" },
+        );
+        let date_to_select = date.clone();
+        let mut day_row = row().child(
+            date_cell()
+                .id(("focus-date", offset as usize))
+                .rounded_sm()
+                .px_1()
+                .when(selected, |label| label.bg(theme.accent))
+                .cursor_pointer()
+                .child(date_label)
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.handle(Action::StatsDay(date_to_select.clone()), window, cx);
+                })),
+        );
+        for (index, hour) in hourly_focus(&segments, &date, now).into_iter().enumerate() {
+            let clock = (index + 4) % 24;
+            let prefix = if index >= 20 { "次日 " } else { "" };
+            let status = if hour.duration_ms == 0 {
+                "本地时钟跳过此时段".into()
+            } else if hour.elapsed_ms == 0 {
+                "尚未到达".into()
+            } else {
+                let partial = if hour.elapsed_ms < hour.duration_ms {
+                    "截至现在 · "
+                } else {
+                    ""
+                };
+                let legacy = if has_legacy {
+                    " · 当日有旧记录，小时分布不完整"
+                } else {
+                    ""
+                };
+                let adjusted = if hour.duration_ms == CLOCK_HOUR_MS {
+                    ""
+                } else {
+                    "时钟调整 · "
+                };
+                format!(
+                    "{adjusted}{partial}专注 {} · 未记录 {}{legacy}",
+                    format_duration(hour.focus_ms),
+                    format_duration(hour.elapsed_ms - hour.focus_ms),
+                )
+            };
+            let description = format!(
+                "{date} · {prefix}{clock:02}:00–{:02}:00 · {status}",
+                (clock + 1) % 24,
+            );
+            let active = selected && app.stats_hour == Some(index);
+            if active {
+                detail.clone_from(&description);
+            }
+            let ratio = |ms| ms as f32 / CLOCK_HOUR_MS as f32;
+            let elapsed_end = hour.elapsed_spans.last().map_or(0, |span| span.end);
+            let date_to_select = date.clone();
+            day_row = day_row.child(
+                hour_cell()
+                    .id(("focus-hour", offset as usize * 24 + index))
+                    .h(px(17.))
+                    .relative()
+                    .overflow_hidden()
+                    .cursor_pointer()
+                    .rounded_sm()
+                    .border_1()
+                    .border_color(if active {
+                        theme.foreground
+                    } else {
+                        theme.border
+                    })
+                    .hover(|cell| cell.border_color(theme.foreground))
+                    .bg(theme.background)
+                    .children(hour.elapsed_spans.iter().map(|span| {
+                        div()
+                            .absolute()
+                            .left(relative(ratio(span.start)))
+                            .top_0()
+                            .bottom_0()
+                            .w(relative(ratio(span.end - span.start)))
+                            .bg(theme.muted)
+                    }))
+                    .children(hour.focus_spans.iter().map(|span| {
+                        div()
+                            .absolute()
+                            .left(relative(ratio(span.start)))
+                            .top_0()
+                            .bottom_0()
+                            .w(relative(ratio(span.end - span.start)))
+                            .min_w(px(1.))
+                            .bg(theme.primary)
+                    }))
+                    .when(
+                        elapsed_end < CLOCK_HOUR_MS
+                            && (hour.elapsed_ms < hour.duration_ms || hour.duration_ms == 0),
+                        |cell| {
+                            cell.child(
+                                div()
+                                    .absolute()
+                                    .right_0()
+                                    .top_0()
+                                    .bottom_0()
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .w(relative(ratio(CLOCK_HOUR_MS - elapsed_end)))
+                                    .overflow_hidden()
+                                    .bg(theme.muted_foreground.opacity(0.07))
+                                    .text_xs()
+                                    .text_color(theme.muted_foreground.opacity(0.75))
+                                    .child(if hour.duration_ms == 0 { "×" } else { "╱" }),
+                            )
+                        },
+                    )
+                    .tooltip(move |window, cx| Tooltip::new(description.clone()).build(window, cx))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.handle(Action::StatsDay(date_to_select.clone()), window, cx);
+                        this.stats_hour = Some(index);
+                        cx.notify();
+                    })),
+            );
+        }
+        matrix = matrix.child(day_row);
+    }
+
+    panel(cx)
+        .child(
+            div()
+                .font_weight(FontWeight::SEMIBOLD)
+                .child("每日空闲时段"),
+        )
+        .child(
+            div()
+                .text_xs()
+                .text_color(theme.muted_foreground)
+                .child("近 14 天 · 每格从 00 分到 59 分 · 绿色为专注，斜线为尚未到达"),
+        )
+        .child(
+            div()
+                .id("hourly-focus-scroll")
+                .w_full()
+                .overflow_x_scroll()
+                .child(matrix),
+        )
+        .child(div().text_sm().child(detail))
+        .child(
+            div()
+                .text_xs()
+                .text_color(theme.muted_foreground)
+                .child("空闲指未记录专注的时间。带 * 的日期含旧记录，只有结束时间和时长。"),
+        )
+}
+
 fn focus_periods_panel(app: &AppView, day: &str, cx: &Context<AppView>) -> Div {
     use clarora_gpui::focus_periods;
     let segments = focus_periods::parse(&app.data.focus_segments);
@@ -482,51 +675,6 @@ fn focus_periods_panel(app: &AppView, day: &str, cx: &Context<AppView>) -> Div {
         "04:00", "08:00", "12:00", "16:00", "20:00", "次日00", "次日04",
     ] {
         ticks = ticks.child(label);
-    }
-    let mut recent = div().flex().flex_col().gap_1();
-    let today = chrono::Local::now().date_naive();
-    for offset in (0..14).rev() {
-        let date = (today - chrono::Duration::days(offset))
-            .format("%Y-%m-%d")
-            .to_string();
-        let (day_blocks, day_focus, _, _) = timeline_blocks(&segments, &date);
-        let selected = date == day;
-        let is_today = date == clarora_gpui::data::current_study_day();
-        let date_for_click = date.clone();
-        let mut row_track = timeline_track(&day_blocks, &[], &date, 12., cx);
-        row_track = row_track.w(relative(0.82));
-        recent = recent.child(
-            div()
-                .id(ElementId::Name(format!("focus-day-{offset}").into()))
-                .flex()
-                .items_center()
-                .gap_2()
-                .px_2()
-                .py_1()
-                .rounded_md()
-                .when(selected, |row| row.bg(cx.theme().accent))
-                .cursor_pointer()
-                .child(div().w(px(66.)).text_xs().child(format!(
-                    "{}{}",
-                    &date[5..],
-                    if is_today { " 今" } else { "" }
-                )))
-                .child(row_track)
-                .child(
-                    div()
-                        .w(px(58.))
-                        .text_xs()
-                        .text_color(cx.theme().muted_foreground)
-                        .child(if day_focus == 0 {
-                            "—".into()
-                        } else {
-                            focus_periods::format_duration(day_focus)
-                        }),
-                )
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    this.handle(Action::StatsDay(date_for_click.clone()), window, cx);
-                })),
-        );
     }
     let summary = format!(
         "{} · {} 轮 · 专注 {} · 轮内暂停 {} · 旧记录 {}",
@@ -571,13 +719,6 @@ fn focus_periods_panel(app: &AppView, day: &str, cx: &Context<AppView>) -> Div {
                         .child("红线 现在"),
                 ),
         )
-        .child(div().h(px(1.)).bg(cx.theme().border))
-        .child(
-            div()
-                .font_weight(FontWeight::SEMIBOLD)
-                .child("最近 14 天分布 · 点击切换日期"),
-        )
-        .child(recent)
 }
 
 fn audio_playback_stats(app: &AppView, cx: &Context<AppView>) -> Div {
