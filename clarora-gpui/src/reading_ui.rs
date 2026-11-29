@@ -8,6 +8,7 @@ fn escaped(text: &str) -> String {
 
 impl AppView {
     pub(super) fn document_view(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let ui = self.ui_lang;
         let busy = self.tasks.foreground.is_running();
         let reading = self.ebook_reading.as_ref();
         let selected = reading.is_some() || self.pdf_path.is_some();
@@ -22,7 +23,7 @@ impl AppView {
                     .child(
                         self.button(
                             "import-document",
-                            "导入 PDF / EPUB / TXT",
+                            ui.text("导入 PDF / EPUB / TXT", "Importar PDF, EPUB o TXT"),
                             Action::Pick("pdf".into()),
                             cx,
                         )
@@ -33,7 +34,7 @@ impl AppView {
                         div()
                             .text_sm()
                             .text_color(cx.theme().muted_foreground)
-                            .child("书籍保存在本机，自动记住阅读进度"),
+                            .child(ui.text("书籍保存在本机，自动记住阅读进度", "Los libros se guardan localmente y se recuerda tu posición de lectura.")),
                     ),
             );
             view = view.child(self.document_link_import_panel(busy, cx));
@@ -67,17 +68,18 @@ impl AppView {
     }
 
     fn document_link_import_panel(&self, busy: bool, cx: &Context<Self>) -> AnyElement {
+        let ui = self.ui_lang;
         panel(cx)
             .child(
                 div()
                     .font_weight(FontWeight::SEMIBOLD)
-                    .child("从 X / Twitter 链接导入"),
+                    .child(ui.text("从 X / Twitter 链接导入", "Importar enlace de X / Twitter")),
             )
             .child(
                 div()
                     .text_sm()
                     .text_color(cx.theme().muted_foreground)
-                    .child("粘贴公开推文链接，把正文保存为本机书籍；长文或带图推文会生成图文 EPUB 并下载插图，视频不会下载。"),
+                    .child(ui.text("粘贴公开推文链接，把正文保存为本机书籍；长文或带图推文会生成图文 EPUB 并下载插图，视频不会下载。", "Pega el enlace de una publicación pública para guardarla como libro. Los textos largos o con imágenes se guardan en EPUB con ilustraciones.")),
             )
             .child(self.field("document_url", "https://x.com/user/status/…"))
             .child(
@@ -88,7 +90,7 @@ impl AppView {
                     .child(
                         self.button(
                             "document-url-import",
-                            "导入链接",
+                            ui.text("导入链接", "Importar enlace"),
                             Action::ImportDocumentUrl(self.value("document_url", cx)),
                             cx,
                         )
@@ -98,7 +100,7 @@ impl AppView {
                     .child(
                         self.button(
                             "document-clipboard-import",
-                            "粘贴剪贴板链接",
+                            ui.text("粘贴剪贴板链接", "Pegar enlace del portapapeles"),
                             Action::ImportDocumentClipboard,
                             cx,
                         )
@@ -110,6 +112,7 @@ impl AppView {
     }
 
     pub(super) fn reading_header_actions(&self, cx: &Context<Self>) -> AnyElement {
+        let ui = self.ui_lang;
         let busy = self.tasks.foreground.is_running();
         div()
             .flex()
@@ -118,7 +121,7 @@ impl AppView {
             .flex_wrap()
             .child(
                 Button::new("reading-library-toggle")
-                    .label("书库")
+                    .label(ui.text("书库", "Biblioteca de libros"))
                     .small()
                     .outline()
                     .selected(self.reading_library_open)
@@ -130,7 +133,7 @@ impl AppView {
             )
             .child(
                 Button::new("reading-toc-toggle")
-                    .label("目录")
+                    .label(ui.text("目录", "Índice"))
                     .small()
                     .outline()
                     .selected(self.reading_toc_open)
@@ -141,10 +144,15 @@ impl AppView {
                     })),
             )
             .child(
-                self.button("reading-import", "＋ 导入", Action::Pick("pdf".into()), cx)
-                    .small()
-                    .outline()
-                    .disabled(busy),
+                self.button(
+                    "reading-import",
+                    ui.text("＋ 导入", "＋ Importar"),
+                    Action::Pick("pdf".into()),
+                    cx,
+                )
+                .small()
+                .outline()
+                .disabled(busy),
             )
             .into_any_element()
     }
@@ -171,6 +179,7 @@ impl AppView {
         busy: bool,
         cx: &Context<Self>,
     ) -> AnyElement {
+        let ui = self.ui_lang;
         let mut list = div().flex().flex_col().gap_1();
         let mut count = 0;
         if let Some(reading) = reading {
@@ -222,9 +231,12 @@ impl AppView {
                     .text_sm()
                     .font_weight(FontWeight::SEMIBOLD)
                     .child(if count == 0 {
-                        "目录".to_string()
+                        ui.text("目录", "Índice").to_string()
                     } else {
-                        format!("目录 · {count}")
+                        match ui {
+                            UiLang::Zh => format!("目录 · {count}"),
+                            UiLang::Es => format!("Índice · {count}"),
+                        }
                     }),
             );
         if count == 0 {
@@ -232,7 +244,7 @@ impl AppView {
                 div()
                     .text_sm()
                     .text_color(cx.theme().muted_foreground)
-                    .child("本书暂无目录"),
+                    .child(ui.text("本书暂无目录", "Este libro no tiene índice")),
             );
         } else {
             panel = panel.child(
@@ -252,6 +264,7 @@ impl AppView {
     }
 
     fn reading_library_panel(&self, cx: &Context<Self>) -> AnyElement {
+        let ui = self.ui_lang;
         let selected = self.pdf_path.as_deref();
         let mut books = div().flex().flex_col().gap_1();
         for (i, path) in self.data.document_files.iter().enumerate() {
@@ -272,14 +285,17 @@ impl AppView {
                 div()
                     .text_sm()
                     .font_weight(FontWeight::SEMIBOLD)
-                    .child("书库"),
+                    .child(ui.text("书库", "Biblioteca de libros")),
             );
         if self.data.document_files.is_empty() {
             panel = panel.child(
                 div()
                     .text_sm()
                     .text_color(cx.theme().muted_foreground)
-                    .child("导入 PDF、EPUB 或 TXT 开始阅读"),
+                    .child(ui.text(
+                        "导入 PDF、EPUB 或 TXT 开始阅读",
+                        "Importa un PDF, EPUB o TXT para empezar a leer",
+                    )),
             );
         } else {
             panel = panel.child(
@@ -299,6 +315,7 @@ impl AppView {
     }
 
     fn pdf_reading_body(&self, busy: bool, window: &mut Window, cx: &mut Context<Self>) -> Div {
+        let ui = self.ui_lang;
         let mut body = div().w_full().flex().flex_col().gap_4();
         body = body.child(
             div().flex().items_center().gap_3().flex_wrap().child(
@@ -311,7 +328,7 @@ impl AppView {
                         self.pdf_path
                             .as_deref()
                             .map(ebook::ui_label)
-                            .unwrap_or_else(|| "文档".into()),
+                            .unwrap_or_else(|| ui.text("文档", "Documento").into()),
                     ),
             ),
         );
@@ -322,12 +339,22 @@ impl AppView {
                 .flex_wrap()
                 .items_center()
                 .child(
-                    self.button("pdf-smaller", "缩小", Action::PdfZoom(-200), cx)
-                        .disabled(busy || self.pdf_image.is_none()),
+                    self.button(
+                        "pdf-smaller",
+                        ui.text("缩小", "Alejar"),
+                        Action::PdfZoom(-200),
+                        cx,
+                    )
+                    .disabled(busy || self.pdf_image.is_none()),
                 )
                 .child(
-                    self.button("pdf-larger", "放大", Action::PdfZoom(200), cx)
-                        .disabled(busy || self.pdf_image.is_none()),
+                    self.button(
+                        "pdf-larger",
+                        ui.text("放大", "Acercar"),
+                        Action::PdfZoom(200),
+                        cx,
+                    )
+                    .disabled(busy || self.pdf_image.is_none()),
                 )
                 .child(format!(
                     "{}% · {} / {}",
@@ -355,7 +382,10 @@ impl AppView {
                         div()
                             .text_sm()
                             .font_weight(FontWeight::SEMIBOLD)
-                            .child("本页文字 · 可选取后问 AI"),
+                            .child(ui.text(
+                            "本页文字 · 可选取后问 AI",
+                            "Texto de esta página · Selecciona un fragmento para preguntar a la IA",
+                        )),
                     )
                     .child(
                         TextView::html(
@@ -375,6 +405,7 @@ impl AppView {
     }
 
     fn document_library(&self, busy: bool, cx: &Context<Self>) -> Div {
+        let ui = self.ui_lang;
         let mut shelf = div().flex().flex_col().gap_2();
         for (i, path) in self.data.document_files.iter().enumerate() {
             let label = ebook::ui_label(path);
@@ -389,15 +420,17 @@ impl AppView {
                 .disabled(busy),
             );
         }
-        let mut panel = panel(cx)
-            .gap_2()
-            .child(div().font_weight(FontWeight::SEMIBOLD).child("书库"));
+        let mut panel = panel(cx).gap_2().child(
+            div()
+                .font_weight(FontWeight::SEMIBOLD)
+                .child(ui.text("书库", "Biblioteca de libros")),
+        );
         if self.data.document_files.is_empty() {
             panel = panel.child(
                 div()
                     .text_sm()
                     .text_color(cx.theme().muted_foreground)
-                    .child("导入 PDF、EPUB 或 TXT 开始阅读。EPUB 支持目录、文字重排和常见插图；暂不支持加密书籍与 MOBI/AZW3。"),
+                    .child(ui.text("导入 PDF、EPUB 或 TXT 开始阅读。EPUB 支持目录、文字重排和常见插图；暂不支持加密书籍与 MOBI/AZW3。", "Importa un PDF, EPUB o TXT. Los EPUB admiten índice, texto ajustable e imágenes comunes. Formatos sin soporte: MOBI, AZW3 y libros cifrados.")),
             );
         } else {
             panel = panel.child(
@@ -437,9 +470,10 @@ impl AppView {
 
     pub(super) fn reading_nav_dock(&self, cx: &Context<Self>) -> AnyElement {
         let busy = self.tasks.foreground.is_running();
-        let (page, total) = if let Some(reading) = &self.ebook_reading {
-            (reading.page + 1, reading.book.pages.len())
-        } else if self.pdf_path.is_some() && self.pdf_pages > 0 {
+        if self.ebook_reading.is_some() {
+            return div().into_any_element();
+        }
+        let (page, total) = if self.pdf_path.is_some() && self.pdf_pages > 0 {
             (usize::from(self.pdf_page) + 1, usize::from(self.pdf_pages))
         } else {
             return div().into_any_element();
@@ -518,7 +552,7 @@ impl AppView {
     }
 
     fn reading_heading(&self, reading: &ebook::Reading, busy: bool, cx: &Context<Self>) -> Div {
-        let count = reading.book.pages.len();
+        let ui = self.ui_lang;
         div()
             .w_full()
             .flex()
@@ -562,19 +596,14 @@ impl AppView {
                         self.button("ebook-larger", "A+", Action::PdfZoom(200), cx)
                             .disabled(busy || reading.font_size >= 32),
                     )
-                    .child(format!(
-                        "{} / {} · {}px",
-                        reading.page + 1,
-                        count,
-                        reading.font_size
-                    ))
-                    .child(self.button("ebook-copy", "复制当前文字", Action::DocumentCopy, cx)),
+                    .child(match ui { UiLang::Zh => format!("整篇滚动 · {}px", reading.font_size), UiLang::Es => format!("Desplazamiento continuo · {} px", reading.font_size) })
+                    .child(self.button("ebook-copy", ui.text("复制全篇文字", "Copiar texto completo"), Action::DocumentCopy, cx)),
             )
             .child(
                 div()
                     .text_sm()
                     .text_color(cx.theme().muted_foreground)
-                    .child("文字重排阅读 · AI 提问引用当前片段 · Cmd/Ctrl + ←/→ 翻页"),
+                    .child(ui.text("整篇文章上下滚动阅读 · AI 提问引用当前片段", "Desplázate por todo el texto. Las preguntas a la IA citan el fragmento actual.")),
             )
     }
 
@@ -584,44 +613,49 @@ impl AppView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Div {
-        let page = &reading.book.pages[reading.page];
+        let ui = self.ui_lang;
         let mut body = panel(cx).w_full().gap_4().p_6();
-        for (i, block) in page.blocks.iter().enumerate() {
-            if block.image.is_some() {
-                if let Some(image) = reading.images.get(&i) {
+        for (page_index, page) in reading.book.pages.iter().enumerate() {
+            if page_index > 0 {
+                body = body.child(div().w_full().h(px(1.)).bg(cx.theme().border));
+            }
+            for (i, block) in page.blocks.iter().enumerate() {
+                if block.image.is_some() {
+                    if let Some(image) = reading.all_images.get(&(page_index, i)) {
+                        body = body.child(
+                            img(image.clone())
+                                .w_full()
+                                .h(px(360.))
+                                .object_fit(ObjectFit::Contain),
+                        );
+                    }
                     body = body.child(
-                        img(image.clone())
-                            .w_full()
-                            .h(px(360.))
-                            .object_fit(ObjectFit::Contain),
+                        div()
+                            .text_sm()
+                            .text_color(cx.theme().muted_foreground)
+                            .child(block.text.clone()),
+                    );
+                } else {
+                    let font = if block.heading > 0 {
+                        reading.font_size.saturating_add(8 - block.heading).min(38)
+                    } else {
+                        reading.font_size
+                    };
+                    // Only escaped text enters the HTML renderer; images are supplied as decoded pixels.
+                    body = body.child(
+                        TextView::html(
+                            SharedString::from(format!(
+                                "ebook-{}-{}-{i}",
+                                reading.book.identity, page_index
+                            )),
+                            format!("<p>{}</p>", escaped(&block.text).replace('\n', "<br/>")),
+                            window,
+                            cx,
+                        )
+                        .selectable(true)
+                        .text_size(px(f32::from(font))),
                     );
                 }
-                body = body.child(
-                    div()
-                        .text_sm()
-                        .text_color(cx.theme().muted_foreground)
-                        .child(block.text.clone()),
-                );
-            } else {
-                let font = if block.heading > 0 {
-                    reading.font_size.saturating_add(8 - block.heading).min(38)
-                } else {
-                    reading.font_size
-                };
-                // Only escaped text enters the HTML renderer; images are supplied as decoded pixels.
-                body = body.child(
-                    TextView::html(
-                        SharedString::from(format!(
-                            "ebook-{}-{}-{i}",
-                            reading.book.identity, reading.page
-                        )),
-                        format!("<p>{}</p>", escaped(&block.text).replace('\n', "<br/>")),
-                        window,
-                        cx,
-                    )
-                    .selectable(true)
-                    .text_size(px(f32::from(font))),
-                );
             }
         }
         if !reading.warnings.is_empty() {
@@ -629,7 +663,10 @@ impl AppView {
                 div()
                     .text_sm()
                     .text_color(cx.theme().muted_foreground)
-                    .child("部分插图暂不支持，已保留图片说明。"),
+                    .child(ui.text(
+                        "部分插图暂不支持，已保留图片说明。",
+                        "Se muestran las descripciones de las imágenes que no se pudieron cargar.",
+                    )),
             );
         }
         body

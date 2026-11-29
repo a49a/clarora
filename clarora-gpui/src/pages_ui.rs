@@ -973,6 +973,7 @@ impl AppView {
                 }
             }
             "video" => {
+                let ui = self.ui_lang;
                 let available = (f32::from(window.viewport_size().width)
                     - if self.navigation_open { 224. } else { 0. }
                     - if self.assistant_embedded {
@@ -1023,7 +1024,9 @@ impl AppView {
                                         .filter(|_| self.media.session.is_video())
                                         .and_then(|p| p.file_name())
                                         .map(|v| v.to_string_lossy().to_string())
-                                        .unwrap_or_else(|| "视频播放器".into()),
+                                        .unwrap_or_else(|| {
+                                            ui.text("视频播放器", "Reproductor de vídeo").into()
+                                        }),
                                 ),
                             )
                             .when_some(
@@ -1045,7 +1048,7 @@ impl AppView {
                                             Action::SelectPart(i.saturating_sub(1)),
                                             cx,
                                         )
-                                        .tooltip("上一 P")
+                                        .tooltip(ui.text("上一 P", "Parte anterior"))
                                         .disabled(self.tasks.foreground.is_running() || i == 0),
                                     )
                                     .child(
@@ -1055,7 +1058,7 @@ impl AppView {
                                             Action::SelectPart(i + 1),
                                             cx,
                                         )
-                                        .tooltip("下一 P")
+                                        .tooltip(ui.text("下一 P", "Parte siguiente"))
                                         .disabled(
                                             self.tasks.foreground.is_running() || i + 1 >= count,
                                         ),
@@ -1065,7 +1068,11 @@ impl AppView {
                             .child(
                                 self.player_menu(
                                     "video-collection-picker",
-                                    format!("切换收藏 · {}", self.video.collection.items.len()),
+                                    format!(
+                                        "{} · {}",
+                                        ui.text("切换收藏", "Cambiar vídeo"),
+                                        self.video.collection.items.len()
+                                    ),
                                     self.video
                                         .collection
                                         .items
@@ -1108,9 +1115,9 @@ impl AppView {
                             .child(self.button(
                                 "video-more",
                                 if self.video.tools_open {
-                                    "收起更多 ▴"
+                                    ui.text("收起更多 ▴", "Ocultar opciones ▴")
                                 } else {
-                                    "更多 ▾"
+                                    ui.text("更多 ▾", "Más ▾")
                                 },
                                 Action::VideoTools,
                                 cx,
@@ -1131,10 +1138,21 @@ impl AppView {
                         [
                             (
                                 3,
-                                format!("我的视频 · {}", self.video.collection.items.len()),
+                                format!(
+                                    "{} · {}",
+                                    ui.text("我的视频", "Mis vídeos"),
+                                    self.video.collection.items.len()
+                                ),
                             ),
-                            (0, format!("字幕 · {}", self.video.cues.len())),
-                            (1, format!("选集 · {count}")),
+                            (
+                                0,
+                                format!(
+                                    "{} · {}",
+                                    ui.text("字幕", "Subtítulos"),
+                                    self.video.cues.len()
+                                ),
+                            ),
+                            (1, format!("{} · {count}", ui.text("选集", "Episodios"))),
                         ]
                         .into_iter()
                         .map(|(tab, label)| {
@@ -1171,7 +1189,7 @@ impl AppView {
                             self.video.scroll.clone(),
                             self.video.follow && !self.has_subtitle_selection(),
                             self.video.active,
-                            cx.processor(|this, i: usize, _, cx| {
+                            cx.processor(move |this, i: usize, _, cx| {
                                 let Some(cue) = this.video.cues.get(i) else {
                                     return div().into_any_element();
                                 };
@@ -1230,7 +1248,7 @@ impl AppView {
                                                         div()
                                                             .text_sm()
                                                             .text_color(cx.theme().muted_foreground)
-                                                            .child("盲听 · 本句字幕暂时隐藏")
+                                                            .child(ui.text("盲听 · 本句字幕暂时隐藏", "Escucha sin subtítulos · Frase oculta"))
                                                             .into_any_element()
                                                     } else {
                                                         let (_,translation)=subtitles::languages(std::slice::from_ref(cue));
@@ -1262,7 +1280,7 @@ impl AppView {
                                                     .child(if saved.is_empty() {
                                                         this.button(
                                                             format!("video-cue-save-{i}"),
-                                                            "收藏本句",
+                                                            ui.text("收藏本句", "Guardar frase"),
                                                             Action::VideoSaveCue(i),
                                                             cx,
                                                         )
@@ -1279,13 +1297,13 @@ impl AppView {
                                                     } else {
                                                         this.button(
                                                             format!("video-cue-saved-{i}"),
-                                                            "已收藏",
+                                                            ui.text("已收藏", "Guardado"),
                                                             Action::SavedClips(saved),
                                                             cx,
                                                         )
                                                         .ghost()
                                                         .selected(true)
-                                                        .tooltip("已加入闪卡 · 点击管理收藏复习")
+                                                        .tooltip(ui.text("已加入闪卡 · 点击管理收藏复习", "Guardado como tarjeta · Gestionar para repasar"))
                                                         .on_mouse_down(
                                                             MouseButton::Left,
                                                             |_, _, cx| cx.stop_propagation(),
@@ -1379,7 +1397,7 @@ impl AppView {
                                     .text_sm()
                                     .text_color(cx.theme().muted_foreground)
                                     .child(
-                                        "先生成或导入英文字幕，再逐句播放、复制全文或向 AI 提问。",
+                                        ui.text("先生成或导入英文字幕，再逐句播放、复制全文或向 AI 提问。", "Genera o importa subtítulos para reproducir frase a frase, copiar la transcripción o preguntar a la IA."),
                                     ),
                             );
                         } else {
@@ -1392,7 +1410,7 @@ impl AppView {
                             let parts = uniform_list(
                                 "bilibili-parts",
                                 count,
-                                cx.processor(|this, range: std::ops::Range<usize>, _, cx| {
+                                cx.processor(move |this, range: std::ops::Range<usize>, _, cx| {
                                     range
                                         .filter_map(|i| {
                                             let series = this.video.series.as_ref()?;
@@ -1448,18 +1466,57 @@ impl AppView {
                                                                         "{} · {}",
                                                                         clock(part.duration),
                                                                         if playing {
-                                                                            "正在播放"
+                                                                            ui.text("正在播放", "Reproduciendo")
                                                                         } else if series
                                                                             .cached(i)
                                                                             .is_some()
                                                                         {
-                                                                            "已下载"
+                                                                            ui.text("已下载", "Descargado")
                                                                         } else {
-                                                                            "点击下载并播放"
+                                                                            ui.text("点击下载并播放", "Haz clic para descargar y reproducir")
                                                                         }
                                                                     )),
                                                             ),
                                                     )
+                                                    .child({
+                                                        let star_key =
+                                                            clarora_gpui::video_stars::part_key(
+                                                                series, i,
+                                                            )
+                                                            .unwrap_or_default();
+                                                        let starred =
+                                                            clarora_gpui::video_stars::is_starred(
+                                                                &this.lib, &star_key,
+                                                            );
+                                                        div()
+                                                            .id(("bili-part-star", i))
+                                                            .flex_shrink_0()
+                                                            .px_2()
+                                                            .text_lg()
+                                                            .cursor_pointer()
+                                                            .text_color(if starred {
+                                                                cx.theme().primary
+                                                            } else {
+                                                                cx.theme().muted_foreground
+                                                            })
+                                                            .child(if starred {
+                                                                "★"
+                                                            } else {
+                                                                "☆"
+                                                            })
+                                                            .on_click(cx.listener(
+                                                                move |this, _, window, cx| {
+                                                                    cx.stop_propagation();
+                                                                    this.handle(
+                                                                        Action::VideoStar(
+                                                                            star_key.clone(),
+                                                                        ),
+                                                                        window,
+                                                                        cx,
+                                                                    );
+                                                                },
+                                                            ))
+                                                    })
                                                     .on_click(cx.listener(
                                                         move |this, _, window, cx| {
                                                             if !this.tasks.foreground.is_running() {
@@ -1483,9 +1540,15 @@ impl AppView {
                             .pr_3();
                             study = study
                                 .child(div().px_3().py_2().flex().flex_col().gap_1()
-                                    .child(self.button("parts-translate-all", "全部P翻译中文",Action::VideoTranslateAll,cx).outline().disabled(self.tasks.foreground.is_running()||self.tasks.video_job.is_some()||self.video.series.is_none()))
-                                    .child(self.button("parts-transcribe-all", "全部P生成字幕",Action::VideoTranscribeAll,cx).primary().disabled(self.tasks.foreground.is_running()||self.tasks.video_job.is_some()||!self.media.session.is_video()||self.media.session.path.is_none()))
-                                    .child(div().text_xs().text_color(cx.theme().muted_foreground).child("已有字幕跳过 · 未下载的P先下载 · 可切换播放，退出应用会停止任务")))
+                                    .child(self.button("parts-translate-all", {
+                                        let name = ui.translation_name(clarora_gpui::language::TargetLang::from_library(&self.lib));
+                                        match ui {
+                                            UiLang::Zh => format!("全部P翻译{name}"),
+                                            UiLang::Es => format!("Traducir todas las partes al {name}"),
+                                        }
+                                    },Action::VideoTranslateAll,cx).outline().disabled(self.tasks.foreground.is_running()||self.tasks.video_job.is_some()||self.video.series.is_none()))
+                                    .child(self.button("parts-transcribe-all", ui.text("全部P生成字幕", "Generar subtítulos para todas las partes"),Action::VideoTranscribeAll,cx).primary().disabled(self.tasks.foreground.is_running()||self.tasks.video_job.is_some()||!self.media.session.is_video()||self.media.session.path.is_none()))
+                                    .child(div().text_xs().text_color(cx.theme().muted_foreground).child(ui.text("已有字幕跳过 · 未下载的P先下载 · 可切换播放，退出应用会停止任务", "Omite las partes con subtítulos y descarga las que faltan. Puedes cambiar de vídeo. La tarea se detiene al salir."))))
                                 .child(
                                     div()
                                         .px_3()
@@ -1497,7 +1560,7 @@ impl AppView {
                                         .child(
                                             self.button(
                                                 "previous-part",
-                                                "上一P",
+                                                ui.text("上一P", "Parte anterior"),
                                                 Action::SelectPart(
                                                     current.unwrap_or(0).saturating_sub(1),
                                                 ),
@@ -1511,7 +1574,7 @@ impl AppView {
                                         .child(
                                             self.button(
                                                 "next-part",
-                                                "下一P",
+                                                ui.text("下一P", "Parte siguiente"),
                                                 Action::SelectPart(current.unwrap_or(0) + 1),
                                                 cx,
                                             )
@@ -1524,9 +1587,9 @@ impl AppView {
                                             self.button(
                                                 "auto-next-part",
                                                 if self.video.auto_next_part {
-                                                    "自动连播 ✓"
+                                                    ui.text("自动连播 ✓", "Reproducción automática ✓")
                                                 } else {
-                                                    "自动连播"
+                                                    ui.text("自动连播", "Reproducción automática")
                                                 },
                                                 Action::AutoNextPart,
                                                 cx,
@@ -1555,7 +1618,7 @@ impl AppView {
                                     .text_sm()
                                     .text_color(cx.theme().muted_foreground)
                                     .child(
-                                        "在「导入视频」中粘贴 B 站、YouTube、抖音、TikTok、微博或 X 链接；B 站读取选集后可在这里切换。",
+                                        ui.text("在「导入视频」中粘贴 B 站、YouTube、抖音、TikTok、微博或 X 链接；B 站读取选集后可在这里切换。", "Pega un enlace de Bilibili, YouTube, Douyin, TikTok, Weibo o X en «Importar vídeo». Después puedes elegir episodios de Bilibili aquí."),
                                     ),
                             );
                         }
@@ -1605,7 +1668,7 @@ impl AppView {
                     content = content.child(
                         self.button(
                             "video-export-srt",
-                            "导出 SRT",
+                            ui.text("导出 SRT", "Exportar SRT"),
                             Action::VideoSubtitleExport,
                             cx,
                         )
@@ -1615,26 +1678,38 @@ impl AppView {
                         .flex()
                         .flex_col()
                         .gap_2()
-                        .child("字幕轨道 · 主字幕 / 第二字幕")
-                        .child(self.button(
-                            "video-external-sub",
-                            "加载外部字幕",
-                            Action::Pick("video-subtitle".into()),
-                            cx,
+                        .child(ui.text(
+                            "字幕轨道 · 主字幕 / 第二字幕",
+                            "Pistas de subtítulos · Principal y secundaria",
                         ))
+                        .child(
+                            self.surface_menu(
+                                "video-external-sub",
+                                self.ui_lang
+                                    .text("加载外部字幕", "Cargar subtítulos externos")
+                                    .into(),
+                                self.subtitle_import_options(true)
+                                    .into_iter()
+                                    .map(|(label, action)| {
+                                        (label, action, false, self.tasks.video_job.is_some())
+                                    })
+                                    .collect(),
+                                cx,
+                            ),
+                        )
                         .child(
                             div()
                                 .flex()
                                 .gap_2()
                                 .child(self.button(
                                     "sub-off",
-                                    "关闭主字幕",
+                                    ui.text("关闭主字幕", "Ocultar subtítulos principales"),
                                     Action::Subtitle(0, false),
                                     cx,
                                 ))
                                 .child(self.button(
                                     "secondary-off",
-                                    "关闭第二字幕",
+                                    ui.text("关闭第二字幕", "Ocultar subtítulos secundarios"),
                                     Action::Subtitle(0, true),
                                     cx,
                                 )),
@@ -1645,20 +1720,20 @@ impl AppView {
                             let label = track["title"]
                                 .as_str()
                                 .or(track["lang"].as_str())
-                                .unwrap_or("字幕");
+                                .unwrap_or(ui.text("字幕", "Subtítulos"));
                             tracks = tracks.child(
                                 div()
                                     .flex()
                                     .gap_2()
                                     .child(self.button(
                                         format!("sub-{key}"),
-                                        format!("主：{label}"),
+                                        format!("{} {label}", ui.text("主：", "Principal:")),
                                         Action::Subtitle(key, false),
                                         cx,
                                     ))
                                     .child(self.button(
                                         format!("secondary-{key}"),
-                                        format!("副：{label}"),
+                                        format!("{} {label}", ui.text("副：", "Secundaria:")),
                                         Action::Subtitle(key, true),
                                         cx,
                                     )),
@@ -1667,8 +1742,8 @@ impl AppView {
                     }
                     content = content
                         .child(tracks)
-                        .child(self.field("front", "片段原文"))
-                        .child(self.field("back", "片段翻译"));
+                        .child(self.field("front", ui.text("片段原文", "Texto del fragmento")))
+                        .child(self.field("back", ui.text("片段翻译", "Traducción del fragmento")));
                 }
             }
             "library" => {

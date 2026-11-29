@@ -381,14 +381,6 @@ impl Collection {
     pub fn load(lib: &Library) -> Result<Self> {
         if let Some(mut projected) = crate::video_model::projection(lib)? {
             projected.sync_groups();
-            if projected.selected.is_none() {
-                projected.selected = projected
-                    .items
-                    .iter()
-                    .find(|video| video.path.is_file())
-                    .or_else(|| projected.items.first())
-                    .map(|video| video.id.clone());
-            }
             return Ok(projected);
         }
         let settings = Self::saved_settings(&lib.db()?)?;

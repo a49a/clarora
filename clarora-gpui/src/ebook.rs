@@ -119,6 +119,9 @@ pub struct Reading {
     pub page: usize,
     pub font_size: u8,
     pub images: BTreeMap<usize, Arc<gpui::RenderImage>>,
+    /// Images for every page, keyed by (page index, block index). Continuous
+    /// reading renders all pages in one scroll view.
+    pub all_images: BTreeMap<(usize, usize), Arc<gpui::RenderImage>>,
     pub warnings: Vec<String>,
     pending_import: Option<PathBuf>,
 }
@@ -138,17 +141,33 @@ impl Reading {
     pub fn text(&self) -> String {
         self.book.pages[self.page].text()
     }
+    pub fn full_text(&self) -> String {
+        self.book
+            .pages
+            .iter()
+            .map(|page| page.text())
+            .collect::<Vec<_>>()
+            .join("\n\n")
+    }
     pub fn load(book: Arc<Book>, page: usize, cancel: &Cancel) -> Result<Self> {
         cancelled(cancel)?;
         let page = page.min(book.pages.len() - 1);
         let mut images = BTreeMap::new();
+        let mut all_images = BTreeMap::new();
         let mut warnings = vec![];
-        if book.pages[page].blocks.iter().any(|b| b.image.is_some()) {
+        if book
+            .pages
+            .iter()
+            .any(|page| page.blocks.iter().any(|b| b.image.is_some()))
+        {
             let mut zip = zip::ZipArchive::new(Cursor::new(book.source.as_ref()))?;
-            let mut pixels = 0u64;
-            for (i, block) in book.pages[page].blocks.iter().enumerate() {
-                cancelled(cancel)?;
-                if let Some(resource) = &block.image {
+            for (page_index, page_data) in book.pages.iter().enumerate() {
+                let mut pixels = 0u64;
+                for (i, block) in page_data.blocks.iter().enumerate() {
+                    cancelled(cancel)?;
+                    let Some(resource) = &block.image else {
+                        continue;
+                    };
                     let image = (|| -> Result<_> {
                         let bytes = member(&mut zip, resource, cancel)?;
                         let mut reader =
@@ -160,7 +179,7 @@ impl Reading {
                         reader.limits(limits);
                         let decoded = reader.decode()?;
                         pixels += u64::from(decoded.width()) * u64::from(decoded.height());
-                        ensure!(pixels <= 16_000_000, "本页图片尺寸过大");
+                        ensure!(pixels <= 16_000_000, "整篇图片尺寸过大");
                         let mut rgba = decoded.into_rgba8();
                         for p in rgba.chunks_exact_mut(4) {
                             p.swap(0, 2)
@@ -171,7 +190,10 @@ impl Reading {
                     })();
                     match image {
                         Ok(image) => {
-                            images.insert(i, image);
+                            if page_index == page {
+                                images.insert(i, image.clone());
+                            }
+                            all_images.insert((page_index, i), image);
                         }
                         Err(error) => {
                             warnings.push(format!("{}：图片未显示（{error}）", block.text))
@@ -186,6 +208,7 @@ impl Reading {
             page,
             font_size: 18,
             images,
+            all_images,
             warnings,
             pending_import: None,
         })

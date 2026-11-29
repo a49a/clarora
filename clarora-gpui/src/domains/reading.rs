@@ -71,7 +71,7 @@ impl Command {
 
             Command::DocumentCopy => {
                 cx.write_to_clipboard(ClipboardItem::new_string(app.document_text.clone()));
-                app.report_status(FeedbackKind::Info, "已复制当前阅读文字".into());
+                app.report_status(FeedbackKind::Info, "已复制全篇文字".into());
             }
 
             Command::PdfPage(delta) => {
@@ -145,7 +145,7 @@ impl Completed {
                     app.report_status(FeedbackKind::Info, "已取消，保留原阅读内容".into());
                 } else {
                     reading.accept_import();
-                    app.document_text = reading.text();
+                    app.document_text = reading.full_text();
                     app.pdf_path = Some(reading.book.path.clone());
                     app.pdf_image = None;
                     app.pdf_bookmarks.clear();

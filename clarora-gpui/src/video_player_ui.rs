@@ -210,6 +210,7 @@ impl AppView {
             })
     }
     pub(super) fn video_active_caption(&self, active: bool) -> String {
+        let ui = self.ui_lang;
         let blind_caption = if !active
             || !self.video.captions_enabled
             || self.video.caption_source == VideoCaptionSource::Hidden
@@ -228,10 +229,14 @@ impl AppView {
                 .as_ref()
                 .filter(|state| state.request_id == session.request_id && !state.finished)
             {
-                (state.current_play <= blind)
-                    .then(|| format!("盲听 {}/{}", state.current_play, blind))
+                (state.current_play <= blind).then(|| match ui {
+                    UiLang::Zh => format!("盲听 {}/{}", state.current_play, blind),
+                    UiLang::Es => {
+                        format!("Escucha sin subtítulos {}/{}", state.current_play, blind)
+                    }
+                })
             } else {
-                Some("盲听".into())
+                Some(ui.text("盲听", "Escucha sin subtítulos").into())
             }
         } else {
             None
@@ -258,6 +263,7 @@ impl AppView {
         height: Option<Pixels>,
         cx: &Context<Self>,
     ) -> impl IntoElement {
+        let ui = self.ui_lang;
         let active = self.video_is_active();
         let frame = self.media.snapshot.frame.clone().filter(|_| active);
         let active_caption = self.video_active_caption(active);
@@ -295,11 +301,14 @@ impl AppView {
                         .justify_center()
                         .gap_3()
                         .text_color(rgb(0x9bafa4))
-                        .child("导入或选择视频后开始学习")
+                        .child(ui.text(
+                            "导入或选择视频后开始学习",
+                            "Importa o selecciona un vídeo para estudiar",
+                        ))
                         .child(
                             self.button(
                                 "video-picture-import",
-                                "＋ 导入视频",
+                                ui.text("＋ 导入视频", "＋ Importar vídeo"),
                                 Action::VideoImport,
                                 cx,
                             )
@@ -384,6 +393,7 @@ impl AppView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let ui = self.ui_lang;
         div()
             .id("video-fullscreen")
             .size_full()
@@ -484,13 +494,13 @@ impl AppView {
                     .child(self.computer_focus_control(cx))
                     .child(self.transport_button(
                         "fullscreen-assistant",
-                        "✦ 学习助手",
+                        ui.text("✦ 学习助手", "✦ Asistente de estudio"),
                         Action::Assistant,
                         cx,
                     ))
                     .child(self.transport_button(
                         "exit-video-fullscreen",
-                        "退出全屏 · Esc",
+                        ui.text("退出全屏 · Esc", "Salir de pantalla completa · Esc"),
                         Action::VideoExitFullscreen,
                         cx,
                     )),
@@ -502,6 +512,7 @@ impl AppView {
             .into_any_element()
     }
     pub(super) fn video_controls(&self, cx: &Context<Self>) -> AnyElement {
+        let ui = self.ui_lang;
         let valid_loop = self
             .media
             .session
@@ -511,7 +522,10 @@ impl AppView {
         let current_cue = self.video_repeat_cue();
         let repeat_label = if let Some(session) = self.media.session.video_sentence() {
             if let Some(total) = session.total {
-                let mode = clarora_gpui::video_repeat::label(total);
+                let mode = match ui {
+                    UiLang::Zh => clarora_gpui::video_repeat::label(total),
+                    UiLang::Es => format!("{total} vueltas por frase"),
+                };
                 match self
                     .media
                     .snapshot
@@ -519,44 +533,82 @@ impl AppView {
                     .as_ref()
                     .filter(|state| state.request_id == session.request_id)
                 {
-                    Some(state) if state.finished => format!("{mode} · 本句完成 ▾"),
+                    Some(state) if state.finished => match ui {
+                        UiLang::Zh => format!("{mode} · 本句完成 ▾"),
+                        UiLang::Es => format!("{mode} · Frase completada ▾"),
+                    },
                     Some(state) => {
                         let blind = clarora_gpui::video_repeat::blind_plays(total);
                         if blind > 0 && state.current_play <= blind {
-                            format!("{mode} · 第 {} 遍 · 无字幕 ▾", state.current_play)
+                            match ui {
+                                UiLang::Zh => {
+                                    format!("{mode} · 第 {} 遍 · 无字幕 ▾", state.current_play)
+                                }
+                                UiLang::Es => format!(
+                                    "{mode} · Vuelta {} · Sin subtítulos ▾",
+                                    state.current_play
+                                ),
+                            }
                         } else if blind > 0 {
-                            format!("{mode} · 第 {} 遍 · 字幕 ▾", state.current_play)
+                            match ui {
+                                UiLang::Zh => {
+                                    format!("{mode} · 第 {} 遍 · 字幕 ▾", state.current_play)
+                                }
+                                UiLang::Es => format!(
+                                    "{mode} · Vuelta {} · Con subtítulos ▾",
+                                    state.current_play
+                                ),
+                            }
                         } else {
-                            format!("{mode} · 第 {} 遍 ▾", state.current_play)
+                            match ui {
+                                UiLang::Zh => format!("{mode} · 第 {} 遍 ▾", state.current_play),
+                                UiLang::Es => format!("{mode} · Vuelta {} ▾", state.current_play),
+                            }
                         }
                     }
-                    None => format!("{mode} · 准备中 ▾"),
+                    None => match ui {
+                        UiLang::Zh => format!("{mode} · 准备中 ▾"),
+                        UiLang::Es => format!("{mode} · Preparando ▾"),
+                    },
                 }
             } else {
-                "单句循环 ▾".into()
+                ui.text("单句循环 ▾", "Repetir frase ▾").into()
             }
         } else if let Some(total) = self.video.sentence_repeat {
-            let mode = clarora_gpui::video_repeat::label(total);
+            let mode = match ui {
+                UiLang::Zh => clarora_gpui::video_repeat::label(total),
+                UiLang::Es => format!("{total} vueltas por frase"),
+            };
             if self.video.cues.is_empty() {
-                format!("{mode} · 等待字幕 ▾")
+                match ui {
+                    UiLang::Zh => format!("{mode} · 等待字幕 ▾"),
+                    UiLang::Es => format!("{mode} · Esperando subtítulos ▾"),
+                }
             } else {
-                format!("{mode} · 准备中 ▾")
+                match ui {
+                    UiLang::Zh => format!("{mode} · 准备中 ▾"),
+                    UiLang::Es => format!("{mode} · Preparando ▾"),
+                }
             }
         } else {
             let mode = match self.media.session.mode {
-                PlaybackMode::Track => "单集循环",
-                PlaybackMode::Ab => "A–B 循环",
-                _ => "正常播放",
+                PlaybackMode::Track => ui.text("单集循环", "Repetir vídeo"),
+                PlaybackMode::Ab => ui.text("A–B 循环", "Repetir A–B"),
+                _ => ui.text("正常播放", "Reproducción normal"),
             };
             if self.video.pending_start.is_some() {
-                format!("{mode} · 定位中 ▾")
+                match ui {
+                    UiLang::Zh => format!("{mode} · 定位中 ▾"),
+                    UiLang::Es => format!("{mode} · Buscando ▾"),
+                }
             } else {
                 format!("{mode} ▾")
             }
         };
         let sentence_options = vec![
             (
-                "单句循环 · 重播当前句".into(),
+                ui.text("单句循环 · 重播当前句", "Repetir la frase actual")
+                    .into(),
                 Action::VideoSentenceRepeat(None, None),
                 self.media
                     .session
@@ -565,31 +617,42 @@ impl AppView {
                 current_cue.is_none(),
             ),
             (
-                "每句三遍 · 自动下一句".into(),
+                ui.text("每句三遍 · 自动下一句", "Tres vueltas por frase")
+                    .into(),
                 Action::VideoSentenceRepeat(None, Some(3)),
                 self.video.sentence_repeat == Some(3),
                 self.video.path.is_none(),
             ),
             (
-                "每句四遍 · 前两遍无字幕".into(),
+                ui.text(
+                    "每句四遍 · 前两遍无字幕",
+                    "Cuatro vueltas · Primeras dos sin subtítulos",
+                )
+                .into(),
                 Action::VideoSentenceRepeat(None, Some(4)),
                 self.video.sentence_repeat == Some(4),
                 self.video.path.is_none(),
             ),
             (
-                "每句五遍 · 自动下一句".into(),
+                ui.text("每句五遍 · 自动下一句", "Cinco vueltas por frase")
+                    .into(),
                 Action::VideoSentenceRepeat(None, Some(5)),
                 self.video.sentence_repeat == Some(5),
                 self.video.path.is_none(),
             ),
             (
-                "每句六遍 · 前三遍无字幕".into(),
+                ui.text(
+                    "每句六遍 · 前三遍无字幕",
+                    "Seis vueltas · Primeras tres sin subtítulos",
+                )
+                .into(),
                 Action::VideoSentenceRepeat(None, Some(6)),
                 self.video.sentence_repeat == Some(6),
                 self.video.path.is_none(),
             ),
             (
-                "退出逐句循环".into(),
+                ui.text("退出逐句循环", "Desactivar repetición por frase")
+                    .into(),
                 Action::VideoStopSentenceRepeat,
                 false,
                 self.media.session.video_sentence().is_none()
@@ -612,7 +675,10 @@ impl AppView {
             .into_iter()
             .map(|size| {
                 (
-                    format!("字幕 {size}px"),
+                    match ui {
+                        UiLang::Zh => format!("字幕 {size}px"),
+                        UiLang::Es => format!("Subtítulos {size} px"),
+                    },
                     Action::VideoSubtitleSize(size),
                     self.video.subtitle_size == size,
                     false,
@@ -620,19 +686,24 @@ impl AppView {
             })
             .collect::<Vec<_>>();
         options.extend(
-            [("关闭循环", 0), ("单集循环", 1), ("A–B 片段循环", 2)]
-                .into_iter()
-                .map(|(label, mode)| {
-                    (
-                        label.into(),
-                        Action::LoopMode(mode),
-                        self.media.session.mode == PlaybackMode::from_index(mode),
-                        mode == 2 && !valid_loop,
-                    )
-                }),
+            [
+                (ui.text("关闭循环", "Desactivar repetición"), 0),
+                (ui.text("单集循环", "Repetir vídeo"), 1),
+                (ui.text("A–B 片段循环", "Repetir fragmento A–B"), 2),
+            ]
+            .into_iter()
+            .map(|(label, mode)| {
+                (
+                    label.into(),
+                    Action::LoopMode(mode),
+                    self.media.session.mode == PlaybackMode::from_index(mode),
+                    mode == 2 && !valid_loop,
+                )
+            }),
         );
         options.push((
-            "A–B 精听工具".into(),
+            ui.text("A–B 精听工具", "Controles del fragmento A–B")
+                .into(),
             Action::VideoPrecision,
             self.video.precision,
             false,
@@ -657,7 +728,7 @@ impl AppView {
                     .child(self.player_icon(
                         "video-back",
                         "rewind",
-                        format!("后退 {SEEK_STEP} 秒 · ←"),
+                        match ui { UiLang::Zh => format!("后退 {SEEK_STEP} 秒 · ←"), UiLang::Es => format!("Retroceder {SEEK_STEP} s · ←") },
                         Action::Seek(-SEEK_STEP),
                         cx,
                     ))
@@ -670,9 +741,9 @@ impl AppView {
                                 "pause"
                             },
                             if self.video_playback_paused() {
-                                "播放 · 空格"
+                                ui.text("播放 · 空格", "Reproducir · Espacio")
                             } else {
-                                "暂停 · 空格"
+                                ui.text("暂停 · 空格", "Pausar · Espacio")
                             },
                             Action::Play,
                             cx,
@@ -684,7 +755,7 @@ impl AppView {
                     .child(self.player_icon(
                         "video-forward",
                         "forward",
-                        format!("前进 {SEEK_STEP} 秒 · →"),
+                        match ui { UiLang::Zh => format!("前进 {SEEK_STEP} 秒 · →"), UiLang::Es => format!("Avanzar {SEEK_STEP} s · →") },
                         Action::Seek(SEEK_STEP),
                         cx,
                     ))
@@ -707,15 +778,16 @@ impl AppView {
                             row.child(
                                 self.player_menu(
                                     "video-repeat-tail",
-                                    format!(
-                                        "尾音 {:.2}s ▾",
+                                    match ui { UiLang::Zh => format!("尾音 {:.2}s ▾",
                                         self.video.repeat_tail_ms as f64 / 1000.
-                                    ),
+                                    ), UiLang::Es => format!("Margen {:.2} s ▾",
+                                        self.video.repeat_tail_ms as f64 / 1000.
+                                    ) },
                                     [200, 350, 500, 650]
                                         .into_iter()
                                         .map(|ms| {
                                             (
-                                                format!("逐句尾音 {:.2}s", ms as f64 / 1000.),
+                                                match ui { UiLang::Zh => format!("逐句尾音 {:.2}s", ms as f64 / 1000.), UiLang::Es => format!("Margen de frase {:.2} s", ms as f64 / 1000.) },
                                                 Action::VideoRepeatTail(ms),
                                                 self.video.repeat_tail_ms == ms,
                                                 false,
@@ -745,7 +817,7 @@ impl AppView {
                                 } else {
                                     "volume"
                                 },
-                                format!("音量 {:.0}% · 点击静音 / 恢复", self.media.volume),
+                                match ui { UiLang::Zh => format!("音量 {:.0}% · 点击静音 / 恢复", self.media.volume), UiLang::Es => format!("Volumen {:.0}% · Alternar silencio", self.media.volume) },
                                 Action::Mute,
                                 cx,
                             ))
@@ -755,16 +827,16 @@ impl AppView {
                         self.transport_button(
                             "video-captions-toggle",
                             if self.video.captions_enabled {
-                                "字幕：开"
+                                ui.text("字幕：开", "Mostrar subtítulos")
                             } else {
-                                "字幕：关"
+                                ui.text("字幕：关", "Ocultar subtítulos")
                             },
                             Action::VideoCaptions,
                             cx,
                         )
                         .selected(self.video.captions_enabled),
                     )
-                    .child(self.player_menu("video-options", "设置 ▾".into(), options, cx))
+                    .child(self.player_menu("video-options", ui.text("设置 ▾", "Ajustes ▾").into(), options, cx))
                     .child(
                         self.player_icon(
                             "video-fullscreen-toggle",
@@ -773,7 +845,7 @@ impl AppView {
                             } else {
                                 "fullscreen"
                             },
-                            "全屏 / 退出全屏 · F11；双击画面也可全屏",
+                            ui.text("全屏 / 退出全屏 · F11；双击画面也可全屏", "Alternar pantalla completa · F11 o doble clic en el vídeo"),
                             Action::VideoFullscreen,
                             cx,
                         )
@@ -805,12 +877,12 @@ impl AppView {
                                                 .session
                                                 .loop_a
                                                 .map(clip_clock)
-                                                .unwrap_or("设起点".into())
+                                                .unwrap_or(ui.text("设起点", "Fijar inicio").into())
                                         ),
                                         Action::Mark(true),
                                         cx,
                                     )
-                                    .tooltip("将当前播放位置设为 A 点"),
+                                    .tooltip(ui.text("将当前播放位置设为 A 点", "Fijar A en la posición actual")),
                                 )
                                 .child(
                                     self.transport_button(
@@ -821,18 +893,18 @@ impl AppView {
                                                 .session
                                                 .loop_b
                                                 .map(clip_clock)
-                                                .unwrap_or("设终点".into())
+                                                .unwrap_or(ui.text("设终点", "Fijar fin").into())
                                         ),
                                         Action::Mark(false),
                                         cx,
                                     )
                                     .disabled(self.media.session.loop_a.is_none())
-                                    .tooltip("将当前位置设为 B 点，自动循环此片段"),
+                                    .tooltip(ui.text("将当前位置设为 B 点，自动循环此片段", "Fijar B e iniciar la repetición")),
                                 )
                                 .child(
                                     self.transport_button(
                                         "video-clear-loop",
-                                        "清除",
+                                        ui.text("清除", "Borrar"),
                                         Action::VideoClearLoop,
                                         cx,
                                     )
@@ -846,7 +918,7 @@ impl AppView {
                                 .child(
                                     self.transport_button(
                                         "video-clip",
-                                        "存为片段闪卡",
+                                        ui.text("存为片段闪卡", "Guardar fragmento como tarjeta"),
                                         Action::Clip,
                                         cx,
                                     )
@@ -862,17 +934,17 @@ impl AppView {
                                 .child(
                                     self.transport_button(
                                         "video-prev-sentence",
-                                        "上一句",
+                                        ui.text("上一句", "Frase anterior"),
                                         Action::VideoSentence(false),
                                         cx,
                                     )
-                                    .tooltip("上一句 · Shift+←")
+                                    .tooltip(ui.text("上一句 · Shift+←", "Frase anterior · Mayús+←"))
                                     .disabled(!self.can_move_video_sentence(false)),
                                 )
                                 .child(
                                     self.transport_button(
                                         "video-repeat-sentence",
-                                        "重听本句",
+                                        ui.text("重听本句", "Volver a escuchar la frase"),
                                         Action::VideoRepeatCue,
                                         cx,
                                     )
@@ -881,18 +953,18 @@ impl AppView {
                                 .child(
                                     self.transport_button(
                                         "video-next-sentence",
-                                        "下一句",
+                                        ui.text("下一句", "Frase siguiente"),
                                         Action::VideoSentence(true),
                                         cx,
                                     )
-                                    .tooltip("下一句 · Shift+→")
+                                    .tooltip(ui.text("下一句 · Shift+→", "Frase siguiente · Mayús+→"))
                                     .disabled(!self.can_move_video_sentence(true)),
                                 )
                                 .child(
                                     div()
                                         .text_xs()
                                         .text_color(rgb(0x9bafa4))
-                                        .child("A → B 自动循环 · 进度条金色标记为边界"),
+                                        .child(ui.text("A → B 自动循环 · 进度条金色标记为边界", "Repetición A → B · Los marcadores dorados delimitan el fragmento")),
                                 ),
                         ),
                 )

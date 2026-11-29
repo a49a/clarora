@@ -206,18 +206,56 @@ impl AppView {
         }
         Ok(true)
     }
+    pub(super) fn video_current_star_button(&self, cx: &Context<Self>) -> AnyElement {
+        let ui = self.ui_lang;
+        let key = if let Some(series) = &self.video.series {
+            series
+                .current
+                .and_then(|index| clarora_gpui::video_stars::part_key(series, index))
+        } else {
+            self.media.session.path.as_ref().and_then(|path| {
+                self.video
+                    .collection
+                    .items
+                    .iter()
+                    .find(|video| &video.path == path)
+                    .map(clarora_gpui::video_stars::video_key)
+            })
+        };
+        let Some(key) = key else {
+            return div().into_any_element();
+        };
+        let starred = clarora_gpui::video_stars::is_starred(&self.lib, &key);
+        self.button(
+            "video-current-star",
+            if starred {
+                ui.text("★ 已星标", "★ Destacado")
+            } else {
+                ui.text("☆ 星标", "☆ Destacar")
+            },
+            Action::VideoStar(key),
+            cx,
+        )
+        .outline()
+        .into_any_element()
+    }
+
     pub(super) fn video_group_header_menu(&self, cx: &Context<Self>) -> AnyElement {
+        let ui = self.ui_lang;
         let busy = self.tasks.foreground.is_running();
         let filter = self.video.group.clone();
         let label = if filter.is_empty() {
-            "全部视频".to_string()
+            ui.text("全部视频", "Todos los vídeos").to_string()
         } else if filter == video_library::UNGROUPED {
-            "未分组".to_string()
+            ui.text("未分组", "Sin grupo").to_string()
         } else {
             filter.chars().take(16).collect::<String>()
         };
         let mut options = vec![(
-            format!("全部视频 · {}", self.video.collection.items.len()),
+            match ui {
+                UiLang::Zh => format!("全部视频 · {}", self.video.collection.items.len()),
+                UiLang::Es => format!("Todos los vídeos · {}", self.video.collection.items.len()),
+            },
             Action::VideoGroupFilter(String::new()),
             filter.is_empty(),
             false,
@@ -231,29 +269,36 @@ impl AppView {
             ));
         }
         options.push((
-            format!(
-                "未分组 · {}",
-                self.video.collection.group_count(video_library::UNGROUPED)
-            ),
+            match ui {
+                UiLang::Zh => format!(
+                    "未分组 · {}",
+                    self.video.collection.group_count(video_library::UNGROUPED)
+                ),
+                UiLang::Es => format!(
+                    "Sin grupo · {}",
+                    self.video.collection.group_count(video_library::UNGROUPED)
+                ),
+            },
             Action::VideoGroupFilter(video_library::UNGROUPED.into()),
             filter == video_library::UNGROUPED,
             false,
         ));
         options.push((
-            "＋ 新建分组".to_string(),
+            ui.text("＋ 新建分组", "＋ Nuevo grupo").to_string(),
             Action::VideoGroupNew,
             false,
             busy,
         ));
         if !filter.is_empty() && filter != video_library::UNGROUPED {
             options.push((
-                "重命名当前分组…".to_string(),
+                ui.text("重命名当前分组…", "Cambiar nombre del grupo…")
+                    .to_string(),
                 Action::VideoGroupRename,
                 false,
                 busy,
             ));
             options.push((
-                "删除当前分组…".to_string(),
+                ui.text("删除当前分组…", "Eliminar grupo…").to_string(),
                 Action::VideoGroupDelete,
                 false,
                 busy,
@@ -261,15 +306,22 @@ impl AppView {
         }
         self.group_menu(
             "video-header-group",
-            format!("视频分组：{label} ▾"),
+            match ui {
+                UiLang::Zh => format!("视频分组：{label} ▾"),
+                UiLang::Es => format!("Grupo de vídeos: {label} ▾"),
+            },
             options,
-            "切换视频分组，管理当前分组",
+            ui.text(
+                "切换视频分组，管理当前分组",
+                "Elegir o gestionar el grupo de vídeos",
+            ),
             cx,
         )
         .into_any_element()
     }
 
     pub(super) fn video_collection_panel(&self, cx: &Context<Self>) -> AnyElement {
+        let ui = self.ui_lang;
         let busy = self.tasks.foreground.is_running();
         let filter = self.video.group.clone();
         let groups = self.video.collection.groups.clone();
@@ -286,16 +338,17 @@ impl AppView {
                 div()
                     .text_xs()
                     .text_color(cx.theme().muted_foreground)
-                    .child("B 站分 P 视频可在「选集」中切换"),
+                    .child(ui.text(
+                        "B 站分 P 视频可在「选集」中切换",
+                        "Cambia de parte de Bilibili en «Episodios»",
+                    )),
             );
         let mut shown = 0;
-        for video in self
-            .video
-            .collection
-            .items
-            .iter()
-            .filter(|video| video_library::matches_group(video, &filter))
-        {
+        for video in self.video.collection.items.iter().filter(|video| {
+            video_library::matches_group(video, &filter)
+                && (!self.video.star_only
+                    || clarora_gpui::video_stars::video_starred(&self.lib, video))
+        }) {
             shown += 1;
             let key = video.id.clone();
             let selected = self.video.collection.selected.as_ref() == Some(&key);
@@ -303,21 +356,28 @@ impl AppView {
             let can_download = video.can_download();
             let resume = self.resume_state(video);
             let primary = if missing && can_download {
-                ("下载并播放", Action::VideoSelect(key.clone()))
+                (
+                    ui.text("下载并播放", "Descargar y reproducir"),
+                    Action::VideoSelect(key.clone()),
+                )
             } else {
                 match resume {
-                    clarora_gpui::video_progress::Resume::Continue => {
-                        ("继续播放", Action::VideoSelect(key.clone()))
-                    }
-                    clarora_gpui::video_progress::Resume::Replay => {
-                        ("重播", Action::VideoSelectFromStart(key.clone()))
-                    }
-                    clarora_gpui::video_progress::Resume::None if selected => {
-                        ("从头播放", Action::VideoSelect(key.clone()))
-                    }
-                    clarora_gpui::video_progress::Resume::None => {
-                        ("选择播放", Action::VideoSelect(key.clone()))
-                    }
+                    clarora_gpui::video_progress::Resume::Continue => (
+                        ui.text("继续播放", "Reanudar"),
+                        Action::VideoSelect(key.clone()),
+                    ),
+                    clarora_gpui::video_progress::Resume::Replay => (
+                        ui.text("重播", "Volver a reproducir"),
+                        Action::VideoSelectFromStart(key.clone()),
+                    ),
+                    clarora_gpui::video_progress::Resume::None if selected => (
+                        ui.text("从头播放", "Reproducir desde el inicio"),
+                        Action::VideoSelect(key.clone()),
+                    ),
+                    clarora_gpui::video_progress::Resume::None => (
+                        ui.text("选择播放", "Seleccionar y reproducir"),
+                        Action::VideoSelect(key.clone()),
+                    ),
                 }
             };
             let source = if video.series.is_some() {
@@ -330,12 +390,15 @@ impl AppView {
                     .next()
                     .and_then(|folder| folder.to_str())
                     .and_then(process::VideoSource::from_cache_folder)
-                    .map_or("在线视频", process::VideoSource::label)
+                    .map_or(
+                        ui.text("在线视频", "Vídeo en línea"),
+                        process::VideoSource::label,
+                    )
             } else {
-                "本地文件"
+                ui.text("本地文件", "Archivo local")
             };
             let group_label = if video.group.is_empty() {
-                "未分组"
+                ui.text("未分组", "Sin grupo")
             } else {
                 video.group.as_str()
             };
@@ -346,7 +409,7 @@ impl AppView {
                 .unwrap_or_default();
             let click_key = key.clone();
             let mut video_groups = vec![(
-                "未分组".to_string(),
+                ui.text("未分组", "Sin grupo").to_string(),
                 Action::VideoSetGroup(key.clone(), String::new()),
                 video.group.is_empty(),
                 busy,
@@ -422,13 +485,16 @@ impl AppView {
                             .child(format!(
                                 "{} · {source}",
                                 if missing && can_download {
-                                    "仅保存来源链接 · 播放时下载"
+                                    ui.text(
+                                        "仅保存来源链接 · 播放时下载",
+                                        "Solo enlace guardado · Se descargará al reproducir",
+                                    )
                                 } else if missing {
-                                    "文件已移动或删除"
+                                    ui.text("文件已移动或删除", "El archivo se movió o se eliminó")
                                 } else if selected {
-                                    "当前选中"
+                                    ui.text("当前选中", "Selección actual")
                                 } else {
-                                    "已收藏"
+                                    ui.text("已收藏", "Guardado")
                                 }
                             )),
                     )
@@ -442,9 +508,15 @@ impl AppView {
                                     cx.theme().primary
                                 })
                                 .child(if missing {
-                                    "手工关联的本地原件已丢失"
+                                    ui.text(
+                                        "手工关联的本地原件已丢失",
+                                        "No se encuentra el archivo local vinculado",
+                                    )
                                 } else {
-                                    "已保留本地原件 · 轻量备份不会省略"
+                                    ui.text(
+                                        "已保留本地原件 · 轻量备份不会省略",
+                                        "Se conservará el archivo original en la copia ligera",
+                                    )
                                 }),
                         )
                     })
@@ -453,17 +525,30 @@ impl AppView {
                             div()
                                 .text_xs()
                                 .text_color(cx.theme().muted_foreground)
-                                .child(format!(
-                                    "共 {} P · 已下载 {} P{}",
-                                    series.parts.len(),
-                                    (0..series.parts.len())
-                                        .filter(|i| series.cached(*i).is_some())
-                                        .count(),
-                                    series
-                                        .current
-                                        .map(|i| format!(" · 上次 P{}", i + 1))
-                                        .unwrap_or_default()
-                                )),
+                                .child(match ui {
+                                    UiLang::Zh => format!(
+                                        "共 {} P · 已下载 {} P{}",
+                                        series.parts.len(),
+                                        (0..series.parts.len())
+                                            .filter(|i| series.cached(*i).is_some())
+                                            .count(),
+                                        series
+                                            .current
+                                            .map(|i| format!(" · 上次 P{}", i + 1))
+                                            .unwrap_or_default()
+                                    ),
+                                    UiLang::Es => format!(
+                                        "{} partes · {} descargadas{}",
+                                        series.parts.len(),
+                                        (0..series.parts.len())
+                                            .filter(|i| series.cached(*i).is_some())
+                                            .count(),
+                                        series
+                                            .current
+                                            .map(|i| format!(" · 上次 P{}", i + 1))
+                                            .unwrap_or_default()
+                                    ),
+                                }),
                         )
                     })
                     .child(
@@ -473,6 +558,44 @@ impl AppView {
                             .truncate()
                             .child(path_label),
                     )
+                    .child(if let Some(series) = &video.series {
+                        let starred = clarora_gpui::video_stars::starred_parts(&self.lib, series);
+                        div()
+                            .text_xs()
+                            .text_color(if starred > 0 {
+                                cx.theme().primary
+                            } else {
+                                cx.theme().muted_foreground
+                            })
+                            .child(if starred > 0 {
+                                match ui {
+                                    UiLang::Zh => format!("★ {starred} 个星标 P"),
+                                    UiLang::Es => format!("★ {starred} partes destacadas"),
+                                }
+                            } else {
+                                ui.text(
+                                    "在「选集」里给单个 P 加星标",
+                                    "Marca partes individuales en «Episodios»",
+                                )
+                                .into()
+                            })
+                    } else {
+                        let key = clarora_gpui::video_stars::video_key(video);
+                        let starred = clarora_gpui::video_stars::is_starred(&self.lib, &key);
+                        div().child(
+                            self.button(
+                                SharedString::from(format!("video-star-{key}")),
+                                if starred {
+                                    ui.text("★ 重点复习", "★ Repasar destacadas")
+                                } else {
+                                    ui.text("☆ 加星标", "☆ Destacar")
+                                },
+                                Action::VideoStar(key),
+                                cx,
+                            )
+                            .outline(),
+                        )
+                    })
                     .child(
                         div()
                             .flex()
@@ -492,7 +615,7 @@ impl AppView {
                                 v.child(
                                     self.button(
                                         SharedString::from(format!("video-relink-{key}")),
-                                        "关联本地文件",
+                                        ui.text("关联本地文件", "Vincular archivo local"),
                                         Action::VideoRelink(key.clone()),
                                         cx,
                                     )
@@ -506,7 +629,7 @@ impl AppView {
                                     v.child(
                                         self.button(
                                             SharedString::from(format!("video-from-start-{key}")),
-                                            "从头播放",
+                                            ui.text("从头播放", "Reproducir desde el inicio"),
                                             Action::VideoSelectFromStart(key.clone()),
                                             cx,
                                         )
@@ -518,7 +641,7 @@ impl AppView {
                                 v.child(
                                     self.button(
                                         SharedString::from(format!("video-episodes-{key}")),
-                                        "查看选集",
+                                        ui.text("查看选集", "Ver episodios"),
                                         Action::VideoEpisodes(key.clone()),
                                         cx,
                                     )
@@ -527,14 +650,14 @@ impl AppView {
                             })
                             .child(self.button_menu(
                                 SharedString::from(format!("video-group-{key}")),
-                                "移动到分组".into(),
+                                ui.text("移动到分组", "Mover a un grupo").into(),
                                 video_groups,
                                 cx,
                             ))
                             .child(
                                 self.button(
                                     SharedString::from(format!("video-remove-{key}")),
-                                    "移除收藏",
+                                    ui.text("移除收藏", "Quitar de la biblioteca"),
                                     Action::VideoRemove(key),
                                     cx,
                                 )
@@ -543,21 +666,45 @@ impl AppView {
                     ),
             );
         }
+        if self.video.star_only
+            && self
+                .video
+                .collection
+                .items
+                .iter()
+                .all(|video| !clarora_gpui::video_stars::video_starred(&self.lib, video))
+        {
+            return div()
+                .p_5()
+                .text_sm()
+                .text_color(cx.theme().muted_foreground)
+                .child(ui.text(
+                    "还没有星标视频。在视频或 B 站分 P 上点 ☆，即可加入重点复习。",
+                    "Marca un vídeo o una parte de Bilibili con ☆ para incluirla en este repaso.",
+                ))
+                .into_any_element();
+        }
         if self.video.collection.items.is_empty() {
-            body = body.child(
-                div()
-                    .p_4()
-                    .flex()
-                    .flex_col()
-                    .gap_2()
-                    .child(div().text_lg().child("收藏想学的视频"))
-                    .child(
-                        div()
-                            .text_sm()
-                            .text_color(cx.theme().muted_foreground)
-                            .child("点击标题栏「＋导入视频」添加本地文件或粘贴视频链接。"),
-                    ),
-            );
+            body =
+                body.child(
+                    div()
+                        .p_4()
+                        .flex()
+                        .flex_col()
+                        .gap_2()
+                        .child(div().text_lg().child(
+                            ui.text("收藏想学的视频", "Guarda los vídeos que quieras estudiar"),
+                        ))
+                        .child(
+                            div()
+                                .text_sm()
+                                .text_color(cx.theme().muted_foreground)
+                                .child(ui.text(
+                                "点击标题栏「＋导入视频」添加本地文件或粘贴视频链接。",
+                                "Usa «＋ Importar vídeo» para añadir un archivo o pegar un enlace.",
+                            )),
+                        ),
+                );
         } else if shown == 0 {
             body = body
                 .child(
@@ -565,11 +712,14 @@ impl AppView {
                         .p_4()
                         .text_sm()
                         .text_color(cx.theme().muted_foreground)
-                        .child("这个分组还没有视频。可以切换分组，或导入新视频到当前分组。"),
+                        .child(ui.text(
+                            "这个分组还没有视频。可以切换分组，或导入新视频到当前分组。",
+                            "Este grupo está vacío. Cambia de grupo o importa un vídeo aquí.",
+                        )),
                 )
                 .child(self.button(
                     "video-group-show-all",
-                    "查看全部视频",
+                    ui.text("查看全部视频", "Ver todos los vídeos"),
                     Action::VideoGroupFilter(String::new()),
                     cx,
                 ));
