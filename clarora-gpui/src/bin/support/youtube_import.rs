@@ -578,10 +578,15 @@ marker="$(dirname "$0")/.clarora-yt-dlp-fixture"
 [ -f "$marker" ] || exit 3
 fixtures="$(cat "$marker")"
 dir=""
+browser=""
 prev=""
 for arg in "$@"; do
     if [ "$prev" = "--paths" ]; then
         dir="$arg"
+    fi
+    if [ "$prev" = "--cookies-from-browser" ]; then
+        [ -z "$browser" ] || exit 6
+        browser="$arg"
     fi
     prev="$arg"
 done
@@ -639,10 +644,19 @@ case "$*" in
         echo "ERROR: [youtube] AUTHFIXTURE: Sign in to confirm you’re not a bot. Use --cookies-from-browser or --cookies for the authentication." >&2
         exit 7 ;;
     *COOKIEFIXTU*)
+        [ "$browser" = edge ] || { echo "expected --cookies-from-browser edge" >&2; exit 6; } ;;
+    *EDGECOPY001*|*EDGEDPAPI01*|*EDGENOFILE1*|*EDGEPRIVATE|*CHROMECOPY1*)
         case "$*" in
-            *"--cookies-from-browser chrome"*) ;;
-            *) echo "missing --cookies-from-browser chrome" >&2; exit 6 ;;
-        esac ;;
+            *CHROMECOPY1) [ "$browser" = chrome ] || exit 6 ;;
+            *) [ "$browser" = edge ] || exit 6 ;;
+        esac
+        case "$*" in
+            *EDGECOPY001|*CHROMECOPY1) echo "ERROR: Could not copy Chrome cookie database." >&2 ;;
+            *EDGEDPAPI01) echo "ERROR: Failed to decrypt with DPAPI." >&2 ;;
+            *EDGENOFILE1) echo 'FileNotFoundError: could not find edge cookies database in "fixture"' >&2 ;;
+            *EDGEPRIVATE) echo "ERROR: [youtube] EDGEPRIVATE: Private video" >&2 ;;
+        esac
+        exit 7 ;;
     *FAILFIXTURE*) exit 5 ;;
 esac
 file="$dir/$name"
@@ -699,7 +713,7 @@ printf '"%s"\n' "$file"
             process::VideoSource::YouTube,
             &lib.root,
             "https://youtu.be/COOKIEFIXTU",
-            Some(process::YoutubeBrowser::Chrome),
+            Some(process::YoutubeBrowser::Edge),
             &process::cancel_token(),
         )?;
         ensure!(
@@ -712,6 +726,65 @@ printf '"%s"\n' "$file"
             fs::read_dir(&cache)?.count() == cached + 1,
             "Cookie 重试未使用独立缓存"
         );
+        let cookie_failures = [
+            (
+                "EDGECOPY001",
+                process::YoutubeBrowser::Edge,
+                "完全退出 Edge",
+            ),
+            (
+                "EDGEDPAPI01",
+                process::YoutubeBrowser::Edge,
+                "Edge 的 Cookie 无法解密",
+            ),
+            (
+                "EDGENOFILE1",
+                process::YoutubeBrowser::Edge,
+                "未找到 Edge 的 Cookie",
+            ),
+            (
+                "EDGEPRIVATE",
+                process::YoutubeBrowser::Edge,
+                "Private video",
+            ),
+            (
+                "CHROMECOPY1",
+                process::YoutubeBrowser::Chrome,
+                "完全退出 Chrome",
+            ),
+        ]
+        .into_iter()
+        .map(|(id, browser, expected)| -> Result<Value> {
+            let error = process::download_youtube_with(
+                &lib.root,
+                &format!("https://youtu.be/{id}"),
+                Some(browser),
+                &process::cancel_token(),
+            )
+            .expect_err("Cookie 失败被当作下载成功");
+            let message = format!("{error:#}");
+            ensure!(
+                message.contains(expected)
+                    && (browser != process::YoutubeBrowser::Edge || !message.contains("Chrome"))
+                    && !process::is_video_auth_error(&error),
+                "{browser:?} 下载失败提示错误：{message}"
+            );
+            if ["EDGEDPAPI01", "EDGENOFILE1"].contains(&id) {
+                ensure!(message.contains("清除浏览器选择"), "浏览器更换步骤缺失");
+            }
+            ensure!(
+                fs::read_dir(&cache)?.count() == cached + 1,
+                "Cookie 失败留下了下载暂存目录"
+            );
+            Ok(json!({"browser":browser.id(),"video_id":id,"message":message}))
+        })
+        .collect::<Result<Vec<_>>>()?;
+        results.push(json!({
+            "workflow":"YouTube Edge 和 Chrome 的 Cookie 读取错误按实际浏览器呈现",
+            "passed":true,
+            "successful_browser":"edge",
+            "failures":cookie_failures
+        }));
         ensure!(
             process::YoutubeBrowser::from_id("chrome") == Some(process::YoutubeBrowser::Chrome)
                 && process::YoutubeBrowser::from_id("bogus").is_none(),

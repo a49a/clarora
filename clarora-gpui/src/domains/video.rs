@@ -1158,7 +1158,7 @@ impl AppView {
         origin_revision: u64,
         group: String,
     ) {
-        self.begin_scoped(
+        let started = self.begin_scoped(
             TaskScope::Application,
             &format!("正在下载 {} 视频…", source.label()),
             move |lib, cancel, _| {
@@ -1203,6 +1203,9 @@ impl AppView {
                 }
             },
         );
+        if started {
+            self.video.import_active = true;
+        }
     }
     fn open_video_group_dialog(
         &mut self,
@@ -1585,28 +1588,26 @@ impl AppView {
                 let retry_group = group.clone();
                 let browser = *browser;
                 browsers = browsers.child(
-                    Button::new(SharedString::from(format!(
-                        "video-auth-{}",
-                        browser.id()
-                    )))
-                    .label(browser.label())
-                    .outline()
-                    .on_click(move |_, window, cx| {
-                        let _ = weak.update(cx, |this, cx| {
-                            let _ = this.lib.set_setting("youtube_cookie_browser", browser.id());
-                            this.video.youtube_browser = Some(browser);
-                            let group = this.resolve_import_group(&retry_group);
-                            this.begin_external_download(
-                                source,
-                                retry_url.clone(),
-                                Some(browser),
-                                origin,
-                                group,
-                            );
-                            cx.notify();
-                        });
-                        window.close_dialog(cx);
-                    }),
+                    Button::new(SharedString::from(format!("video-auth-{}", browser.id())))
+                        .label(browser.label())
+                        .outline()
+                        .on_click(move |_, window, cx| {
+                            let _ = weak.update(cx, |this, cx| {
+                                let _ =
+                                    this.lib.set_setting("youtube_cookie_browser", browser.id());
+                                this.video.youtube_browser = Some(browser);
+                                let group = this.resolve_import_group(&retry_group);
+                                this.begin_external_download(
+                                    source,
+                                    retry_url.clone(),
+                                    Some(browser),
+                                    origin,
+                                    group,
+                                );
+                                cx.notify();
+                            });
+                            window.close_dialog(cx);
+                        }),
                 );
             }
             dialog
@@ -1622,8 +1623,7 @@ impl AppView {
                     div()
                         .text_sm()
                         .child(format!(
-                            "{} 拒绝了匿名下载。请先在浏览器中打开 {} 并登录或刷新页面，再选择该浏览器重试。",
-                            source.label(),
+                            "请先在浏览器中打开 {} 并登录或刷新页面，再选择该浏览器重试。",
                             source.label()
                         )),
                 )

@@ -782,7 +782,7 @@ impl Render for VideoImport {
                         )
                         .child(
                             Button::new("video-import-clear-youtube")
-                                .label(ui.text("清除登录", "Borrar sesión"))
+                                .label(ui.text("清除浏览器选择", "Olvidar navegador"))
                                 .small()
                                 .outline()
                                 .on_click(cx.listener(|this, _, _, cx| {

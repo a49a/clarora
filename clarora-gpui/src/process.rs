@@ -699,7 +699,8 @@ fn download_into(
             "--".into(),
             url.to_owned(),
         ]);
-        let output = run(&yt, &args, cancel, Duration::from_secs(1800))?;
+        let output = run(&yt, &args, cancel, Duration::from_secs(1800))
+            .map_err(|error| describe_browser_download_error(browser, error))?;
         ensure!(!cancel.load(Ordering::SeqCst), "已取消");
         let file = output
             .lines()
@@ -721,6 +722,36 @@ fn download_into(
     }
     result
 }
+
+fn describe_browser_download_error(
+    browser: Option<YoutubeBrowser>,
+    error: anyhow::Error,
+) -> anyhow::Error {
+    let Some(browser) = browser else {
+        return error;
+    };
+    let name = browser.label();
+    let detail = error.to_string().to_ascii_lowercase();
+    // yt-dlp uses the same database-copy error for Chromium-based browsers.
+    if detail.contains("could not copy chrome cookie database")
+        || detail.contains("could not copy chromium cookie database")
+    {
+        anyhow::anyhow!(
+            "无法读取 {name} 的 Cookie。请完全退出 {name}（包括后台进程），再重试导入。"
+        )
+    } else if detail.contains("failed to decrypt with dpapi") {
+        anyhow::anyhow!(
+            "{name} 的 Cookie 无法解密。请在「导入视频」中清除浏览器选择，再改用已登录 YouTube 的 Firefox 重试。"
+        )
+    } else if detail.contains(&format!("could not find {} cookies database", browser.id())) {
+        anyhow::anyhow!(
+            "未找到 {name} 的 Cookie。请用 {name} 登录 YouTube 后重试，也可在「导入视频」中清除浏览器选择并改用其他浏览器。"
+        )
+    } else {
+        error
+    }
+}
+
 /// A subtitle file written next to a downloaded video by yt-dlp. Prefer an
 /// English track, then Chinese, then any remaining SRT/VTT track.
 fn subtitle_language_tag(tag: &str) -> bool {
