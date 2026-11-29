@@ -18,11 +18,13 @@ pub fn run(lib: &Library, results: &mut Vec<Value>) -> Result<()> {
     std::fs::write(&video, b"identity fixture")?;
     let cues = vec![
         Cue {
+            track: None,
             start: 0.,
             end: 1.5,
             text: "First sentence about retrieval practice.".into(),
         },
         Cue {
+            track: None,
             start: 3.,
             end: 5.,
             text: "Second sentence says spaced review helps memory.".into(),
@@ -75,6 +77,7 @@ pub fn run(lib: &Library, results: &mut Vec<Value>) -> Result<()> {
         "修改字幕串旧会话"
     );
     let huge = vec![Cue {
+        track: None,
         start: 0.,
         end: 1.,
         text: "中".repeat(120001),

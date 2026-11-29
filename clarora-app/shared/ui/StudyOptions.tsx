@@ -1,3 +1,4 @@
+import { uiText as t } from '../data/uiLanguage';
 import { useCallback, useEffect, useId, useMemo, useRef, useState, type MutableRefObject, type ReactNode } from 'react';
 import { AccessibilityInfo, Dimensions, findNodeHandle, Platform, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { useAppTheme } from './ThemeContext';
@@ -161,8 +162,8 @@ export function StudyOptions({ label, title, children, open, onVisibilityChange,
     >
       <View style={[styles.panelHead, { borderBottomColor: theme.border }]}>
         <Text ref={titleRef} accessibilityRole="header" style={[styles.panelTitle, { color: theme.text }]}>{title}</Text>
-        <Pressable accessibilityRole="button" accessibilityLabel="完成" onPress={close} style={styles.panelDone} hitSlop={8}>
-          <Text style={[styles.panelDoneText, { color: theme.accent }]}>完成</Text>
+        <Pressable accessibilityRole="button" accessibilityLabel={t("完成", "Listo")} onPress={close} style={styles.panelDone} hitSlop={8}>
+          <Text style={[styles.panelDoneText, { color: theme.accent }]}>{t("完成", "Listo")}</Text>
         </Pressable>
       </View>
       <ScrollView style={styles.panelBodyScroll} contentContainerStyle={styles.panelBody} keyboardShouldPersistTaps="handled">
@@ -193,7 +194,7 @@ export function StudyOptions({ label, title, children, open, onVisibilityChange,
     portal.mount(portalId, (
       <>
         <Pressable
-          accessibilityRole="button" accessibilityLabel="关闭设置面板"
+          accessibilityRole="button" accessibilityLabel={t("关闭设置面板", "Cerrar ajustes")}
           style={[StyleSheet.absoluteFill, { backgroundColor: layout.maskColor, zIndex: 0 }]}
           onPress={event => handleBackdropPress(event.nativeEvent.pageX, event.nativeEvent.pageY)}
         />
@@ -225,7 +226,7 @@ export function StudyOptions({ label, title, children, open, onVisibilityChange,
       <Text style={{ color: theme.textSecondary, fontSize: 13, fontWeight: '600' }}>{entryLabel} {direction === 'down' ? '▾' : '▴'}</Text>
     </Pressable>
     {open && inlineDesktop && geometry && <Pressable
-      accessibilityRole="button" accessibilityLabel="关闭设置面板"
+      accessibilityRole="button" accessibilityLabel={t("关闭设置面板", "Cerrar ajustes")}
       style={{ position: 'absolute', left: -geometry.anchor.x, top: -geometry.anchor.y,
         width: Dimensions.get('window').width, height: Dimensions.get('window').height, zIndex: 0 }}
       onPress={event => handleBackdropPress(event.nativeEvent.pageX, event.nativeEvent.pageY)}

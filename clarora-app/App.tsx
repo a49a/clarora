@@ -23,6 +23,7 @@ import { ThemeProvider, useAppTheme } from "./shared/ui/ThemeContext";
 import { getSetting, setSetting } from "./shared/data/database";
 import { PomodoroProvider, formatPomodoroClock, usePomodoro } from "./shared/ui/PomodoroContext";
 import { useAIChat } from "./shared/ui/AIChatProvider";
+import { uiText as t, useUiLang } from "./shared/data/uiLanguage";
 
 const screens = [
   { key: "discover", label: "随便学学", detail: "Discover" },
@@ -70,6 +71,33 @@ const navigationGroups: Array<{ key: string; label: string; screens: ScreenKey[]
   { key: "library", label: "资料库", screens: ["audio-manager", "pdf", "graph", "ocr"] },
   { key: "tools", label: "学习工具", screens: ["stats", "meditation"] },
 ];
+const screenLabelsEs: Partial<Record<ScreenKey, string>> = {
+  discover: "Aprender libremente",
+  flashcard: "Repaso de tarjetas",
+  listening: "Audio",
+  speaking: "Práctica oral",
+  video: "Vídeo",
+  ocr: "Texto desde imagen",
+  pdf: "Documentos",
+  "audio-manager": "Gestión de audio",
+  graph: "Vocabulario",
+  stats: "Estadísticas",
+  meditation: "Meditación",
+  settings: "Ajustes",
+  profile: "Mi espacio",
+};
+const tabLabelsEs: Partial<Record<MobileTabKey, string>> = {
+  assistant: "IA",
+  listening: "Audio",
+  flashcard: "Tarjetas",
+  profile: "Mi espacio",
+};
+const groupLabelsEs: Record<string, string> = {
+  practice: "Práctica",
+  library: "Biblioteca",
+  tools: "Herramientas",
+};
+
 type ListeningSelection = {
   practiceId: string | null;
   audioId: string | null;
@@ -81,6 +109,7 @@ const LAST_ACTIVE_SCREEN_SETTING = "last_active_screen";
 
 function Shell() {
   const { theme } = useAppTheme();
+  const uiLang = useUiLang();
   const pomodoro = usePomodoro();
   const assistant = useAIChat();
   const isMobile = Platform.OS === "android" || Platform.OS === "ios";
@@ -105,8 +134,8 @@ function Shell() {
     setExpandedGroup(navigationGroups.find(group => group.screens.includes(activeKey))?.key ?? null);
   }, [activeKey]);
   const pomodoroStatus = pomodoro.paused
-    ? "已暂停"
-    : pomodoro.phase === "focus" ? "专注中" : "休息中";
+    ? t("已暂停", "En pausa")
+    : pomodoro.phase === "focus" ? t("专注中", "Enfoque") : t("休息中", "Descanso");
 
   // Restore the last workspace as well as its audio selection. This keeps a
   // relaunch in focused listening study rather than dropping the learner back
@@ -317,6 +346,7 @@ function Shell() {
     const mobileActiveTab: MobileTabKey = assistant.visible
       ? "assistant"
       : mobileProfileKeys.includes(activeKey) ? "profile" : activeKey;
+    const clipboardHint = t("检测到剪贴板有链接", "Hay un enlace en el portapapeles");
     return (
       <RootView style={styles.mobileRoot}>
         <View style={styles.mobileContent}>{activeContent}</View>
@@ -335,16 +365,16 @@ function Shell() {
               borderColor: theme.border,
               backgroundColor: theme.surface,
             }}
-            accessibilityLabel="检测到剪贴板有链接"
+            accessibilityLabel={clipboardHint}
           >
             <Text style={{ flex: 1, color: theme.textSecondary, fontSize: 12 }}>
-              检测到剪贴板有链接
+              {clipboardHint}
             </Text>
-            <Pressable accessibilityRole="button" accessibilityLabel="粘贴剪贴板视频链接" onPress={() => void videoImport.pasteClipboard()}>
-              <Text style={{ color: theme.accent, fontWeight: "700", fontSize: 12 }}>粘贴导入</Text>
+            <Pressable accessibilityRole="button" accessibilityLabel={t("粘贴剪贴板视频链接", "Pegar enlace de vídeo del portapapeles")} onPress={() => void videoImport.pasteClipboard()}>
+              <Text style={{ color: theme.accent, fontWeight: "700", fontSize: 12 }}>{t("粘贴导入", "Pegar e importar")}</Text>
             </Pressable>
-            <Pressable accessibilityRole="button" accessibilityLabel="忽略剪贴板提示" onPress={videoImport.dismissClipboard}>
-              <Text style={{ color: theme.textMuted, fontSize: 12 }}>忽略</Text>
+            <Pressable accessibilityRole="button" accessibilityLabel={t("忽略剪贴板提示", "Descartar aviso del portapapeles")} onPress={videoImport.dismissClipboard}>
+              <Text style={{ color: theme.textMuted, fontSize: 12 }}>{t("忽略", "Descartar")}</Text>
             </Pressable>
           </View>
         ) : null}
@@ -360,12 +390,12 @@ function Shell() {
                 </View>
                 <View style={styles.mobileTimerActions}>
                   <Pressable style={styles.mobileTimerActionBtn} onPress={pomodoro.togglePause}
-                    accessibilityRole="button" accessibilityLabel={pomodoro.paused ? "继续专注" : "暂停专注"}>
-                    <Text style={styles.mobileTimerActionText}>{pomodoro.paused ? "继续" : "暂停"}</Text>
+                    accessibilityRole="button" accessibilityLabel={pomodoro.paused ? t("继续专注", "Reanudar concentración") : t("暂停专注", "Pausar concentración")}>
+                    <Text style={styles.mobileTimerActionText}>{pomodoro.paused ? t("继续", "Continuar") : t("暂停", "Pausar")}</Text>
                   </Pressable>
                   <Pressable style={styles.mobileTimerActionBtn} onPress={pomodoro.reset}
-                    accessibilityRole="button" accessibilityLabel="重置专注计时">
-                    <Text style={styles.mobileTimerActionText}>重置</Text>
+                    accessibilityRole="button" accessibilityLabel={t("重置专注计时", "Reiniciar temporizador")}>
+                    <Text style={styles.mobileTimerActionText}>{t("重置", "Reiniciar")}</Text>
                   </Pressable>
                 </View>
               </View>
@@ -384,14 +414,14 @@ function Shell() {
                   </Pressable>
                   <Pressable
                     accessibilityRole="button"
-                    accessibilityLabel="开始专注"
+                    accessibilityLabel={t("开始专注", "Empezar a concentrarse")}
                     onPress={() => {
                       setTimerExpanded(false);
                       pomodoro.start();
                     }}
                     style={({ pressed }) => [styles.mobileTimerStart, pressed && styles.pressedTab]}
                   >
-                    <Text style={styles.mobileTimerStartText}>▶ 开始</Text>
+                    <Text style={styles.mobileTimerStartText}>{t("▶ 开始", "▶ Empezar")}</Text>
                   </Pressable>
                 </View>
                 {timerExpanded && (
@@ -421,7 +451,7 @@ function Shell() {
                 <Pressable
                   key={tab.key}
                   accessibilityRole="tab"
-                  accessibilityLabel={tab.accessibilityLabel}
+                  accessibilityLabel={uiLang === 'es' ? (tabLabelsEs[tab.key] ?? tab.label) : tab.accessibilityLabel}
                   accessibilityState={{ selected: active }}
                   onPress={() => {
                     if (tab.key === "assistant") assistant.launch();
@@ -433,7 +463,7 @@ function Shell() {
                     {tab.icon}
                   </Text>
                   <Text style={[styles.mobileTabText, active && styles.mobileTabTextActive]} numberOfLines={1}>
-                    {tab.label}
+                    {uiLang === 'es' ? (tabLabelsEs[tab.key] ?? tab.label) : tab.label}
                   </Text>
                 </Pressable>
               );
@@ -452,7 +482,7 @@ function Shell() {
       onPress={() => openScreen(key)}
       style={({ pressed }) => [styles.tab, nested && styles.nestedTab, active && styles.activeTab, pressed && styles.pressedTab]}>
       <View style={[styles.navMarker, active && styles.navMarkerActive]} />
-      <Text style={[styles.tabText, active && styles.activeTabText]}>{screen.label}</Text>
+      <Text style={[styles.tabText, active && styles.activeTabText]}>{uiLang === 'es' ? (screenLabelsEs[screen.key] ?? screen.label) : screen.label}</Text>
     </Pressable>;
   };
 
@@ -466,10 +496,10 @@ function Shell() {
             <Image source={require("./assets/clarora-mark.png")} style={styles.brandMark} />
             <View>
               <Text style={styles.brand}>Clarora</Text>
-              <Text style={styles.brandDetail}>给学习留一点空间</Text>
+              <Text style={styles.brandDetail}>{t("给学习留一点空间", "Reserva tiempo para estudiar")}</Text>
             </View>
           </View>
-          <Text style={styles.sectionLabel}>开始学习</Text>
+          <Text style={styles.sectionLabel}>{t("开始学习", "Empezar a estudiar")}</Text>
           <View style={styles.navigation}>
             {primaryKeys.map(key => navigationItem(key))}
           </View>
@@ -479,14 +509,14 @@ function Shell() {
               const selected = group.screens.includes(activeKey);
               return <View key={group.key}>
                 <Pressable accessibilityRole="button" accessibilityState={{ expanded }}
-                  accessibilityLabel={`${group.label}，${expanded ? '收起' : '展开'}`}
+                  accessibilityLabel={`${uiLang === 'es' ? (groupLabelsEs[group.key] ?? group.label) : group.label}`}
                   onPress={() => setExpandedGroup(expanded ? null : group.key)}
                   style={({ pressed }) => [styles.groupHeading, pressed && styles.pressedTab]}>
-                  <Text style={[styles.groupLabel, selected && styles.activeTabText]}>{group.label}</Text>
+                  <Text style={[styles.groupLabel, selected && styles.activeTabText]}>{uiLang === 'es' ? (groupLabelsEs[group.key] ?? group.label) : group.label}</Text>
                   <Text style={styles.groupChevron}>{expanded ? '⌄' : '›'}</Text>
                 </Pressable>
                 {expanded && <View style={styles.groupChildren}>{group.screens.map(key => navigationItem(key, true))}</View>}
-                {!expanded && selected && <Text style={styles.collapsedLocation}>{screens.find(screen => screen.key === activeKey)?.label}</Text>}
+                {!expanded && selected && <Text style={styles.collapsedLocation}>{(() => { const current = screens.find(screen => screen.key === activeKey); return current ? (uiLang === 'es' ? (screenLabelsEs[current.key] ?? current.label) : current.label) : ''; })()}</Text>}
               </View>;
             })}
           </View>
@@ -495,7 +525,7 @@ function Shell() {
           <View style={styles.sidebarPomodoro}>
             <Pressable accessibilityRole="button" accessibilityState={{ expanded: timerExpanded }}
               onPress={() => setTimerExpanded(value => !value)} style={styles.timerHeader}>
-              <Text style={styles.groupLabel}>专注计时</Text>
+              <Text style={styles.groupLabel}>{t("专注计时", "Temporizador de concentración")}</Text>
               <Text style={styles.groupChevron}>{timerExpanded ? '⌄' : '›'}</Text>
             </Pressable>
             {pomodoro.running ? (
@@ -515,10 +545,10 @@ function Shell() {
                 </View>
                 <View style={styles.pomodoroActions}>
                   <Pressable style={styles.pomodoroActionBtn} onPress={pomodoro.togglePause}>
-                    <Text style={styles.pomodoroActionText}>{pomodoro.paused ? "继续" : "暂停"}</Text>
+                    <Text style={styles.pomodoroActionText}>{pomodoro.paused ? t("继续", "Continuar") : t("暂停", "Pausar")}</Text>
                   </Pressable>
                   {timerExpanded && <Pressable style={styles.pomodoroActionBtn} onPress={pomodoro.reset}>
-                    <Text style={styles.pomodoroActionText}>重置</Text>
+                    <Text style={styles.pomodoroActionText}>{t("重置", "Reiniciar")}</Text>
                   </Pressable>}
                 </View>
               </>
@@ -548,11 +578,11 @@ function Shell() {
                     style={styles.pomodoroInput}
                     value={customFocusInput}
                     onChangeText={setCustomFocusInput}
-                    placeholder="自定义"
+                    placeholder={t("自定义", "Personalizado")}
                     placeholderTextColor={theme.textMuted}
                     keyboardType="number-pad"
                   />
-                  <Text style={styles.pomodoroInputUnit}>分钟</Text>
+                  <Text style={styles.pomodoroInputUnit}>{t("分钟", "minutos")}</Text>
                   <Pressable
                     style={styles.pomodoroStartBtn}
                     onPress={() => {
@@ -563,7 +593,7 @@ function Shell() {
                       );
                     }}
                   >
-                    <Text style={styles.pomodoroStartText}>开始专注</Text>
+                    <Text style={styles.pomodoroStartText}>{t("开始专注", "Empezar a concentrarse")}</Text>
                   </Pressable>
                 </View>
               </>

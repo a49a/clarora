@@ -8,6 +8,7 @@ impl AppView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Result<()> {
+        let ui = self.ui_lang;
         ensure!(
             !self.tasks.foreground.is_running(),
             "请完成或取消当前任务后再导入文件夹"
@@ -26,7 +27,9 @@ impl AppView {
             .iter()
             .find(|row| text(row, "id") == self.audio.practice_id)
             .map(|row| (text(row, "id"), text(row, "name")));
-        let input = cx.new(|cx| InputState::new(window, cx).placeholder("练习组名称"));
+        let input = cx.new(|cx| {
+            InputState::new(window, cx).placeholder(ui.text("练习组名称", "Nombre del grupo"))
+        });
         input.update(cx, |input, cx| {
             input.set_value(folder.clone(), window, cx);
         });
@@ -42,21 +45,21 @@ impl AppView {
             let confirm_error = error.clone();
             let current_error = error.borrow().clone();
             let mut dialog = dialog
-                .title("导入音频文件夹")
+                .title(ui.text("导入音频文件夹", "Importar carpeta de audio"))
                 .confirm()
                 .w((window.viewport_size().width - px(32.)).min(px(520.)))
                 .margin_top(((window.viewport_size().height - px(360.)) / 2.).max(px(16.)))
                 .button_props(
                     DialogButtonProps::default()
-                        .cancel_text("取消")
-                        .ok_text("新建组并导入"),
+                        .cancel_text(ui.text("取消", "Cancelar"))
+                        .ok_text(ui.text("新建组并导入", "Crear grupo e importar")),
                 )
                 .child(
                     div()
                         .text_sm()
                         .text_color(cx.theme().muted_foreground)
                         .line_clamp(2)
-                        .child(format!("文件夹：{}", path.display())),
+                        .child(match ui { UiLang::Zh => format!("文件夹：{}", path.display()), UiLang::Es => format!("Carpeta: {}", path.display()) }),
                 );
             if let Some((group, name)) = current.clone() {
                 let current_view = confirm.clone();
@@ -66,11 +69,11 @@ impl AppView {
                     .child(
                         div()
                             .text_sm()
-                            .child(format!("当前练习组：{name}")),
+                            .child(match ui { UiLang::Zh => format!("当前练习组：{name}"), UiLang::Es => format!("Grupo actual: {name}") }),
                     )
                     .child(
                         Button::new("folder-import-current")
-                            .label("导入当前组")
+                            .label(ui.text("导入当前组", "Importar al grupo actual"))
                             .outline()
                             .w_full()
                             .on_click(move |_, window, cx| {
@@ -99,7 +102,7 @@ impl AppView {
                         div()
                             .text_sm()
                             .text_color(cx.theme().muted_foreground)
-                            .child("或新建练习组"),
+                            .child(ui.text("或新建练习组", "O crea un grupo")),
                     );
             }
             dialog
@@ -107,7 +110,7 @@ impl AppView {
                     div()
                         .text_xs()
                         .text_color(cx.theme().muted_foreground)
-                        .child(if current.is_some() { "新建练习组名称" } else { "练习组名称" }),
+                        .child(if current.is_some() { ui.text("新建练习组名称", "Nombre del grupo nuevo") } else { ui.text("练习组名称", "Nombre del grupo") }),
                 )
                 .child(Input::new(&input).small())
                 .child(
@@ -115,10 +118,10 @@ impl AppView {
                         .text_sm()
                         .text_color(cx.theme().muted_foreground)
                         .child(match &current {
-                            Some((_, name)) => format!(
-                                "导入当前组会直接加入「{name}」；新建组会使用下方名称。同名音频会逐条报告。"
-                            ),
-                            None => "文件夹内的音频会导入这个练习组。同名练习组会复用，同组同名音频会逐条报告。".into(),
+                            Some((_, name)) => match ui { UiLang::Zh => format!("导入当前组会直接加入「{name}」；新建组会使用下方名称。同名音频会逐条报告。"
+                            ), UiLang::Es => format!("Importa directamente a «{name}» o usa el nombre de abajo para crear otro grupo. Se indicarán los audios con nombres duplicados."
+                            ) },
+                            None => ui.text("文件夹内的音频会导入这个练习组。同名练习组会复用，同组同名音频会逐条报告。", "Se importarán los audios al grupo indicado. Se reutilizará un grupo con ese nombre y se indicarán los archivos con nombres duplicados.").into(),
                         }),
                 )
                 .when(!current_error.is_empty(), |dialog| {

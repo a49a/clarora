@@ -414,7 +414,7 @@ impl Command {
                     let mut score = ai::score(&reference, &actual)?;
                     let duration = cues.last().map(|c| c.end).unwrap_or(0.);
                     let wpm = if duration > 0. { (score["words"].as_f64().unwrap_or(0.) * 60. / duration).round() } else { 0. };
-                    let feedback = ai::chat(&lib, "用简短中文给出跟读建议。只能依据识别文本评价，不推断发音音质。", &score.to_string(), &[], &cancel, |_| {}).unwrap_or_else(|_| "已完成识别文本对齐；未取得 AI 点评。".into());
+                    let feedback = ai::chat(&lib, clarora_gpui::language::TargetLang::from_library(&lib).shadowing_feedback(), &score.to_string(), &[], &cancel, |_| {}).unwrap_or_else(|_| "已完成识别文本对齐；未取得 AI 点评。".into());
                     ensure!(!cancel.load(Ordering::SeqCst), "已取消");
                     score["attemptId"] = json!(id());
                     score["kind"] = json!("shadow");

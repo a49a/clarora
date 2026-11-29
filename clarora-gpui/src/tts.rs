@@ -442,6 +442,7 @@ pub fn generate(
         );
         let sentence = sentences.get(index).context("Kokoro 时间段多于原文句数")?;
         cues.push(Cue {
+            track: None,
             start: samples[0] as f64 / sample_rate as f64,
             end: samples[1] as f64 / sample_rate as f64,
             text: sentence.clone(),

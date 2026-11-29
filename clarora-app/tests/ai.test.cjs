@@ -63,6 +63,13 @@ test('translation preserves original timing and rejects missing translated lines
   const bad = setup(config, { choices: [{ message: { content: '["你好"]' } }] });
   await assert.rejects(bad.api.translateSubtitlesFile('/s.srt', 's.srt'), /数量不符/);
 });
+test('subtitle request uses its captured target in both prompts', async () => {
+  const s = setup(config, { choices: [{ message: { content: '["Hola","Mundo"]' } }] });
+  await s.api.translateSubtitlesFile('/s.srt', 's.srt', { lang: 'es', mode: 'bilingual' });
+  const [system, user] = JSON.parse(s.requests[0].body).messages;
+  assert.match(system.content, /Responde en español/);
+  assert.match(user.content, /natural Spanish/);
+});
 test('OCR supports a vision-only configuration and persists local results', async () => {
   const s = setup({ ...config, model: '' }); const { pageId } = await s.api.ocrPage('/image.png', 'image.png');
   assert.equal(await s.api.waitForOcr(pageId), 'answer');

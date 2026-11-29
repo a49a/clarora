@@ -23,7 +23,7 @@ impl State {
                 .as_ref()
                 .map(|r| {
                     if chinese_only {
-                        chinese_hint(&r.cue.text)
+                        translation_hint(&r.cue)
                     } else {
                         r.cue.text.clone()
                     }
@@ -136,6 +136,14 @@ pub fn chinese_hint(text: &str) -> String {
         })
         .collect::<Vec<_>>()
         .join("\n")
+}
+
+pub fn translation_hint(cue: &Cue) -> String {
+    match cue.translation_language() {
+        Some(crate::language::TargetLang::Es) => cue.parts().1,
+        Some(crate::language::TargetLang::Zh) => chinese_hint(&cue.parts().1),
+        None => String::new(),
+    }
 }
 
 /// A click must still refer to a valid cue in the current source timeline.

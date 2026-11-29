@@ -231,7 +231,7 @@ impl AppView {
 
 fn same_cues(a: &[Cue], b: &[Cue]) -> bool {
     a.len() == b.len()
-        && a.iter()
-            .zip(b)
-            .all(|(a, b)| a.start == b.start && a.end == b.end && a.text == b.text)
+        && a.iter().zip(b).all(|(a, b)| {
+            a.start == b.start && a.end == b.end && a.text == b.text && a.track == b.track
+        })
 }

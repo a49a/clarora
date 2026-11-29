@@ -16,7 +16,8 @@ impl Command {
             leave_video_sentence: match self {
                 Command::Pick(kind) => {
                     kind != "video"
-                        && !(kind == "video-subtitle" && app.video.pending_start.is_some())
+                        && !(kind.starts_with("video-subtitle")
+                            && app.video.pending_start.is_some())
                 }
                 _ => false,
             },

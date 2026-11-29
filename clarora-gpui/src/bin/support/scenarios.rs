@@ -159,6 +159,28 @@ let lib = Library::open(output.join(format!("audio-library-{}", data::id())))?;
             results,
         )
     },
+    "--video-library-only",1,1 => {
+let lib = Library::open(output.join(format!("video-library-{}", data::id())))?;
+        video_library::run(
+            &lib,
+            &PathBuf::from(
+                args.get(3)
+                    .context("缺少媒体夹具：--video-library-only <video.mp4>")?,
+            ),
+            results,
+        )
+    },
+    "--video-translation-only",1,1 => {
+let lib = Library::open(output.join(format!("video-translation-{}", data::id())))?;
+        video_translation::run(
+            &lib,
+            &PathBuf::from(
+                args.get(3)
+                    .context("缺少媒体夹具：--video-translation-only <video.mp4>")?,
+            ),
+            results,
+        )
+    },
     "--video-light-backup-only",1,1 => {
 let lib = Library::open(output.join(format!("video-light-backup-{}", data::id())))?;
         video_light_backup::run(

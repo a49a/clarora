@@ -78,10 +78,12 @@ fn transcript_runs(
 
 impl AppView {
     pub(super) fn video_subtitle_toolbar(&self, cx: &Context<Self>) -> AnyElement {
+        let ui = self.ui_lang;
         let busy = self.tasks.foreground.is_running() || self.tasks.video_job.is_some();
         let no_media = !self.media.session.is_video() || self.media.session.path.is_none();
         let no_cues = self.video.cues.is_empty();
-        let has_chinese = video_subtitles::has_chinese(&self.video.cues);
+        let target = clarora_gpui::language::TargetLang::from_library(&self.lib);
+        let has_translation = subtitles::has_translation(&self.video.cues, target);
         let no_english = self.video.transcript.text.is_empty();
         let scope = self
             .video
@@ -95,53 +97,71 @@ impl AppView {
                         .is_some_and(|part| part.path.is_some() && part.path == self.video.path)
                 })
             })
-            .map(|index| format!("当前 P{}", index + 1))
-            .unwrap_or_else(|| "本视频".into());
+            .map(|index| match ui {
+                UiLang::Zh => format!("当前 P{}", index + 1),
+                UiLang::Es => format!("Parte actual P{}", index + 1),
+            })
+            .unwrap_or_else(|| ui.text("本视频", "Vídeo actual").into());
         let collection = self
             .video
             .series
             .as_ref()
-            .map(|series| format!("整个合集 · {} P", series.parts.len()))
-            .unwrap_or_else(|| "整个合集".into());
+            .map(|series| match ui {
+                UiLang::Zh => format!("整个合集 · {} P", series.parts.len()),
+                UiLang::Es => format!("Colección completa · {} partes", series.parts.len()),
+            })
+            .unwrap_or_else(|| ui.text("整个合集", "Colección completa").into());
         let stronger = self.stronger_local_model();
-        let more = vec![
+        let mut more = self
+            .subtitle_import_options(true)
+            .into_iter()
+            .map(|(label, action)| (label, action, false, no_media || busy))
+            .collect::<Vec<_>>();
+        more.extend([
             (
-                "当前视频 · 导入英文字幕".into(),
-                Action::Pick("video-subtitle".into()),
-                false,
-                no_media || busy,
-            ),
-            (
-                "复制选中文字".into(),
+                ui.text("复制选中文字", "Copiar texto seleccionado").into(),
                 Action::CopySelectedSubtitle,
                 false,
                 !self.has_subtitle_selection(),
             ),
             (
-                "当前视频 · 复制双语字幕".into(),
+                ui.text(
+                    "当前视频 · 复制双语字幕",
+                    "Copiar subtítulos bilingües del vídeo",
+                )
+                .into(),
                 Action::VideoCopySubtitle(None),
                 false,
                 no_cues,
             ),
             (
-                "当前视频 · 导出 SRT".into(),
+                ui.text("当前视频 · 导出 SRT", "Exportar SRT del vídeo")
+                    .into(),
                 Action::VideoSubtitleExport,
                 false,
                 no_cues,
             ),
             (
-                format!("{collection} · 生成英文字幕"),
+                match ui {
+                    UiLang::Zh => format!("{collection} · 生成英文字幕"),
+                    UiLang::Es => format!("{collection} · Generar subtítulos en inglés"),
+                },
                 Action::VideoTranscribeAll,
                 false,
                 self.video.series.is_none() || busy || no_media,
             ),
             (
-                format!("{collection} · 翻译中文字幕"),
+                match ui {
+                    UiLang::Zh => format!("{collection} · 翻译{}字幕", ui.translation_name(target)),
+                    UiLang::Es => {
+                        format!("{collection} · Traducir al {}", ui.translation_name(target))
+                    }
+                },
                 Action::VideoTranslateAll,
                 false,
                 self.video.series.is_none() || busy,
             ),
-        ];
+        ]);
         div()
             .id("video-subtitle-toolbar")
             .flex_shrink_0()
@@ -167,7 +187,7 @@ impl AppView {
                             .child(
                                 self.button(
                                     "video-subtitles-mode-cues",
-                                    "逐句字幕",
+                                    ui.text("逐句字幕", "Subtítulos por frase"),
                                     Action::VideoTranscriptMode(false),
                                     cx,
                                 )
@@ -179,7 +199,7 @@ impl AppView {
                             .child(
                                 self.button(
                                     "video-subtitles-mode-english",
-                                    "英文全文",
+                                    ui.text("英文全文", "Transcripción en inglés"),
                                     Action::VideoTranscriptMode(true),
                                     cx,
                                 )
@@ -194,9 +214,9 @@ impl AppView {
                             self.button(
                                 "video-follow",
                                 if self.video.follow {
-                                    "跟随 ✓"
+                                    ui.text("跟随 ✓", "Seguir ✓")
                                 } else {
-                                    "跟随"
+                                    ui.text("跟随", "Seguir")
                                 },
                                 Action::VideoFollow,
                                 cx,
@@ -205,7 +225,7 @@ impl AppView {
                             .selected(self.video.follow)
                             .h(px(28.))
                             .px_2()
-                            .tooltip("播放时将当前字幕句保持在列表中间"),
+                            .tooltip(ui.text("播放时将当前字幕句保持在列表中间", "Centra el subtítulo actual durante la reproducción")),
                         )
                     }),
             )
@@ -219,9 +239,9 @@ impl AppView {
                         self.button(
                             "video-transcribe",
                             if no_cues {
-                                "生成字幕"
+                                ui.text("生成字幕", "Generar subtítulos")
                             } else {
-                                "重新生成"
+                                ui.text("重新生成", "Volver a generar")
                             },
                             Action::VideoTranscribe,
                             cx,
@@ -237,10 +257,10 @@ impl AppView {
                     .child(
                         self.button(
                             "video-translate-zh",
-                            if has_chinese {
-                                "重新翻译"
+                            if has_translation {
+                                ui.text("重新翻译", "Volver a traducir").to_string()
                             } else {
-                                "翻译中文"
+                                match ui { UiLang::Zh => format!("翻译{}", ui.translation_name(target)), UiLang::Es => format!("Traducir al {}", ui.translation_name(target)) }
                             },
                             Action::VideoTranslate,
                             cx,
@@ -250,17 +270,21 @@ impl AppView {
                         .min_w_0()
                         .h(px(32.))
                         .px_2()
-                        .disabled(no_cues || busy || no_media)
-                        .tooltip(if has_chinese {
-                            "已有中文字幕；重新翻译会覆盖现有译文"
+                        .disabled(no_english || busy || no_media)
+                        .tooltip(if has_translation {
+                            match ui { UiLang::Zh => format!("已有{}字幕；重新翻译会覆盖现有译文", ui.translation_name(target)), UiLang::Es => format!("Ya hay subtítulos en {}. Si traduces de nuevo, se sustituirán.", ui.translation_name(target)) }
                         } else {
-                            "将英文字幕翻译为中文，保留原文与时间轴"
+                            match ui { UiLang::Zh => format!("将英文字幕翻译为{}，保留原文与时间轴",
+                                ui.translation_name(target)
+                            ), UiLang::Es => format!("Traduce al {} y conserva el original y los tiempos",
+                                ui.translation_name(target)
+                            ) }
                         }),
                     )
                     .child(
                         self.button(
                             "video-transcribe-stronger",
-                            "更高精度重转写",
+                            ui.text("更高精度重转写", "Transcribir con mayor precisión"),
                             Action::VideoTranscribeStronger,
                             cx,
                         )
@@ -273,18 +297,19 @@ impl AppView {
                             stronger
                                 .as_ref()
                                 .map(|(model, _)| {
-                                    format!(
-                                        "用 {} 重新识别当前视频，覆盖英文字幕和已有中文译文",
+                                    match ui { UiLang::Zh => format!("用 {} 重新识别当前视频，覆盖英文字幕和已有中文译文",
                                         model.name
-                                    )
+                                    ), UiLang::Es => format!("Usa {} para volver a transcribir y sustituir los subtítulos actuales",
+                                        model.name
+                                    ) }
                                 })
                                 .unwrap_or_else(|| {
-                                    "仅当已下载更高精度的同语言本机模型时可用；可在设置 → 语音模型下载"
+                                    ui.text("仅当已下载更高精度的同语言本机模型时可用；可在设置 → 语音模型下载", "Descarga un modelo local más preciso para el mismo idioma en Ajustes → Modelos de voz.")
                                         .into()
                                 }),
                         ),
                     )
-                    .child(self.surface_menu("video-subtitle-more", "更多 ▾".into(), more, cx)),
+                    .child(self.surface_menu("video-subtitle-more", ui.text("更多 ▾", "Más ▾").into(), more, cx)),
             )
             .child(
                 div()
@@ -295,9 +320,9 @@ impl AppView {
                         self.button(
                             "video-transcript-copy",
                             if self.video.transcript_selection.is_some() {
-                                "复制选中"
+                                ui.text("复制选中", "Copiar selección")
                             } else {
-                                "复制英文全文"
+                                ui.text("复制英文全文", "Copiar transcripción en inglés")
                             },
                             Action::VideoCopyTranscript,
                             cx,
@@ -309,15 +334,15 @@ impl AppView {
                         .h(px(32.))
                         .px_2()
                         .disabled(no_english)
-                        .tooltip("复制当前视频的全部英文字幕，不含中文与时间戳"),
+                        .tooltip(ui.text("复制当前视频的全部英文字幕，不含中文与时间戳", "Copia los subtítulos en inglés sin marcas de tiempo")),
                     )
                     .child(
                         self.button(
                             "video-transcript-ask",
                             if self.video.transcript_selection.is_some() {
-                                "向选中提问"
+                                ui.text("向选中提问", "Preguntar sobre la selección")
                             } else {
-                                "向全文提问"
+                                ui.text("向全文提问", "Preguntar sobre la transcripción")
                             },
                             Action::VideoAskTranscript,
                             cx,
@@ -329,7 +354,7 @@ impl AppView {
                         .h(px(32.))
                         .px_2()
                         .disabled(no_english)
-                        .tooltip("将当前英文全文放入学习助手，检查引用后再发送问题"),
+                        .tooltip(ui.text("将当前英文全文放入学习助手，检查引用后再发送问题", "Adjunta la transcripción al asistente para revisarla antes de preguntar")),
                     ),
             )
             .child(
@@ -337,12 +362,13 @@ impl AppView {
                     .text_xs()
                     .text_color(cx.theme().muted_foreground)
                     .child(if no_english {
-                        format!("{scope} · 生成或导入英文字幕后可复制与提问")
+                        match ui { UiLang::Zh => format!("{scope} · 生成或导入英文字幕后可复制与提问"), UiLang::Es => format!("{scope} · Genera o importa subtítulos en inglés para copiar o preguntar") }
                     } else {
-                        format!(
-                            "{scope} · 英文 {} 句 · 约 {} 词",
+                        match ui { UiLang::Zh => format!("{scope} · 英文 {} 句 · 约 {} 词",
                             self.video.transcript.cue_count, self.video.transcript.word_count
-                        )
+                        ), UiLang::Es => format!("{scope} · {} frases en inglés · unas {} palabras",
+                            self.video.transcript.cue_count, self.video.transcript.word_count
+                        ) }
                     }),
             )
             .into_any_element()
@@ -447,6 +473,7 @@ impl AppView {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let ui = self.ui_lang;
         let paragraphs = self.video.transcript_paragraphs.clone();
         let selection = self.video.transcript_selection;
         let body = if self.video.transcript.text.is_empty() {
@@ -454,7 +481,7 @@ impl AppView {
                 .p_4()
                 .text_sm()
                 .text_color(cx.theme().muted_foreground)
-                .child("暂无可读取的英文全文。请先生成字幕，或从「更多」导入英文字幕。")
+                .child(ui.text("暂无可读取的英文全文。请先生成字幕，或从「更多」导入英文字幕。", "Genera subtítulos o impórtalos en inglés desde «Más» para consultar la transcripción."))
                 .into_any_element()
         } else {
             let selection_color = cx.theme().selection;

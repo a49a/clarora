@@ -7,6 +7,7 @@ impl AppView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Result<()> {
+        let ui = self.ui_lang;
         ensure!(self.page == "library", "请在音频管理中选择要移除的音频");
         ensure!(!self.tasks.foreground.is_running(), "请等待当前任务完成");
         ensure!(!ids.is_empty(), "请先选择音频");
@@ -25,7 +26,10 @@ impl AppView {
                     .map(|row| text(row, "name"))
             })
             .collect::<Option<Vec<_>>>()
-            .context("所选音频或练习组已改变，请重新选择")?;
+            .context(ui.text(
+                "所选音频或练习组已改变，请重新选择",
+                "Cambió el audio o el grupo. Vuelve a seleccionar.",
+            ))?;
         let group_name = self
             .audio
             .practices
@@ -61,31 +65,31 @@ impl AppView {
                     div()
                         .text_sm()
                         .text_color(cx.theme().muted_foreground)
-                        .child(format!("另有 {} 条已选音频", names.len() - 30)),
+                        .child(match ui { UiLang::Zh => format!("另有 {} 条已选音频", names.len() - 30), UiLang::Es => format!("Y {} audios más", names.len() - 30) }),
                 );
             }
             dialog
-                .title(format!("移除 {} 条音频记录？", names.len()))
+                .title(match ui { UiLang::Zh => format!("移除 {} 条音频记录？", names.len()), UiLang::Es => format!("¿Eliminar {} registros de audio?", names.len()) })
                 .confirm()
                 .w((window.viewport_size().width - px(32.)).min(px(520.)))
                 .margin_top(((window.viewport_size().height - px(460.)) / 2.).max(px(16.)))
                 .button_props(
                     DialogButtonProps::default()
-                        .cancel_text("取消")
-                        .ok_text("确认移除")
+                        .cancel_text(ui.text("取消", "Cancelar"))
+                        .ok_text(ui.text("确认移除", "Confirmar eliminación"))
                         .ok_variant(ButtonVariant::Danger),
                 )
                 .child(
                     div()
                         .text_sm()
                         .text_color(cx.theme().muted_foreground)
-                        .child(format!("练习组：{group_name}")),
+                        .child(match ui { UiLang::Zh => format!("练习组：{group_name}"), UiLang::Es => format!("Grupo: {group_name}") }),
                 )
                 .child(list)
                 .child(
                     div()
                         .text_sm()
-                        .child("只移除音频库中的记录，音频文件和字幕附件会保留。"),
+                        .child(ui.text("只移除音频库中的记录，音频文件和字幕附件会保留。", "Se eliminan los registros de la biblioteca y se conservan los archivos de audio y subtítulos.")),
                 )
                 .when(!current_error.is_empty(), |dialog| {
                     dialog.child(

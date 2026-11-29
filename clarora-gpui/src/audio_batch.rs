@@ -83,7 +83,7 @@ fn english(s: &str) -> bool {
     !chinese(s) && s.chars().any(|c| c.is_ascii_alphabetic())
 }
 fn has_english(cues: &[Cue]) -> bool {
-    cues.iter().any(|c| c.text.lines().any(english))
+    cues.iter().any(|c| c.parts().0.lines().any(english))
 }
 fn contents(uri: &str) -> Result<Option<Vec<u8>>> {
     if uri.is_empty() {
@@ -129,7 +129,7 @@ impl Input {
         let cues = if timed && !body.contains("-->") {
             vec![]
         } else {
-            subtitles::parse(body)
+            subtitles::parse_saved(body, &uri)
         };
         Ok(Self { row, bytes, cues })
     }
@@ -293,10 +293,10 @@ impl Plan {
             Mode::Chinese
                 if !self.retranslate
                     && !input.cues.is_empty()
-                    && input.cues.iter().all(|c| {
-                        let source = target.source_text(&c.text);
-                        target.has_translation(&c.text, &source)
-                    }) =>
+                    && input
+                        .cues
+                        .iter()
+                        .all(|cue| cue.translation_language() == Some(target)) =>
             {
                 progress("已有目标语言字幕，跳过");
                 return Ok(false);
@@ -354,12 +354,12 @@ impl Plan {
             .iter()
             .enumerate()
             .filter(|(_, c)| {
-                let source = target.source_text(&c.text);
+                let source = c.parts().0;
                 let has = source.lines().any(english);
                 if self.retranslate {
                     has
                 } else {
-                    has && !target.has_translation(&c.text, &source)
+                    has && c.translation_language() != Some(target)
                 }
             })
             .map(|(i, _)| i)
@@ -392,24 +392,29 @@ impl Plan {
             ));
             let source = missing[offset..end]
                 .iter()
-                .map(|&i| {
-                    let mut cue = input.cues[i].clone();
-                    cue.text = target.source_text(&cue.text);
-                    cue
-                })
+                .map(|&i| input.cues[i].clone())
                 .collect::<Vec<_>>();
             let translated = ai::translate_to(lib, &source, target, cancel)?;
             for (&index, cue) in missing[offset..end].iter().zip(translated) {
-                let translated_line = target.translation_line(&cue.text);
+                let translated_line = cue.parts().1;
                 ensure!(
                     !translated_line.trim().is_empty(),
                     "模型未返回有效译文，原字幕未覆盖"
                 );
-                let original = target.source_text(&input.cues[index].text);
-                output[index].text = format!("{original}\n{translated_line}");
+                output[index] = cue;
             }
             offset = end;
         }
+        // A target change replaces the former translation while keeping source-only intervals.
+        for cue in &mut output {
+            if cue
+                .translation_language()
+                .is_some_and(|lang| lang != target)
+            {
+                *cue = Cue::with_parts(cue.start, cue.end, &cue.parts().0, "", Some(target));
+            }
+        }
+        output.retain(|cue| !cue.text.is_empty());
         check(cancel)?;
         progress("正在保存双语字幕");
         input.save(lib, &self.group, &output, cancel, target.code())?;

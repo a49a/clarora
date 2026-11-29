@@ -6,6 +6,7 @@ impl AppView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Result<()> {
+        let ui = self.ui_lang;
         ensure!(self.page == "video", "请先进入视频学习");
         ensure!(
             !self.tasks.foreground.is_running(),
@@ -18,23 +19,22 @@ impl AppView {
             .or_else(|| self.video.import_recovery.clone());
         let group = draft
             .as_ref()
-            .map(|draft| match draft.group.as_str() {
-                "" | video_library::UNGROUPED => "未分组".into(),
-                group => group.to_owned(),
-            })
-            .unwrap_or_else(|| match self.video.group.as_str() {
-                "" | video_library::UNGROUPED => "未分组".into(),
-                group => group.to_owned(),
-            });
+            .map(|draft| draft.group.as_str())
+            .unwrap_or(&self.video.group);
+        let group = if group == video_library::UNGROUPED {
+            String::new()
+        } else {
+            group.to_owned()
+        };
         let owner = cx.entity().downgrade();
-        let import = cx.new(|cx| VideoImport::new(owner, group, draft, window, cx));
+        let import = cx.new(|cx| VideoImport::new(owner, group, draft, ui, window, cx));
         let input = import.read(cx).input.clone();
         window.open_dialog(cx, move |dialog, window, _| {
             let confirm = import.clone();
             let viewport = window.viewport_size();
             let top = ((viewport.height - px(360.)) / 2.).max(px(8.));
             dialog
-                .title(div().text_lg().child("导入视频"))
+                .title(div().text_lg().child(ui.text("导入视频", "Importar vídeo")))
                 .w((viewport.width - px(32.)).clamp(px(1.), px(560.)))
                 .margin_top(top)
                 .max_h((viewport.height - top - px(42.)).max(px(96.)))
@@ -56,6 +56,7 @@ impl AppView {
 }
 
 struct VideoImport {
+    ui_lang: UiLang,
     owner: WeakEntity<AppView>,
     group: String,
     input: Entity<InputState>,
@@ -78,6 +79,7 @@ impl VideoImport {
         owner: WeakEntity<AppView>,
         group: String,
         draft: Option<app_state::VideoImportDraft>,
+        ui: UiLang,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -92,7 +94,10 @@ impl VideoImport {
             .and_then(bilibili_base);
         let input = cx.new(|cx| {
             InputState::new(window, cx)
-                .placeholder("粘贴视频链接；多个视频可每行一个，也支持 B 站 BV / av 编号")
+                .placeholder(ui.text(
+                    "粘贴视频链接；多个视频可每行一个，也支持 B 站 BV / av 编号",
+                    "Pega un enlace por línea. También se admiten los códigos BV y av de Bilibili.",
+                ))
                 .auto_grow(3, 8)
         });
         if !link.is_empty() {
@@ -109,6 +114,7 @@ impl VideoImport {
             }
         });
         Self {
+            ui_lang: ui,
             owner,
             group,
             input,
@@ -124,14 +130,6 @@ impl VideoImport {
             cancel: None,
             parts_task: None,
             _edit: edit,
-        }
-    }
-
-    fn target_group(&self) -> String {
-        if self.group == "未分组" {
-            String::new()
-        } else {
-            self.group.clone()
         }
     }
 
@@ -215,6 +213,7 @@ impl VideoImport {
     }
 
     fn read_parts(&mut self, cx: &mut Context<Self>) {
+        let ui = self.ui_lang;
         if let Some(cancel) = self.cancel.take() {
             cancel.store(true, Ordering::SeqCst);
         }
@@ -222,7 +221,7 @@ impl VideoImport {
             self.parts = None;
             self.parts_loading = false;
             self.parts_error =
-                Some("多个链接请在每个 B 站链接里用 ?p= 指定分P；此处只读取单条链接的选集".into());
+                Some(ui.text("多个链接请在每个 B 站链接里用 ?p= 指定分P；此处只读取单条链接的选集", "Para varios enlaces de Bilibili, indica la parte con ?p=. Puedes elegir episodios al introducir un solo enlace.").into());
             cx.notify();
             return;
         }
@@ -230,8 +229,13 @@ impl VideoImport {
         let url = match process::normalize_video_link(&link) {
             Ok(process::VideoLink::Bilibili(url)) => url,
             Ok(process::VideoLink::External(source, _)) => {
-                self.parts_error =
-                    Some(format!("{} 视频不支持读取选集，请直接下载", source.label()));
+                self.parts_error = Some(match ui {
+                    UiLang::Zh => format!("{} 视频不支持读取选集，请直接下载", source.label()),
+                    UiLang::Es => format!(
+                        "No se pueden listar las partes de {}. Descarga el vídeo directamente.",
+                        source.label()
+                    ),
+                });
                 self.parts = None;
                 self.parts_loading = false;
                 cx.notify();
@@ -246,7 +250,13 @@ impl VideoImport {
             }
         };
         let Some(base) = bilibili_base(&url) else {
-            self.parts_error = Some("无法识别 bilibili 稿件".into());
+            self.parts_error = Some(
+                ui.text(
+                    "无法识别 bilibili 稿件",
+                    "No se pudo identificar la publicación de Bilibili",
+                )
+                .into(),
+            );
             return;
         };
         if let Some(series) = self.parts_cache.get(&base).cloned() {
@@ -320,6 +330,7 @@ impl VideoImport {
     }
 
     fn submit(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let ui = self.ui_lang;
         if self.input.update(cx, |input, cx| {
             input.marked_text_range(window, cx).is_some()
         }) {
@@ -327,13 +338,19 @@ impl VideoImport {
         }
         let links = self.links(cx);
         if links.is_empty() {
-            self.error = Some("请先粘贴视频链接或输入 BV / av 编号".into());
+            self.error = Some(
+                ui.text(
+                    "请先粘贴视频链接或输入 BV / av 编号",
+                    "Pega un enlace de vídeo o introduce un código BV o av",
+                )
+                .into(),
+            );
             self.input.update(cx, |input, cx| input.focus(window, cx));
             cx.notify();
             return false;
         }
         if links.len() > 1 {
-            let group = self.target_group();
+            let group = self.group.clone();
             return match self.owner.update(cx, |app, cx| {
                 app.feedback.retry_candidate = None;
                 let result = app.begin_video_links_import(&links, group);
@@ -367,7 +384,13 @@ impl VideoImport {
             });
         if let Some(index) = self.selected {
             if current_base != self.selected_for {
-                self.error = Some("链接已改变，请重新读取选集后再选择分P".into());
+                self.error = Some(
+                    ui.text(
+                        "链接已改变，请重新读取选集后再选择分P",
+                        "El enlace cambió. Vuelve a cargar los episodios antes de elegir.",
+                    )
+                    .into(),
+                );
                 self.input.update(cx, |input, cx| input.focus(window, cx));
                 cx.notify();
                 return false;
@@ -375,7 +398,13 @@ impl VideoImport {
             if let Some(series) = &self.parts
                 && index >= series.parts.len()
             {
-                self.error = Some("所选分P不存在，请重新读取选集".into());
+                self.error = Some(
+                    ui.text(
+                        "所选分P不存在，请重新读取选集",
+                        "La parte elegida ya no existe. Vuelve a cargar los episodios.",
+                    )
+                    .into(),
+                );
                 cx.notify();
                 return false;
             }
@@ -383,7 +412,7 @@ impl VideoImport {
         let selected = self.selected;
         match self.owner.update(cx, |app, cx| {
             app.feedback.retry_candidate = None;
-            let result = app.begin_video_link_import(&link, false, self.target_group(), selected);
+            let result = app.begin_video_link_import(&link, false, self.group.clone(), selected);
             if result.is_ok() {
                 app.video.import_recovery = None;
                 app.video.import_edit = None;
@@ -421,11 +450,12 @@ impl VideoImport {
             raw: raw.to_string(),
             normalized,
             part: self.selected,
-            group: self.target_group(),
+            group: self.group.clone(),
         }
     }
 
     fn parts_section(&self, cx: &mut Context<Self>) -> AnyElement {
+        let ui = self.ui_lang;
         if let Some(error) = &self.parts_error {
             return div()
                 .id("video-import-parts-error")
@@ -444,7 +474,7 @@ impl VideoImport {
                 )
                 .child(
                     Button::new("video-import-parts-retry")
-                        .label("重试读取")
+                        .label(ui.text("重试读取", "Volver a cargar"))
                         .small()
                         .outline()
                         .on_click(cx.listener(|this, _, _, cx| this.read_parts(cx))),
@@ -460,7 +490,7 @@ impl VideoImport {
                 .border_color(cx.theme().border)
                 .text_sm()
                 .text_color(cx.theme().muted_foreground)
-                .child("正在读取选集…")
+                .child(ui.text("正在读取选集…", "Cargando episodios…"))
                 .into_any_element();
         }
         let Some(series) = &self.parts else {
@@ -570,6 +600,7 @@ impl Drop for VideoImport {
 
 impl Render for VideoImport {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let ui = self.ui_lang;
         let browser = self
             .owner
             .upgrade()
@@ -585,13 +616,18 @@ impl Render for VideoImport {
                 )
             })
             .unwrap_or_default();
-        if self.group != "未分组" && !groups.iter().any(|group| group == &self.group) {
+        if !self.group.is_empty() && !groups.iter().any(|group| group == &self.group) {
             self.group = aliases
                 .get(&self.group)
                 .filter(|group| !group.is_empty() && groups.contains(group))
                 .cloned()
-                .unwrap_or_else(|| "未分组".into());
+                .unwrap_or_default();
         }
+        let group_name = if self.group.is_empty() {
+            ui.text("未分组", "Sin grupo")
+        } else {
+            &self.group
+        };
         let mut group_row = div()
             .id("video-import-groups")
             .max_h(px(92.))
@@ -600,14 +636,14 @@ impl Render for VideoImport {
             .flex_wrap()
             .items_center()
             .gap_2()
-            .child(div().text_sm().child("保存到"));
+            .child(div().text_sm().child(ui.text("保存到", "Guardar en")));
         for group in std::iter::once(String::new()).chain(groups) {
             let label = if group.is_empty() {
-                "未分组".to_string()
+                ui.text("未分组", "Sin grupo").to_string()
             } else {
                 group.clone()
             };
-            let selected = self.group == label;
+            let selected = self.group == group;
             group_row = group_row.child(
                 Button::new(SharedString::from(format!("video-import-group-{label}")))
                     .label(label)
@@ -615,14 +651,17 @@ impl Render for VideoImport {
                     .outline()
                     .selected(selected)
                     .on_click(cx.listener(move |this, _, _, cx| {
-                        this.group = group.clone();
+                        this.group.clone_from(&group);
                         cx.notify();
                     })),
             );
         }
         let links = self.links(cx);
         let primary_label = if links.len() > 1 {
-            format!("依次下载并导入 {} 个视频", links.len())
+            match ui {
+                UiLang::Zh => format!("依次下载并导入 {} 个视频", links.len()),
+                UiLang::Es => format!("Descargar e importar {} vídeos", links.len()),
+            }
         } else {
             self.selected
                 .and_then(|index| {
@@ -630,8 +669,11 @@ impl Render for VideoImport {
                         .as_ref()
                         .and_then(|series| series.parts.get(index))
                 })
-                .map(|part| format!("下载 P{} 并导入", part.number))
-                .unwrap_or_else(|| "下载并导入".into())
+                .map(|part| match ui {
+                    UiLang::Zh => format!("下载 P{} 并导入", part.number),
+                    UiLang::Es => format!("Descargar e importar P{}", part.number),
+                })
+                .unwrap_or_else(|| ui.text("下载并导入", "Descargar e importar").into())
         };
         div()
             .flex()
@@ -646,14 +688,14 @@ impl Render for VideoImport {
                         div()
                             .text_sm()
                             .font_weight(FontWeight::SEMIBOLD)
-                            .child("视频链接"),
+                            .child(ui.text("视频链接", "Enlace de vídeo")),
                     )
                     .child(Input::new(&self.input).cleanable(true))
                     .child(
                         div()
                             .text_sm()
                             .text_color(cx.theme().muted_foreground)
-                            .child("支持 B 站、YouTube、抖音、TikTok、微博和 X（Twitter）。多个链接请每行一个，会依次下载导入。"),
+                            .child(ui.text("支持 B 站、YouTube、抖音、TikTok、微博和 X（Twitter）。多个链接请每行一个，会依次下载导入。", "Admite Bilibili, YouTube, Douyin, TikTok, Weibo y X (Twitter). Pega un enlace por línea para importarlos en orden.")),
                     )
                     .when_some(self.error.clone(), |form, error| {
                         form.child(div().text_sm().text_color(cx.theme().danger).child(error))
@@ -670,9 +712,9 @@ impl Render for VideoImport {
                     .child(
                         Button::new("video-import-parts-read")
                             .label(if self.parts_loading {
-                                "正在读取…"
+                                ui.text("正在读取…", "Cargando…")
                             } else {
-                                "读取 B 站选集"
+                                ui.text("读取 B 站选集", "Cargar episodios de Bilibili")
                             })
                             .outline()
                             .disabled(self.parts_loading || links.len() > 1)
@@ -702,11 +744,11 @@ impl Render for VideoImport {
                     .gap_2()
                     .child(
                         Button::new("video-import-local")
-                            .label("选择本地文件…")
+                            .label(ui.text("选择本地文件…", "Elegir archivo local…"))
                             .outline()
                             .on_click(cx.listener(|this, _, window, cx| {
                                 let draft = this.local_picker_draft(cx);
-                                let group = this.target_group();
+                                let group = this.group.clone();
                                 window.close_dialog(cx);
                                 let _ = this.owner.update(cx, |app, cx| {
                                     app.video.import_group = Some(group);
@@ -722,7 +764,7 @@ impl Render for VideoImport {
                             .text_sm()
                             .text_color(cx.theme().muted_foreground)
                             .truncate()
-                            .child(format!("当前分组 · {}", self.group)),
+                            .child(match ui { UiLang::Zh => format!("当前分组 · {group_name}"), UiLang::Es => format!("Grupo actual · {group_name}") }),
                     ),
             )
             .when_some(browser, |form, browser| {
@@ -736,11 +778,11 @@ impl Render for VideoImport {
                             div()
                                 .text_xs()
                                 .text_color(cx.theme().muted_foreground)
-                                .child(format!("YouTube 登录浏览器 · {}", browser.label())),
+                                .child(match ui { UiLang::Zh => format!("YouTube 登录浏览器 · {}", browser.label()), UiLang::Es => format!("Sesión de YouTube en el navegador · {}", browser.label()) }),
                         )
                         .child(
                             Button::new("video-import-clear-youtube")
-                                .label("清除登录")
+                                .label(ui.text("清除登录", "Borrar sesión"))
                                 .small()
                                 .outline()
                                 .on_click(cx.listener(|this, _, _, cx| {

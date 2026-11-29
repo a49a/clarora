@@ -1,3 +1,6 @@
+import { useTranslationTargetLang } from "../data/languageSettings";
+import { uiText as t, useUiLang } from "../data/uiLanguage";
+import { chooseSubtitleImport } from "../ui/subtitleImport";
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Alert,
@@ -24,7 +27,7 @@ import {
   touchLocalVideo,
   type LocalVideo,
 } from "../data/database";
-import { cueLanguages, parseSubtitleCues, serializeSubtitleCues, type SubtitleCue } from "../data/subtitles";
+import { cueLanguages, mergeSubtitleLanguage, parseSubtitleCues, serializeSubtitleCues, type SubtitleCue, type SubtitleImport } from "../data/subtitles";
 import { DocumentPicker, FileSystem, nativePath } from "../services/platform";
 import {
   beginSubtitleImport,
@@ -110,6 +113,8 @@ export default function MobileVideoScreen({
   refreshToken = 0,
 }: MobileVideoScreenProps) {
   const { theme, scheme } = useAppTheme();
+  useUiLang();
+  const translationLang = useTranslationTargetLang();
   const styles = useMemo(() => makeStyles(theme), [theme]);
   const playerRef = useRef<MobileVideoHandle>(null);
   const pendingSeekRef = useRef<number | null>(null);
@@ -159,7 +164,7 @@ export default function MobileVideoScreen({
       await refresh();
       setListError(null);
     } catch (e: any) {
-      setListError(`刷新视频列表失败：${e?.message ?? e}`);
+      setListError(t(`刷新视频列表失败：${e?.message ?? e}`, `No se pudo actualizar la lista de vídeos: ${e?.message ?? e}`));
     }
   }, [refresh]);
 
@@ -197,7 +202,7 @@ export default function MobileVideoScreen({
       if (currentIdRef.current === entry.videoId) {
         setRecentOpenError({
           videoId: entry.videoId,
-          message: `保存最近打开记录失败：${e?.message ?? e}`,
+          message: t(`保存最近打开记录失败：${e?.message ?? e}`, `No se pudo guardar el historial: ${e?.message ?? e}`),
         });
       }
     }
@@ -223,7 +228,7 @@ export default function MobileVideoScreen({
       await reloadVideos();
     } catch (e: any) {
       if (currentIdRef.current === id) {
-        setSubtitleError(`刷新当前字幕失败：${e?.message ?? e}`);
+        setSubtitleError(t(`刷新当前字幕失败：${e?.message ?? e}`, `No se pudieron actualizar los subtítulos: ${e?.message ?? e}`));
       }
     }
   }, [clearRemovedVideo, reloadVideos]);
@@ -252,7 +257,7 @@ export default function MobileVideoScreen({
       } catch (e: any) {
         // The user may have switched away while this query was pending.
         if (currentIdRef.current === videoId && !removedVideoIdsRef.current.has(videoId)) {
-          setSubtitleError(`刷新字幕失败：${e?.message ?? e}`);
+          setSubtitleError(t(`刷新字幕失败：${e?.message ?? e}`, `No se pudieron cargar los subtítulos: ${e?.message ?? e}`));
         }
       }
       await reloadVideos();
@@ -296,12 +301,12 @@ export default function MobileVideoScreen({
           if (active && currentIdRef.current === target.id) {
             setRecentOpenError({
               videoId: target.id,
-              message: `保存最近打开记录失败：${e?.message ?? e}`,
+              message: t(`保存最近打开记录失败：${e?.message ?? e}`, `No se pudo guardar el historial: ${e?.message ?? e}`),
             });
           }
         }
       } catch (e: any) {
-        if (active) setInitialLoadError(`读取视频列表失败：${e?.message ?? e}`);
+        if (active) setInitialLoadError(t(`读取视频列表失败：${e?.message ?? e}`, `No se pudo leer la lista de vídeos: ${e?.message ?? e}`));
       }
     })();
     return () => {
@@ -337,7 +342,7 @@ export default function MobileVideoScreen({
       const filePath = nativePath(file.uri);
       const stat = await RNFS.stat(filePath).catch(() => null);
       if (!stat || Number(stat.size) <= 0) {
-        throw new Error("导入的视频文件为空或不可读");
+        throw new Error(t("导入的视频文件为空或不可读", "El archivo de vídeo está vacío o no se puede leer"));
       }
       const name = file.name || videoName(file.uri);
       let videoUri = file.uri;
@@ -369,7 +374,7 @@ export default function MobileVideoScreen({
       pendingSeekRef.current = 0;
       await reloadVideos();
     } catch (e: any) {
-      setError(`打开视频失败：${e?.message ?? e}`);
+      setError(t(`打开视频失败：${e?.message ?? e}`, `No se pudo abrir el vídeo: ${e?.message ?? e}`));
     }
   }, [reloadVideos]);
 
@@ -380,7 +385,7 @@ export default function MobileVideoScreen({
         return;
       }
       if (video.import_state === "pending" || video.video_uri.startsWith("pending://")) {
-        setError("该视频尚未关联本地文件，请先点「关联本地文件」。");
+        setError(t("该视频尚未关联本地文件，请先点「关联本地文件」。", "Vincula un archivo local para reproducir este vídeo."));
         return;
       }
       setError(null);
@@ -403,7 +408,7 @@ export default function MobileVideoScreen({
         })
         .catch((e) => {
           if (currentIdRef.current === video.id) {
-            setSubtitleError(`刷新当前字幕失败：${e?.message ?? e}`);
+            setSubtitleError(t(`刷新当前字幕失败：${e?.message ?? e}`, `No se pudieron actualizar los subtítulos: ${e?.message ?? e}`));
           }
         });
       void touchLocalVideo(video.id).then(() => reloadVideos()).catch(() => {});
@@ -413,7 +418,7 @@ export default function MobileVideoScreen({
 
   const removeVideo = useCallback(async (video: LocalVideo) => {
     if (!beginVideoRemoval(video.id)) {
-      Alert.alert("正在移除视频", "请等待当前移除完成。");
+      Alert.alert(t("正在移除视频", "Eliminando vídeo"), t("请等待当前移除完成。", "Espera a que finalice la eliminación."));
       return;
     }
     setError(null);
@@ -431,7 +436,7 @@ export default function MobileVideoScreen({
       if (clips > 0) {
         Alert.alert(
           "视频仍被引用",
-          `该视频仍有 ${clips} 个片段。请先在视频片段或复习中删除这些片段，再移除视频。`
+          t(`该视频仍有 ${clips} 个片段。请先在视频片段或复习中删除这些片段，再移除视频。`, `Hay ${clips} fragmentos vinculados. Elimínalos desde Fragmentos o Repaso antes de eliminar el vídeo.`)
         );
         return;
       }
@@ -443,16 +448,16 @@ export default function MobileVideoScreen({
       if (!sharedVideo) cleaned = (await removeManagedVideoFile(target.video_uri)) && cleaned;
       if (!sharedSubtitle) cleaned = (await removeManagedVideoFile(target.subtitle_uri)) && cleaned;
       if (!cleaned) {
-        setError("移除失败：视频或字幕文件仍存在。请关闭占用它的播放器或应用后重试。");
+        setError(t("移除失败：视频或字幕文件仍存在。请关闭占用它的播放器或应用后重试。", "No se pudo eliminar el vídeo o el archivo de subtítulos. Cierra el reproductor u otra aplicación que lo esté usando e inténtalo de nuevo."));
         return;
       }
       await deleteLocalVideo(target.id);
       clearRemovedVideo(target.id);
       notifyVideoRemoved(target.id);
       await reloadVideos();
-      showNotice(`已移除「${target.name}」`);
+      showNotice(t(`已移除「${target.name}」`, `Se eliminó «${target.name}»`));
     } catch (e: any) {
-      setError(`移除视频失败：${e?.message ?? e}`);
+      setError(t(`移除视频失败：${e?.message ?? e}`, `No se pudo eliminar el vídeo: ${e?.message ?? e}`));
     } finally {
       endVideoRemoval(video.id);
     }
@@ -460,25 +465,25 @@ export default function MobileVideoScreen({
 
   const confirmRemoveVideo = useCallback((video: LocalVideo) => {
     Alert.alert(
-      "移除视频？",
-      `将删除「${video.name}」在应用内的副本和字幕，无法恢复。`,
+      t("移除视频？", "¿Eliminar el vídeo?"),
+      t(`将删除「${video.name}」在应用内的副本和字幕，无法恢复。`, `Se eliminará de forma permanente la copia de «${video.name}» y sus subtítulos.`),
       [
-        { text: "取消", style: "cancel" },
-        { text: "移除", style: "destructive", onPress: () => void removeVideo(video) },
+        { text: t("取消", "Cancelar"), style: "cancel" },
+        { text: t("移除", "Eliminar"), style: "destructive", onPress: () => void removeVideo(video) },
       ]
     );
   }, [removeVideo]);
 
-  const importSubtitle = useCallback(async () => {
+  const importSubtitle = useCallback(async (mode: SubtitleImport) => {
     const video = current;
     if (!video) return;
     if (isRemovingVideo(video.id)) {
-      setError("视频正在移除，无法导入字幕");
+      setError(t("视频正在移除，无法导入字幕", "Espera a que se elimine el vídeo antes de importar subtítulos"));
       return;
     }
     const job = beginSubtitleImport(video.id);
     if (!job) {
-      setError("字幕正在导入或视频正在移除，请稍候");
+      setError(t("字幕正在导入或视频正在移除，请稍候", "Espera a que termine la operación pendiente"));
       return;
     }
     setError(null);
@@ -491,7 +496,7 @@ export default function MobileVideoScreen({
       // cached video may predate a subtitle written by another instance.
       const currentRecord = await getLocalVideo(video.id);
       if (!currentRecord) {
-        setError("视频已不存在");
+        setError(t("视频已不存在", "El vídeo ya no existe"));
         return;
       }
       previousSubtitle = currentRecord.subtitle_uri;
@@ -499,11 +504,15 @@ export default function MobileVideoScreen({
       const file = result.assets?.[0];
       if (result.canceled || !file) return;
       const parsed = parseSubtitleCues(await FileSystem.readAsStringAsync(file.uri));
-      if (!parsed.length) throw new Error("没有找到带时间轴的字幕，请选择 SRT 或 VTT 文件。");
+      if (!parsed.length) throw new Error(t("没有找到带时间轴的字幕，请选择 SRT 或 VTT 文件。", "Selecciona un archivo SRT o VTT con marcas de tiempo."));
       const dir = `${await FileSystem.getDocumentDirectoryAsync()}videos/`;
       await FileSystem.makeDirectoryAsync(dir).catch(() => {});
+      const existing = previousSubtitle && mode !== 'bilingual'
+        ? parseSubtitleCues(await FileSystem.readAsStringAsync(previousSubtitle))
+        : [];
+      const merged = mergeSubtitleLanguage(existing, parsed, mode === 'english' ? 'en' : translationLang, mode === 'bilingual' ? 'bilingual' : 'translation');
       target = `${dir}${Date.now()}_${video.id}.srt`;
-      await FileSystem.writeFileAsync(target, serializeSubtitleCues(parsed));
+      await FileSystem.writeFileAsync(target, serializeSubtitleCues(merged));
       // The video may have been removed through another path while writing.
       if (!(await getLocalVideo(video.id))) {
         await removeManagedVideoFile(target);
@@ -534,15 +543,15 @@ export default function MobileVideoScreen({
       }
       notifyVideoSubtitleSaved(video.id);
       await reloadVideos();
-      showNotice(`已导入 ${parsed.length} 句字幕`);
+      showNotice(t(`已导入 ${parsed.length} 句字幕`, `Se importaron ${parsed.length} subtítulos`));
     } catch (e: any) {
-      setError(`导入字幕失败：${e?.message ?? e}`);
+      setError(t(`导入字幕失败：${e?.message ?? e}`, `No se pudieron importar los subtítulos: ${e?.message ?? e}`));
     } finally {
       if (target && !committed) await removeManagedVideoFile(target);
       endSubtitleImport(job);
       setBusy(false);
     }
-  }, [current, reloadVideos, showNotice]);
+  }, [current, reloadVideos, showNotice, translationLang]);
 
   const seekTo = useCallback((ms: number) => {
     const clamped = Math.min(Math.max(0, ms), durationMs > 0 ? durationMs : ms);
@@ -611,11 +620,11 @@ export default function MobileVideoScreen({
       await reloadVideos();
       setError(
         reverted
-          ? `${message} 已移回「待导入」，请重新选择本地文件。`
-          : `${message} 已从已导入列表移除。`
+          ? t(`${message} 已移回「待导入」，请重新选择本地文件。`, `${message} El vídeo volvió a Pendientes. Elige un archivo local.`)
+          : t(`${message} 已从已导入列表移除。`, `${message} Se quitó el vídeo de la lista de importados.`)
       );
     } catch (e: any) {
-      setError(`${message}；回退导入状态失败：${e?.message ?? e}`);
+      setError(t(`${message}；回退导入状态失败：${e?.message ?? e}`, `${message} No se pudo revertir la importación: ${e?.message ?? e}`));
     }
   }, [current, reloadVideos]);
 
@@ -640,13 +649,13 @@ export default function MobileVideoScreen({
       pendingSeekRef.current = 0;
       await reloadVideos();
     } catch (e: any) {
-      setError(`关联本地视频失败：${e?.message ?? e}`);
+      setError(t(`关联本地视频失败：${e?.message ?? e}`, `No se pudo vincular el archivo local: ${e?.message ?? e}`));
     } finally {
       setBusy(false);
     }
   }, [reloadVideos]);
 
-  const currentCue = activeCue ? cueLanguages(activeCue.text) : null;
+  const currentCue = activeCue ? cueLanguages(activeCue) : null;
 
   return (
     <View style={styles.safeArea}>
@@ -658,27 +667,27 @@ export default function MobileVideoScreen({
       >
         <View style={styles.header}>
           <Text style={styles.eyebrow}>VIDEO LEARNING</Text>
-          <Text style={styles.title}>视频学习</Text>
-          <Text style={styles.subtitle}>播放本地视频，配合倍速与片段循环做精听；字幕可手动导入 SRT / VTT。</Text>
+          <Text style={styles.title}>{t("视频学习", "Estudio con vídeo")}</Text>
+          <Text style={styles.subtitle}>{t("播放本地视频，配合倍速与片段循环做精听；字幕可手动导入 SRT / VTT。", "Estudia con vídeos locales, velocidad ajustable y repetición de fragmentos. Puedes importar subtítulos SRT o VTT.")}</Text>
           <View style={styles.headerActions}>
             {onRequestImport ? (
               <Pressable
                 accessibilityRole="button"
-                accessibilityLabel="粘贴视频链接导入"
+                accessibilityLabel={t("粘贴视频链接导入", "Pegar un enlace de vídeo")}
                 onPress={onRequestImport}
                 style={({ pressed }) => [styles.searchEntry, pressed && styles.pressed]}
               >
-                <Text style={styles.searchEntryText}>🔗 粘贴链接</Text>
+                <Text style={styles.searchEntryText}>{t("🔗 粘贴链接", "🔗 Pegar enlace")}</Text>
               </Pressable>
             ) : null}
             {onOpenSentenceSearch ? (
               <Pressable
                 accessibilityRole="button"
-                accessibilityLabel="打开句型搜索"
+                accessibilityLabel={t("打开句型搜索", "Abrir la búsqueda de frases")}
                 onPress={onOpenSentenceSearch}
                 style={({ pressed }) => [styles.searchEntry, pressed && styles.pressed]}
               >
-                <Text style={styles.searchEntryText}>🔍 句型搜索</Text>
+                <Text style={styles.searchEntryText}>{t("🔍 句型搜索", "🔍 Buscar frases")}</Text>
               </Pressable>
             ) : null}
           </View>
@@ -687,45 +696,45 @@ export default function MobileVideoScreen({
         {initialLoadError ? (
           <Pressable
             accessibilityRole="button"
-            accessibilityLabel="重试打开视频"
+            accessibilityLabel={t("重试打开视频", "Volver a abrir el vídeo")}
             onPress={retryInitialLoad}
             style={({ pressed }) => [styles.refreshErrorRow, pressed && styles.pressed]}
           >
             <Text style={styles.refreshErrorText}>{initialLoadError}</Text>
-            <Text style={styles.retryText}>重试</Text>
+            <Text style={styles.retryText}>{t("重试", "Reintentar")}</Text>
           </Pressable>
         ) : null}
         {listError ? (
           <Pressable
             accessibilityRole="button"
-            accessibilityLabel="重试刷新视频列表"
+            accessibilityLabel={t("重试刷新视频列表", "Volver a actualizar la lista de vídeos")}
             onPress={() => void reloadVideos()}
             style={({ pressed }) => [styles.refreshErrorRow, pressed && styles.pressed]}
           >
             <Text style={styles.refreshErrorText}>{listError}</Text>
-            <Text style={styles.retryText}>重试</Text>
+            <Text style={styles.retryText}>{t("重试", "Reintentar")}</Text>
           </Pressable>
         ) : null}
         {subtitleError ? (
           <Pressable
             accessibilityRole="button"
-            accessibilityLabel="重试刷新字幕"
+            accessibilityLabel={t("重试刷新字幕", "Volver a cargar los subtítulos")}
             onPress={() => void retrySubtitle()}
             style={({ pressed }) => [styles.refreshErrorRow, pressed && styles.pressed]}
           >
             <Text style={styles.refreshErrorText}>{subtitleError}</Text>
-            <Text style={styles.retryText}>重试</Text>
+            <Text style={styles.retryText}>{t("重试", "Reintentar")}</Text>
           </Pressable>
         ) : null}
         {recentOpenError ? (
           <Pressable
             accessibilityRole="button"
-            accessibilityLabel="重试保存最近打开记录"
+            accessibilityLabel={t("重试保存最近打开记录", "Volver a guardar el historial")}
             onPress={() => void retryRecentOpen()}
             style={({ pressed }) => [styles.refreshErrorRow, pressed && styles.pressed]}
           >
             <Text style={styles.refreshErrorText}>{recentOpenError.message}</Text>
-            <Text style={styles.retryText}>重试</Text>
+            <Text style={styles.retryText}>{t("重试", "Reintentar")}</Text>
           </Pressable>
         ) : null}
         {error ? <Text style={styles.error}>{error}</Text> : null}
@@ -738,10 +747,10 @@ export default function MobileVideoScreen({
               onPress={() => void pickVideo()}
               style={({ pressed }) => [styles.primaryBtn, pressed && styles.pressed]}
             >
-              <Text style={styles.primaryBtnText}>选择视频</Text>
+              <Text style={styles.primaryBtnText}>{t("选择视频", "Elegir vídeo")}</Text>
             </Pressable>
             <Text style={styles.caption} numberOfLines={1}>
-              {current ? current.name : "支持本地视频文件，最近打开的会列在下方。"}
+              {current ? current.name : t("支持本地视频文件，最近打开的会列在下方。", "Abre archivos locales o elige un vídeo reciente en la lista.")}
             </Text>
           </View>
         </View>
@@ -790,7 +799,7 @@ export default function MobileVideoScreen({
               <Text style={styles.time}>{formatClock(positionMs)}</Text>
               <Pressable
                 accessibilityRole="button"
-                accessibilityLabel="播放进度"
+                accessibilityLabel={t("播放进度", "Posición de reproducción")}
                 onLayout={(event) => {
                   barWidthRef.current = event.nativeEvent.layout.width;
                 }}
@@ -814,34 +823,34 @@ export default function MobileVideoScreen({
             </View>
 
             <View style={styles.controls}>
-              <Pressable accessibilityRole="button" accessibilityLabel="后退 2 秒"
+              <Pressable accessibilityRole="button" accessibilityLabel={t("后退 2 秒", "Retroceder 2 segundos")}
                 onPress={() => seekBy(-SEEK_STEP_MS)} style={({ pressed }) => [styles.controlBtn, pressed && styles.pressed]}>
                 <Text style={styles.controlText}>−2s</Text>
               </Pressable>
-              <Pressable accessibilityRole="button" accessibilityLabel={playing ? "暂停" : "播放"}
+              <Pressable accessibilityRole="button" accessibilityLabel={playing ? t("暂停", "Pausar") : t("播放", "Reproducir")}
                 onPress={() => setPlaying((value) => !value)} style={({ pressed }) => [styles.playBtn, pressed && styles.pressed]}>
                 <Text style={styles.playText}>{playing ? "⏸" : "▶"}</Text>
               </Pressable>
-              <Pressable accessibilityRole="button" accessibilityLabel="前进 2 秒"
+              <Pressable accessibilityRole="button" accessibilityLabel={t("前进 2 秒", "Avanzar 2 segundos")}
                 onPress={() => seekBy(SEEK_STEP_MS)} style={({ pressed }) => [styles.controlBtn, pressed && styles.pressed]}>
                 <Text style={styles.controlText}>+2s</Text>
               </Pressable>
-              <Pressable accessibilityRole="button" accessibilityLabel={`播放速度 ${rate}x`}
+              <Pressable accessibilityRole="button" accessibilityLabel={t(`播放速度 ${rate}x`, `Velocidad ${rate}×`)}
                 onPress={() => {
                   const index = RATES.indexOf(rate);
                   setRate(RATES[(index + 1) % RATES.length]);
                 }} style={({ pressed }) => [styles.controlBtn, pressed && styles.pressed]}>
                 <Text style={styles.controlText}>{rate}x</Text>
               </Pressable>
-              <Pressable accessibilityRole="button" accessibilityLabel={subtitlesVisible ? "关闭字幕" : "显示字幕"}
+              <Pressable accessibilityRole="button" accessibilityLabel={subtitlesVisible ? t("关闭字幕", "Ocultar subtítulos") : t("显示字幕", "Mostrar subtítulos")}
                 onPress={() => setSubtitlesVisible((value) => !value)}
                 style={({ pressed }) => [styles.controlBtn, subtitlesVisible && styles.controlBtnActive, pressed && styles.pressed]}>
-                <Text style={[styles.controlText, subtitlesVisible && styles.controlTextActive]}>字幕</Text>
+                <Text style={[styles.controlText, subtitlesVisible && styles.controlTextActive]}>{t("字幕", "Subtítulos")}</Text>
               </Pressable>
             </View>
 
             <View style={styles.rangeRow}>
-              <Pressable accessibilityRole="button" accessibilityLabel="设 A 点为当前位置"
+              <Pressable accessibilityRole="button" accessibilityLabel={t("设 A 点为当前位置", "Fijar A en la posición actual")}
                 onPress={() => {
                   setRangeStartMs(positionMs);
                   if (rangeEndMs != null) {
@@ -849,57 +858,57 @@ export default function MobileVideoScreen({
                     else setRangeLoop(true);
                   }
                 }} style={({ pressed }) => [styles.rangeBtn, pressed && styles.pressed]}>
-                <Text style={styles.rangeBtnText}>设 A</Text>
+                <Text style={styles.rangeBtnText}>{t("设 A", "Fijar A")}</Text>
               </Pressable>
-              <Pressable accessibilityRole="button" accessibilityLabel="设 B 点为当前位置"
+              <Pressable accessibilityRole="button" accessibilityLabel={t("设 B 点为当前位置", "Fijar B en la posición actual")}
                 onPress={() => {
                   setRangeEndMs(positionMs);
                   if (rangeStartMs != null && rangeStartMs < positionMs) setRangeLoop(true);
                 }} style={({ pressed }) => [styles.rangeBtn, pressed && styles.pressed]}>
-                <Text style={styles.rangeBtnText}>设 B</Text>
+                <Text style={styles.rangeBtnText}>{t("设 B", "Fijar B")}</Text>
               </Pressable>
-              <Pressable accessibilityRole="button" accessibilityLabel={rangeLoop ? "关闭片段循环" : "循环所选片段"}
+              <Pressable accessibilityRole="button" accessibilityLabel={rangeLoop ? t("关闭片段循环", "Desactivar repetición del fragmento") : t("循环所选片段", "Repetir el fragmento seleccionado")}
                 disabled={!loopReady}
                 onPress={() => setRangeLoop((value) => !value)}
                 style={({ pressed }) => [styles.rangeBtn, !loopReady && styles.disabled, rangeLoop && styles.rangeBtnActive, pressed && styles.pressed]}>
                 <Text style={[styles.rangeBtnText, rangeLoop && styles.rangeBtnTextActive]}>
-                  {rangeLoop ? "循环中" : "循环片段"}
+                  {rangeLoop ? t("循环中", "Repitiendo") : t("循环片段", "Repetir fragmento")}
                 </Text>
               </Pressable>
-              <Pressable accessibilityRole="button" accessibilityLabel="清除 A B 片段"
+              <Pressable accessibilityRole="button" accessibilityLabel={t("清除 A B 片段", "Borrar fragmento A–B")}
                 onPress={() => {
                   setRangeStartMs(null);
                   setRangeEndMs(null);
                   setRangeLoop(false);
                 }} style={({ pressed }) => [styles.rangeBtn, pressed && styles.pressed]}>
-                <Text style={styles.rangeBtnText}>清除</Text>
+                <Text style={styles.rangeBtnText}>{t("清除", "Borrar")}</Text>
               </Pressable>
             </View>
             <Text style={styles.caption}>
               {loopReady
                 ? `A ${formatClock(rangeStartMs ?? 0)} → B ${formatClock(rangeEndMs ?? 0)}`
-                : "先设 A 和 B，再开启片段循环；设好 B 会自动开始循环。"}
+                : t("先设 A 和 B，再开启片段循环；设好 B 会自动开始循环。", "Fija A y B. El fragmento empezará a repetirse al fijar B.")}
             </Text>
 
             <View style={styles.row}>
               <Pressable accessibilityRole="button" disabled={busy}
-                onPress={() => void importSubtitle()}
+                onPress={() => chooseSubtitleImport(translationLang, mode => void importSubtitle(mode))}
                 style={({ pressed }) => [styles.secondaryBtn, busy && styles.disabled, pressed && styles.pressed]}>
-                <Text style={styles.secondaryBtnText}>{busy ? "导入中…" : cues.length ? "更换字幕" : "导入字幕"}</Text>
+                <Text style={styles.secondaryBtnText}>{busy ? t("导入中…", "Importando…") : cues.length ? t("更换字幕", "Actualizar subtítulos") : t("导入字幕", "Importar subtítulos")}</Text>
               </Pressable>
-              <Text style={styles.caption}>{cues.length ? `${cues.length} 句字幕` : "导入 SRT / VTT 后可显示字幕并参与句型搜索。"}</Text>
+              <Text style={styles.caption}>{cues.length ? t(`${cues.length} 句字幕`, `${cues.length} subtítulos`) : t("导入 SRT / VTT 后可显示字幕并参与句型搜索。", "Importa un SRT o VTT para ver y buscar subtítulos.")}</Text>
             </View>
           </View>
         ) : null}
 
         {cues.length > 0 && current ? (
-          <Details title={`字幕 ${cues.length} 句`}>
+          <Details title={t(`字幕 ${cues.length} 句`, `Subtítulos · ${cues.length} frases`)}>
             <SubtitleRows cues={cues} activeIndex={activeCueIndex} onSeek={seekTo} styles={styles} />
           </Details>
         ) : null}
 
         {videos.length > 0 ? (
-          <Details title="最近打开">
+          <Details title={t("最近打开", "Abiertos recientemente")}>
             <View style={styles.panel}>
               {videos.map((video) => {
                 const pending = video.import_state === "pending" || video.video_uri.startsWith("pending://");
@@ -907,7 +916,7 @@ export default function MobileVideoScreen({
                   <View key={video.id} style={styles.recentRow}>
                     <Pressable
                       accessibilityRole="button"
-                      accessibilityLabel={pending ? `${video.name}，待导入` : `打开 ${video.name}`}
+                      accessibilityLabel={pending ? t(`${video.name}，待导入`, `${video.name}, pendiente de importar`) : t(`打开 ${video.name}`, `Abrir ${video.name}`)}
                       onPress={() => {
                         if (pending) void associatePendingVideo(video);
                         else openVideo(video);
@@ -918,30 +927,30 @@ export default function MobileVideoScreen({
                         <Text style={[styles.recentName, current?.id === video.id && styles.recentNameActive]} numberOfLines={1}>
                           {video.name}
                         </Text>
-                        {pending ? <Text style={styles.pendingBadge}>待导入</Text> : null}
+                        {pending ? <Text style={styles.pendingBadge}>{t("待导入", "Pendiente de importar")}</Text> : null}
                       </View>
                       <Text style={styles.caption}>
-                        {pending ? "仅保存链接 · 点按选择本地视频" : video.subtitle_uri ? "有字幕" : "无字幕"}
+                        {pending ? t("仅保存链接 · 点按选择本地视频", "Enlace guardado · Toca para elegir un vídeo local") : video.subtitle_uri ? t("有字幕", "Con subtítulos") : t("无字幕", "Sin subtítulos")}
                       </Text>
                     </Pressable>
                     {pending ? (
                       <Pressable
                         accessibilityRole="button"
-                        accessibilityLabel={`为 ${video.name} 关联本地视频`}
+                        accessibilityLabel={t(`为 ${video.name} 关联本地视频`, `Vincular archivo local a ${video.name}`)}
                         disabled={busy}
                         onPress={() => void associatePendingVideo(video)}
                         style={({ pressed }) => [styles.recentAssociate, pressed && styles.pressed]}
                       >
-                        <Text style={styles.recentAssociateText}>关联</Text>
+                        <Text style={styles.recentAssociateText}>{t("关联", "Vincular")}</Text>
                       </Pressable>
                     ) : null}
                     <Pressable
                       accessibilityRole="button"
-                      accessibilityLabel={`移除 ${video.name}`}
+                      accessibilityLabel={t(`移除 ${video.name}`, `Eliminar ${video.name}`)}
                       onPress={() => confirmRemoveVideo(video)}
                       style={({ pressed }) => [styles.recentRemove, pressed && styles.pressed]}
                     >
-                      <Text style={styles.recentRemoveText}>移除</Text>
+                      <Text style={styles.recentRemoveText}>{t("移除", "Eliminar")}</Text>
                     </Pressable>
                   </View>
                 );
@@ -967,15 +976,16 @@ const SubtitleRows = memo(function SubtitleRows({
   onSeek: (ms: number) => void;
   styles: ReturnType<typeof makeStyles>;
 }) {
+  useUiLang();
   return (
     <View style={styles.subtitleList}>
       {cues.slice(0, LIST_LIMIT).map((cue, index) => {
-        const lines = cueLanguages(cue.text);
+        const lines = cueLanguages(cue);
         return (
           <Pressable
             key={cue.id}
             accessibilityRole="button"
-            accessibilityLabel={`从 ${formatClock(cue.start * 1000)} 播放`}
+            accessibilityLabel={t(`从 ${formatClock(cue.start * 1000)} 播放`, `Reproducir desde ${formatClock(cue.start * 1000)}`)}
             onPress={() => onSeek(cue.start * 1000)}
             style={({ pressed }) => [
               styles.subtitleRow,
@@ -985,8 +995,8 @@ const SubtitleRows = memo(function SubtitleRows({
           >
             <Text style={styles.subtitleTime}>{formatClock(cue.start * 1000)}</Text>
             <View style={styles.subtitleTextWrap}>
-              <Text style={styles.subtitleRowText}>{lines.english || cue.text}</Text>
-              {!!lines.translation && (
+              <Text style={styles.subtitleRowText}>{lines.english || lines.translation}</Text>
+              {!!lines.english && !!lines.translation && (
                 <Text style={styles.subtitleRowTranslation}>{lines.translation}</Text>
               )}
             </View>
@@ -994,7 +1004,7 @@ const SubtitleRows = memo(function SubtitleRows({
         );
       })}
       {cues.length > LIST_LIMIT ? (
-        <Text style={styles.caption}>仅显示前 {LIST_LIMIT} 句，搜索仍覆盖全部字幕。</Text>
+        <Text style={styles.caption}>{t(`仅显示前 ${LIST_LIMIT} 句，搜索仍覆盖全部字幕。`, `Se muestran las primeras ${LIST_LIMIT} frases. La búsqueda incluye todos los subtítulos.`)}</Text>
       ) : null}
     </View>
   );

@@ -174,7 +174,11 @@ impl AppView {
             );
             return;
         }
-        self.begin(&format!("正在{title}…"), task);
+        let label = match self.ui_lang {
+            UiLang::Zh => format!("正在{title}…"),
+            UiLang::Es => detail.to_owned(),
+        };
+        self.begin(&label, task);
         if self.tasks.foreground.is_running() {
             self.tasks.notice = Some(TaskNotice::new(title, detail));
         }

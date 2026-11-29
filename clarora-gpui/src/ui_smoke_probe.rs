@@ -157,6 +157,52 @@ impl Probe {
                 self.note("return to flashcard", app)?;
                 self.advance();
             }
+            4 => {
+                app.handle(Action::Page("settings".into()), window, cx);
+                ensure!(
+                    app.ui_lang == UiLang::Zh,
+                    "new library should default to Chinese"
+                );
+                app.handle(Action::UiLanguage("es".into()), window, cx);
+                let reopened = Library::open(app.lib.root.clone())?;
+                ensure!(
+                    app.ui_lang == UiLang::Es && UiLang::from_library(&reopened) == UiLang::Es,
+                    "Spanish UI setting did not apply immediately and persist"
+                );
+                self.note("Spanish interface applies and persists", app)?;
+                for code in ["es-ES", "es-es", "ES"] {
+                    app.lib
+                        .set_setting(clarora_gpui::ui_language::SETTING, code)?;
+                    ensure!(
+                        UiLang::from_library(&reopened) == UiLang::Es,
+                        "Spanish interface setting was not recognized: {code}"
+                    );
+                }
+                app.lib
+                    .set_setting(clarora_gpui::ui_language::SETTING, "es")?;
+                self.note("Spanish interface locale variants load", app)?;
+                self.advance();
+            }
+            5 => {
+                app.handle(Action::Page("video".into()), window, cx);
+                ensure!(
+                    app.page == "video" && app.ui_lang == UiLang::Es,
+                    "language lost during navigation"
+                );
+                self.note("navigate to video in Spanish", app)?;
+                self.advance();
+            }
+            6 => {
+                app.handle(Action::Page("settings".into()), window, cx);
+                app.handle(Action::UiLanguage("zh".into()), window, cx);
+                let reopened = Library::open(app.lib.root.clone())?;
+                ensure!(
+                    app.ui_lang == UiLang::Zh && UiLang::from_library(&reopened) == UiLang::Zh,
+                    "Chinese interface did not restore immediately and persist"
+                );
+                self.note("Chinese interface restores and persists", app)?;
+                self.advance();
+            }
             _ => {
                 self.report(Some(true), None)?;
                 self.finished = true;

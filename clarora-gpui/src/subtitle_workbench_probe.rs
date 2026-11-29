@@ -25,6 +25,7 @@ fn path(lib: &Library, other: bool) -> PathBuf {
 fn cues(other: bool) -> Vec<Cue> {
     if other {
         vec![Cue {
+            track: None,
             start: 0.,
             end: 8.,
             text: format!("{OTHER}\n另一个视频的中文字幕。"),
@@ -32,11 +33,13 @@ fn cues(other: bool) -> Vec<Cue> {
     } else {
         vec![
             Cue {
+                track: None,
                 start: 0.,
                 end: 4.,
                 text: "The bread is baked fresh every morning.\n面包每天早晨新鲜烘焙。".into(),
             },
             Cue {
+                track: None,
                 start: 4.,
                 end: 8.,
                 text: "We open at eight and close at five.\n我们八点开门，五点关门。".into(),
@@ -763,6 +766,7 @@ impl Probe {
             }
             7 => {
                 app.video.set_cues(vec![Cue {
+                    track: None,
                     start: 0.,
                     end: 4.,
                     text: "只有中文的字幕。".into(),
@@ -789,6 +793,7 @@ impl Probe {
             8 => {
                 let mut oversized = cues(true);
                 oversized.push(Cue {
+                    track: None,
                     start: 0.,
                     end: 4.,
                     text: "Longword ".repeat(15010),

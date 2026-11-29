@@ -1,3 +1,4 @@
+import { uiText as t, useUiLang } from '../data/uiLanguage';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { FlatList, Image, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { useAppTheme } from '../ui/ThemeContext';
@@ -27,6 +28,7 @@ function flattenOutline(nodes: PdfOutlineNode[], depth = 0, prefix = '', out: Fl
 
 export default function PdfScreen() {
   const { theme } = useAppTheme();
+  useUiLang();
   const styles = StyleSheet.create({
     page: { flex: 1, backgroundColor: theme.bg },
     content: { maxWidth: 920, width: '100%', alignSelf: 'center', padding: 24, gap: 16 },
@@ -56,10 +58,10 @@ export default function PdfScreen() {
     try {
       const entry = await importPdf(asset.uri, asset.name);
       await refresh();
-      setStatus(`已导入 ${asset.name}`);
+      setStatus(t(`已导入 ${asset.name}`, `Se importó ${asset.name}`));
       setReading(entry);
     } catch (error) {
-      setStatus((error as Error).message || '导入失败');
+      setStatus((error as Error).message || t("导入失败", "No se pudo importar"));
     } finally {
       setBusy(false);
     }
@@ -78,17 +80,17 @@ export default function PdfScreen() {
   return (
     <View style={styles.page}>
       <ScrollView contentContainerStyle={styles.content}>
-        <Text style={styles.title}>文档阅读</Text>
-        <Text style={styles.hint}>导入 PDF 学习资料，带目录侧栏的整页阅读器。渲染在本机完成，文件只保存在你的设备。</Text>
+        <Text style={styles.title}>{t("文档阅读", "Lectura de documentos")}</Text>
+        <Text style={styles.hint}>{t("导入 PDF 学习资料，带目录侧栏的整页阅读器。渲染在本机完成，文件只保存在你的设备。", "Importa un PDF para leerlo a página completa y navegar por el índice. Los archivos se guardan y se muestran en el dispositivo.")}</Text>
         <View style={styles.row}>
           <Pressable accessibilityRole="button" disabled={busy} onPress={() => void importFile()}
             style={[styles.button, busy && { opacity: 0.5 }]}>
-            <Text style={styles.labelText}>导入 PDF</Text>
+            <Text style={styles.labelText}>{t("导入 PDF", "Importar PDF")}</Text>
           </Pressable>
           {status ? <Text style={styles.status}>{status}</Text> : null}
         </View>
         {library.length === 0
-          ? <Text style={styles.hint}>还没有导入任何 PDF。点「导入 PDF」选择一份学习资料开始阅读。</Text>
+          ? <Text style={styles.hint}>{t("还没有导入任何 PDF。点「导入 PDF」选择一份学习资料开始阅读。", "Importa un PDF para empezar a leer.")}</Text>
           : library.map(entry => (
             <Pressable key={entry.path} accessibilityRole="button" disabled={busy}
               onPress={() => setReading(entry)} style={styles.entry}>
@@ -136,7 +138,7 @@ function PdfReader({ path, name, onBack }: { path: string; name: string; onBack:
     setMeta(null);
     setError('');
     setPageIndex(0);
-    openPdf(path).then(meta => setMeta(meta)).catch(e => setError(e.message || '打开 PDF 失败'));
+    openPdf(path).then(meta => setMeta(meta)).catch(e => setError(e.message || t("打开 PDF 失败", "No se pudo abrir el PDF")));
   }, [path]);
 
   const rows = meta?.pages.map(page => ({ width: width, height: Math.round((page.height * width) / page.width) })) ?? [];
@@ -160,9 +162,9 @@ function PdfReader({ path, name, onBack }: { path: string; name: string; onBack:
     <Pressable accessibilityRole="button" onPress={() => jumpTo(item.node.page)}
       style={[styles.outlineRow, { paddingLeft: 12 + item.depth * 14 }]}>
       <Text numberOfLines={2} style={styles.outlineText}>
-        {item.node.title || '未命名'}{item.node.page >= 0 ? ' ' : ''}
+        {item.node.title || t("未命名", "Sin título")}{item.node.page >= 0 ? ' ' : ''}
       </Text>
-      {item.node.page >= 0 && <Text style={styles.outlinePage}>第 {item.node.page + 1} 页</Text>}
+      {item.node.page >= 0 && <Text style={styles.outlinePage}>{t(`第 ${item.node.page + 1} 页`, `Página ${item.node.page + 1}`)}</Text>}
     </Pressable>
   );
 
@@ -170,11 +172,11 @@ function PdfReader({ path, name, onBack }: { path: string; name: string; onBack:
     <View style={styles.page}>
       <View style={styles.bar}>
         <Pressable accessibilityRole="button" onPress={onBack} style={styles.barButton}>
-          <Text style={styles.barButtonText}>← 返回</Text>
+          <Text style={styles.barButtonText}>{t("← 返回", "← Volver")}</Text>
         </Pressable>
         <Text numberOfLines={1} style={styles.barText}>{name}</Text>
         <Pressable accessibilityRole="button" onPress={() => setOutlineOpen(open => !open)} style={styles.barButton}>
-          <Text style={styles.barButtonText}>{outlineOpen ? '隐藏目录' : '目录'}</Text>
+          <Text style={styles.barButtonText}>{outlineOpen ? t("隐藏目录", "Ocultar índice") : t("目录", "Índice")}</Text>
         </Pressable>
         <View style={styles.barButton}>
           <Text style={styles.pageIndicator}>{meta ? `${pageIndex + 1} / ${meta.pages.length}` : '…'}</Text>
@@ -190,12 +192,12 @@ function PdfReader({ path, name, onBack }: { path: string; name: string; onBack:
       <View style={styles.body}>
         {outlineOpen && (
           <View style={styles.outline}>
-            <Text style={styles.outlineTitle}>目录</Text>
+            <Text style={styles.outlineTitle}>{t("目录", "Índice")}</Text>
             <FlatList
               data={flatOutline}
               keyExtractor={item => item.key}
               renderItem={renderOutlineRow}
-              ListEmptyComponent={<Text style={styles.outlineEmpty}>该 PDF 没有内嵌目录。</Text>}
+              ListEmptyComponent={<Text style={styles.outlineEmpty}>{t("该 PDF 没有内嵌目录。", "Este PDF no tiene un índice integrado.")}</Text>}
             />
           </View>
         )}
@@ -215,7 +217,7 @@ function PdfReader({ path, name, onBack }: { path: string; name: string; onBack:
               active={Math.abs(index - pageIndex) <= 2}
             />
           )}
-          ListEmptyComponent={!error && !meta ? <Text style={styles.hint}>正在打开…</Text> : null}
+          ListEmptyComponent={!error && !meta ? <Text style={styles.hint}>{t("正在打开…", "Abriendo…")}</Text> : null}
         />
       </View>
     </View>
@@ -248,7 +250,7 @@ function PdfPage({ path, index, width, height, active }: {
     <View style={styles.row}>
       {source
         ? <Image source={{ uri: source }} style={{ width, height }} resizeMode="contain" />
-        : <View style={styles.placeholder}><Text style={styles.placeholderText}>{failed ? '渲染失败' : index + 1}</Text></View>}
+        : <View style={styles.placeholder}><Text style={styles.placeholderText}>{failed ? t("渲染失败", "No se pudo mostrar el documento") : index + 1}</Text></View>}
     </View>
   );
 }

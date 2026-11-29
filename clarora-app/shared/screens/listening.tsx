@@ -1,3 +1,5 @@
+import { uiText as t, useUiLang } from '../data/uiLanguage';
+import { chooseSubtitleImport } from '../ui/subtitleImport';
 import { nextRepeatAudio } from '../services/listeningPlayback';
 import { captureBlindPlayback, revealListeningCue } from '../services/blindPlayback';
 import { useListeningPlayback } from '../ui/useListeningPlayback';
@@ -37,7 +39,9 @@ import {
 import { audioRecorder, FileSystem } from '../services/platform';
 
 import { ListeningPractice, ListeningAudio, getSetting, setSetting, saveClipCard } from '../data/database';
-import { classifySubtitleLanguage, parseSubtitleCues, SubtitleCue } from '../data/subtitles';
+import { type TargetLang } from '../data/language';
+import { getTranslationTargetLang, useTranslationTargetLang } from '../data/languageSettings';
+import { cueLanguages, parseSubtitleCues, subtitleTrackStatus, SubtitleCue } from '../data/subtitles';
 import { askAboutPassage, speakingAttempt, waitForSpeaking, type SpeakingScore } from '../services/ai';
 import { useAppTheme } from '../ui/ThemeContext';
 import { AIChatInlineButton, useAIChat, useAIChatEntry } from '../ui/AIChatProvider';
@@ -71,10 +75,14 @@ function toNativeColor(color: string): number | null {
 
 // AI 标重点：让模型只返回 JSON，客户端把短语匹配回转写文本的字符区间。
 const KEY_MARK_COLOR = "#b8860b";
-const KEY_POINTS_PROMPT =
-  '请从这段文本中挑出学习重点（核心词汇、关键短语、重要表达），只返回严格的 JSON，格式：' +
-  '{"points":[{"phrase":"原文中连续出现的原词或原短语","note":"一句话中文说明（含义或为什么重要）"}]}。' +
-  "要求：phrase 必须逐字符出现在原文中（大小写可以不同），每条不超过 6 个单词；最多 10 条，按重要性排序；不要返回 JSON 以外的任何文字。";
+const KEY_POINTS_PROMPTS: Record<TargetLang, string> = {
+  zh: '请从这段文本中挑出学习重点（核心词汇、关键短语、重要表达），只返回严格的 JSON，格式：' +
+    '{"points":[{"phrase":"原文中连续出现的原词或原短语","note":"一句话中文说明（含义或为什么重要）"}]}。' +
+    "要求：phrase 必须逐字符出现在原文中（大小写可以不同），每条不超过 6 个单词；最多 10 条，按重要性排序；不要返回 JSON 以外的任何文字。",
+  es: 'Selecciona el vocabulario, las frases y las expresiones más útiles para estudiar este texto. Devuelve solo JSON con esta estructura: ' +
+    '{"points":[{"phrase":"palabra o frase contigua del original","note":"una frase en español que explique el significado o por qué es importante"}]}. ' +
+    'Copia cada phrase literalmente del original, salvo diferencias de mayúsculas y minúsculas. Incluye hasta 10 elementos por orden de importancia, con un máximo de 6 palabras por phrase. No incluyas texto fuera del JSON.',
+};
 
 type KeyPoint = { phrase: string; note: string };
 type KeyMark = { start: number; length: number };
@@ -243,6 +251,7 @@ export default function ListeningScreen({
   ...selection
 }: ListeningScreenProps = {}) {
   const { theme, scheme } = useAppTheme();
+  useUiLang();
   const [error, setError] = useState<string | null>(null);
   const [toast, setToast] = useState<string | null>(null);
   const { practices, selectedPractice, selectedAudio, selectedPracticeId, selectedAudioId,
@@ -275,6 +284,7 @@ export default function ListeningScreen({
   // Subtitle font size — scales the English words and Chinese translation
   // lines together; persisted in app_settings.
   const [subtitleSize, setSubtitleSize] = useState(14);
+  const translationLang = useTranslationTargetLang();
   useEffect(() => {
     void (async () => {
       try {
@@ -325,7 +335,7 @@ export default function ListeningScreen({
     const t = positionMs / 1000;
     // A cue may contain translated lines after the original sentence. Only
     // the original line corresponds to the audio timing and clickable words.
-    const primaryText = cue.text.split("\n")[0] ?? "";
+    const primaryText = cueLanguages(cue).english;
     const words = tokenizeCue(primaryText).filter((token) => token.isWord);
     if (words.length === 0) return -1;
     const total = Math.max(1, primaryText.length);
@@ -387,8 +397,10 @@ export default function ListeningScreen({
     const ranges: TranscriptCue[] = [];
     const text = subtitleCues.map((cue, cueIndex) => {
       const start = cursor;
-      const end = start + cue.text.length;
-      const primaryText = cue.text.split("\n")[0] ?? "";
+      const parts = cueLanguages(cue);
+      const primaryText = parts.english;
+      const displayText = [primaryText, parts.translation].filter(Boolean).join("\n");
+      const end = start + displayText.length;
       const words = tokenizeCue(primaryText)
         .filter((token) => token.isWord)
         .map((token) => ({
@@ -404,7 +416,7 @@ export default function ListeningScreen({
         words,
       });
       cursor = end + (cueIndex < subtitleCues.length - 1 ? 2 : 0);
-      return cue.text;
+      return displayText;
     }).join("\n\n");
 
     const activeCue = ranges[activeCueIndex];
@@ -473,7 +485,7 @@ export default function ListeningScreen({
     if (blindMachineRef.current?.isBlind()) return;
     void playback.sound?.pauseAsync().catch(() => {});
     setActiveSettings(null); // AI 面板成为前景前先收起设置
-    openChat({ text, source: selectedAudio?.name || "音频学习" });
+    openChat({ text, source: selectedAudio?.name || t("音频学习", "Estudio con audio") });
   }, [openChat, selectedAudio?.name]);
 
   // ── 盲听派生状态 ──────────────────────────────────────────────────────
@@ -502,7 +514,7 @@ export default function ListeningScreen({
     blind.presentation === 'blind'
       ? blindRevealed?.text ?? ''
       : subtitleCues.length ? (subtitleCues[activeCueIndex >= 0 ? activeCueIndex : 0]?.text || subtitleTranscript.text) : "",
-    selectedAudio?.name || "音频学习",
+    selectedAudio?.name || t("音频学习", "Estudio con audio"),
     () => { setActiveSettings(null); void playback.sound?.pauseAsync().catch(() => {}); },
     // 盲听入口优先于重新选文;隐藏态新建对话,查看态只使用已揭晓引用。
     { isolateReference: blind.presentation === 'blind' }
@@ -521,7 +533,7 @@ export default function ListeningScreen({
     }
     // 跟读原文取当前句（无激活句则取第一句）的英文行，中文译文行不参与评分。
     const cue = subtitleCues[activeCueIndex >= 0 ? activeCueIndex : 0];
-    const reference = (cue.text.split("\n")[0] ?? "").trim();
+    const reference = cueLanguages(cue).english;
     if (!reference) {
       showToast("当前句没有可跟读的文本");
       return;
@@ -535,13 +547,13 @@ export default function ListeningScreen({
       const granted = await PermissionsAndroid.request(
         PermissionsAndroid.PERMISSIONS.RECORD_AUDIO,
         {
-          title: "麦克风权限",
-          message: "跟读打分需要使用麦克风录制你的朗读",
-          buttonPositive: "确定",
+          title: t("麦克风权限", "Permiso del micrófono"),
+          message: t("跟读打分需要使用麦克风录制你的朗读", "Se necesita el micrófono para grabar y evaluar tu lectura."),
+          buttonPositive: t("确定", "Aceptar"),
         }
       ).catch(() => "denied");
       if (granted !== PermissionsAndroid.RESULTS.GRANTED) {
-        setError("麦克风权限被拒绝，请在系统设置中允许");
+        setError(t("麦克风权限被拒绝，请在系统设置中允许", "Permite el acceso al micrófono en los ajustes del sistema"));
         return;
       }
     }
@@ -554,7 +566,7 @@ export default function ListeningScreen({
       setShadowResult(null);
       shadowTimerRef.current = setInterval(() => setShadowElapsed((s) => s + 1), 1000);
     } catch (e: any) {
-      setError(`录音失败：${e?.message ?? e}`);
+      setError(t(`录音失败：${e?.message ?? e}`, `No se pudo grabar: ${e?.message ?? e}`));
     }
   }, [subtitleCues, activeCueIndex, showToast]);
 
@@ -567,7 +579,7 @@ export default function ListeningScreen({
     }
     setShadowing(false);
     const reference = shadowReferenceRef.current;
-    setShadowBusy("正在上传录音…");
+    setShadowBusy(t("正在上传录音…", "Subiendo grabación…"));
     try {
       const file = await audioRecorder.stop();
       const { attemptId } = await speakingAttempt(file.uri, file.name, reference, "shadow");
@@ -582,7 +594,7 @@ export default function ListeningScreen({
       showToast("跟读评分完成");
     } catch (e: any) {
       setShadowBusy(null);
-      setError(`跟读评分失败：${e?.message ?? e}`);
+      setError(t(`跟读评分失败：${e?.message ?? e}`, `No se pudo evaluar la lectura: ${e?.message ?? e}`));
     }
   }, [showToast]);
 
@@ -604,16 +616,16 @@ export default function ListeningScreen({
 
   const markKeyPoints = useCallback(async () => {
     if (blindMachineRef.current?.isBlind()) {
-      showToast("切换到字幕模式后使用");
+      showToast(t("切换到字幕模式后使用", "Cambia al modo de subtítulos para usar esta función"));
       return;
     }
     const passage = subtitleTranscript.text.trim();
     if (!passage) {
-      showToast("当前音频没有字幕文本");
+      showToast(t("当前音频没有字幕文本", "Este audio no tiene subtítulos"));
       return;
     }
     if (passage.length > 12_000) {
-      showToast("文本过长，请先截取片段再标重点");
+      showToast(t("文本过长，请先截取片段再标重点", "El texto es demasiado largo. Selecciona un fragmento para destacar expresiones."));
       return;
     }
     if (keyLoading) return;
@@ -629,29 +641,30 @@ export default function ListeningScreen({
     }, AI_QUESTION_TIMEOUT_MS);
     setKeyLoading(true);
     try {
-      const answer = await askAboutPassage(passage, KEY_POINTS_PROMPT, undefined, controller.signal);
+      const keyLang = await getTranslationTargetLang();
+      const answer = await askAboutPassage(passage, KEY_POINTS_PROMPTS[keyLang], undefined, controller.signal, undefined, keyLang);
       if (keyRequestIdRef.current !== requestId) return;
       const points = parseKeyPoints(answer);
       if (points.length === 0) {
-        setError("AI 没有返回有效的重点列表，请重试");
+        setError(t("AI 没有返回有效的重点列表，请重试", "La IA no devolvió expresiones válidas. Inténtalo de nuevo."));
         return;
       }
       const { marks, matched } = matchKeyPoints(subtitleTranscript.text, points);
       if (marks.length === 0) {
-        setError("AI 返回的重点没有匹配到原文，请重试");
+        setError(t("AI 返回的重点没有匹配到原文，请重试", "Las expresiones sugeridas no aparecen en el original. Inténtalo de nuevo."));
         return;
       }
       setKeyMarks(marks);
       setKeyPoints(matched);
-      showToast(`已标记 ${marks.length} 处重点`);
+      showToast(t(`已标记 ${marks.length} 处重点`, `Expresiones destacadas: ${marks.length}`));
     } catch (e: any) {
       if (keyRequestIdRef.current !== requestId) return;
       setError(
         didTimeOut
-          ? "标重点超时，请检查 AI 服务后重试"
+          ? t("标重点超时，请检查 AI 服务后重试", "La IA tardó demasiado. Comprueba el servicio e inténtalo de nuevo.")
           : controller.signal.aborted
-            ? "已取消本次标重点"
-            : `标重点失败：${e?.message ?? e}`
+            ? t("已取消本次标重点", "Selección de expresiones cancelada")
+            : t(`标重点失败：${e?.message ?? e}`, `No se pudieron destacar expresiones: ${e?.message ?? e}`)
       );
     } finally {
       clearTimeout(timeout);
@@ -818,15 +831,16 @@ export default function ListeningScreen({
     } catch (e: any) {
       if (current()) {
         setSubtitleCues([]);
-        setError(`加载字幕失败：${e?.message ?? e}`);
+        setError(t(`加载字幕失败：${e?.message ?? e}`, `No se pudieron cargar los subtítulos: ${e?.message ?? e}`));
       }
     }
   }, [setSubtitleCues]);
 
   const onSubtitleSaved = useCallback(async (audio: ListeningAudio) => {
+    if (!mountedRef.current || loadedAudioIdRef.current !== audio.id) return;
     await loadSubtitle(audio);
-    clearKeyPoints();
-  }, [loadSubtitle, clearKeyPoints]);
+    if (loadedAudioIdRef.current === audio.id) clearKeyPoints();
+  }, [loadSubtitle, clearKeyPoints, loadedAudioIdRef, mountedRef]);
   const { aiStatus, subtitleTaskRef, handleUploadSubtitle, handleAiSubtitle, runTranslate } =
     useListeningSubtitles({ selectedAudio, refreshPractices, showToast, setError, onSaved: onSubtitleSaved });
 
@@ -1020,7 +1034,7 @@ export default function ListeningScreen({
       // Keep translation lines out of the interpolation denominator. Their
       // characters are not spoken in the audio and would shift every click
       // toward the start of the cue.
-      const primaryText = cue.text.split("\n")[0] ?? "";
+      const primaryText = cueLanguages(cue).english;
       const total = Math.max(1, primaryText.length);
       const progress = Math.min(1, Math.max(0, charOffset / total));
       const ms = Math.round((cue.start + (cue.end - cue.start) * progress) * 1000);
@@ -1096,7 +1110,7 @@ export default function ListeningScreen({
     (index: number, token: CueToken) => {
       const cue = subtitleCues[index];
       if (!cue) return;
-      const primary = cue.text.split("\n")[0];
+      const primary = cueLanguages(cue).english;
       const total = Math.max(1, primary.length);
       const left = Math.round((cue.start + (cue.end - cue.start) * (token.offset / total)) * 1000);
       const right = Math.round(
@@ -1229,9 +1243,9 @@ export default function ListeningScreen({
     const enParts: string[] = [];
     const zhParts: string[] = [];
     for (const cue of cues) {
-      const lines = cue.text.split("\n");
-      enParts.push(lines[0] ?? "");
-      if (lines.length > 1) zhParts.push(lines.slice(1).join(" "));
+      const parts = cueLanguages(cue);
+      if (parts.english) enParts.push(parts.english);
+      if (parts.translation) zhParts.push(parts.translation);
     }
     try {
       await saveClipCard({
@@ -1243,7 +1257,7 @@ export default function ListeningScreen({
       });
       showToast("已收藏到闪卡");
     } catch (e: any) {
-      setError(`收藏失败：${e?.message ?? e}`);
+      setError(t(`收藏失败：${e?.message ?? e}`, `No se pudo guardar: ${e?.message ?? e}`));
     }
   }, [loopRange, subtitleCues, selectedAudio, showToast]);
 
@@ -1273,7 +1287,7 @@ export default function ListeningScreen({
     setShowPracticePicker(false);
     setActiveSettings(null);
     try { await selectAudioItem(selectedPractice, next, isPlaying); }
-    catch (error: any) { setError(`切换音频失败：${error?.message ?? error}`); }
+    catch (error: any) { setError(t(`切换音频失败：${error?.message ?? error}`, `No se pudo cambiar de audio: ${error?.message ?? error}`)); }
     finally { setSwitchingAudio(false); }
   };
   const [studyWidth, setStudyWidth] = useState(1000);
@@ -1343,7 +1357,7 @@ export default function ListeningScreen({
       <StatusBar barStyle={scheme === "dark" ? "light-content" : "dark-content"} />
       <View style={[styles.screenBody, styles.studyScreenBody]}>
         {(showPracticePicker || showAudioPicker) && <Pressable
-          accessibilityRole="button" accessibilityLabel="关闭音频选择列表"
+          accessibilityRole="button" accessibilityLabel={t("关闭音频选择列表", "Cerrar el selector de audio")}
           style={[StyleSheet.absoluteFill, { zIndex: 5 }]}
           onPress={() => { setShowPracticePicker(false); setShowAudioPicker(false); setActiveSettings(null); }} />}
           <View style={styles.focusSidebar}>
@@ -1352,7 +1366,7 @@ export default function ListeningScreen({
                 <Pressable
                   ref={practiceTriggerRef}
                   accessibilityRole="button"
-                  accessibilityLabel="选择练习组"
+                  accessibilityLabel={t("选择练习组", "Elegir grupo")}
                   disabled={!!aiStatus}
                   accessibilityState={{ expanded: showPracticePicker }}
                   style={styles.focusSelectorBtn}
@@ -1362,7 +1376,7 @@ export default function ListeningScreen({
                   }}
                 >
                   <Text style={styles.focusSelectorBtnText} numberOfLines={1}>
-                    {selectedPractice?.name ?? "选择练习组"}
+                    {selectedPractice?.name ?? t("选择练习组", "Elegir grupo")}
                   </Text>
                   <Text style={styles.focusSelectorArrow}>▾</Text>
                 </Pressable>
@@ -1400,7 +1414,7 @@ export default function ListeningScreen({
                       </Pressable>
                     ))}
                     {practices.length === 0 && (
-                      <Text style={styles.focusDropdownEmpty}>暂无练习组</Text>
+                      <Text style={styles.focusDropdownEmpty}>{t("暂无练习组", "Aún no hay grupos")}</Text>
                     )}
                   </ScrollView>
                 )}
@@ -1410,7 +1424,7 @@ export default function ListeningScreen({
                 <Pressable
                   ref={audioTriggerRef}
                   accessibilityRole="button"
-                  accessibilityLabel="选择音频"
+                  accessibilityLabel={t("选择音频", "Elegir audio")}
                   accessibilityState={{ expanded: showAudioPicker }}
                   disabled={!selectedPractice || !!aiStatus}
                   style={[styles.focusSelectorBtn, !selectedPractice && styles.focusSelectorBtnDisabled]}
@@ -1420,7 +1434,7 @@ export default function ListeningScreen({
                   }}
                 >
                   <Text style={styles.focusSelectorBtnText} numberOfLines={1}>
-                    {selectedAudio?.name ?? "选择音频"}
+                    {selectedAudio?.name ?? t("选择音频", "Elegir audio")}
                   </Text>
                   <Text style={styles.focusSelectorArrow}>▾</Text>
                 </Pressable>
@@ -1450,7 +1464,7 @@ export default function ListeningScreen({
                       </Pressable>
                     ))}
                     {selectedPractice.audios.length === 0 && (
-                      <Text style={styles.focusDropdownEmpty}>该组暂无音频</Text>
+                      <Text style={styles.focusDropdownEmpty}>{t("该组暂无音频", "Este grupo todavía no tiene audios")}</Text>
                     )}
                   </ScrollView>
                 )}
@@ -1459,11 +1473,11 @@ export default function ListeningScreen({
             <View style={styles.studyHeaderActions}>
               <View style={styles.studySkipRow}>
                 <Text style={styles.studyPageText}>{audioIndex >= 0 ? `${audioIndex + 1}/${selectedPractice?.audios.length ?? 0}` : ''}</Text>
-                <Pressable accessibilityRole="button" accessibilityLabel="上一条音频"
+                <Pressable accessibilityRole="button" accessibilityLabel={t("上一条音频", "Audio anterior")}
                   disabled={!!aiStatus || switchingAudio || audioIndex <= 0}
                   style={[styles.studySkipBtn, (switchingAudio || audioIndex <= 0) && styles.focusSelectorBtnDisabled]}
                   onPress={() => void changeStudyAudio(-1)}><Text style={styles.studySkipText}>‹</Text></Pressable>
-                <Pressable accessibilityRole="button" accessibilityLabel="下一条音频"
+                <Pressable accessibilityRole="button" accessibilityLabel={t("下一条音频", "Audio siguiente")}
                   disabled={!!aiStatus || switchingAudio || audioIndex < 0 || audioIndex >= (selectedPractice?.audios.length ?? 0) - 1}
                   style={[styles.studySkipBtn, (switchingAudio || audioIndex < 0 || audioIndex >= (selectedPractice?.audios.length ?? 0) - 1) && styles.focusSelectorBtnDisabled]}
                   onPress={() => void changeStudyAudio(1)}><Text style={styles.studySkipText}>›</Text></Pressable>
@@ -1471,42 +1485,41 @@ export default function ListeningScreen({
               <View style={styles.studyHeadingActions}>
                 {studySidebarStatus}
                 {onOpenSentenceSearch && (
-                  <Pressable accessibilityRole="button" accessibilityLabel="句型搜索"
+                  <Pressable accessibilityRole="button" accessibilityLabel={t("句型搜索", "Buscar frases")}
                     style={({ pressed }) => [styles.studyExitBtn, pressed && styles.buttonPressed]}
                     onPress={onOpenSentenceSearch}>
-                    <Text style={styles.studyExitText}>🔍 句型搜索</Text>
+                    <Text style={styles.studyExitText}>{t("🔍 句型搜索", "🔍 Buscar frases")}</Text>
                   </Pressable>
                 )}
                 <StudyOptions open={activeSettings === "subtitle"} onVisibilityChange={(visible) => setActiveSettings(visible ? "subtitle" : null)}
                   triggerRef={subtitleSettingsTriggerRef} onBackdropPress={handleSettingsBackdropPress} suppressReturnFocus={chatOpen}
-                  align="right" label="字幕" title="字幕与阅读设置">
+                  align="right" label={t("字幕", "Subtítulos")} title={t("字幕与阅读设置", "Ajustes de subtítulos y lectura")}>
                   {selectedAudio && <StudySubtitleToolbar
-                    kind={classifySubtitleLanguage(subtitleCues, selectedAudio?.subtitle_uri)} hasSubtitles={subtitleCues.length > 0}
+                    {...subtitleTrackStatus(subtitleCues, translationLang)} target={translationLang} hasSubtitles={subtitleCues.length > 0}
                     busy={!!aiStatus || switchingAudio} status={aiStatus}
-                    onEnglish={() => void handleUploadSubtitle("en")}
-                    onChinese={() => void handleUploadSubtitle("zh")}
+                    onImport={() => chooseSubtitleImport(translationLang, mode => void handleUploadSubtitle(mode, translationLang))}
                     onTranslate={() => void runTranslate()}
                     onGenerate={() => void handleAiSubtitle()}
                   />}
                   <View style={styles.subtitleSizeRow}>
-                    <Text style={styles.subtitleSizeLabel}>字幕大小</Text>
-                    <Pressable accessibilityRole="button" accessibilityLabel="缩小字幕" style={styles.subtitleSizeBtn} onPress={() => changeSubtitleSize(-1)}><Text style={styles.subtitleSizeBtnText}>A−</Text></Pressable>
+                    <Text style={styles.subtitleSizeLabel}>{t("字幕大小", "Tamaño de subtítulos")}</Text>
+                    <Pressable accessibilityRole="button" accessibilityLabel={t("缩小字幕", "Reducir subtítulos")} style={styles.subtitleSizeBtn} onPress={() => changeSubtitleSize(-1)}><Text style={styles.subtitleSizeBtnText}>A−</Text></Pressable>
                     <Text style={styles.subtitleSizeVal}>{subtitleSize}</Text>
-                    <Pressable accessibilityRole="button" accessibilityLabel="放大字幕" style={styles.subtitleSizeBtn} onPress={() => changeSubtitleSize(1)}><Text style={styles.subtitleSizeBtnText}>A+</Text></Pressable>
+                    <Pressable accessibilityRole="button" accessibilityLabel={t("放大字幕", "Aumentar subtítulos")} style={styles.subtitleSizeBtn} onPress={() => changeSubtitleSize(1)}><Text style={styles.subtitleSizeBtnText}>A+</Text></Pressable>
                   </View>
                   <Pressable accessibilityRole="checkbox" accessibilityState={{ checked: showCurrentCue }}
                     onPress={() => setShowCurrentCue(value => !value)} style={styles.subtitleSettingRow}>
-                    <Text style={styles.loopBtnText}>{showCurrentCue ? '✓ ' : ''}单独显示当前句</Text>
+                    <Text style={styles.loopBtnText}>{showCurrentCue ? '✓ ' : ''}{t('单独显示当前句', 'Mostrar la frase actual por separado')}</Text>
                   </Pressable>
                   <Text style={styles.selectableSubtitleHint}>{Platform.OS === 'android'
-                    ? '长按字幕可复制。开启截取后，拖动 A/B 标记设置片段。'
-                    : '拖选字幕后右键可复制或向 AI 提问。开启截取后，点击字幕设置 A/B 边界。'}</Text>
+                    ? t("长按字幕可复制。开启截取后，拖动 A/B 标记设置片段。", "Mantén pulsado un subtítulo para copiarlo. Al seleccionar un fragmento, arrastra los marcadores A y B.")
+                    : t("拖选字幕后右键可复制或向 AI 提问。开启截取后，点击字幕设置 A/B 边界。", "Selecciona texto y haz clic derecho para copiarlo o preguntar a la IA. En el modo de fragmentos, haz clic en los subtítulos para ajustar A y B.")}</Text>
                 </StudyOptions>
                 <View ref={aiTriggerRef} collapsable={false}><AIChatInlineButton /></View>
-                {onExitStudy && <Pressable ref={exitTriggerRef} accessibilityRole="button" accessibilityLabel="退出音频学习"
+                {onExitStudy && <Pressable ref={exitTriggerRef} accessibilityRole="button" accessibilityLabel={t("退出音频学习", "Salir del estudio con audio")}
                   style={({ pressed }) => [styles.studyExitBtn, pressed && styles.buttonPressed]}
                   onPress={() => void handleExitStudy()}>
-                  <Text style={styles.studyExitText}>退出学习</Text>
+                  <Text style={styles.studyExitText}>{t("退出学习", "Salir del estudio")}</Text>
                 </Pressable>}
               </View>
             </View>
@@ -1525,12 +1538,12 @@ export default function ListeningScreen({
             <Pressable accessibilityRole="tab" accessibilityState={{ selected: blind.presentation === 'subtitles' }}
               style={[styles.presentationToggleBtn, blind.presentation === 'subtitles' && styles.presentationToggleBtnActive]}
               onPress={exitBlindMode}>
-              <Text style={[styles.presentationToggleText, blind.presentation === 'subtitles' && styles.presentationToggleTextActive]}>字幕</Text>
+              <Text style={[styles.presentationToggleText, blind.presentation === 'subtitles' && styles.presentationToggleTextActive]}>{t("字幕", "Subtítulos")}</Text>
             </Pressable>
             <Pressable accessibilityRole="tab" accessibilityState={{ selected: blind.presentation === 'blind' }}
               style={[styles.presentationToggleBtn, blind.presentation === 'blind' && styles.presentationToggleBtnActive]}
               onPress={() => void enterBlindMode()}>
-              <Text style={[styles.presentationToggleText, blind.presentation === 'blind' && styles.presentationToggleTextActive]}>盲听</Text>
+              <Text style={[styles.presentationToggleText, blind.presentation === 'blind' && styles.presentationToggleTextActive]}>{t("盲听", "Escucha sin subtítulos")}</Text>
             </Pressable>
           </View>
           )}
@@ -1559,9 +1572,9 @@ export default function ListeningScreen({
           <>
           {!!aiStatus && <Text accessibilityLiveRegion="polite" style={styles.studyStatus}>{aiStatus}</Text>}
           {selectedAudio && subtitleCues.length === 0 && <StudySubtitleToolbar
-            kind={classifySubtitleLanguage(subtitleCues, selectedAudio?.subtitle_uri)} hasSubtitles={false}
+            {...subtitleTrackStatus(subtitleCues, translationLang)} target={translationLang} hasSubtitles={false}
             busy={!!aiStatus || switchingAudio} status={null}
-            onEnglish={() => void handleUploadSubtitle("en")} onChinese={() => void handleUploadSubtitle("zh")}
+            onImport={() => chooseSubtitleImport(translationLang, mode => void handleUploadSubtitle(mode, translationLang))}
             onTranslate={() => void runTranslate()} onGenerate={() => void handleAiSubtitle()}
           />}
           {/* Subtitle list */}
@@ -1622,23 +1635,23 @@ export default function ListeningScreen({
               <View style={styles.aiAnswerPanel}>
                 <View style={styles.aiAnswerPanelHeader}>
                   <Text style={styles.aiAnswerLabel}>
-                    {shadowing ? "跟读录音中" : shadowBusy ? "跟读评分中" : "跟读评分"}
+                    {shadowing ? t("跟读录音中", "Grabando lectura") : shadowBusy ? t("跟读评分中", "Evaluando lectura") : t("跟读评分", "Evaluar lectura")}
                   </Text>
                   <View style={styles.aiAnswerActions}>
                     {shadowing ? (
                       <Pressable onPress={() => void stopShadowing()} hitSlop={8}>
-                        <Text style={styles.aiAnswerCopy}>⏹ 停止并评分</Text>
+                        <Text style={styles.aiAnswerCopy}>{t("⏹ 停止并评分", "⏹ Detener y evaluar")}</Text>
                       </Pressable>
                     ) : !shadowBusy && shadowResult ? (
                       <Pressable onPress={() => setShadowResult(null)} hitSlop={8}>
-                        <Text style={styles.aiAnswerClose}>关闭</Text>
+                        <Text style={styles.aiAnswerClose}>{t("关闭", "Cerrar")}</Text>
                       </Pressable>
                     ) : null}
                   </View>
                 </View>
                 {shadowing ? (
                   <View style={styles.shadowRecordingBody}>
-                    <Text style={styles.shadowRecordingHint}>请朗读下面这句：</Text>
+                    <Text style={styles.shadowRecordingHint}>{t("请朗读下面这句：", "Lee esta frase en voz alta")}</Text>
                     <Text style={styles.shadowRecordingText}>
                       {shadowReferenceRef.current}
                     </Text>
@@ -1657,34 +1670,34 @@ export default function ListeningScreen({
                             <Text style={styles.shadowScoreChipValue}>
                               {shadowResult.score.completeness}%
                             </Text>
-                            <Text style={styles.shadowScoreChipLabel}>完整度</Text>
+                            <Text style={styles.shadowScoreChipLabel}>{t("完整度", "Integridad")}</Text>
                           </View>
                           <View style={styles.shadowScoreChip}>
                             <Text style={styles.shadowScoreChipValue}>
                               {shadowResult.score.accuracy}%
                             </Text>
-                            <Text style={styles.shadowScoreChipLabel}>准确度</Text>
+                            <Text style={styles.shadowScoreChipLabel}>{t("准确度", "Precisión")}</Text>
                           </View>
                           <View style={styles.shadowScoreChip}>
                             <Text style={styles.shadowScoreChipValue}>
                               {shadowResult.score.wpm} wpm
                             </Text>
-                            <Text style={styles.shadowScoreChipLabel}>语速</Text>
+                            <Text style={styles.shadowScoreChipLabel}>{t("语速", "Velocidad")}</Text>
                           </View>
                         </>
                       ) : (
-                        <Text style={styles.shadowDiffLine}>本次没有获得评分</Text>
+                        <Text style={styles.shadowDiffLine}>{t("本次没有获得评分", "No se pudo obtener una evaluación")}</Text>
                       )}
                     </View>
-                    <Text style={styles.shadowSectionLabel}>原句</Text>
+                    <Text style={styles.shadowSectionLabel}>{t("原句", "Frase original")}</Text>
                     <Text style={styles.shadowBodyText}>{shadowResult.reference}</Text>
-                    <Text style={styles.shadowSectionLabel}>我的转写</Text>
+                    <Text style={styles.shadowSectionLabel}>{t("我的转写", "Mi transcripción")}</Text>
                     <Text style={styles.shadowBodyText}>
-                      {shadowResult.transcript || "（无识别结果）"}
+                      {shadowResult.transcript || t("（无识别结果）", "(sin transcripción)")}
                     </Text>
                     {shadowResult.score && shadowResult.score.missed.length > 0 && (
                       <Text style={styles.shadowDiffLine}>
-                        <Text style={styles.shadowDiffLabel}>漏读：</Text>
+                        <Text style={styles.shadowDiffLabel}>{t("漏读：", "Omisiones:")}</Text>
                         <Text style={styles.shadowDiffMissed}>
                           {shadowResult.score.missed.join("、")}
                         </Text>
@@ -1692,7 +1705,7 @@ export default function ListeningScreen({
                     )}
                     {shadowResult.score && shadowResult.score.wrong.length > 0 && (
                       <Text style={styles.shadowDiffLine}>
-                        <Text style={styles.shadowDiffLabel}>读错：</Text>
+                        <Text style={styles.shadowDiffLabel}>{t("读错：", "Errores:")}</Text>
                         <Text style={styles.shadowDiffWrong}>
                           {shadowResult.score.wrong.join("、")}
                         </Text>
@@ -1700,7 +1713,7 @@ export default function ListeningScreen({
                     )}
                     {shadowResult.score && shadowResult.score.extra.length > 0 && (
                       <Text style={styles.shadowDiffLine}>
-                        <Text style={styles.shadowDiffLabel}>多读：</Text>
+                        <Text style={styles.shadowDiffLabel}>{t("多读：", "Palabras añadidas:")}</Text>
                         <Text style={styles.shadowDiffExtra}>
                           {shadowResult.score.extra.join("、")}
                         </Text>
@@ -1708,7 +1721,7 @@ export default function ListeningScreen({
                     )}
                     {shadowResult.feedback ? (
                       <>
-                        <Text style={styles.shadowSectionLabel}>教练点评</Text>
+                        <Text style={styles.shadowSectionLabel}>{t("教练点评", "Comentarios")}</Text>
                         <Text style={styles.shadowBodyText}>{shadowResult.feedback}</Text>
                       </>
                     ) : null}
@@ -1722,7 +1735,7 @@ export default function ListeningScreen({
                   <Text style={styles.aiAnswerLabel}>AI 重点 · {keyPoints.length} 处（点击句子跳转）</Text>
                   <View style={styles.aiAnswerActions}>
                     <Pressable onPress={clearKeyPoints} hitSlop={8}>
-                      <Text style={styles.aiAnswerClose}>清除</Text>
+                      <Text style={styles.aiAnswerClose}>{t("清除", "Borrar")}</Text>
                     </Pressable>
                   </View>
                 </View>
@@ -1832,7 +1845,7 @@ export default function ListeningScreen({
             {/* Play / Speed controls */}
             <View style={styles.controlsRow}>
               <Pressable
-                accessibilityLabel={isPlaying ? "暂停播放" : "播放音频"}
+                accessibilityLabel={isPlaying ? t("暂停播放", "Pausar") : t("播放音频", "Reproducir audio")}
                 style={styles.playBtn}
                 onPress={togglePlayback}
               >
@@ -1844,10 +1857,10 @@ export default function ListeningScreen({
               <View style={styles.playerToolsFixed}>
               <StudyOptions open={activeSettings === "speed"} onVisibilityChange={(visible) => setActiveSettings(visible ? "speed" : null)}
                 triggerRef={speedSettingsTriggerRef} onBackdropPress={handleSettingsBackdropPress} suppressReturnFocus={chatOpen}
-                direction="up" align="left" label="播放速度" badge={pendingRate == null ? `当前 ${playbackRate}×` : `待应用 ${pendingRate}×`} title="播放速度">
+                direction="up" align="left" label={t("播放速度", "Velocidad de reproducción")} badge={pendingRate == null ? t(`当前 ${playbackRate}×`, `Actual ${playbackRate}×`) : t(`待应用 ${pendingRate}×`, `Pendiente ${pendingRate}×`)} title={t("播放速度", "Velocidad de reproducción")}>
                 {<View style={styles.speedOptions}>
                   {[0.6, 0.7, 0.8, 1.0, 1.2].map(rate => <Pressable key={rate} accessibilityRole="button"
-                    accessibilityLabel={`${rate} 倍速`} accessibilityState={{ selected: playbackRate === rate, busy: rateApplying && playbackRate !== rate }}
+                    accessibilityLabel={t(`${rate} 倍速`, `Velocidad ${rate}×`)} accessibilityState={{ selected: playbackRate === rate, busy: rateApplying && playbackRate !== rate }}
                     disabled={rateApplying}
                     style={[styles.speedBtn, playbackRate === rate && styles.speedBtnActive]}
                     onPress={() => { void changeRate(rate); }}>
@@ -1863,22 +1876,22 @@ export default function ListeningScreen({
                 onPress={toggleLoopMode}
               >
                 <Text style={[styles.loopBtnText, loopMode && styles.loopBtnTextActive]}>
-                  {loopMode ? "截取中" : "截取片段"}
+                  {loopMode ? t("截取中", "Seleccionando fragmento") : t("截取片段", "Seleccionar fragmento")}
                 </Text>
               </Pressable>
 
               <Pressable
-                accessibilityLabel="切换循环模式"
+                accessibilityLabel={t("切换循环模式", "Cambiar el modo de repetición")}
                 style={[styles.loopBtn, repeatMode !== "off" && styles.loopBtnActive]}
                 onPress={cycleRepeatMode}
               >
                 <Text style={[styles.loopBtnText, repeatMode !== "off" && styles.loopBtnTextActive]}>
-                  {repeatMode === "off" ? "循环关" : repeatMode === "one" ? "单篇循环" : repeatMode === "practice" ? "组循环" : "单次连播"}
+                  {repeatMode === "off" ? t("循环关", "Sin repetición") : repeatMode === "one" ? t("单篇循环", "Repetir audio") : repeatMode === "practice" ? t("组循环", "Repetir grupo") : t("单次连播", "Reproducir el grupo una vez")}
                 </Text>
               </Pressable>
 
               <Pressable
-                accessibilityLabel={blind.presentation === 'blind' ? '跟读（切换到字幕模式后使用）' : '跟读录音并评分'}
+                accessibilityLabel={blind.presentation === 'blind' ? t("跟读（切换到字幕模式后使用）", "Lectura en voz alta (activa los subtítulos)") : t("跟读录音并评分", "Grabar y evaluar lectura")}
                 style={[styles.loopBtn, shadowing && styles.shadowBtnActive, blind.presentation === 'blind' && !shadowing && styles.toolBtnDisabled]}
                 onPress={() => {
                   if (blind.presentation === 'blind' && !shadowing) { showToast('切换到字幕模式后使用'); return; }
@@ -1886,15 +1899,15 @@ export default function ListeningScreen({
                 }}
               >
                 <Text style={[styles.loopBtnText, shadowing && styles.shadowBtnTextActive]}>
-                  {shadowing ? `⏹ 停止跟读 ${shadowElapsed}s` : "🎤 跟读"}
+                  {shadowing ? t(`⏹ 停止跟读 ${shadowElapsed}s`, `⏹ Detener lectura ${shadowElapsed} s`) : t("🎤 跟读", "🎤 Leer en voz alta")}
                 </Text>
               </Pressable>
 
               <Pressable
-                accessibilityLabel={blind.presentation === 'blind' ? '标重点（切换到字幕模式后使用）' : 'AI 标记重点'}
+                accessibilityLabel={blind.presentation === 'blind' ? t("标重点（切换到字幕模式后使用）", "Destacar expresiones (activa los subtítulos)") : t("AI 标记重点", "Destacar expresiones con IA")}
                 style={[styles.loopBtn, keyMarks.length > 0 && styles.loopBtnActive, blind.presentation === 'blind' && styles.toolBtnDisabled]}
                 onPress={() => {
-                  if (blind.presentation === 'blind') { showToast('切换到字幕模式后使用'); return; }
+                  if (blind.presentation === 'blind') { showToast(t("切换到字幕模式后使用", "Cambia al modo de subtítulos para usar esta función")); return; }
                   if (keyLoading) {
                     cancelKeyPoints();
                   } else if (keyMarks.length > 0) {
@@ -1907,7 +1920,7 @@ export default function ListeningScreen({
                 <Text
                   style={[styles.loopBtnText, keyMarks.length > 0 && styles.loopBtnTextActive]}
                 >
-                  {keyLoading ? "标重点中…" : keyMarks.length > 0 ? "✓ 已标重点" : "✦ 标重点"}
+                  {keyLoading ? t("标重点中…", "Buscando expresiones…") : keyMarks.length > 0 ? t("✓ 已标重点", "✓ Expresiones destacadas") : t("✦ 标重点", "✦ Destacar expresiones")}
                 </Text>
               </Pressable>
               </ScrollView>
@@ -1921,8 +1934,8 @@ export default function ListeningScreen({
                         loopRange.endMs / 1000
                       )}`
                     : loopStartMs != null
-                    ? "片段起点 A 已设，点击字幕设置终点 B（点单词可微调边界）"
-                    : "点击字幕设置片段起点 A"}
+                    ? t("片段起点 A 已设，点击字幕设置终点 B（点单词可微调边界）", "Inicio A listo. Toca un subtítulo o una palabra para fijar el final B.")
+                    : t("点击字幕设置片段起点 A", "Toca un subtítulo para fijar el inicio A")}
                 </Text>
                 <View style={{ flexDirection: "row", alignItems: "center", gap: 12 }}>
                   {loopRange ? (
@@ -1933,7 +1946,7 @@ export default function ListeningScreen({
                     </Pressable>
                   ) : null}
                   <Pressable onPress={clearLoopRange} hitSlop={8}>
-                    <Text style={styles.loopClear}>清除片段</Text>
+                    <Text style={styles.loopClear}>{t("清除片段", "Borrar fragmento")}</Text>
                   </Pressable>
                 </View>
               </View>

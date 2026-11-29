@@ -350,6 +350,7 @@ pub fn commit(
 /// publication is handled by callers that have no files to publish.
 pub fn commit_db(
     root: &Path,
+    cancel: Option<&crate::process::Cancel>,
     sql: impl FnOnce(&rusqlite::Transaction<'_>) -> Result<()>,
 ) -> Result<()> {
     let _guard = lock(root)?;
@@ -364,8 +365,27 @@ pub fn commit_db(
         let db = rusqlite::Connection::open(root.join("clarora.db"))?;
         db.busy_timeout(std::time::Duration::from_secs(10))?;
         db.execute_batch("PRAGMA foreign_keys=ON; PRAGMA journal_mode=WAL;")?;
-        let tx =
-            rusqlite::Transaction::new_unchecked(&db, rusqlite::TransactionBehavior::Immediate)?;
+        db.busy_timeout(std::time::Duration::from_millis(50))?;
+        let waiting = std::time::Instant::now();
+        let tx = loop {
+            if cancel.is_some_and(|cancel| cancel.load(std::sync::atomic::Ordering::SeqCst)) {
+                anyhow::bail!("已取消");
+            }
+            match rusqlite::Transaction::new_unchecked(
+                &db,
+                rusqlite::TransactionBehavior::Immediate,
+            ) {
+                Ok(tx) => break tx,
+                Err(error)
+                    if error.sqlite_error_code() == Some(rusqlite::ErrorCode::DatabaseBusy)
+                        && waiting.elapsed() < std::time::Duration::from_secs(10) =>
+                {
+                    std::thread::sleep(std::time::Duration::from_millis(20));
+                }
+                Err(error) => return Err(error.into()),
+            }
+        };
+        tx.busy_timeout(std::time::Duration::from_secs(10))?;
         tx.execute(
             "INSERT INTO local_commit_markers(operation_id, created_ms) VALUES(?,?)",
             rusqlite::params![journal.id, crate::focus_timer::now_ms()],

@@ -191,25 +191,35 @@ impl AppView {
             .filter(|s| s.base == stored.base)
             .unwrap_or(&stored)
             .clone();
-        let title = format!("全部 {} P 翻译中文 · {}", series.parts.len(), source_title);
+        let count = series.parts.len();
         let plan = video_jobs::Plan::translate_all(source_id.clone(), series)
             .with_targets(&self.lib, &source_id)?;
+        let job = video_jobs::Job::start(self.lib.clone(), plan, self.tasks.downloads.clone());
+        let translation_label = self.ui_lang.translation_name(job.translation_target);
+        let (title, detail) = match self.ui_lang {
+            UiLang::Zh => (
+                format!("全部 {count} P 翻译{translation_label} · {source_title}"),
+                format!(
+                    "已有{translation_label}字幕的P会跳过；缺少英文字幕的P会列入失败，可先生成英文后重试。"
+                ),
+            ),
+            UiLang::Es => (
+                format!("Traducir las {count} partes al {translation_label} · {source_title}"),
+                format!(
+                    "Se omitirán las partes con subtítulos en {translation_label}. Si faltan subtítulos en inglés, genéralos y vuelve a intentarlo."
+                ),
+            ),
+        };
         self.tasks.video_error.clear();
-        self.tasks.video_notice = Some(TaskNotice::new(
-            &title,
-            "已有中文字幕的P会跳过；缺少英文字幕的P会列入失败，可先生成英文后重试。",
-        ));
-        self.tasks.video_job = Some(video_jobs::Job::start(
-            self.lib.clone(),
-            plan,
-            self.tasks.downloads.clone(),
-        ));
+        self.tasks.video_notice = Some(TaskNotice::new(&title, &detail));
+        self.tasks.video_job = Some(job);
         Ok(())
     }
     pub(super) fn poll_background_subtitles(&mut self) -> bool {
         let Some(job) = &self.tasks.video_job else {
             return false;
         };
+        let translation_target = job.translation_target;
         let cancelling = job.cancel.load(Ordering::SeqCst);
         let mut events = vec![];
         let disconnected = loop {
@@ -355,13 +365,21 @@ impl AppView {
                             TaskState::Succeeded
                         };
                         n.detail = if report.mode == video_jobs::Mode::Chinese {
-                            format!(
-                                "共 {} P · 已翻译 {} · 已有中文字幕跳过 {} · 失败 {}。已完成结果已保存；缺少英文字幕的P请先生成英文后重试。",
+                            let language = self.ui_lang.translation_name(translation_target);
+                            let (total, translated, skipped, failed) = (
                                 report.total,
                                 report.translated,
                                 report.skipped,
-                                report.failed.len()
-                            )
+                                report.failed.len(),
+                            );
+                            match self.ui_lang {
+                                UiLang::Zh => format!(
+                                    "共 {total} P · 已翻译 {translated} · 已有{language}字幕跳过 {skipped} · 失败 {failed}。已完成结果已保存；缺少英文字幕的P请先生成英文后重试。"
+                                ),
+                                UiLang::Es => format!(
+                                    "{total} partes · Traducidas {translated} · Omitidas {skipped} por tener subtítulos en {language} · Fallidas {failed}. Se guardaron las traducciones completadas. Si faltan subtítulos en inglés, genéralos y vuelve a intentarlo."
+                                ),
+                            }
                         } else {
                             format!(
                                 "共 {} 项 · 已生成 {} · 已有字幕跳过 {} · 失败 {}。已完成字幕已保存，可再次生成以处理未完成的P。",

@@ -2,8 +2,10 @@
 use crate::{
     ai,
     data::{Library, id},
+    language::TargetLang,
     process::{self, Cancel},
     subtitles::{self, Cue},
+    ui_language::UiLang,
 };
 use anyhow::{Context, Result, ensure};
 use rusqlite::OptionalExtension;
@@ -146,6 +148,13 @@ pub fn load(lib: &Library, video: &Path) -> Result<Vec<Cue>> {
 fn track_revision(cues: &[Cue]) -> String {
     let mut canonical = String::new();
     for cue in cues {
+        if let Some(track) = cue.track {
+            canonical.push_str(&format!(
+                "clarora:{}:{}\t",
+                track.language.code(),
+                track.source_lines
+            ));
+        }
         canonical.push_str(&format!("{:.3}\t{:.3}\t{}\n", cue.start, cue.end, cue.text));
     }
     hex::encode(Sha256::digest(canonical.as_bytes()))
@@ -287,20 +296,12 @@ impl Snapshot {
                 break;
             }
         }
-        if revision.is_empty() {
-            eprintln!(
-                "SUBREAD empty video={} identity={} source={:?} legacy={:?} pathkey={}",
-                video.display(),
-                identity,
-                identity_key(video).ok(),
-                legacy_identity_key(video).ok(),
-                path_identity_key(video)
-            );
-        }
         let bytes = cache_bytes(lib, &revision)?;
         let cues = bytes
             .as_ref()
-            .map(|bytes| std::str::from_utf8(bytes).map(subtitles::parse))
+            .map(|bytes| {
+                std::str::from_utf8(bytes).map(|body| subtitles::parse_saved(body, &revision))
+            })
             .transpose()?
             .unwrap_or_default();
         Ok(Self {
@@ -326,7 +327,9 @@ impl Snapshot {
         let bytes = cache_bytes(lib, &revision)?;
         let cues = bytes
             .as_ref()
-            .map(|bytes| std::str::from_utf8(bytes).map(subtitles::parse))
+            .map(|bytes| {
+                std::str::from_utf8(bytes).map(|body| subtitles::parse_saved(body, &revision))
+            })
             .transpose()?
             .unwrap_or_default();
         let _ = video;
@@ -360,6 +363,15 @@ impl Snapshot {
 /// resolves to in the active collection.
 pub fn load_for_instance(lib: &Library, video: &Path, instance: &str) -> Result<Vec<Cue>> {
     Ok(Snapshot::read_instance(lib, video, instance)?.cues)
+}
+
+pub fn has_translation_for_video(
+    lib: &Library,
+    video: &Path,
+    target: crate::language::TargetLang,
+) -> bool {
+    Snapshot::read(lib, video)
+        .is_ok_and(|snapshot| subtitles::has_translation(&snapshot.cues, target))
 }
 
 pub fn has_chinese(cues: &[Cue]) -> bool {
@@ -529,67 +541,33 @@ pub fn transcribe_with_progress_model(
     result
 }
 
-/// Extract original English lines, excluding any existing Chinese translation.
+/// Extract original English lines, excluding any existing translation.
 pub fn english_source(cues: &[Cue]) -> Result<Vec<Cue>> {
-    ensure!(!cues.is_empty(), "请先导入或生成英文字幕");
-    cues.iter()
-        .enumerate()
-        .map(|(i, c)| {
-            let text = c
-                .text
-                .lines()
-                .filter(|s| {
-                    s.chars().any(|ch| ch.is_ascii_alphabetic())
-                        && !s.chars().any(|ch| ('\u{3400}'..='\u{9fff}').contains(&ch))
-                })
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .collect::<Vec<_>>()
-                .join("\n");
+    let mut source = Vec::new();
+    for (i, cue) in cues.iter().enumerate() {
+        let text = cue.parts().0;
+        if text.is_empty() {
             ensure!(
-                !text.is_empty(),
+                cue.translation_language().is_some(),
                 "第 {} 段没有独立英文原文，请先导入英文字幕",
                 i + 1
             );
-            ensure!(
-                text.chars().count() <= 8000,
-                "第 {} 段字幕过长，请先分段",
-                i + 1
-            );
-            Ok(Cue {
-                start: c.start,
-                end: c.end,
-                text,
-            })
-        })
-        .collect()
-}
-
-/// Extract the original English lines for a target language. Existing
-/// en+es files keep the first line as source; en+zh drops the Chinese lines.
-pub fn english_source_for(cues: &[Cue], target: crate::language::TargetLang) -> Result<Vec<Cue>> {
-    ensure!(!cues.is_empty(), "请先导入或生成英文字幕");
-    cues.iter()
-        .enumerate()
-        .map(|(i, c)| {
-            let text = target.source_text(&c.text);
-            ensure!(
-                !text.trim().is_empty(),
-                "第 {} 段没有独立英文原文，请先导入英文字幕",
-                i + 1
-            );
-            ensure!(
-                text.chars().count() <= 8000,
-                "第 {} 段字幕过长，请先分段",
-                i + 1
-            );
-            Ok(Cue {
-                start: c.start,
-                end: c.end,
-                text,
-            })
-        })
-        .collect()
+            continue;
+        }
+        ensure!(
+            text.chars().any(|ch| ch.is_ascii_alphabetic()),
+            "第 {} 段没有独立英文原文，请先导入英文字幕",
+            i + 1
+        );
+        ensure!(
+            text.chars().count() <= 8000,
+            "第 {} 段字幕过长，请先分段",
+            i + 1
+        );
+        source.push(Cue::with_parts(cue.start, cue.end, &text, "", None));
+    }
+    ensure!(!source.is_empty(), "请先导入或生成英文字幕");
+    Ok(source)
 }
 
 /// Translate completely before replacing the video-bound cache. A competing
@@ -614,50 +592,62 @@ pub fn translate_with_progress(
         snapshot.cues.is_empty() || subtitles::srt(cues) == subtitles::srt(&snapshot.cues),
         "英文字幕已改变，请刷新后重新翻译"
     );
-    translate_snapshot(lib, video, cues, cancel, progress, snapshot)
+    translate_snapshot_with_target(
+        lib,
+        video,
+        cues,
+        cancel,
+        progress,
+        snapshot,
+        TranslationSettings::from_library(lib),
+        None,
+        None,
+        || Ok(()),
+    )
 }
 
-/// Only translate an existing English cache. Any Chinese cue skips the entire P.
+#[derive(Clone, Copy)]
+pub(crate) struct TranslationSettings {
+    pub target: TargetLang,
+    pub ui: UiLang,
+}
+
+impl TranslationSettings {
+    pub fn from_library(lib: &Library) -> Self {
+        Self {
+            target: TargetLang::from_library(lib),
+            ui: UiLang::from_library(lib),
+        }
+    }
+
+    fn progress(self, done: usize, total: usize) -> String {
+        let name = self.ui.translation_name(self.target);
+        match self.ui {
+            UiLang::Zh => format!("正在生成{name}字幕 · {done}/{total} 段"),
+            UiLang::Es => format!("Generando subtítulos en {name} · {done}/{total}"),
+        }
+    }
+}
+
+/// Only translate an existing English cache. Any cue with a translation in the
+/// target language skips the entire P.
 /// The snapshot is captured before the language check, so a concurrent import
 /// cannot be mistaken for the source that this task actually translated.
 pub fn translate_cached_with_progress(
     lib: &Library,
     video: &Path,
     cancel: &Cancel,
-    mut progress: impl FnMut(&str),
+    progress: impl FnMut(&str),
 ) -> Result<Option<(String, Vec<Cue>)>> {
-    ensure!(!cancel.load(Ordering::SeqCst), "已取消");
-    let snapshot = Snapshot::read(lib, video)?;
-    ensure!(
-        !snapshot.cues.is_empty(),
-        "没有已保存的英文字幕，请先导入或生成英文字幕"
-    );
-    let target = crate::language::TargetLang::from_library(lib);
-    let already_translated = match target {
-        crate::language::TargetLang::Zh => has_chinese(&snapshot.cues),
-        crate::language::TargetLang::Es => snapshot.cues.iter().all(|cue| {
-            let source = target.source_text(&cue.text);
-            target.has_translation(&cue.text, &source)
-        }),
-    };
-    if already_translated {
-        progress("已有目标语言字幕，跳过本P");
-        return Ok(None);
-    }
-    let cues = snapshot.cues.clone();
-    translate_snapshot_with_target(
+    translate_cached_with_checkpoint(
         lib,
         video,
-        &cues,
+        TranslationSettings::from_library(lib),
+        None,
         cancel,
         progress,
-        snapshot,
-        target,
-        None,
-        None,
         || Ok(()),
     )
-    .map(Some)
 }
 
 /// Foreground translation bound to a Task TargetToken; reads/writes the captured
@@ -675,7 +665,6 @@ pub fn translate_with_progress_for_target(
         snapshot.cues.is_empty() || subtitles::srt(cues) == subtitles::srt(&snapshot.cues),
         "英文字幕已改变，请刷新后重新翻译"
     );
-    let target = crate::language::TargetLang::from_library(lib);
     translate_snapshot_with_target(
         lib,
         video,
@@ -683,7 +672,7 @@ pub fn translate_with_progress_for_target(
         cancel,
         progress,
         snapshot,
-        target,
+        TranslationSettings::from_library(lib),
         Some(&expected.instance_id),
         Some(expected),
         || {
@@ -696,50 +685,19 @@ pub fn translate_with_progress_for_target(
     )
 }
 
-/// Like `translate_cached_with_progress`, but runs `before_save` after the
-/// translation is complete and before the cache/DB is replaced. Background jobs
-/// use it to re-check their TargetToken without leaving a stale write behind.
-pub fn translate_cached_with_checkpoint(
+/// A batch supplies the language settings captured at startup. With a token,
+/// read and write the task's captured instance and check it before saving.
+pub(crate) fn translate_cached_with_checkpoint(
     lib: &Library,
     video: &Path,
-    cancel: &Cancel,
-    progress: impl FnMut(&str),
-    before_save: impl FnOnce() -> Result<()>,
-) -> Result<Option<(String, Vec<Cue>)>> {
-    translate_cached_with_checkpoint_inner(lib, video, None, None, cancel, progress, before_save)
-}
-
-/// Translation variant that writes into the task's captured instance.
-pub fn translate_cached_with_checkpoint_for_instance(
-    lib: &Library,
-    video: &Path,
-    instance: &str,
-    expected: &crate::video_model::TargetToken,
-    cancel: &Cancel,
-    progress: impl FnMut(&str),
-    before_save: impl FnOnce() -> Result<()>,
-) -> Result<Option<(String, Vec<Cue>)>> {
-    translate_cached_with_checkpoint_inner(
-        lib,
-        video,
-        Some(instance),
-        Some(expected),
-        cancel,
-        progress,
-        before_save,
-    )
-}
-
-fn translate_cached_with_checkpoint_inner(
-    lib: &Library,
-    video: &Path,
-    instance: Option<&str>,
+    settings: TranslationSettings,
     expected: Option<&crate::video_model::TargetToken>,
     cancel: &Cancel,
     mut progress: impl FnMut(&str),
     before_save: impl FnOnce() -> Result<()>,
 ) -> Result<Option<(String, Vec<Cue>)>> {
     ensure!(!cancel.load(Ordering::SeqCst), "已取消");
+    let instance = expected.map(|token| token.instance_id.as_str());
     let snapshot = match instance {
         Some(instance) => Snapshot::read_instance(lib, video, instance)?,
         None => Snapshot::read(lib, video)?,
@@ -748,16 +706,13 @@ fn translate_cached_with_checkpoint_inner(
         !snapshot.cues.is_empty(),
         "没有已保存的英文字幕，请先导入或生成英文字幕"
     );
-    let target = crate::language::TargetLang::from_library(lib);
-    let already_translated = match target {
-        crate::language::TargetLang::Zh => has_chinese(&snapshot.cues),
-        crate::language::TargetLang::Es => snapshot.cues.iter().all(|cue| {
-            let source = target.source_text(&cue.text);
-            target.has_translation(&cue.text, &source)
-        }),
-    };
-    if already_translated {
-        progress("已有目标语言字幕，跳过本P");
+    if subtitles::has_translation(&snapshot.cues, settings.target) {
+        let name = settings.ui.translation_name(settings.target);
+        let stage = match settings.ui {
+            UiLang::Zh => format!("已有{name}字幕，跳过本P"),
+            UiLang::Es => format!("Parte omitida. Ya tiene subtítulos en {name}."),
+        };
+        progress(&stage);
         return Ok(None);
     }
     let cues = snapshot.cues.clone();
@@ -768,35 +723,12 @@ fn translate_cached_with_checkpoint_inner(
         cancel,
         progress,
         snapshot,
-        target,
+        settings,
         instance,
         expected,
         before_save,
     )
     .map(Some)
-}
-
-fn translate_snapshot(
-    lib: &Library,
-    video: &Path,
-    cues: &[Cue],
-    cancel: &Cancel,
-    progress: impl FnMut(&str),
-    snapshot: Snapshot,
-) -> Result<(String, Vec<Cue>)> {
-    let target = crate::language::TargetLang::from_library(lib);
-    translate_snapshot_with_target(
-        lib,
-        video,
-        cues,
-        cancel,
-        progress,
-        snapshot,
-        target,
-        None,
-        None,
-        || Ok(()),
-    )
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -807,7 +739,7 @@ fn translate_snapshot_with_target(
     cancel: &Cancel,
     mut progress: impl FnMut(&str),
     snapshot: Snapshot,
-    target: crate::language::TargetLang,
+    settings: TranslationSettings,
     instance: Option<&str>,
     expected: Option<&crate::video_model::TargetToken>,
     before_save: impl FnOnce() -> Result<()>,
@@ -816,14 +748,11 @@ fn translate_snapshot_with_target(
     ensure!(!cancel.load(Ordering::SeqCst), "已取消");
     let identity = &snapshot.identity;
     let revision = &snapshot.revision;
-    let source = english_source_for(cues, target)?;
+    let target = settings.target;
+    let source = english_source(cues)?;
     let mut translated = Vec::with_capacity(source.len());
     let mut offset = 0;
-    progress(&format!(
-        "正在生成{}字幕 · 0/{} 段",
-        target.label(),
-        source.len()
-    ));
+    progress(&settings.progress(0, source.len()));
     while offset < source.len() {
         ensure!(!cancel.load(Ordering::SeqCst), "已取消");
         ensure!(
@@ -846,7 +775,7 @@ fn translate_snapshot_with_target(
         let batch = ai::translate_to(lib, &source[offset..end], target, cancel)?;
         ensure!(
             batch.iter().zip(&source[offset..end]).all(|(c, original)| {
-                let translated_line = target.translation_line(&c.text);
+                let translated_line = c.parts().1;
                 !translated_line.trim().is_empty()
                     && target.validate(&original.text, &translated_line).is_ok()
             }),
@@ -854,11 +783,7 @@ fn translate_snapshot_with_target(
         );
         translated.extend(batch);
         offset = end;
-        progress(&format!(
-            "正在生成{}字幕 · {offset}/{} 段",
-            target.label(),
-            source.len()
-        ));
+        progress(&settings.progress(offset, source.len()));
     }
     ensure!(!cancel.load(Ordering::SeqCst), "已取消");
     ensure!(
@@ -869,7 +794,17 @@ fn translate_snapshot_with_target(
         "视频或英文字幕已改变，未覆盖较新的字幕"
     );
     before_save()?;
-    progress("正在保存双语字幕");
+    translated.extend(
+        cues.iter()
+            .filter(|cue| cue.translation_language() == Some(target) && cue.parts().0.is_empty())
+            .cloned(),
+    );
+    translated.sort_by(|a, b| a.start.total_cmp(&b.start));
+    progress(
+        settings
+            .ui
+            .text("正在保存双语字幕", "Guardando los subtítulos bilingües…"),
+    );
     let path = lib
         .root
         .join("media")

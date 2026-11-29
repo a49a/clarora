@@ -18,11 +18,12 @@ impl Render for AppView {
         }
         self.rendered_images.retain(images, window, cx);
         self.subtitle_text.borrow_mut().begin_frame();
-        let (title, subtitle) = PAGES
-            .iter()
-            .find(|(key, _, _)| *key == self.page)
-            .map(|(_, a, b)| (*a, *b))
-            .unwrap_or(("Clarora", ""));
+        let ui = self.ui_lang;
+        let (title, subtitle) = if self.page == "assistant" {
+            ("Clarora", "")
+        } else {
+            ui.page(&self.page)
+        };
         let beta = matches!(self.page.as_str(), "ocr" | "saved");
         if self.video.fullscreen {
             if window.is_fullscreen() {
@@ -201,13 +202,7 @@ impl Render for AppView {
             .gap_1();
         // Keep existing Cmd/Ctrl+number assignments while showing review spaces last.
         for key in NAV_ORDER.iter().copied() {
-            if let Some(section) = match key {
-                "listening" => Some("学习空间"),
-                "library" => Some("资料库"),
-                "stats" => Some("我的"),
-                "discover" => Some("复习"),
-                _ => None,
-            } {
+            if let Some(section) = Some(ui.section(key)).filter(|section| !section.is_empty()) {
                 links = links.child(
                     div()
                         .px_3()
@@ -220,11 +215,7 @@ impl Render for AppView {
             }
             let selected = self.page == key;
             let beta = matches!(key, "ocr" | "saved");
-            let label = PAGES
-                .iter()
-                .find(|(page, _, _)| *page == key)
-                .map(|(_, label, _)| *label)
-                .unwrap_or(key);
+            let label = ui.page(key).0;
             let key = key.to_string();
             links = links.child(
                 div()
@@ -290,90 +281,99 @@ impl Render for AppView {
                     })),
             );
         }
-        let nav = div()
-            .w(px(224.))
-            .flex_shrink_0()
-            .h_full()
-            .px_4()
-            .py_6()
-            .flex()
-            .flex_col()
-            .bg(design::rail(cx))
-            .child(
-                div()
-                    .px_2()
-                    .pb_4()
-                    .flex()
-                    .gap_3()
-                    .items_center()
-                    .child(img("branding/clarora-mark.png").size(px(36.)))
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap_0p5()
-                            .child(
-                                div()
-                                    .text_xl()
-                                    .font_weight(FontWeight::BOLD)
-                                    .child("Clarora"),
+        let nav =
+            div()
+                .w(px(224.))
+                .flex_shrink_0()
+                .h_full()
+                .px_4()
+                .py_6()
+                .flex()
+                .flex_col()
+                .bg(design::rail(cx))
+                .child(
+                    div()
+                        .px_2()
+                        .pb_4()
+                        .flex()
+                        .gap_3()
+                        .items_center()
+                        .child(img("branding/clarora-mark.png").size(px(36.)))
+                        .child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .gap_0p5()
+                                .child(
+                                    div()
+                                        .text_xl()
+                                        .font_weight(FontWeight::BOLD)
+                                        .child("Clarora"),
+                                )
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(cx.theme().muted_foreground)
+                                        .child(ui.text(
+                                            "把世界，听得更清楚",
+                                            "Escucha el mundo con más claridad",
+                                        )),
+                                ),
+                        ),
+                )
+                .child(links)
+                .child(
+                    div()
+                        .mt_4()
+                        .p_4()
+                        .rounded_xl()
+                        .bg(cx.theme().background)
+                        .border_1()
+                        .border_color(cx.theme().border)
+                        .child(
+                            div()
+                                .mb_2()
+                                .flex()
+                                .items_center()
+                                .gap_2()
+                                .child(design::icon("meditation", cx.theme().primary))
+                                .child(div().text_sm().font_weight(FontWeight::MEDIUM).child(
+                                    ui.text("留一点时间给自己", "Reserva un momento para ti"),
+                                )),
+                        )
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(cx.theme().muted_foreground)
+                                .child(ui.text(
+                                    "每天一点，积累新的表达。",
+                                    "Aprende expresiones nuevas cada día.",
+                                )),
+                        ),
+                )
+                .child(
+                    div()
+                        .pt_4()
+                        .px_2()
+                        .flex()
+                        .justify_between()
+                        .items_center()
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(cx.theme().muted_foreground)
+                                .child(self.ui_lang.text("本机学习空间", "Espacio local")),
+                        )
+                        .child(
+                            self.button(
+                                "nav-theme",
+                                ui.text("明 / 暗", "Claro / oscuro"),
+                                Action::Theme,
+                                cx,
                             )
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .text_color(cx.theme().muted_foreground)
-                                    .child("把世界，听得更清楚"),
-                            ),
-                    ),
-            )
-            .child(links)
-            .child(
-                div()
-                    .mt_4()
-                    .p_4()
-                    .rounded_xl()
-                    .bg(cx.theme().background)
-                    .border_1()
-                    .border_color(cx.theme().border)
-                    .child(
-                        div()
-                            .mb_2()
-                            .flex()
-                            .items_center()
-                            .gap_2()
-                            .child(design::icon("meditation", cx.theme().primary))
-                            .child(
-                                div()
-                                    .text_sm()
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .child("留一点时间给自己"),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(cx.theme().muted_foreground)
-                            .child("每天一点，积累新的表达。"),
-                    ),
-            )
-            .child(
-                div()
-                    .pt_4()
-                    .px_2()
-                    .flex()
-                    .justify_between()
-                    .items_center()
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(cx.theme().muted_foreground)
-                            .child("本机学习空间"),
-                    )
-                    .child(
-                        self.button("nav-theme", "明 / 暗", Action::Theme, cx)
                             .ghost(),
-                    ),
-            );
+                        ),
+                );
         div()
             .id("app")
             .relative()
@@ -852,9 +852,9 @@ impl Render for AppView {
                                                 self.button(
                                                     "navigation-toggle",
                                                     if self.navigation_open {
-                                                        "收起导航"
+                                                        ui.text("收起导航", "Ocultar navegación")
                                                     } else {
-                                                        "展开导航"
+                                                        ui.text("展开导航", "Mostrar navegación")
                                                     },
                                                     Action::Navigation,
                                                     cx,
@@ -881,9 +881,9 @@ impl Render for AppView {
                                                         .active(cx.theme().primary.opacity(0.24)),
                                                 )
                                                 .tooltip(if cfg!(target_os = "macos") {
-                                                    "显示或隐藏左侧导航 · ⌘B"
+                                                    ui.text("显示或隐藏左侧导航 · ⌘B", "Mostrar u ocultar navegación · ⌘B")
                                                 } else {
-                                                    "显示或隐藏左侧导航 · Ctrl+B"
+                                                    ui.text("显示或隐藏左侧导航 · Ctrl+B", "Mostrar u ocultar navegación · Ctrl+B")
                                                 }),
                                             )
                                             .when(!compact_video_header, |row| {
@@ -891,7 +891,13 @@ impl Render for AppView {
                                                     div()
                                                         .text_xs()
                                                         .text_color(cx.theme().muted_foreground)
-                                                        .child("CLARORA  /  学习空间"),
+                                                        .child(format!(
+                                                            "CLARORA  /  {}",
+                                                            self.ui_lang.text(
+                                                                "学习空间",
+                                                                "Espacio de estudio"
+                                                            )
+                                                        )),
                                                 )
                                             }),
                                     )
@@ -911,7 +917,7 @@ impl Render for AppView {
                                                 row.child(
                                                     self.button(
                                                         "video-import",
-                                                        "＋ 导入视频",
+                                                        ui.text("＋ 导入视频", "＋ Importar vídeo"),
                                                         Action::VideoImport,
                                                         cx,
                                                     )
@@ -926,11 +932,11 @@ impl Render for AppView {
                                                     self.button(
                                                         "add-sentence",
                                                         if self.editing.is_some() {
-                                                            "取消编辑"
+                                                            ui.text("取消编辑", "Cancelar edición")
                                                         } else if self.composer_open {
-                                                            "收起添加"
+                                                            ui.text("收起添加", "Cerrar el formulario")
                                                         } else {
-                                                            "＋ 添加句子"
+                                                            ui.text("＋ 添加句子", "＋ Añadir frase")
                                                         },
                                                         Action::Composer,
                                                         cx,
@@ -940,9 +946,9 @@ impl Render for AppView {
                                                     .px_3()
                                                     .selected(self.composer_open)
                                                     .tooltip(if cfg!(target_os = "macos") {
-                                                        "手动输入句子加入闪卡 · ⌘⇧N"
+                                                        ui.text("手动输入句子加入闪卡 · ⌘⇧N", "Añadir una frase a las tarjetas · ⌘⇧N")
                                                     } else {
-                                                        "手动输入句子加入闪卡 · Ctrl+Shift+N"
+                                                        ui.text("手动输入句子加入闪卡 · Ctrl+Shift+N", "Añadir una frase a las tarjetas · Ctrl+Shift+N")
                                                     }),
                                                 )
                                             })
@@ -953,6 +959,17 @@ impl Render for AppView {
                                             })
                                             .when(self.page == "video", |row| {
                                                 row.child(self.video_group_header_menu(cx))
+                                                    .child(
+                                                        self.button(
+                                                            "video-star-filter",
+                                                            ui.text("★ 重点复习", "★ Repasar destacadas"),
+                                                            Action::VideoStarFilter,
+                                                            cx,
+                                                        )
+                                                        .outline()
+                                                        .selected(self.video.star_only),
+                                                    )
+                                                    .child(self.video_current_star_button(cx))
                                             })
                                             .when(
                                                 self.page == "pdf"
@@ -994,7 +1011,7 @@ impl Render for AppView {
                                     .child(
                                         self.button(
                                             "floating-window-toggle",
-                                            "悬浮窗",
+                                            ui.text("悬浮窗", "Ventana flotante"),
                                             Action::FloatingWindow,
                                             cx,
                                         )
@@ -1003,7 +1020,7 @@ impl Render for AppView {
                                     .child(
                                         self.button(
                                             "assistant-toggle",
-                                            "✦  学习助手",
+                                            ui.text("✦  学习助手", "✦  Asistente de estudio"),
                                             Action::Assistant,
                                             cx,
                                         )

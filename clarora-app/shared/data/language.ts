@@ -17,20 +17,6 @@ export function translationPrompt(lang: TargetLang): string {
 
 const CJK = /[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uac00-\ud7af]/;
 
-export function sourceText(text: string, lang: TargetLang): string {
-  const lines = text.split(/\r?\n/).map(line => line.trim()).filter(Boolean);
-  if (!lines.length) return "";
-  if (lang === "es") {
-    // en+zh source: drop Chinese lines. en+es source: first line is English.
-    if (CJK.test(text)) {
-      const english = lines.filter(line => !CJK.test(line));
-      return (english.length ? english : lines).join(" ");
-    }
-    return (lines.length >= 2 ? lines[0] : lines.join(" ")).trim();
-  }
-  return lines.filter(line => !CJK.test(line)).join(" ") || lines.join(" ");
-}
-
 export function validateTranslation(original: string, translated: string, lang: TargetLang): void {
   const text = translated.trim();
   if (!text) throw new Error("模型没有返回有效译文");

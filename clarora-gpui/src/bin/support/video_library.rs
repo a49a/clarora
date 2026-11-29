@@ -14,19 +14,26 @@ pub fn run(lib: &Library, fixture: &Path, results: &mut Vec<Value>) -> Result<()
         fs::create_dir_all(path.parent().unwrap())?;
         fs::copy(fixture, path)?;
     }
-    lib.set_setting(
-        "recent_videos",
-        &serde_json::to_string(&vec![a.clone(), b.clone(), a.clone()])?,
-    )?;
     let cues = vec![clarora_gpui::subtitles::Cue {
+        track: None,
         start: 0.,
         end: 4.,
         text: "Video collection subtitle".into(),
     }];
     clarora_gpui::video_subtitles::save(&lib, &b, &cues, &clarora_gpui::process::cancel_token())?;
+    lib.set_setting(
+        "recent_videos",
+        &serde_json::to_string(&vec![a.clone(), b.clone(), a.clone()])?,
+    )?;
+    lib.set_setting(clarora_gpui::video_model::MIGRATION_KEY, "")?;
+    clarora_gpui::video_model::ensure_migrated(&lib)?;
     let mut c = Collection::load(&lib)?;
     ensure!(c.items.len() == 2, "迁移两个同名视频失败或未去重");
-    let ids = c.items.iter().map(|v| v.id.clone()).collect::<Vec<_>>();
+    let ids = [&a, &b].map(|path| c.items.iter().find(|v| v.path == *path).unwrap().id.clone());
+    ensure!(
+        clarora_gpui::video_subtitles::load(&lib, &b)?[0].text == cues[0].text,
+        "迁移未接回旧字幕缓存"
+    );
     let before = c.items.len();
     c.add(&[a.clone(), b.clone()], None)?;
     c.save(&lib)?;
@@ -59,8 +66,10 @@ pub fn run(lib: &Library, fixture: &Path, results: &mut Vec<Value>) -> Result<()
         requested: 0,
         current: Some(0),
     };
+    clarora_gpui::video_source::Origin::from_bilibili_series(&series, 0)?.write_sidecar(&a)?;
     c.add(std::slice::from_ref(&a), Some(&series))?;
-    c.select(&ids[0])?;
+    c.select(&ids[0])
+        .with_context(|| format!("select migrated video {}", ids[0]))?;
     c.save(&lib)?;
     ensure!(
         c.active().unwrap().series.is_some(),
@@ -73,7 +82,9 @@ pub fn run(lib: &Library, fixture: &Path, results: &mut Vec<Value>) -> Result<()
         path: Some(extra[0].clone()),
     });
     series.current = Some(1);
-    c.add(&[extra[0].clone()], Some(&series))?;
+    clarora_gpui::video_source::Origin::from_bilibili_series(&series, 1)?
+        .write_sidecar(&extra[0])?;
+    c.activate_in_group_with_origin(std::slice::from_ref(&extra[0]), Some(&series), "", None)?;
     ensure!(
         c.items
             .iter()
@@ -237,6 +248,11 @@ pub fn run(lib: &Library, fixture: &Path, results: &mut Vec<Value>) -> Result<()
     );
     // Migrate the intermediate format which stored group names inline.
     let transitional = Library::open(lib.root.join("transitional-groups"))?;
+    // The current library initializes an empty split group setting. The
+    // transitional client wrote inline groups before that setting existed.
+    transitional
+        .db()?
+        .execute("DELETE FROM app_settings WHERE key='video_groups_v1'", [])?;
     grouped.create_group("待学习")?;
     grouped.set_group(&first[0], "待学习")?;
     transitional.set_setting("video_favorites_v1", &serde_json::to_string(&grouped)?)?;
@@ -249,14 +265,21 @@ pub fn run(lib: &Library, fixture: &Path, results: &mut Vec<Value>) -> Result<()
             && migrated.items[0].group == "待学习",
         "未迁移已有分组或旧版无法读取收藏"
     );
-    // An old client can still select another video or rewrite the favorites value.
+    // An old client rewrites the favorites value without knowing about split
+    // groups. Import that legacy state before the typed graph is authoritative.
     v1["selected"] = json!(second[0]);
-    transitional.set_setting("video_favorites_v1", &v1.to_string())?;
-    let reopened = Collection::load(&transitional)?;
+    let legacy_rewrite = Library::open(lib.root.join("legacy-favorites-rewrite"))?;
+    legacy_rewrite.set_setting("video_favorites_v1", &v1.to_string())?;
+    legacy_rewrite.set_setting("video_groups_v1", &transitional.setting("video_groups_v1")?)?;
+    clarora_gpui::video_model::ensure_migrated(&legacy_rewrite)?;
+    let reopened = Collection::load(&legacy_rewrite)?;
     ensure!(
         reopened.active().is_some_and(|video| video.id == second[0])
             && reopened.groups == migrated.groups
-            && reopened.items[0].group == "待学习",
+            && reopened
+                .items
+                .iter()
+                .any(|video| video.id == first[0] && video.group == "待学习"),
         "旧版重写收藏后分组或归属丢失"
     );
     let progress_key = clarora_gpui::video_progress::item_key(&grouped, &group_a);

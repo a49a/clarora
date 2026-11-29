@@ -1,23 +1,24 @@
+import type { TargetLang } from './language';
+
+export type SubtitleTrack = { language: TargetLang; sourceLines: number };
+export type SubtitleImport = 'english' | 'translation' | 'bilingual';
+
 export type SubtitleCue = {
   id: string;
   start: number;
   end: number;
   text: string;
+  track?: SubtitleTrack;
 };
 
 function toSeconds(timestamp: string): number | null {
   const normalized = timestamp.replace(",", ".").trim();
   const parts = normalized.split(":");
-  if (parts.length !== 3) return null;
-
-  const hours = Number(parts[0]);
-  const minutes = Number(parts[1]);
-  const seconds = Number(parts[2]);
-
-  if (Number.isNaN(hours) || Number.isNaN(minutes) || Number.isNaN(seconds))
-    return null;
-
-  return hours * 3600 + minutes * 60 + seconds;
+  if (parts.length === 2) parts.unshift('0');
+  if (parts.length !== 3 || parts.some(part => !/^\d+(?:\.\d+)?$/.test(part))) return null;
+  const [hours, minutes, seconds] = parts.map(Number);
+  const value = hours * 3600 + minutes * 60 + seconds;
+  return Number.isFinite(value) ? value : null;
 }
 
 export function parseSubtitleCues(content: string): SubtitleCue[] {
@@ -39,7 +40,7 @@ export function parseSubtitleCues(content: string): SubtitleCue[] {
       const start = toSeconds(m[1]);
       const end = toSeconds(m[2]);
       const text = m[3].trim();
-      if (start === null || end === null || !text) continue;
+      if (start === null || end === null || end <= start || !text) continue;
       cues.push({ id: `${start}-${end}-${cues.length}`, start, end, text });
     }
     return cues;
@@ -66,9 +67,9 @@ export function parseSubtitleCues(content: string): SubtitleCue[] {
     const [rawStart, rawEnd] = bLines[timeLineIndex]
       .split("-->")
       .map((part) => part.trim());
-    const start = toSeconds(rawStart.split(" ")[0]);
-    const end = toSeconds(rawEnd.split(" ")[0]);
-    if (start === null || end === null) continue;
+    const start = toSeconds(rawStart.split(/\s+/)[0]);
+    const end = toSeconds(rawEnd.split(/\s+/)[0]);
+    if (start === null || end === null || end <= start) continue;
 
     const text = bLines
       .slice(timeLineIndex + 1)
@@ -76,73 +77,148 @@ export function parseSubtitleCues(content: string): SubtitleCue[] {
       .trim();
     if (!text) continue;
 
-    cues.push({ id: `${start}-${end}-${cues.length}`, start, end, text });
+    const marker = rawEnd.match(/(?:^|\s)clarora:(zh|es):(\d+)(?=\s|$)/);
+    const sourceLines = Number(marker?.[2]);
+    const track = marker && sourceLines <= text.split("\n").length
+      ? { language: marker[1] as TargetLang, sourceLines }
+      : undefined;
+    cues.push({ id: `${start}-${end}-${cues.length}`, start, end, text, track });
   }
 
   return cues;
 }
 
-const CJK_PATTERN = /[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uac00-\ud7af]/;
+const CJK_PATTERN = /[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\u{20000}-\u{323af}]/u;
+const linesOf = (text: string) => text.split(/\r?\n/).map(line => line.trim()).filter(Boolean);
 
-/** Split one cue into its English line(s) and Chinese translation line(s). */
-export function cueLanguages(text: string): { english: string; translation: string } {
-  const lines = text.split("\n").map(line => line.trim()).filter(Boolean);
-  const translation = lines.filter(line => CJK_PATTERN.test(line)).join("\n");
-  const english = lines.filter(line => !CJK_PATTERN.test(line)).join("\n");
-  return { english, translation };
+export function cueLanguages(cue: SubtitleCue | string): { english: string; translation: string } {
+  const lines = linesOf(typeof cue === 'string' ? cue : cue.text);
+  const track = typeof cue === 'string' ? undefined : cue.track;
+  if (track) {
+    return {
+      english: lines.slice(0, track.sourceLines).join('\n'),
+      translation: lines.slice(track.sourceLines).join('\n'),
+    };
+  }
+  return {
+    english: lines.filter(line => !CJK_PATTERN.test(line)).join('\n'),
+    translation: lines.filter(line => CJK_PATTERN.test(line)).join('\n'),
+  };
 }
 
-export type SubtitleLanguage = "bilingual" | "chinese" | "original";
+function translationLanguage(cue: SubtitleCue): TargetLang | undefined {
+  if (cue.track) return cueLanguages(cue).translation ? cue.track.language : undefined;
+  return CJK_PATTERN.test(cue.text) ? 'zh' : undefined;
+}
 
-/**
- * 按 cue 文本判断字幕的语言形态：
- * - bilingual：≥30% 的 cue 在首行之外带有中文（译中字的双语输出格式）
- * - chinese：整体以中文为主（replace 模式的翻译结果）
- * - original：其余情况
- */
-export function classifySubtitleLanguage(cues: SubtitleCue[], uri?: string): SubtitleLanguage {
+export function subtitleTrackStatus(cues: SubtitleCue[], target: TargetLang) {
+  return {
+    hasSource: cues.some(cue => !!cueLanguages(cue).english),
+    hasTranslation: cues.some(cue => translationLanguage(cue) === target),
+  };
+}
+
+export type SubtitleLanguage = "bilingual" | "chinese" | "spanish" | "original";
+
+export function classifySubtitleLanguage(cues: SubtitleCue[]): SubtitleLanguage {
   if (!cues.length) return "original";
-  let withChinese = 0;
-  let bilingual = 0;
-  for (const cue of cues) {
-    if (CJK_PATTERN.test(cue.text)) withChinese += 1;
-    const lines = cue.text.split("\n").map(line => line.trim()).filter(Boolean);
-    if (lines.length >= 2 && CJK_PATTERN.test(lines.slice(1).join("\n"))) bilingual += 1;
+  if (cues.some(cue => cue.track)) {
+    const hasSource = cues.some(cue => cueLanguages(cue).english);
+    const language = cues.map(translationLanguage).find(Boolean);
+    if (!language) return "original";
+    return hasSource ? "bilingual" : language === "es" ? "spanish" : "chinese";
   }
+  // Legacy Chinese files have no marker. Require separate source and Chinese lines for bilingual.
+  const bilingual = cues.filter(cue => {
+    const parts = cueLanguages(cue);
+    return parts.english && parts.translation;
+  }).length;
   if (bilingual / cues.length >= 0.3) return "bilingual";
-  if (withChinese / cues.length >= 0.6) return "chinese";
-  // Spanish bilingual files carry the target language in the filename and
-  // use two-line cues without CJK, so they need a separate heuristic.
-  if (/[-_]es\.srt$/i.test(uri ?? "")) {
-    const latinBilingual = cues.filter(cue => {
-      const lines = cue.text.split("\n").map(line => line.trim()).filter(Boolean);
-      return lines.length >= 2 && !CJK_PATTERN.test(lines.slice(1).join("\n"));
-    }).length;
-    if (latinBilingual / cues.length >= 0.3) return "bilingual";
-  }
-  return "original";
+  const chinese = cues.filter(cue => CJK_PATTERN.test(cue.text)).length;
+  return chinese / cues.length >= 0.6 ? "chinese" : "original";
 }
 
-/** Add/replace one language, preserving the other language's timing and text. */
-export function mergeSubtitleLanguage(existing: SubtitleCue[], incoming: SubtitleCue[], language: 'en' | 'zh'): SubtitleCue[] {
-  const chinese = /[\u3400-\u4dbf\u4e00-\u9fff]/;
-  const take = (cue: SubtitleCue, target: 'en' | 'zh') => cue.text.split('\n').map(line => line.trim()).filter(line => line && (target === 'zh' ? chinese.test(line) : !chinese.test(line))).join('\n');
-  const valid = (cue: SubtitleCue) => Number.isFinite(cue.start) && Number.isFinite(cue.end) && cue.start >= 0 && cue.end > cue.start;
-  const imported = incoming.filter(valid).map(cue => ({ ...cue, text: take(cue, language) })).filter(cue => cue.text);
-  if (!imported.length) throw new Error(language === 'zh' ? '文件中没有可用的中文字幕，请选择带时间轴的中文 SRT 或 VTT 文件。' : '文件中没有可用的英文字幕，请选择带时间轴的英文 SRT 或 VTT 文件。');
-  const other = existing.filter(valid).map(cue => ({ ...cue, text: take(cue, language === 'zh' ? 'en' : 'zh') })).filter(cue => cue.text);
-  const english = language === 'en' ? imported : other;
-  const translations = language === 'zh' ? imported : other;
+export function subtitleWithParts(
+  cue: Pick<SubtitleCue, 'id' | 'start' | 'end'>,
+  english: string,
+  translation: string,
+  language?: TargetLang,
+): SubtitleCue {
+  const source = linesOf(english);
+  const translated = linesOf(translation);
+  return {
+    ...cue,
+    text: [...source, ...translated].join('\n'),
+    track: language ? { language, sourceLines: source.length } : undefined,
+  };
+}
+
+function bilingualParts(cue: SubtitleCue, language: TargetLang) {
+  if (cue.track?.language === language) return cueLanguages(cue);
+  const lines = linesOf(cue.text);
+  const divider = lines.indexOf('---');
+  if (divider >= 0) {
+    return { english: lines.slice(0, divider).join('\n'), translation: lines.slice(divider + 1).join('\n') };
+  }
+  if (language === 'zh') return cueLanguages(cue.text);
+  const [english = '', ...translation] = lines;
+  return { english, translation: translation.join('\n') };
+}
+
+/** Replace one language by timestamp, or import a file explicitly containing both. */
+export function mergeSubtitleLanguage(
+  existing: SubtitleCue[],
+  incoming: SubtitleCue[],
+  language: 'en' | TargetLang,
+  mode: 'translation' | 'bilingual' = 'translation',
+): SubtitleCue[] {
+  const target = language === 'en'
+    ? existing.map(translationLanguage).find(lang => lang !== undefined)
+    : language;
+  const english: SubtitleCue[] = [];
+  const translations: SubtitleCue[] = [];
+  const collect = (cue: SubtitleCue, source: string, translation: string) => {
+    if (!Number.isFinite(cue.start) || !Number.isFinite(cue.end) || cue.start < 0 || cue.end <= cue.start) return;
+    if (source.trim()) english.push({ ...cue, text: source.trim() });
+    if (translation.trim()) translations.push({ ...cue, text: translation.trim() });
+  };
+  for (const cue of incoming) {
+    if (language === 'en') {
+      collect(cue, cueLanguages(cue).english, '');
+    } else if (mode === 'bilingual') {
+      const parts = bilingualParts(cue, language);
+      collect(cue, parts.english, parts.translation);
+    } else {
+      collect(cue, '', cue.text);
+    }
+  }
+  const usable = language === 'en'
+    ? english.some(cue => /\p{L}/u.test(cue.text))
+    : translations.some(cue => language === 'zh'
+      ? CJK_PATTERN.test(cue.text)
+      : /\p{L}/u.test(cue.text) && !CJK_PATTERN.test(cue.text));
+  if (!usable) throw new Error('文件中没有可用的所选语言字幕，请选择带时间轴的 SRT 或 VTT 文件。');
+  for (const cue of existing) {
+    const parts = cueLanguages(cue);
+    if (language === 'en' && translationLanguage(cue) === target) collect(cue, '', parts.translation);
+    if (language !== 'en' && mode === 'translation') collect(cue, parts.english, '');
+  }
+
   const points = [...new Set([...english, ...translations].flatMap(cue => [cue.start, cue.end]))].sort((a, b) => a - b);
   const result: SubtitleCue[] = [];
   for (let i = 0; i < points.length - 1; i++) {
     const start = points[i], end = points[i + 1];
     const active = (cues: SubtitleCue[]) => [...new Set(cues.filter(cue => cue.start < end && cue.end > start).map(cue => cue.text))].join('\n');
-    const text = [active(english), active(translations)].filter(Boolean).join('\n');
-    if (!text) continue;
+    const source = active(english);
+    const translation = active(translations);
+    if (!source && !translation) continue;
+    const cue = subtitleWithParts({ id: String(result.length + 1), start, end }, source, translation, target);
     const last = result[result.length - 1];
-    if (last && last.end === start && last.text === text) last.end = end;
-    else result.push({ id: String(result.length + 1), start, end, text });
+    if (last && last.end === start && last.text === cue.text && last.track?.sourceLines === cue.track?.sourceLines) {
+      last.end = end;
+    } else {
+      result.push(cue);
+    }
   }
   return result;
 }
@@ -152,5 +228,8 @@ export function serializeSubtitleCues(cues: SubtitleCue[]): string {
     const ms = Math.round(seconds * 1000);
     return `${String(Math.floor(ms / 3600000)).padStart(2, '0')}:${String(Math.floor(ms / 60000) % 60).padStart(2, '0')}:${String(Math.floor(ms / 1000) % 60).padStart(2, '0')},${String(ms % 1000).padStart(3, '0')}`;
   };
-  return cues.map((cue, i) => `${i + 1}\n${time(cue.start)} --> ${time(cue.end)}\n${cue.text}\n`).join('\n');
+  return cues.map((cue, i) => {
+    const marker = cue.track ? ` clarora:${cue.track.language}:${cue.track.sourceLines}` : '';
+    return `${i + 1}\n${time(cue.start)} --> ${time(cue.end)}${marker}\n${cue.text}\n`;
+  }).join('\n');
 }

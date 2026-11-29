@@ -764,6 +764,7 @@ pub fn transcribe_with_model(
             .iter()
             .filter_map(|s| {
                 Some(Cue {
+                    track: None,
                     start: s["start"].as_f64()?,
                     end: s["end"].as_f64()?,
                     text: s["text"].as_str()?.trim().into(),
@@ -850,6 +851,7 @@ pub fn transcribe_with_model(
                 .iter()
                 .filter_map(|v| {
                     Some(Cue {
+                        track: None,
                         start: v["start"].as_f64()?.max(0.),
                         end: v["end"].as_f64()?.min(duration),
                         text: v["text"].as_str()?.trim().into(),
@@ -908,7 +910,7 @@ pub fn translate_to(
     let source = cues
         .iter()
         .enumerate()
-        .map(|(i, c)| json!({"id":i,"text":target.source_text(&c.text)}))
+        .map(|(i, c)| json!({"id":i,"text":c.parts().0}))
         .collect::<Vec<_>>();
     ensure!(
         source.iter().all(|row| row["text"]
@@ -916,14 +918,16 @@ pub fn translate_to(
             .is_some_and(|text| !text.trim().is_empty())),
         "有字幕缺少可翻译的英文原文"
     );
-    let answer = chat(
+    let answer = crate::ai_chat::chat_stream_with_target(
         lib,
         target.prompt(),
         &serde_json::to_string(&source)?,
         &[],
+        target,
         cancel,
         |_| {},
-    )?;
+    )?
+    .answer;
     let cleaned = answer
         .trim()
         .trim_start_matches("```json")
@@ -936,18 +940,16 @@ pub fn translate_to(
         .enumerate()
         .map(|(i, c)| {
             ensure!(values[i]["id"].as_u64() == Some(i as u64), "翻译编号不一致");
-            let original = target.source_text(&c.text);
+            let original = c.parts().0;
             let translated = values[i]["text"].as_str().context("翻译文字缺失")?;
             target.validate(&original, translated)?;
-            Ok(Cue {
-                start: c.start,
-                end: c.end,
-                text: format!(
-                    "{}\n{}",
-                    original.trim(),
-                    translated.trim().replace(['\r', '\n'], " ")
-                ),
-            })
+            Ok(Cue::with_parts(
+                c.start,
+                c.end,
+                original.trim(),
+                &translated.trim().replace(['\r', '\n'], " "),
+                Some(target),
+            ))
         })
         .collect()
 }

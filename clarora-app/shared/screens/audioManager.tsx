@@ -1,3 +1,4 @@
+import { uiText as t, useUiLang } from '../data/uiLanguage';
 import {
   clearLibraryAudioCache,
   mergeLibraryAudio,
@@ -18,14 +19,15 @@ import {
   renameListeningPractice,
   renameListeningAudio,
 } from '../data/database';
-import { getTranslationTargetLang } from '../data/languageSettings';
-import { classifySubtitleLanguage, parseSubtitleCues, SubtitleCue, type SubtitleLanguage } from '../data/subtitles';
+import { chooseSubtitleImport, translationName } from '../ui/subtitleImport';
+import { useTranslationTargetLang } from '../data/languageSettings';
+import { classifySubtitleLanguage, parseSubtitleCues, subtitleTrackStatus, SubtitleCue, type SubtitleLanguage } from '../data/subtitles';
 import { getActiveAsrEngine, listAsrEngines, updateAsrEngine, type AsrEngineInfo } from '../services/ai';
 import { useAppTheme } from '../ui/ThemeContext';
 
 import { makeListeningStyles } from '../ui/listeningStyles';
 import { useListeningLibrary, type ListeningSelection } from '../ui/useListeningLibrary';
-import { useListeningSubtitles, ASR_ENGINE_LABELS, getFileNameFromUri } from '../ui/useListeningSubtitles';
+import { useListeningSubtitles, ASR_ENGINE_LABELS } from '../ui/useListeningSubtitles';
 
 function formatTime(seconds: number): string {
   const m = Math.floor(seconds / 60);
@@ -39,6 +41,8 @@ type AudioManagerProps = ListeningSelection & {
 
 export default function AudioManagerScreen({ onStartStudy, ...selection }: AudioManagerProps) {
   const { theme, scheme } = useAppTheme();
+  const subtitleTarget = useTranslationTargetLang();
+  useUiLang();
   const styles = makeListeningStyles(theme);
   const [error, setError] = useState<string | null>(null);
   const [toast, setToast] = useState<string | null>(null);
@@ -197,7 +201,7 @@ export default function AudioManagerScreen({ onStartStudy, ...selection }: Audio
           if (!audio.subtitle_uri || subtitleKindCache.current[cacheKey]) continue;
           try {
             const content = await FileSystem.readAsStringAsync(audio.subtitle_uri);
-            const kind = classifySubtitleLanguage(parseSubtitleCues(content), audio.subtitle_uri);
+            const kind = classifySubtitleLanguage(parseSubtitleCues(content));
             subtitleKindCache.current[cacheKey] = kind;
             if (cancelled) return;
             setSubtitleKinds((prev) => ({ ...prev, [audio.id]: kind }));
@@ -291,17 +295,23 @@ export default function AudioManagerScreen({ onStartStudy, ...selection }: Audio
   // If the current subtitle is already a generated translation, confirm  // before overwriting the old one.
   const handleTranslateSubtitle = useCallback(async () => {
     if (!selectedAudio?.subtitle_uri) return;
-    const currentName = getFileNameFromUri(selectedAudio.subtitle_uri);
-    const lang = await getTranslationTargetLang();
-    if (new RegExp(`_${lang}\\.srt$`, 'i').test(currentName)) {
-      Alert.alert('重新翻译', `当前字幕已是${lang === 'es' ? '西班牙语' : '中文'}翻译版本，重新翻译会生成新的双语字幕文件。继续吗？`, [
-        { text: '取消', style: 'cancel' },
-        { text: '重新翻译', onPress: () => void runTranslate() },
-      ]);
-      return;
+    try {
+      const cues = parseSubtitleCues(await FileSystem.readAsStringAsync(selectedAudio.subtitle_uri));
+      const status = subtitleTrackStatus(cues, subtitleTarget);
+      if (status.hasTranslation) {
+        const name = translationName(subtitleTarget);
+        Alert.alert(t('重新翻译', 'Volver a traducir'),
+          t(`已有${name}译文。要用新译文替换吗？`, `Ya hay una traducción al ${name}. ¿Quieres sustituirla?`), [
+          { text: t('取消', 'Cancelar'), style: 'cancel' },
+          { text: t('重新翻译', 'Volver a traducir'), onPress: () => void runTranslate(subtitleTarget) },
+        ]);
+        return;
+      }
+      await runTranslate(subtitleTarget);
+    } catch (error) {
+      setError(t(`读取字幕失败：${error}`, `No se pudieron leer los subtítulos: ${error}`));
     }
-    await runTranslate();
-  }, [selectedAudio, runTranslate]);
+  }, [selectedAudio, runTranslate, subtitleTarget]);
 
   const handleRenamePractice = useCallback(
     async (name: string) => {
@@ -549,7 +559,8 @@ export default function AudioManagerScreen({ onStartStudy, ...selection }: Audio
                 void openSubtitleViewer();
               }}
               onTranslate={handleTranslateSubtitle}
-              onUploadSubtitle={() => void handleUploadSubtitle()}
+              translationTarget={subtitleTarget}
+              onUploadSubtitle={() => chooseSubtitleImport(subtitleTarget, mode => void handleUploadSubtitle(mode, subtitleTarget))}
               advanced={
                 <View style={{ gap: 10 }}>
                   {!!activeAsrModel && (

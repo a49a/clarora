@@ -126,7 +126,7 @@ export async function searchSentences(
       ) {
         continue;
       }
-      const lines = cueLanguages(cue.text);
+      const lines = cueLanguages(cue);
       const english = lines.english || cue.text;
       if (!matches(tokens(english), words, query.mode)) continue;
       result.total += 1;

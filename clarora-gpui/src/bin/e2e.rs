@@ -1088,11 +1088,13 @@ fn run(output: &Path, results: &mut Vec<Value>) -> Result<()> {
         use clarora_gpui::video_subtitles as vs;
         let cues = vec![
             subtitles::Cue {
+                track: None,
                 start: 0.5,
                 end: 1.5,
                 text: "First sentence".into(),
             },
             subtitles::Cue {
+                track: None,
                 start: 2.,
                 end: 3.,
                 text: "Second sentence".into(),

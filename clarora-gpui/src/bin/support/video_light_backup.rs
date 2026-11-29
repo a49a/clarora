@@ -1423,6 +1423,7 @@ fn phase_b2_migration(root: &Path, fixture: &Path) -> Result<()> {
     )?;
     progress.save(&lib)?;
     let qa_cues = [clarora_gpui::subtitles::Cue {
+        track: None,
         start: 0.,
         end: 1.,
         text: "Legacy QA subtitle.".into(),
@@ -1644,6 +1645,7 @@ fn phase_b1_model(root: &Path, fixture: &Path) -> Result<()> {
         &lib,
         &first,
         &[clarora_gpui::subtitles::Cue {
+            track: None,
             start: 0.,
             end: 1.,
             text: "First instance subtitle.".into(),
@@ -1654,6 +1656,7 @@ fn phase_b1_model(root: &Path, fixture: &Path) -> Result<()> {
         &lib,
         &second,
         &[clarora_gpui::subtitles::Cue {
+            track: None,
             start: 0.,
             end: 1.,
             text: "Second instance subtitle.".into(),
@@ -1804,6 +1807,7 @@ fn phase_b1_model(root: &Path, fixture: &Path) -> Result<()> {
     anyhow::ensure!(v2_subtitles >= 1, "B3 sub:v2 字幕键缺失");
     // B3: QA material keys must follow the instance, not the shared source.
     let qa_cues = [clarora_gpui::subtitles::Cue {
+        track: None,
         start: 0.,
         end: 1.,
         text: "QA instance subtitle.".into(),
@@ -1871,6 +1875,7 @@ fn phase_b1_model(root: &Path, fixture: &Path) -> Result<()> {
     let before_active: String =
         lib.setting(&format!("sub:v2:{}:active", install_target.instance_id))?;
     let stale_cues = [clarora_gpui::subtitles::Cue {
+        track: None,
         start: 0.,
         end: 1.,
         text: "stale subtitle".into(),

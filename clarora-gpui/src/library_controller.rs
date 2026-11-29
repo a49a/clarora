@@ -59,7 +59,7 @@ fn read_cues(path: &str) -> Result<Vec<Cue>> {
         return Ok(vec![]);
     }
     match fs::read_to_string(path) {
-        Ok(body) => Ok(subtitles::parse(&body)),
+        Ok(body) => Ok(subtitles::parse_saved(&body, path)),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(vec![]),
         Err(error) => Err(error).with_context(|| format!("读取字幕失败：{path}")),
     }

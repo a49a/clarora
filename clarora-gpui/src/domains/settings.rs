@@ -7,6 +7,7 @@ pub(super) enum Command {
     SaveTranscription,
     SaveDailyLimit,
     TranslationLang(String),
+    UiLanguage(String),
     SelectAiProfile(String),
     SelectAiProvider(String),
     CredentialMode(bool),
@@ -269,6 +270,24 @@ impl Command {
                 );
             }
 
+            Command::UiLanguage(code) => {
+                ensure!(matches!(code.as_str(), "zh" | "es"), "不支持的界面语言");
+                app.lib
+                    .set_setting(clarora_gpui::ui_language::SETTING, &code)?;
+                app.set_ui_language(
+                    if code == "es" { UiLang::Es } else { UiLang::Zh },
+                    window,
+                    cx,
+                );
+                app.report_status(
+                    FeedbackKind::Info,
+                    app.ui_lang
+                        .text("界面语言已切换为中文", "Idioma cambiado a español")
+                        .into(),
+                );
+                cx.notify();
+            }
+
             Command::TranslationLang(code) => {
                 ensure!(matches!(code.as_str(), "zh" | "es"), "不支持的翻译目标语言");
                 app.lib
@@ -528,27 +547,28 @@ impl Command {
                     .find(|profile| profile.id == id)
                     .cloned()
                     .context("存储配置不存在，请刷新后重试")?;
+                let ui = app.ui_lang;
                 let view = cx.entity().downgrade();
                 window.open_dialog(cx, move |dialog, window, cx| {
                     let view = view.clone();
                     let id = id.clone();
                     dialog
-                        .title("删除这个存储配置？")
+                        .title(ui.text("删除这个存储配置？", "¿Eliminar esta configuración de almacenamiento?"))
                         .confirm()
                         .w((window.viewport_size().width - px(32.)).min(px(480.)))
                         .button_props(
                             DialogButtonProps::default()
-                                .cancel_text("取消")
-                                .ok_text("确认删除")
+                                .cancel_text(ui.text("取消", "Cancelar"))
+                                .ok_text(ui.text("确认删除", "Confirmar eliminación"))
                                 .ok_variant(ButtonVariant::Danger),
                         )
-                        .child(div().text_sm().child(format!("配置：{}", profile.name)))
+                        .child(div().text_sm().child(format!("{} {}", ui.text("配置：", "Configuración:"), profile.name)))
                         .child(
                             div()
                                 .text_sm()
                                 .text_color(cx.theme().muted_foreground)
                                 .child(
-                                    "只会删除本机配置和未共享的密钥；云端的备份文件不会被删除。",
+                                    ui.text("只会删除本机配置和未共享的密钥；云端的备份文件不会被删除。", "Se eliminarán la configuración local y las claves de uso exclusivo. Se conservarán las copias de la nube."),
                                 ),
                         )
                         .on_ok(move |_, window, cx| {

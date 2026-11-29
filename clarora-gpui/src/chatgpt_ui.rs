@@ -208,6 +208,7 @@ impl AppView {
         changed
     }
     pub(super) fn chatgpt_settings(&self, cx: &Context<Self>) -> AnyElement {
+        let ui = self.ui_lang;
         let state = &self.chatgpt.snapshot;
         let busy = self.chatgpt.busy();
         let locked = busy
@@ -217,12 +218,12 @@ impl AppView {
             || self.tasks.video_job.is_some();
         let action = |c| Action::ChatGpt(c);
         let mut panel=panel(cx)
-   .child(div().text_lg().font_weight(FontWeight::SEMIBOLD).child("AI 服务设置"))
+   .child(div().text_lg().font_weight(FontWeight::SEMIBOLD).child(ui.text("AI 服务设置", "Ajustes del servicio de IA")))
    .child(div().flex().gap_2().flex_wrap()
-    .child(self.button("chatgpt-use","ChatGPT 会员",action(Command::Use(true)),cx).outline().selected(state.enabled).disabled(locked))
-    .child(self.button("chatgpt-compatible","自定义 AI 服务",action(Command::Use(false)),cx).outline().selected(!state.enabled).disabled(locked)))
-   .child(div().text_sm().text_color(cx.theme().muted_foreground).child("问答、字幕翻译和写作批改使用所选服务；远端语音转写和图片识字使用下方的自定义配置。"))
-   .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).child("ChatGPT 账户与授权"));
+    .child(self.button("chatgpt-use",ui.text("ChatGPT 会员", "Suscripción de ChatGPT"),action(Command::Use(true)),cx).outline().selected(state.enabled).disabled(locked))
+    .child(self.button("chatgpt-compatible",ui.text("自定义 AI 服务", "Servicio de IA personalizado"),action(Command::Use(false)),cx).outline().selected(!state.enabled).disabled(locked)))
+   .child(div().text_sm().text_color(cx.theme().muted_foreground).child(ui.text("问答、字幕翻译和写作批改使用所选服务；远端语音转写和图片识字使用下方的自定义配置。", "El servicio elegido responde preguntas, traduce subtítulos y revisa textos. La transcripción remota y el OCR usan la configuración personalizada.")))
+   .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).child(ui.text("ChatGPT 账户与授权", "Cuenta y permisos de ChatGPT")));
         if state.needs_legacy_import {
             panel = panel.child(
                 div()
@@ -230,12 +231,12 @@ impl AppView {
                     .flex_col()
                     .gap_2()
                     .child(div().text_sm().child(
-                        "旧登录保存在钥匙串中，默认不读取。可以重新登录，或主动授权导入一次。",
+                        ui.text("旧登录保存在钥匙串中，默认不读取。可以重新登录，或主动授权导入一次。", "Hay un inicio de sesión anterior en el llavero. Puedes iniciar sesión o autorizar su importación."),
                     ))
                     .child(
                         self.button(
                             "chatgpt-import-legacy",
-                            "导入旧 ChatGPT 登录（需钥匙串授权）",
+                            ui.text("导入旧 ChatGPT 登录（需钥匙串授权）", "Importar el acceso anterior a ChatGPT (requiere permiso)"),
                             action(Command::ImportLegacy),
                             cx,
                         )
@@ -266,8 +267,17 @@ impl AppView {
                     "chatgpt-account",
                     state
                         .current()
-                        .map(|p| format!("账户：{} ▾", p.label()))
-                        .unwrap_or_else(|| "选择已有的 ChatGPT 注册 ▾".into()),
+                        .map(|p| match ui {
+                            UiLang::Zh => format!("账户：{} ▾", p.label()),
+                            UiLang::Es => format!("Cuenta: {} ▾", p.label()),
+                        })
+                        .unwrap_or_else(|| {
+                            ui.text(
+                                "选择已有的 ChatGPT 注册 ▾",
+                                "Elegir un registro de ChatGPT ▾",
+                            )
+                            .into()
+                        }),
                     accounts,
                     cx,
                 ),
@@ -276,14 +286,26 @@ impl AppView {
         if let Some(p) = state.current() {
             panel = panel.child(div().text_sm().child(if p.connected {
                 if p.sharing {
-                    "已连接 · 已授权会员使用"
+                    ui.text(
+                        "已连接 · 已授权会员使用",
+                        "Conectado · Suscripción autorizada",
+                    )
                 } else {
-                    "已连接 · 尚未授权会员使用"
+                    ui.text(
+                        "已连接 · 尚未授权会员使用",
+                        "Conectado · Autorización pendiente",
+                    )
                 }
             } else if p.subject.is_empty() {
-                "已收到注册 · 登录未完成，继续登录会复用该注册"
+                ui.text(
+                    "已收到注册 · 登录未完成，继续登录会复用该注册",
+                    "Registro guardado · Continúa el inicio de sesión",
+                )
             } else {
-                "已退出 · 重新登录会复用原账户注册"
+                ui.text(
+                    "已退出 · 重新登录会复用原账户注册",
+                    "Sesión cerrada · Vuelve a iniciar sesión con el mismo registro",
+                )
             }));
             let models = p
                 .models
@@ -299,14 +321,18 @@ impl AppView {
                 .collect();
             panel = panel.child(self.surface_menu(
                 "chatgpt-model",
-                format!(
-                        "模型：{} ▾",
-                        p.models
-                            .iter()
-                            .find(|m| m.slug == p.model)
-                            .map(|m| m.display_name.as_str())
-                            .unwrap_or("请先刷新模型")
-                    ),
+                {
+                    let model = p
+                        .models
+                        .iter()
+                        .find(|m| m.slug == p.model)
+                        .map(|m| m.display_name.as_str())
+                        .unwrap_or(ui.text("请先刷新模型", "Actualiza los modelos primero"));
+                    match ui {
+                        UiLang::Zh => format!("模型：{model} ▾"),
+                        UiLang::Es => format!("Modelo: {model} ▾"),
+                    }
+                },
                 models,
                 cx,
             ));
@@ -318,7 +344,7 @@ impl AppView {
                     .child(
                         self.button(
                             "chatgpt-reconnect",
-                            "重新登录 / 授权",
+                            ui.text("重新登录 / 授权", "Iniciar sesión o autorizar"),
                             action(Command::Login(Some(p.id.clone()))),
                             cx,
                         )
@@ -326,14 +352,19 @@ impl AppView {
                         .disabled(locked || self.focus_mode.active()),
                     )
                     .child(
-                        self.button("chatgpt-refresh", "刷新模型", action(Command::Refresh), cx)
-                            .outline()
-                            .disabled(locked || !p.connected || !p.sharing),
+                        self.button(
+                            "chatgpt-refresh",
+                            ui.text("刷新模型", "Actualizar modelos"),
+                            action(Command::Refresh),
+                            cx,
+                        )
+                        .outline()
+                        .disabled(locked || !p.connected || !p.sharing),
                     )
                     .child(
                         self.button(
                             "chatgpt-signout",
-                            "退出当前账户",
+                            ui.text("退出当前账户", "Cerrar sesión"),
                             action(Command::SignOut),
                             cx,
                         )
@@ -355,14 +386,17 @@ impl AppView {
                         cx,
                     )
                     .outline()
-                    .tooltip("继续所选账户或上次未完成的登录，复用已有应用注册")
+                    .tooltip(ui.text(
+                        "继续所选账户或上次未完成的登录，复用已有应用注册",
+                        "Continúa con la cuenta elegida o con el último inicio pendiente",
+                    ))
                     .disabled(locked || self.focus_mode.active()),
                 )
                 .when(!state.profiles.is_empty(), |row| {
                     row.child(
                         self.button(
                             "chatgpt-add-account",
-                            "添加其他账户",
+                            ui.text("添加其他账户", "Añadir otra cuenta"),
                             action(Command::Login(None)),
                             cx,
                         )
@@ -373,7 +407,7 @@ impl AppView {
                 .child(
                     self.button(
                         "chatgpt-usage",
-                        "查看会员用量与授权",
+                        ui.text("查看会员用量与授权", "Ver uso y permisos de la suscripción"),
                         action(Command::Usage),
                         cx,
                     )
@@ -381,8 +415,13 @@ impl AppView {
                 )
                 .when(busy, |row| {
                     row.child(
-                        self.button("chatgpt-cancel", "取消操作", action(Command::Cancel), cx)
-                            .outline(),
+                        self.button(
+                            "chatgpt-cancel",
+                            ui.text("取消操作", "Cancelar operación"),
+                            action(Command::Cancel),
+                            cx,
+                        )
+                        .outline(),
                     )
                 }),
         );
@@ -409,7 +448,7 @@ impl AppView {
                         div().child(
                             self.button(
                                 "chatgpt-copy-error",
-                                "复制错误详情",
+                                ui.text("复制错误详情", "Copiar detalles del error"),
                                 Action::CopySelection(self.chatgpt.error.clone()),
                                 cx,
                             )
@@ -420,7 +459,7 @@ impl AppView {
             );
         }
         panel
-            .child(div().text_xs().text_color(cx.theme().muted_foreground).child("默认不访问钥匙串：登录凭证在本机加密，加密密钥保存在本机 SQLite。可在「密钥存储」主动开启系统凭证库。登录凭证及密钥均不进入资料备份；直接复制整个本机资料目录会包含它们。"))
+            .child(div().text_xs().text_color(cx.theme().muted_foreground).child(ui.text("默认不访问钥匙串：登录凭证在本机加密，加密密钥保存在本机 SQLite。可在「密钥存储」主动开启系统凭证库。登录凭证及密钥均不进入资料备份；直接复制整个本机资料目录会包含它们。", "Las credenciales se cifran localmente. Puedes guardar la clave de cifrado en el almacén del sistema. Las copias de seguridad excluyen las credenciales, pero una copia directa del directorio local las incluye.")))
             .child(
                 div()
                     .w_full()
@@ -431,8 +470,8 @@ impl AppView {
                     .pt_4()
                     .border_t_1()
                     .border_color(cx.theme().border)
-                    .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).child("自定义 AI 服务"))
-                    .child(div().text_sm().text_color(cx.theme().muted_foreground).child("配置服务地址、模型和 API Key。远端转写需使用支持时间轴的模型；图片识字可单独指定视觉模型。"))
+                    .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).child(ui.text("自定义 AI 服务", "Servicio de IA personalizado")))
+                    .child(div().text_sm().text_color(cx.theme().muted_foreground).child(ui.text("配置服务地址、模型和 API Key。远端转写需使用支持时间轴的模型；图片识字可单独指定视觉模型。", "Configura la dirección, el modelo y la clave de API. El modelo de transcripción debe devolver marcas de tiempo. Puedes elegir un modelo visual para el OCR.")))
                     .child({
                         let provider = self.value("ai_provider", cx);
                         let selected = match provider.as_str() {
@@ -442,7 +481,7 @@ impl AppView {
                         };
                         self.surface_menu(
                             "ai-provider",
-                            format!("服务类型：{} ▾", ai::provider_label(selected)),
+                            match ui { UiLang::Zh => format!("服务类型：{} ▾", ai::provider_label(selected)), UiLang::Es => format!("Proveedor: {} ▾", ai::provider_label(selected)) },
                             vec![
                                 (
                                     ai::provider_label(ai::PROVIDER_CUSTOM).into(),
@@ -471,20 +510,22 @@ impl AppView {
                             .child(div().text_sm().text_color(cx.theme().muted_foreground).child(
                                 "OpenCode Go 固定使用官方 Base URL，自动发送 x-opencode-session 与 Clarora User-Agent；仅支持 Chat Completions 模型，如 deepseek-v4.1-flash、glm-5.3、kimi-k3。远端转写请改用本地模型。",
                             ))
-                            .child(div().text_sm().text_color(cx.theme().muted_foreground).child(format!(
-                                "当前 API Base URL：{}",
+                            .child(div().text_sm().text_color(cx.theme().muted_foreground).child(match ui { UiLang::Zh => format!("当前 API Base URL：{}",
                                 ai::OPENCODE_GO_BASE_URL
-                            )))
+                            ), UiLang::Es => format!("URL base actual: {}",
+                                ai::OPENCODE_GO_BASE_URL
+                            ) }))
                     })
                     .when(self.value("ai_provider", cx) == ai::PROVIDER_DEEPSEEK, |panel| {
                         panel
                             .child(div().text_sm().text_color(cx.theme().muted_foreground).child(
                                 "DeepSeek 固定使用官方 Base URL，仅支持 Chat Completions；模型可用 deepseek-flash 或 deepseek-v4-pro。远端转写请改用本地模型。",
                             ))
-                            .child(div().text_sm().text_color(cx.theme().muted_foreground).child(format!(
-                                "当前 API Base URL：{}",
+                            .child(div().text_sm().text_color(cx.theme().muted_foreground).child(match ui { UiLang::Zh => format!("当前 API Base URL：{}",
                                 ai::DEEPSEEK_BASE_URL
-                            )))
+                            ), UiLang::Es => format!("URL base actual: {}",
+                                ai::DEEPSEEK_BASE_URL
+                            ) }))
                     })
                     .when(!self.data.ai_profiles.is_empty(), |panel| {
                         let active = self
@@ -493,7 +534,7 @@ impl AppView {
                             .iter()
                             .find(|profile| profile.id == self.data.active_ai_profile)
                             .map(|profile| profile.name.as_str())
-                            .unwrap_or("未选择");
+                            .unwrap_or(ui.text("未选择", "Sin selección"));
                         let options = self
                             .data
                             .ai_profiles
@@ -509,31 +550,31 @@ impl AppView {
                             .collect();
                         panel.child(self.surface_menu(
                             "ai-profile",
-                            format!("当前配置：{active} ▾"),
+                            match ui { UiLang::Zh => format!("当前配置：{active} ▾"), UiLang::Es => format!("Configuración actual: {active} ▾") },
                             options,
                             cx,
                         ))
                     })
-                    .child(self.field("ai_profile_name", "配置名称（保存为新配置时使用）"))
-                    .child(self.field("base_url", "共用 API Base URL"))
-                    .child(self.field("model", "聊天／远端转写共用模型 ID"))
-                    .child(self.field("chat_key", "共用 API Key · 留空保留已保存密钥"))
-                    .child(self.field("vision_model", "视觉模型（可选，留空使用共用模型）"))
-                    .child(div().text_xs().text_color(cx.theme().muted_foreground).child("「保存为新配置」会另存一套地址、模型与密钥并立即切换；「保存 AI 服务」更新当前配置。"))
+                    .child(self.field("ai_profile_name", ui.text("配置名称（保存为新配置时使用）", "Nombre de la nueva configuración")))
+                    .child(self.field("base_url", ui.text("共用 API Base URL", "URL base compartida")))
+                    .child(self.field("model", ui.text("聊天／远端转写共用模型 ID", "ID del modelo de chat o transcripción")))
+                    .child(self.field("chat_key", ui.text("共用 API Key · 留空保留已保存密钥", "Clave API compartida (déjala vacía para conservarla)")))
+                    .child(self.field("vision_model", ui.text("视觉模型（可选，留空使用共用模型）", "Modelo visual (opcional)")))
+                    .child(div().text_xs().text_color(cx.theme().muted_foreground).child(ui.text("「保存为新配置」会另存一套地址、模型与密钥并立即切换；「保存 AI 服务」更新当前配置。", "Guarda los cambios en el servicio actual o actívalos como una configuración nueva.")))
                     .child(
                         div()
                             .flex()
                             .flex_wrap()
                             .gap_2()
                             .child(
-                                self.button("save-ai", "保存 AI 服务", Action::SaveAi, cx)
+                                self.button("save-ai", ui.text("保存 AI 服务", "Guardar servicio de IA"), Action::SaveAi, cx)
                                     .primary()
                                     .disabled(self.tasks.foreground.is_running()),
                             )
                             .child(
                                 self.button(
                                     "save-ai-profile",
-                                    "保存为新配置",
+                                    ui.text("保存为新配置", "Guardar como nueva configuración"),
                                     Action::SaveAiProfile,
                                     cx,
                                 )

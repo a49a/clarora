@@ -119,6 +119,7 @@ pub fn run(
     let points = ai::key_points(
         lib,
         &[clarora_gpui::subtitles::Cue {
+            track: None,
             start: 0.,
             end: 2.,
             text: "Hello world".into(),

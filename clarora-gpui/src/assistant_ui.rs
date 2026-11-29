@@ -673,6 +673,7 @@ impl AppView {
         window: &Window,
         cx: &Context<Self>,
     ) -> Option<AnyElement> {
+        let ui = self.ui_lang;
         let (reference, position) = self.assistant.offer.as_ref()?;
         Some(
             div()
@@ -703,7 +704,7 @@ impl AppView {
                 .child(
                     self.assistant_button(
                         "selection-copy",
-                        "复制",
+                        ui.text("复制", "Copiar"),
                         Action::CopySelection(reference.text.clone()),
                         cx,
                     )
@@ -712,7 +713,7 @@ impl AppView {
                 .child(
                     self.assistant_button(
                         "selection-ask-ai",
-                        "问 AI",
+                        ui.text("问 AI", "Preguntar a la IA"),
                         Action::AssistantQuote(reference.clone()),
                         cx,
                     )
@@ -761,6 +762,7 @@ impl AppView {
         cx: &mut Context<Self>,
         mount: Mount,
     ) -> AnyElement {
+        let ui = self.ui_lang;
         let history_view = if let Some(view) = &self.assistant.history_view {
             view.clone()
         } else {
@@ -795,15 +797,23 @@ impl AppView {
                     .flex()
                     .items_center()
                     .gap_2()
-                    .child(div().flex_1().min_w_0().text_xs().child(format!(
-                        "材料 {} · {} · {} 字符",
-                        groups.get(i).copied().unwrap_or(0) + 1,
-                        reference.kind.label(),
-                        reference.text.chars().count()
-                    )))
+                    .child(div().flex_1().min_w_0().text_xs().child(match ui {
+                        UiLang::Zh => format!(
+                            "材料 {} · {} · {} 字符",
+                            groups.get(i).copied().unwrap_or(0) + 1,
+                            reference.kind.label(),
+                            reference.text.chars().count()
+                        ),
+                        UiLang::Es => format!(
+                            "Material {} · {} · {} caracteres",
+                            groups.get(i).copied().unwrap_or(0) + 1,
+                            reference.kind.label(),
+                            reference.text.chars().count()
+                        ),
+                    }))
                     .child(self.assistant_button(
                         format!("remove-ref-{i}"),
-                        "移除",
+                        ui.text("移除", "Quitar"),
                         Action::AssistantRemove(i),
                         cx,
                     ));
@@ -826,9 +836,9 @@ impl AppView {
                         .child(
                             self.assistant_button(
                                 "prompt-explain",
-                                "解释用法",
+                                ui.text("解释用法", "Explicar el uso"),
                                 Action::AssistantPrompt(
-                                    "请解释选中的文字，说明重点词语和用法。".into(),
+                                    ui.text("请解释选中的文字，说明重点词语和用法。", "Explica el texto seleccionado, sus palabras clave y su uso.").into(),
                                 ),
                                 cx,
                             )
@@ -837,8 +847,18 @@ impl AppView {
                         .child(
                             self.assistant_button(
                                 "prompt-translate",
-                                "翻译成中文",
-                                Action::AssistantPrompt("请把选中的文字翻译成自然的中文。".into()),
+                                if clarora_gpui::language::TargetLang::from_library(&self.lib)
+                                    == clarora_gpui::language::TargetLang::Es
+                                {
+                                    ui.text("翻译成西班牙语", "Traducir al español")
+                                } else {
+                                    ui.text("翻译成中文", "Traducir al chino")
+                                },
+                                Action::AssistantPrompt(
+                                    clarora_gpui::language::TargetLang::from_library(&self.lib)
+                                        .selection_translation_prompt()
+                                        .into(),
+                                ),
                                 cx,
                             )
                             .disabled(self.chat.running || self.chat.is_loading()),
@@ -846,9 +866,9 @@ impl AppView {
                         .child(
                             self.assistant_button(
                                 "prompt-examples",
-                                "举个例子",
+                                ui.text("举个例子", "Dar un ejemplo"),
                                 Action::AssistantPrompt(
-                                    "请解释选中的表达，并给出两个使用例句。".into(),
+                                    ui.text("请解释选中的表达，并给出两个使用例句。", "Explica la expresión seleccionada y da dos ejemplos de uso.").into(),
                                 ),
                                 cx,
                             )
@@ -856,36 +876,40 @@ impl AppView {
                         ),
                 );
             }
-            composer = composer
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .child(
-                            div()
-                                .text_xs()
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .child(format!("待发送引用 · {} 份", refs.len())),
-                        )
-                        .child(self.assistant_button(
-                            "expand-reference",
-                            if self.assistant.expanded {
-                                "收起原文"
-                            } else {
-                                "查看完整原文"
-                            },
-                            Action::AssistantReferenceDetails,
-                            cx,
-                        )),
-                )
-                .child(attachments);
+            composer =
+                composer
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .child(div().text_xs().font_weight(FontWeight::SEMIBOLD).child(
+                                match ui {
+                                    UiLang::Zh => format!("待发送引用 · {} 份", refs.len()),
+                                    UiLang::Es => format!("Citas para enviar · {}", refs.len()),
+                                },
+                            ))
+                            .child(self.assistant_button(
+                                "expand-reference",
+                                if self.assistant.expanded {
+                                    ui.text("收起原文", "Ocultar original")
+                                } else {
+                                    ui.text("查看完整原文", "Ver texto completo")
+                                },
+                                Action::AssistantReferenceDetails,
+                                cx,
+                            )),
+                    )
+                    .child(attachments);
         } else {
             composer = composer.child(
                 div()
                     .text_xs()
                     .text_color(cx.theme().muted_foreground)
-                    .child("本次未附加引用，仅发送你的问题和本会话历史。"),
+                    .child(ui.text(
+                        "本次未附加引用，仅发送你的问题和本会话历史。",
+                        "Se enviará tu pregunta y el historial de esta conversación.",
+                    )),
             );
         }
         composer = composer
@@ -895,23 +919,37 @@ impl AppView {
                     self.chatgpt
                         .snapshot
                         .current()
-                        .map(|p| {
-                            format!(
+                        .map(|p| match ui {
+                            UiLang::Zh => format!(
                                 "ChatGPT · {} · 设置",
                                 if p.model.is_empty() {
                                     "请选择模型"
                                 } else {
                                     &p.model
                                 }
-                            )
+                            ),
+                            UiLang::Es => format!(
+                                "ChatGPT · {} · Ajustes",
+                                if p.model.is_empty() {
+                                    "请选择模型"
+                                } else {
+                                    &p.model
+                                }
+                            ),
                         })
-                        .unwrap_or_else(|| "ChatGPT · 请登录 · 设置".into())
+                        .unwrap_or_else(|| {
+                            ui.text(
+                                "ChatGPT · 请登录 · 设置",
+                                "ChatGPT · Inicia sesión · Ajustes",
+                            )
+                            .into()
+                        })
                 } else {
                     self.data
                         .saved_ai
                         .as_ref()
-                        .map(|config| {
-                            format!(
+                        .map(|config| match ui {
+                            UiLang::Zh => format!(
                                 "{} · {} · 设置",
                                 ai::provider_label(&config.provider),
                                 if config.model.trim().is_empty() {
@@ -919,9 +957,24 @@ impl AppView {
                                 } else {
                                     config.model.as_str()
                                 }
-                            )
+                            ),
+                            UiLang::Es => format!(
+                                "{} · {} · Ajustes",
+                                ai::provider_label(&config.provider),
+                                if config.model.trim().is_empty() {
+                                    "请选择模型"
+                                } else {
+                                    config.model.as_str()
+                                }
+                            ),
                         })
-                        .unwrap_or_else(|| "自定义 AI 服务 · 请选择模型 · 设置".into())
+                        .unwrap_or_else(|| {
+                            ui.text(
+                                "自定义 AI 服务 · 请选择模型 · 设置",
+                                "Servicio de IA personalizado · Selecciona un modelo · Ajustes",
+                            )
+                            .into()
+                        })
                 },
                 Action::Page("settings".into()),
                 cx,
@@ -969,7 +1022,7 @@ impl AppView {
                     .child(
                         self.assistant_button(
                             "assistant-reference-current",
-                            "引用当前材料",
+                            ui.text("引用当前材料", "Citar material actual"),
                             Action::AssistantCurrent,
                             cx,
                         )
@@ -980,9 +1033,15 @@ impl AppView {
                             .text_xs()
                             .text_color(cx.theme().muted_foreground)
                             .child(if cfg!(target_os = "macos") {
-                                "Enter 换行 · ⌘ Enter 发送"
+                                ui.text(
+                                    "Enter 换行 · ⌘ Enter 发送",
+                                    "Intro para otra línea · ⌘ Intro para enviar",
+                                )
                             } else {
-                                "Enter 换行 · Ctrl Enter 发送"
+                                ui.text(
+                                    "Enter 换行 · Ctrl Enter 发送",
+                                    "Intro para otra línea · Ctrl Intro para enviar",
+                                )
                             }),
                     ),
             )
@@ -992,22 +1051,37 @@ impl AppView {
                     .gap_2()
                     .flex_wrap()
                     .child(
-                        self.assistant_button("ask", "发送问题", Action::Chat, cx)
-                            .primary()
-                            .disabled(self.tasks.foreground.is_running() || self.chat.is_loading()),
+                        self.assistant_button(
+                            "ask",
+                            ui.text("发送问题", "Enviar pregunta"),
+                            Action::Chat,
+                            cx,
+                        )
+                        .primary()
+                        .disabled(self.tasks.foreground.is_running() || self.chat.is_loading()),
                     )
                     .child(
-                        self.assistant_button("cancel-ai", "停止回答", Action::Cancel, cx)
-                            .disabled(!self.chat.running),
+                        self.assistant_button(
+                            "cancel-ai",
+                            ui.text("停止回答", "Detener respuesta"),
+                            Action::Cancel,
+                            cx,
+                        )
+                        .disabled(!self.chat.running),
                     )
                     .child(
-                        self.assistant_button("save-answer", "存为问答卡", Action::SaveAnswer, cx)
-                            .disabled(
-                                self.chat.running
-                                    || self.chat.is_loading()
-                                    || self.chat.history.is_empty()
-                                    || !self.assistant.error.is_empty(),
-                            ),
+                        self.assistant_button(
+                            "save-answer",
+                            ui.text("存为问答卡", "Guardar como tarjeta de preguntas"),
+                            Action::SaveAnswer,
+                            cx,
+                        )
+                        .disabled(
+                            self.chat.running
+                                || self.chat.is_loading()
+                                || self.chat.history.is_empty()
+                                || !self.assistant.error.is_empty(),
+                        ),
                     ),
             );
         let composer = div()
@@ -1036,16 +1110,16 @@ impl AppView {
                         div()
                             .text_lg()
                             .font_weight(FontWeight::SEMIBOLD)
-                            .child("✦ 学习助手"),
+                            .child(ui.text("✦ 学习助手", "✦ Asistente de estudio")),
                     )
                     .child(self.assistant_button(
                         "close-assistant",
                         if mount == Mount::Column {
-                            "收起"
+                            ui.text("收起", "Ocultar")
                         } else if matches!(self.page.as_str(), "video" | "listening") {
-                            "返回字幕"
+                            ui.text("返回字幕", "Volver a los subtítulos")
                         } else {
-                            "返回学习"
+                            ui.text("返回学习", "Volver al estudio")
                         },
                         Action::Assistant,
                         cx,
@@ -1056,9 +1130,12 @@ impl AppView {
                     .text_xs()
                     .text_color(cx.theme().muted_foreground)
                     .child(if self.assistant.legacy {
-                        "当前材料的历史会话"
+                        ui.text("当前材料的历史会话", "Conversaciones sobre este material")
                     } else {
-                        "全局对话 · 切换栏目继续聊"
+                        ui.text(
+                            "全局对话 · 切换栏目继续聊",
+                            "Conversación general · Continúa desde cualquier pantalla",
+                        )
                     }),
             )
             .child(
@@ -1068,14 +1145,14 @@ impl AppView {
                     .gap_2()
                     .child(self.assistant_button(
                         "chat-history",
-                        "历史",
+                        ui.text("历史", "Historial"),
                         Action::AssistantSessions,
                         cx,
                     ))
                     .child(
                         self.assistant_button(
                             "chat-new",
-                            "新对话",
+                            ui.text("新对话", "Nueva conversación"),
                             Action::ChatSession(String::new()),
                             cx,
                         )
@@ -1084,8 +1161,8 @@ impl AppView {
                     .child(self.assistant_button(
                         "assistant-wide",
                         match self.assistant.width_mode {
-                            ColumnWidth::Default => "加宽",
-                            ColumnWidth::Wide => "紧凑",
+                            ColumnWidth::Default => ui.text("加宽", "Ampliar"),
+                            ColumnWidth::Wide => ui.text("紧凑", "Reducir"),
                         },
                         Action::AssistantWide,
                         cx,
@@ -1102,9 +1179,12 @@ impl AppView {
                 .child(self.assistant_button(
                     "assistant-scope",
                     if self.assistant.legacy {
-                        "返回全局会话"
+                        ui.text("返回全局会话", "Volver a la conversación general")
                     } else {
-                        "查看当前材料的旧会话"
+                        ui.text(
+                            "查看当前材料的旧会话",
+                            "Ver conversaciones anteriores sobre este material",
+                        )
                     },
                     Action::AssistantLegacy,
                     cx,
@@ -1174,7 +1254,7 @@ impl AppView {
                             div().child(
                                 self.assistant_button(
                                     "assistant-copy-error",
-                                    "复制错误详情",
+                                    ui.text("复制错误详情", "Copiar detalles del error"),
                                     Action::CopySelection(error.clone()),
                                     cx,
                                 )
@@ -1185,7 +1265,12 @@ impl AppView {
                 )
             })
             .when(self.chat.is_loading(), |v| {
-                v.child(div().px_4().text_xs().child("正在恢复会话…"))
+                v.child(
+                    div()
+                        .px_4()
+                        .text_xs()
+                        .child(ui.text("正在恢复会话…", "Restaurando conversación…")),
+                )
             })
             .child(composer)
             .into_any_element()

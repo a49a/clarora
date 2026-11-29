@@ -2,12 +2,49 @@
 use super::*;
 
 impl AppView {
+    pub(super) fn subtitle_import_options(&self, video: bool) -> [(String, Action); 3] {
+        let ui = self.ui_lang;
+        let lang = clarora_gpui::language::TargetLang::from_library(&self.lib);
+        let name = ui.translation_name(lang);
+        let (english, translation, bilingual) = if video {
+            (
+                "video-subtitle",
+                "video-subtitle-translation",
+                "video-subtitle-bilingual",
+            )
+        } else {
+            ("subtitle-en", "subtitle-zh", "subtitle-bilingual")
+        };
+        [
+            (
+                ui.text("导入英文字幕", "Importar subtítulos en inglés")
+                    .into(),
+                Action::Pick(english.into()),
+            ),
+            (
+                match ui {
+                    UiLang::Zh => format!("导入仅{name}字幕"),
+                    UiLang::Es => format!("Importar solo la traducción ({name})"),
+                },
+                Action::Pick(translation.into()),
+            ),
+            (
+                match ui {
+                    UiLang::Zh => format!("导入双语字幕（英文 + {name}）"),
+                    UiLang::Es => format!("Importar subtítulos bilingües (inglés + {name})"),
+                },
+                Action::Pick(bilingual.into()),
+            ),
+        ]
+    }
+
     pub(super) fn audio_group_subtitle_actions(
         &self,
         location: &str,
         total: usize,
         cx: &Context<Self>,
     ) -> AnyElement {
+        let ui = self.ui_lang;
         let disabled = self.tasks.audio_subtitles.lane.is_running()
             || self.audio.practice_id.is_empty()
             || total == 0;
@@ -29,40 +66,52 @@ impl AppView {
                 div()
                     .text_xs()
                     .font_weight(FontWeight::SEMIBOLD)
-                    .child(format!("整个组 · {total} 条音频")),
+                    .child(match ui { UiLang::Zh => format!("整个组 · {total} 条音频"), UiLang::Es => format!("Grupo completo · {total} audios") }),
             )
             .child(
                 self.button(
                     format!("{location}-group-english"),
-                    "整组生成英文字幕",
+                    ui.text("整组生成英文字幕", "Generar subtítulos en inglés para el grupo"),
                     Action::AudioGroupSubtitles(clarora_gpui::audio_batch::Mode::English),
                     cx,
                 )
                 .outline()
                 .h(px(32.))
                 .disabled(disabled)
-                .tooltip("一键处理当前整个组，已有英文字幕跳过；不受搜索和筛选影响"),
+                .tooltip(ui.text("一键处理当前整个组，已有英文字幕跳过；不受搜索和筛选影响", "Procesa el grupo completo y omite los audios que ya tienen subtítulos en inglés.")),
             )
             .child(
                 self.button(
                     format!("{location}-group-chinese"),
-                    "整组翻译中文字幕",
+                    match ui { UiLang::Zh => format!("整组翻译{}字幕",
+                        ui.translation_name(clarora_gpui::language::TargetLang::from_library(&self.lib))
+                    ), UiLang::Es => format!("Traducir los subtítulos del grupo al {}",
+                        ui.translation_name(clarora_gpui::language::TargetLang::from_library(&self.lib))
+                    ) },
                     Action::AudioGroupSubtitles(clarora_gpui::audio_batch::Mode::Chinese),
                     cx,
                 )
                 .outline()
                 .h(px(32.))
                 .disabled(disabled)
-                .tooltip("只补缺少中文的句子，已有中文保留；没有英文时先自动生成英文"),
+                .tooltip(match ui { UiLang::Zh => format!("只补缺少{}的句子，已有{}保留；没有英文时先自动生成英文",
+                    ui.translation_name(clarora_gpui::language::TargetLang::from_library(&self.lib)),
+                    ui.translation_name(clarora_gpui::language::TargetLang::from_library(&self.lib))
+                ), UiLang::Es => format!("Completa las frases sin traducción al {} y conserva el {} existente. Genera el inglés si falta.",
+                    ui.translation_name(clarora_gpui::language::TargetLang::from_library(&self.lib)),
+                    ui.translation_name(clarora_gpui::language::TargetLang::from_library(&self.lib))
+                ) }),
             )
             .into_any_element()
     }
 
     pub(super) fn audio_subtitle_toolbar(&self, cx: &Context<Self>) -> impl IntoElement {
+        let ui = self.ui_lang;
         let available = !self.audio.current_id.is_empty();
         let busy = self.tasks.audio_subtitles.lane.is_running();
         let has_cues = !self.audio.cues.is_empty();
-        let has_chinese = video_subtitles::has_chinese(&self.audio.cues);
+        let target = clarora_gpui::language::TargetLang::from_library(&self.lib);
+        let has_translation = subtitles::has_translation(&self.audio.cues, target);
         let generating = self.tasks.audio_subtitles.working(
             &self.audio.current_id,
             clarora_gpui::audio_batch::Mode::English,
@@ -84,17 +133,17 @@ impl AppView {
                     .text_xs()
                     .text_color(cx.theme().muted_foreground)
                     .font_weight(FontWeight::SEMIBOLD)
-                    .child("当前音频"),
+                    .child(ui.text("当前音频", "Audio actual")),
             )
             .child(
                 self.button(
                     "audio-generate-subtitles",
                     if generating {
-                        "生成中…"
+                        ui.text("生成中…", "Generando…")
                     } else if has_cues {
-                        "重新生成字幕"
+                        ui.text("重新生成字幕", "Volver a generar subtítulos")
                     } else {
-                        "生成字幕"
+                        ui.text("生成字幕", "Generar subtítulos")
                     },
                     Action::Transcribe,
                     cx,
@@ -103,24 +152,28 @@ impl AppView {
                 .h(px(32.))
                 .disabled(!available || busy)
                 .tooltip(if !available {
-                    "请先选择音频"
+                    ui.text("请先选择音频", "Selecciona un audio primero")
                 } else if busy {
-                    "已有任务正在处理，可切换音频试听；完成或在顶部取消后可再次生成"
+                    ui.text("已有任务正在处理，可切换音频试听；完成或在顶部取消后可再次生成", "Hay una tarea en curso. Puedes escuchar otro audio o cancelar la tarea desde la barra superior.")
                 } else if has_cues {
-                    "重新识别音频并替换现有字幕"
+                    ui.text("重新识别音频并替换现有字幕", "Transcribe de nuevo y sustituye los subtítulos")
                 } else {
-                    "识别当前音频，生成带时间轴的原文字幕"
+                    ui.text("识别当前音频，生成带时间轴的原文字幕", "Genera subtítulos del audio original con marcas de tiempo")
                 }),
             )
             .child(
                 self.button(
                     "audio-translate-subtitles",
                     if translating {
-                        "翻译中…"
-                    } else if has_chinese {
-                        "重新翻译"
+                        ui.text("翻译中…", "Traduciendo…").to_string()
+                    } else if has_translation {
+                        ui.text("重新翻译", "Volver a traducir").to_string()
                     } else {
-                        "翻译成中文"
+                        match ui { UiLang::Zh => format!("翻译成{}",
+                            ui.translation_name(clarora_gpui::language::TargetLang::from_library(&self.lib))
+                        ), UiLang::Es => format!("Traducir al {}",
+                            ui.translation_name(clarora_gpui::language::TargetLang::from_library(&self.lib))
+                        ) }
                     },
                     Action::Translate,
                     cx,
@@ -129,21 +182,25 @@ impl AppView {
                 .h(px(32.))
                 .disabled(!available || !has_cues || busy)
                 .tooltip(if !available {
-                    "请先选择音频"
+                    ui.text("请先选择音频", "Selecciona un audio primero").to_string()
                 } else if busy {
-                    "已有任务正在处理，可切换音频试听；完成或在顶部取消后可再次生成"
+                    ui.text("已有任务正在处理，可切换音频试听；完成或在顶部取消后可再次生成", "Hay una tarea en curso. Puedes escuchar otro audio o cancelar la tarea desde la barra superior.").to_string()
                 } else if !has_cues {
-                    "请先生成字幕，或从“更多”导入原文字幕"
-                } else if has_chinese {
-                    "已有中文字幕；重新翻译会覆盖现有译文"
+                    ui.text("请先生成字幕，或从“更多”导入原文字幕", "Genera subtítulos o importa los originales desde «Más»").to_string()
+                } else if has_translation {
+                    match ui { UiLang::Zh => format!("已有{}字幕；重新翻译会覆盖现有译文",
+                        ui.translation_name(clarora_gpui::language::TargetLang::from_library(&self.lib))
+                    ), UiLang::Es => format!("Ya hay subtítulos en {}. Si traduces de nuevo, se sustituirán.",
+                        ui.translation_name(clarora_gpui::language::TargetLang::from_library(&self.lib))
+                    ) }
                 } else {
-                    "翻译已有字幕，保留原文与时间轴"
+                    ui.text("翻译已有字幕，保留原文与时间轴", "Traduce los subtítulos y conserva el original y los tiempos").to_string()
                 }),
             )
             .child(
                 self.button(
                     "audio-transcribe-stronger",
-                    "更高精度重转写",
+                    ui.text("更高精度重转写", "Transcribir con mayor precisión"),
                     Action::TranscribeStronger,
                     cx,
                 )
@@ -153,13 +210,14 @@ impl AppView {
                 .tooltip(
                     self.stronger_local_model()
                         .map(|(model, _)| {
-                            format!(
-                                "用 {} 重新识别当前音频，覆盖现有英文字幕和时间轴",
+                            match ui { UiLang::Zh => format!("用 {} 重新识别当前音频，覆盖现有英文字幕和时间轴",
                                 model.name
-                            )
+                            ), UiLang::Es => format!("Usa {} para volver a transcribir y sustituir los subtítulos y sus tiempos",
+                                model.name
+                            ) }
                         })
                         .unwrap_or_else(|| {
-                            "仅当已下载更高精度的同语言本机模型时可用；可在设置 → 语音模型下载"
+                            ui.text("仅当已下载更高精度的同语言本机模型时可用；可在设置 → 语音模型下载", "Descarga un modelo local más preciso para el mismo idioma en Ajustes → Modelos de voz.")
                                 .into()
                         }),
                 ),
@@ -173,23 +231,29 @@ impl AppView {
                     .text_xs()
                     .text_color(cx.theme().muted_foreground)
                     .child(if has_cues {
-                        format!(
-                            "已载入 {} 句字幕 · 双击选词，拖选文字可复制或问 AI",
+                        match ui { UiLang::Zh => format!("已载入 {} 句字幕 · 双击选词，拖选文字可复制或问 AI",
                             self.audio.cues.len()
-                        )
+                        ), UiLang::Es => format!("{} frases · Haz doble clic para elegir una palabra o selecciona texto para copiarlo o preguntar a la IA.",
+                            self.audio.cues.len()
+                        ) }
                     } else if available {
-                        "先生成字幕，再翻译成中文".into()
+                        match ui { UiLang::Zh => format!("先生成字幕，再翻译成{}",
+                            ui.translation_name(clarora_gpui::language::TargetLang::from_library(&self.lib))
+                        ), UiLang::Es => format!("Genera subtítulos y tradúcelos al {}",
+                            ui.translation_name(clarora_gpui::language::TargetLang::from_library(&self.lib))
+                        ) }
                     } else {
-                        "选择音频后生成字幕".into()
+                        ui.text("选择音频后生成字幕", "Selecciona un audio para generar subtítulos").into()
                     }),
             )
     }
 
     fn audio_copy_full_button(&self, cx: &Context<Self>) -> impl IntoElement {
+        let ui = self.ui_lang;
         let button = div().child(
             self.button(
                 "audio-copy-all",
-                "复制全文",
+                ui.text("复制全文", "Copiar transcripción"),
                 Action::AudioCopySubtitle(self.audio.current_id.clone(), None),
                 cx,
             )
@@ -197,7 +261,11 @@ impl AppView {
             .outline()
             .h(px(32.))
             .disabled(self.audio.current_id.is_empty() || self.audio.cues.is_empty())
-            .tooltip("复制当前音频的全部字幕，包含已有中文，不含时间戳；拖选文字可单独复制或问 AI"),
+            .tooltip(match ui { UiLang::Zh => format!("复制当前音频的全部字幕，包含已有{}，不含时间戳；拖选文字可单独复制或问 AI",
+                ui.translation_name(clarora_gpui::language::TargetLang::from_library(&self.lib))
+            ), UiLang::Es => format!("Copia los subtítulos, incluido el {}, sin marcas de tiempo. Selecciona texto para copiar un fragmento o preguntar a la IA.",
+                ui.translation_name(clarora_gpui::language::TargetLang::from_library(&self.lib))
+            ) }),
         );
         #[cfg(debug_assertions)]
         let button = {
@@ -218,18 +286,27 @@ impl AppView {
         let view = cx.weak_entity();
         let current = self.audio.show_current;
         let font = self.audio.font_size;
+        let [english, translation, bilingual] = self.subtitle_import_options(false);
+        let ui = self.ui_lang;
         Button::new("audio-subtitle-options")
-            .label("更多")
+            .label(ui.text("更多", "Más"))
             .icon(IconName::Ellipsis)
             .small()
             .outline()
             .h(px(32.))
-            .tooltip("导入字幕、显示方式与字号")
+            .tooltip(ui.text(
+                "导入字幕、显示方式与字号",
+                "Importación, vista y tamaño de subtítulos",
+            ))
             .dropdown_menu(move |mut menu, window, cx| {
                 for (label, action) in [
-                    ("导入英文字幕", Action::SubtitleImport(false)),
-                    ("导入中文字幕", Action::SubtitleImport(true)),
-                    ("刷新字幕", Action::Refresh),
+                    english.clone(),
+                    translation.clone(),
+                    bilingual.clone(),
+                    (
+                        ui.text("刷新字幕", "Actualizar subtítulos").into(),
+                        Action::Refresh,
+                    ),
                 ] {
                     let view = view.clone();
                     menu = menu.item(
@@ -246,16 +323,21 @@ impl AppView {
                 menu.min_w(px(200.))
                     .separator()
                     .item(
-                        PopupMenuItem::new("单独显示当前句")
-                            .checked(current)
-                            .on_click(move |_, window, cx| {
-                                let _ = current_view.update(cx, |this, cx| {
-                                    this.handle(Action::AudioCurrent, window, cx)
-                                });
-                            }),
+                        PopupMenuItem::new(
+                            ui.text("单独显示当前句", "Mostrar la frase actual por separado"),
+                        )
+                        .checked(current)
+                        .on_click(move |_, window, cx| {
+                            let _ = current_view.update(cx, |this, cx| {
+                                this.handle(Action::AudioCurrent, window, cx)
+                            });
+                        }),
                     )
                     .submenu(
-                        format!("字幕字号 · {font}px"),
+                        match ui {
+                            UiLang::Zh => format!("字幕字号 · {font}px"),
+                            UiLang::Es => format!("Tamaño de subtítulos · {font} px"),
+                        },
                         window,
                         cx,
                         move |mut menu, _, _| {

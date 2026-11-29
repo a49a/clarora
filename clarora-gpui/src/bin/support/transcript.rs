@@ -44,6 +44,7 @@ pub fn run(parent: &Library, results: &mut Vec<Value>) -> Result<()> {
     fs::write(root.join("english.html"), &transcript.html)?;
 
     let unsafe_cues = vec![subtitles::Cue {
+        track: None,
         start: 0.,
         end: 1.,
         text: "Use <script>alert('x')</script> & enjoy.\n中文 Example".into(),
@@ -141,6 +142,7 @@ pub fn run(parent: &Library, results: &mut Vec<Value>) -> Result<()> {
     statistics.push(json!({"case":"unicode-entities-reopened","cues":unicode.cue_count,"words":unicode.word_count,"characters":unicode.character_count,"utf8_bytes":unicode.text.len()}));
     let long = (0..10_000)
         .map(|i| subtitles::Cue {
+            track: None,
             start: i as f64,
             end: i as f64 + 1.,
             text: format!("Sentence {i}.\n第{i}句"),

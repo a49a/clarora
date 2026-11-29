@@ -309,7 +309,7 @@ fn merge_snapshot_via_commit(
     cancel: &Cancel,
 ) -> Result<usize> {
     let mut imported = 0usize;
-    crate::backup::local_commit::commit_db(&lib.root, |tx| {
+    crate::backup::local_commit::commit_db(&lib.root, Some(cancel), |tx| {
         imported = merge_snapshot_tx(lib, tx, original_data, library, cancel)?;
         Ok(())
     })?;

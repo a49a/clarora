@@ -1,3 +1,4 @@
+import { uiText as t, useUiLang } from '../data/uiLanguage';
 import { Platform, Pressable, StyleSheet, Text, View } from 'react-native';
 import { useAppTheme } from './ThemeContext';
 
@@ -46,6 +47,7 @@ export function BlindListeningPanel({
   onManageSubtitles: () => void;
 }) {
   const { theme } = useAppTheme();
+  useUiLang();
   const styles = makeStyles(theme);
   const minHeight = Platform.OS === 'android' ? 48 : Platform.OS === 'ios' ? 44 : 36;
 
@@ -71,51 +73,51 @@ export function BlindListeningPanel({
 
   const revealBlocked = revealDisabledReason != null;
   const revealReasonText: string | null =
-    revealDisabledReason === 'no-subtitles' ? '暂无字幕，暂不能核对原文'
-    : revealDisabledReason === 'before-first' ? '播放到有字幕的部分后可查看'
-    : revealDisabledReason === 'pending' ? '揭晓中…'
-    : revealDisabledReason === 'switching' ? '音频切换中…'
-    : revealDisabledReason === 'unavailable' ? '稍候可用'
+    revealDisabledReason === 'no-subtitles' ? t("暂无字幕，暂不能核对原文", "Añade subtítulos para poder revisar el original")
+    : revealDisabledReason === 'before-first' ? t("播放到有字幕的部分后可查看", "Reproduce hasta un tramo con subtítulos para consultarlos")
+    : revealDisabledReason === 'pending' ? t("揭晓中…", "Mostrando…")
+    : revealDisabledReason === 'switching' ? t("音频切换中…", "Cambiando de audio…")
+    : revealDisabledReason === 'unavailable' ? t("稍候可用", "Disponible en breve")
     : null;
 
   return (
     <View
       style={styles.card}
-      accessibilityLabel="盲听模式，字幕已隐藏"
+      accessibilityLabel={t("盲听模式，字幕已隐藏", "Escucha sin subtítulos")}
     >
       {audioTitle ? <Text style={styles.title} numberOfLines={1}>{audioTitle}</Text> : null}
 
       {finished ? (
         <>
-          <Text style={styles.headline}>听完了</Text>
+          <Text style={styles.headline}>{t("听完了", "Audio terminado")}</Text>
           <View style={styles.actionRow}>
-            {action('从头再听', onRestart, { primary: true })}
-            {action('查看全文', onViewFull)}
+            {action(t("从头再听", "Escuchar desde el inicio"), onRestart, { primary: true })}
+            {action(t("查看全文", "Ver transcripción"), onViewFull)}
           </View>
         </>
       ) : revealed ? (
         <>
           <Text accessibilityRole="header" style={styles.revealHeading}>
-            {revealed.sparse ? '上一条字幕' : '刚才一句'}
+            {revealed.sparse ? t("上一条字幕", "Subtítulo anterior") : t("刚才一句", "Última frase")}
           </Text>
           <Text style={styles.revealTime}>{revealed.timeRange}</Text>
           <Text style={styles.revealText} selectable>{revealed.text}</Text>
           <View style={styles.actionRow}>
-            {action('收起文字', onHideText)}
-            {action('继续盲听', onResumeBlind, { primary: true })}
+            {action(t("收起文字", "Ocultar texto"), onHideText)}
+            {action(t("继续盲听", "Seguir escuchando"), onResumeBlind, { primary: true })}
           </View>
           <Pressable accessibilityRole="link" onPress={onViewFull} style={styles.secondaryLink}>
-            <Text style={styles.secondaryLinkText}>查看全文（切到字幕模式，保持暂停）</Text>
+            <Text style={styles.secondaryLinkText}>{t("查看全文（切到字幕模式，保持暂停）", "Ver la transcripción con el audio en pausa")}</Text>
           </Pressable>
         </>
       ) : (
         <>
-          <Text style={styles.headline}>{hasSubtitles ? '先听，不看字幕' : '专心听音频'}</Text>
-          <Text style={styles.hint}>{hasSubtitles ? '在心里回想刚才听到的内容' : '没有字幕也可以盲听'}</Text>
+          <Text style={styles.headline}>{hasSubtitles ? t("先听，不看字幕", "Escucha primero") : t("专心听音频", "Presta atención al audio")}</Text>
+          <Text style={styles.hint}>{hasSubtitles ? t("在心里回想刚才听到的内容", "Recuerda lo que acabas de escuchar") : t("没有字幕也可以盲听", "Puedes escuchar con los subtítulos ocultos")}</Text>
           <View style={styles.actionRow}>
-            {action('回退 5 秒', onBackFive)}
+            {action(t("回退 5 秒", "Retroceder 5 segundos"), onBackFive)}
             {hasSubtitles
-              ? action('看刚才一句', onReveal, { primary: true, disabled: revealBlocked, accessibilityLabel: revealReasonText ?? '看刚才一句' })
+              ? action(t("看刚才一句", "Ver la última frase"), onReveal, { primary: true, disabled: revealBlocked, accessibilityLabel: revealReasonText ?? t("看刚才一句", "Ver la última frase") })
               : null}
           </View>
           {hasSubtitles ? (
@@ -126,7 +128,7 @@ export function BlindListeningPanel({
             <View style={styles.noteRow}>
               <Text style={styles.note}>{revealReasonText}</Text>
               <Pressable accessibilityRole="link" onPress={onManageSubtitles} style={styles.secondaryLink}>
-                <Text style={styles.secondaryLinkText}>管理字幕</Text>
+                <Text style={styles.secondaryLinkText}>{t("管理字幕", "Gestionar subtítulos")}</Text>
               </Pressable>
             </View>
           )}

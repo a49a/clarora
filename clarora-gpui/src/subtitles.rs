@@ -1,11 +1,79 @@
+use crate::language::TargetLang;
 use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Track {
+    pub language: TargetLang,
+    pub source_lines: usize,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Cue {
     pub start: f64,
     pub end: f64,
     pub text: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub track: Option<Track>,
 }
+
+impl Cue {
+    pub fn with_parts(
+        start: f64,
+        end: f64,
+        source: &str,
+        translation: &str,
+        language: Option<TargetLang>,
+    ) -> Self {
+        Self {
+            start,
+            end,
+            text: [source, translation]
+                .into_iter()
+                .filter(|s| !s.is_empty())
+                .collect::<Vec<_>>()
+                .join("\n"),
+            track: language.map(|language| Track {
+                language,
+                source_lines: source.lines().count(),
+            }),
+        }
+    }
+
+    pub fn parts(&self) -> (String, String) {
+        if let Some(track) = self.track {
+            let mut lines = self.text.lines();
+            let source = lines
+                .by_ref()
+                .take(track.source_lines)
+                .collect::<Vec<_>>()
+                .join("\n");
+            (source, lines.collect::<Vec<_>>().join("\n"))
+        } else {
+            legacy_parts(&self.text)
+        }
+    }
+
+    pub fn translation_language(&self) -> Option<TargetLang> {
+        match self.track {
+            Some(track) => self
+                .text
+                .lines()
+                .nth(track.source_lines)
+                .map(|_| track.language),
+            None => chinese(&self.text).then_some(TargetLang::Zh),
+        }
+    }
+}
+
+fn legacy_parts(text: &str) -> (String, String) {
+    let (translation, source): (Vec<_>, Vec<_>) = text
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .partition(|line| chinese(line));
+    (source.join("\n"), translation.join("\n"))
+}
+
 pub struct Word {
     pub text: String,
     pub start: f64,
@@ -120,6 +188,13 @@ pub fn parse(body: &str) -> Vec<Cue> {
                 timestamp(b.split_whitespace().next().unwrap_or("")),
             )
         {
+            let track = b.split_whitespace().skip(1).find_map(|part| {
+                let (language, lines) = part.strip_prefix("clarora:")?.split_once(':')?;
+                Some(Track {
+                    language: TargetLang::from_code(language)?,
+                    source_lines: lines.parse().ok()?,
+                })
+            });
             i += 1;
             let mut text = vec![];
             while i < lines.len() && !lines[i].trim().is_empty() {
@@ -130,7 +205,13 @@ pub fn parse(body: &str) -> Vec<Cue> {
             let text = tags.replace_all(&text, "");
             let text = decode_entities(&text);
             if end > start && !text.trim().is_empty() {
-                cues.push(Cue { start, end, text });
+                let track = track.filter(|track| track.source_lines <= text.lines().count());
+                cues.push(Cue {
+                    start,
+                    end,
+                    text,
+                    track,
+                });
             }
             continue;
         }
@@ -145,6 +226,7 @@ pub fn parse(body: &str) -> Vec<Cue> {
                     start,
                     end,
                     text: decode_entities(line.trim()),
+                    track: None,
                 });
                 start = end;
             }
@@ -167,8 +249,13 @@ pub fn srt(cues: &[Cue]) -> String {
     cues.iter()
         .enumerate()
         .map(|(i, c)| {
+            // Preserve the per-cue boundary without inserting metadata into displayed text.
+            let marker = c
+                .track
+                .map(|track| format!(" clarora:{}:{}", track.language.code(), track.source_lines))
+                .unwrap_or_default();
             format!(
-                "{}\n{} --> {}\n{}\n\n",
+                "{}\n{} --> {}{marker}\n{}\n\n",
                 i + 1,
                 stamp(c.start),
                 stamp(c.end),
@@ -177,111 +264,192 @@ pub fn srt(cues: &[Cue]) -> String {
         })
         .collect()
 }
-fn chinese(text: &str) -> bool {
-    text.chars().any(|c| ('\u{3400}'..='\u{9fff}').contains(&c))
+pub fn has_chinese_line(text: &str) -> bool {
+    chinese(text)
 }
+
+fn chinese(text: &str) -> bool {
+    text.chars().any(|c| matches!(c as u32, 0x3400..=0x4dbf | 0x4e00..=0x9fff | 0xf900..=0xfaff | 0x20000..=0x323af))
+}
+/// Older generated Spanish tracks always used one source line and one
+/// translation line. Early manual imports used the same language suffix with
+/// no reliable per-cue boundary, so only upgrade known generated files.
+pub fn parse_saved(body: &str, uri: &str) -> Vec<Cue> {
+    let mut cues = parse(body);
+    let name = uri.rsplit(['/', '\\']).next().unwrap_or("");
+    if (name.starts_with("audio-batch-") || name.starts_with("video-")) && name.ends_with("-es.srt")
+    {
+        for cue in cues
+            .iter_mut()
+            .filter(|cue| cue.track.is_none() && !chinese(&cue.text))
+        {
+            cue.track = Some(Track {
+                language: TargetLang::Es,
+                source_lines: 1,
+            });
+        }
+    }
+    cues
+}
+
+pub fn has_translation(cues: &[Cue], target: TargetLang) -> bool {
+    cues.iter()
+        .any(|cue| cue.translation_language() == Some(target))
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Import {
+    English,
+    Translation(TargetLang),
+    Bilingual(TargetLang),
+}
+
+impl Import {
+    fn parts(self, cue: &Cue) -> (String, String) {
+        match self {
+            Self::English => (cue.parts().0, String::new()),
+            Self::Translation(_) => (String::new(), cue.text.trim().into()),
+            Self::Bilingual(lang) if cue.track.is_some_and(|track| track.language == lang) => {
+                cue.parts()
+            }
+            Self::Bilingual(_) if cue.text.lines().any(|line| line.trim() == "---") => {
+                let mut lines = cue.text.lines();
+                let source = lines
+                    .by_ref()
+                    .take_while(|line| line.trim() != "---")
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                (source, lines.collect::<Vec<_>>().join("\n"))
+            }
+            Self::Bilingual(TargetLang::Zh) => legacy_parts(&cue.text),
+            Self::Bilingual(TargetLang::Es) => {
+                let (source, translation) = cue.text.split_once('\n').unwrap_or((&cue.text, ""));
+                (source.trim().into(), translation.trim().into())
+            }
+        }
+    }
+}
+
 pub fn merge(existing: &[Cue], new: &[Cue], zh: bool) -> Result<Vec<Cue>> {
-    ensure!(!new.is_empty(), "字幕没有有效时间轴");
-    ensure!(
-        new.iter().any(|c| c.text.lines().any(|s| chinese(s) == zh)),
-        "字幕没有所选语言"
-    );
-    let mut times = existing
+    merge_import(
+        existing,
+        new,
+        if zh {
+            Import::Translation(TargetLang::Zh)
+        } else {
+            Import::English
+        },
+    )
+}
+
+/// Replace the selected language, aligning the retained language by timestamp.
+/// A bilingual import supplies both languages and replaces both tracks.
+pub fn merge_import(existing: &[Cue], incoming: &[Cue], import: Import) -> Result<Vec<Cue>> {
+    let language = match import {
+        Import::English => existing.iter().find_map(Cue::translation_language),
+        Import::Translation(lang) | Import::Bilingual(lang) => Some(lang),
+    };
+    let mut source = Vec::new();
+    let mut translation = Vec::new();
+    let collect = |source: &mut Vec<Cue>,
+                   translation: &mut Vec<Cue>,
+                   cue: &Cue,
+                   parts: (String, String)| {
+        if cue.start.is_finite() && cue.end.is_finite() && cue.start >= 0. && cue.end > cue.start {
+            for (text, track) in [(parts.0, source), (parts.1, translation)] {
+                if !text.is_empty() {
+                    track.push(Cue::with_parts(cue.start, cue.end, &text, "", None));
+                }
+            }
+        }
+    };
+    for cue in incoming {
+        collect(&mut source, &mut translation, cue, import.parts(cue));
+    }
+    let has_import = match import {
+        Import::English => source
+            .iter()
+            .any(|cue| cue.text.chars().any(char::is_alphabetic)),
+        Import::Translation(lang) | Import::Bilingual(lang) => {
+            translation.iter().any(|cue| match lang {
+                TargetLang::Zh => chinese(&cue.text),
+                TargetLang::Es => cue.text.chars().any(char::is_alphabetic) && !chinese(&cue.text),
+            })
+        }
+    };
+    ensure!(has_import, "字幕没有所选语言或有效时间轴");
+    for cue in existing {
+        let (old_source, old_translation) = cue.parts();
+        match import {
+            Import::English if cue.translation_language() == language => {
+                collect(
+                    &mut source,
+                    &mut translation,
+                    cue,
+                    (String::new(), old_translation),
+                );
+            }
+            Import::Translation(_) => collect(
+                &mut source,
+                &mut translation,
+                cue,
+                (old_source, String::new()),
+            ),
+            _ => {}
+        }
+    }
+    let mut times = source
         .iter()
-        .chain(new)
-        .flat_map(|c| [c.start, c.end])
+        .chain(&translation)
+        .flat_map(|cue| [cue.start, cue.end])
         .collect::<Vec<_>>();
     times.sort_by(f64::total_cmp);
     times.dedup();
-    let mut output: Vec<Cue> = vec![];
+    let mut output: Vec<Cue> = Vec::new();
     for pair in times.windows(2) {
-        let (a, b) = (pair[0], pair[1]);
-        let mid = (a + b) / 2.;
-        let old = existing
-            .iter()
-            .filter(|c| c.start <= mid && c.end > mid)
-            .flat_map(|c| c.text.lines())
-            .filter(|line| chinese(line) != zh);
-        let incoming = new
-            .iter()
-            .filter(|c| c.start <= mid && c.end > mid)
-            .flat_map(|c| c.text.lines())
-            .filter(|line| chinese(line) == zh);
-        let mut text = old.chain(incoming).collect::<Vec<_>>();
-        text.sort_by_key(|s| chinese(s));
-        text.dedup();
-        let text = text.join("\n");
-        if text.is_empty() {
+        let (start, end) = (pair[0], pair[1]);
+        let active = |cues: &[Cue]| {
+            let mut seen = std::collections::HashSet::new();
+            cues.iter()
+                .filter(|cue| cue.start < end && cue.end > start && seen.insert(&cue.text))
+                .map(|cue| cue.text.as_str())
+                .collect::<Vec<_>>()
+                .join("\n")
+        };
+        let (source, translation) = (active(&source), active(&translation));
+        if source.is_empty() && translation.is_empty() {
             continue;
         }
+        let cue = Cue::with_parts(start, end, &source, &translation, language);
         if let Some(last) = output.last_mut()
-            && last.text == text
-            && (last.end - a).abs() < 0.001
+            && last.text == cue.text
+            && last.track == cue.track
+            && last.end == start
         {
-            last.end = b;
-            continue;
+            last.end = end;
+        } else {
+            output.push(cue);
         }
-        output.push(Cue {
-            start: a,
-            end: b,
-            text,
-        });
     }
     Ok(output)
 }
+
 pub fn languages(cues: &[Cue]) -> (String, String) {
-    let all = cues.iter().flat_map(|c| c.text.lines()).collect::<Vec<_>>();
-    let en = all
-        .iter()
-        .filter(|s| !chinese(s))
-        .copied()
-        .collect::<Vec<_>>()
-        .join("\n");
-    let zh = all
-        .iter()
-        .filter(|s| chinese(s))
-        .copied()
-        .collect::<Vec<_>>()
-        .join("\n");
-    if en.is_empty() {
-        return (zh, String::new());
+    let (source, translation): (Vec<_>, Vec<_>) = cues.iter().map(Cue::parts).unzip();
+    let join = |texts: Vec<String>| {
+        texts
+            .into_iter()
+            .filter(|text| !text.is_empty())
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+    let (source, translation) = (join(source), join(translation));
+    if source.is_empty() && cues.iter().all(|cue| cue.track.is_none()) {
+        // Unmarked Chinese material remains usable as standalone original text.
+        (translation, String::new())
+    } else {
+        (source, translation)
     }
-    if zh.is_empty() {
-        // Spanish (and other Latin-script) bilingual files have no CJK: use
-        // the first line as source and the remaining line(s) as translation
-        // when most cues are genuinely bilingual.
-        let bilingual = cues
-            .iter()
-            .filter(|cue| {
-                cue.text
-                    .lines()
-                    .filter(|line| !line.trim().is_empty())
-                    .count()
-                    >= 2
-            })
-            .count();
-        if !cues.is_empty() && bilingual * 2 >= cues.len() {
-            let source = cues
-                .iter()
-                .filter_map(|cue| cue.text.lines().next())
-                .collect::<Vec<_>>()
-                .join(
-                    "
-",
-                );
-            let translation = cues
-                .iter()
-                .flat_map(|cue| cue.text.lines().skip(1))
-                .filter(|line| !line.trim().is_empty())
-                .collect::<Vec<_>>()
-                .join(
-                    "
-",
-                );
-            return (source, translation);
-        }
-    }
-    (en, zh)
 }
 
 /// A boundary anchored inside a word cell; wraps with that word in the native UI.

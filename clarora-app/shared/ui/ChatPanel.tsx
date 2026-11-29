@@ -1,3 +1,4 @@
+import { uiText as t, useUiLang } from '../data/uiLanguage';
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
   ActivityIndicator,
@@ -59,6 +60,7 @@ function questionFor(messages: ChatTurn[], assistantIndex: number): string {
 
 export function ChatPanel(props: ChatPanelProps) {
   const { theme } = useAppTheme();
+  useUiLang();
   const styles = makeStyles(theme);
   const { draft, onDraftChange: setDraft } = props;
   const [referenceExpanded, setReferenceExpanded] = useState(false);
@@ -94,18 +96,18 @@ export function ChatPanel(props: ChatPanelProps) {
       <View style={[styles.panel, width < 700 && { width: "100%", maxWidth: "100%", borderRadius: 0 }]}>
         <View style={styles.header}>
           <View style={styles.headerCopy}>
-            <Text style={styles.title}>AI 学习助手</Text>
+            <Text style={styles.title}>{t("AI 学习助手", "Asistente de estudio")}</Text>
             <Text style={styles.context} numberOfLines={1}>
               {props.source} · 对话保存在本机
             </Text>
           </View>
           <View style={styles.headerActions}>
-            <Pressable accessibilityRole="button" onPress={() => setHistoryExpanded(v => !v)}><Text style={styles.actionText}>历史</Text></Pressable>
+            <Pressable accessibilityRole="button" onPress={() => setHistoryExpanded(v => !v)}><Text style={styles.actionText}>{t("历史", "Historial")}</Text></Pressable>
             <Pressable accessibilityRole="button" onPress={props.onNewConversation} hitSlop={6}>
-              <Text style={styles.actionText}>新对话</Text>
+              <Text style={styles.actionText}>{t("新对话", "Nueva conversación")}</Text>
             </Pressable>
             <Pressable accessibilityRole="button" onPress={props.onClose} hitSlop={6}>
-              <Text style={styles.closeText}>关闭</Text>
+              <Text style={styles.closeText}>{t("关闭", "Cerrar")}</Text>
             </Pressable>
           </View>
         </View>
@@ -119,18 +121,18 @@ export function ChatPanel(props: ChatPanelProps) {
           <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
             <Text style={styles.context}>已引用 {props.contextText.length} 字</Text>
             <Pressable accessibilityRole="button" disabled={busy} onPress={props.onCollectReference} style={{ padding: 8, borderRadius: 8, backgroundColor: theme.surfaceHover, opacity: busy ? 0.45 : 1 }}>
-              <Text style={styles.actionText}>＋ 继续选文</Text>
+              <Text style={styles.actionText}>{t("＋ 继续选文", "＋ Añadir texto")}</Text>
             </Pressable>
           </View>
           <Pressable accessibilityRole="button" onPress={() => setReferenceExpanded(v => !v)}>
-            <Text style={styles.actionText}>{referenceExpanded ? '收起引用 ▴' : '引用材料 · 点击查看或选取片段 ▾'}</Text>
+            <Text style={styles.actionText}>{referenceExpanded ? t("收起引用 ▴", "Ocultar cita ▴") : t("引用材料 · 点击查看或选取片段 ▾", "Material citado · Ver o seleccionar un fragmento ▾")}</Text>
             {!referenceExpanded && <Text numberOfLines={2} style={styles.context}>{contextBrief}</Text>}
           </Pressable>
           {referenceExpanded && <>
-            <Text style={styles.context}>可一次拖选多句。点击「继续选文」回到学习页，再选片段即可合并；下方选文提问则单独讨论该片段。</Text>
+            <Text style={styles.context}>{t("可一次拖选多句。点击「继续选文」回到学习页，再选片段即可合并；下方选文提问则单独讨论该片段。", "Selecciona varias frases con el cursor. Usa «Añadir texto» para incluir otro fragmento o pregunta sobre el fragmento seleccionado.")}</Text>
             {NativeSelectableSubtitleView ? <NativeSelectableSubtitleView text={props.contextText} selectionEnabled fontSize={17} textColor={processColor(theme.text)} style={{ height: 150 }} onAskSelection={e => props.onReference(e.nativeEvent.text)} />
               : <><TextInput value={props.contextText} editable={false} multiline onSelectionChange={e => setRange(e.nativeEvent.selection)} style={{ height: 130, color: theme.text }} />
-                <Pressable accessibilityRole="button" disabled={range.start === range.end} onPress={() => props.onReference(props.contextText.slice(range.start, range.end))}><Text style={styles.actionText}>引用所选片段</Text></Pressable></>}
+                <Pressable accessibilityRole="button" disabled={range.start === range.end} onPress={() => props.onReference(props.contextText.slice(range.start, range.end))}><Text style={styles.actionText}>{t("引用所选片段", "Citar selección")}</Text></Pressable></>}
           </>}
         </View>}
         <ScrollView
@@ -143,9 +145,9 @@ export function ChatPanel(props: ChatPanelProps) {
         >
           {messages.length === 0 && !busy ? (
             <View style={{ gap: 16, paddingVertical: 20 }}>
-              <Text style={{ color: theme.text, fontSize: 22, fontWeight: '700' }}>把不懂的地方，聊明白。</Text>
-              <Text style={styles.emptyText}>{props.contextText ? '材料已引用。直接输入问题，或从下面开始。' : '可以问词义、语法和表达，也可以从学习页面带入材料。'}</Text>
-              {(props.contextText ? ['解释这段内容', '拆解重点词汇和语法', '出一道题，检验我是否理解'] : ['帮我区分 used to 和 be used to', '陪我练习一段日常英语对话']).map(prompt => <Pressable accessibilityRole="button" key={prompt} onPress={() => setDraft(prompt)} style={{ padding: 12, borderRadius: 10, borderWidth: 1, borderColor: theme.border }}><Text style={styles.actionText}>{prompt} ↗</Text></Pressable>)}
+              <Text style={{ color: theme.text, fontSize: 22, fontWeight: '700' }}>{t("把不懂的地方，聊明白。", "Pregunta sobre lo que estás estudiando.")}</Text>
+              <Text style={styles.emptyText}>{props.contextText ? t("材料已引用。直接输入问题，或从下面开始。", "Material adjunto. Escribe una pregunta o elige un ejemplo.") : t("可以问词义、语法和表达，也可以从学习页面带入材料。", "Pregunta por vocabulario, gramática y expresiones o adjunta material de estudio.")}</Text>
+              {(props.contextText ? [t("解释这段内容", "Explica este fragmento"), t("拆解重点词汇和语法", "Explica el vocabulario y la gramática"), t("出一道题，检验我是否理解", "Hazme una pregunta de comprensión")] : [t("帮我区分 used to 和 be used to", "Explícame la diferencia entre used to y be used to"), t("陪我练习一段日常英语对话", "Practica conmigo una conversación cotidiana en inglés")]).map(prompt => <Pressable accessibilityRole="button" key={prompt} onPress={() => setDraft(prompt)} style={{ padding: 12, borderRadius: 10, borderWidth: 1, borderColor: theme.border }}><Text style={styles.actionText}>{prompt} ↗</Text></Pressable>)}
             </View>
           ) : null}
           {messages.map((turn, index) =>
@@ -158,13 +160,13 @@ export function ChatPanel(props: ChatPanelProps) {
                 <MarkdownView text={turn.content} theme={theme} baseFontSize={16} />
                 <View style={styles.messageActions}>
                   <Pressable accessibilityRole="button" onPress={() => props.onCopy(turn.content)} hitSlop={6}>
-                    <Text style={styles.messageAction}>复制</Text>
+                    <Text style={styles.messageAction}>{t("复制", "Copiar")}</Text>
                   </Pressable>
                   <Pressable
                     onPress={() => props.onSaveCard(questionFor(messages, index), turn.content)}
                     hitSlop={6}
                   >
-                    <Text style={styles.messageAction}>存为闪卡</Text>
+                    <Text style={styles.messageAction}>{t("存为闪卡", "Guardar como tarjeta")}</Text>
                   </Pressable>
                 </View>
               </View>
@@ -178,7 +180,7 @@ export function ChatPanel(props: ChatPanelProps) {
                   <Pressable accessibilityRole="button" hitSlop={6}
                     onPress={() => setThinkingPinned(!(thinkingPinned ?? (props.stream!.answer === '')))}>
                     <Text style={styles.thinkingToggle}>
-                      {props.stream.answer ? '思考过程' : '思考中'}
+                      {props.stream.answer ? t("思考过程", "Razonamiento") : t("思考中", "Procesando")}
                       {(thinkingPinned ?? (props.stream.answer === '')) ? ' ▾' : ' ▴'}
                     </Text>
                   </Pressable>
@@ -195,7 +197,7 @@ export function ChatPanel(props: ChatPanelProps) {
                 <View style={styles.busyBubble}>
                   <ActivityIndicator size="small" color={theme.accent} />
                   <Text style={styles.busyText}>
-                    {props.stream?.reasoning ? '思考中，马上作答…' : '正在回答…'}
+                    {props.stream?.reasoning ? t("思考中，马上作答…", "Preparando la respuesta…") : t("正在回答…", "Respondiendo…")}
                   </Text>
                 </View>
               )}
@@ -211,8 +213,8 @@ export function ChatPanel(props: ChatPanelProps) {
             style={styles.input}
             value={draft}
             onChangeText={setDraft}
-            accessibilityLabel="给 AI 学习助手发消息"
-            placeholder={messages.length ? "继续追问…" : "想弄懂什么？"}
+            accessibilityLabel={t("给 AI 学习助手发消息", "Escribir al asistente de estudio")}
+            placeholder={messages.length ? t("继续追问…", "Continúa la conversación…") : t("想弄懂什么？", "¿Qué quieres entender?")}
             maxLength={2000}
             multiline
             blurOnSubmit={false}
@@ -221,7 +223,7 @@ export function ChatPanel(props: ChatPanelProps) {
           />
           {busy ? (
             <Pressable accessibilityRole="button" style={[styles.sendBtn, styles.cancelBtn]} onPress={props.onCancel}>
-              <Text style={styles.sendText}>取消</Text>
+              <Text style={styles.sendText}>{t("取消", "Cancelar")}</Text>
             </Pressable>
           ) : (
             <Pressable
@@ -229,7 +231,7 @@ export function ChatPanel(props: ChatPanelProps) {
               onPress={submit}
               disabled={!draft.trim()}
             >
-              <Text style={styles.sendText}>发送</Text>
+              <Text style={styles.sendText}>{t("发送", "Enviar")}</Text>
             </Pressable>
           )}
         </View>

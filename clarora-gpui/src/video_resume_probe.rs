@@ -60,16 +60,19 @@ pub(super) fn prepare(lib: &Library) -> Result<()> {
         &path,
         &[
             Cue {
+                track: None,
                 start: 0.,
                 end: 4.,
                 text: "Before resume.".into(),
             },
             Cue {
+                track: None,
                 start: 4.,
                 end: 8.,
                 text: "Resume this sentence.".into(),
             },
             Cue {
+                track: None,
                 start: 8.,
                 end: 12.,
                 text: "After resume.".into(),
@@ -82,11 +85,13 @@ pub(super) fn prepare(lib: &Library) -> Result<()> {
         &other_video(lib),
         &[
             Cue {
+                track: None,
                 start: 0.3,
                 end: 0.34,
                 text: "First valid cue".into(),
             },
             Cue {
+                track: None,
                 start: 1.2,
                 end: 1.24,
                 text: "Last cue".into(),
@@ -689,6 +694,7 @@ impl Probe {
                 self.record(app, "新P异步载入后继承三次/第一条有效字幕/新请求范围")?;
                 app.handle(Action::VideoStopSentenceRepeat, window, cx);
                 app.video.set_cues(vec![Cue {
+                    track: None,
                     start: 0.,
                     end: 12.,
                     text: "Last part.".into(),
@@ -776,11 +782,13 @@ impl Probe {
                     &other_video(&app.lib),
                     &[
                         Cue {
+                            track: None,
                             start: 0.4,
                             end: 0.44,
                             text: "Arrived later".into(),
                         },
                         Cue {
+                            track: None,
                             start: 1.2,
                             end: 1.24,
                             text: "Later last".into(),
@@ -1135,6 +1143,7 @@ impl Probe {
                     &app.lib,
                     &other_video(&app.lib),
                     &[Cue {
+                        track: None,
                         start: 0.,
                         end: 1.,
                         text: "Temporary".into(),
@@ -1163,16 +1172,19 @@ impl Probe {
                     &other_video(&app.lib),
                     &[
                         Cue {
+                            track: None,
                             start: 0.2,
                             end: 0.3,
                             text: "First".into(),
                         },
                         Cue {
+                            track: None,
                             start: 2.,
                             end: 2.1,
                             text: "Last valid".into(),
                         },
                         Cue {
+                            track: None,
                             start: 13.,
                             end: 14.,
                             text: "Outside duration".into(),
@@ -1336,21 +1348,25 @@ impl Probe {
                 app.reset_video_sentence_request();
                 app.video.set_cues(vec![
                     Cue {
+                        track: None,
                         start: 0.,
                         end: 1.,
                         text: "First".into(),
                     },
                     Cue {
+                        track: None,
                         start: 3.,
                         end: 4.,
                         text: "After gap".into(),
                     },
                     Cue {
+                        track: None,
                         start: 7.,
                         end: 8.,
                         text: "Last valid".into(),
                     },
                     Cue {
+                        track: None,
                         start: 13.,
                         end: 14.,
                         text: "Outside duration".into(),
@@ -1454,16 +1470,19 @@ impl Probe {
                 self.record(app, "字幕未就绪时保留原位置作为当前句锚点/单独等待点击目标")?;
                 app.video.set_cues(vec![
                     Cue {
+                        track: None,
                         start: 1.,
                         end: 2.,
                         text: "First".into(),
                     },
                     Cue {
+                        track: None,
                         start: 6.,
                         end: 7.,
                         text: "Selected later".into(),
                     },
                     Cue {
+                        track: None,
                         start: 9.,
                         end: 10.,
                         text: "Last".into(),
@@ -1491,21 +1510,25 @@ impl Probe {
                 app.handle(Action::VideoStopSentenceRepeat, window, cx);
                 app.video.set_cues(vec![
                     Cue {
+                        track: None,
                         start: 1.,
                         end: 2.,
                         text: "First after silence".into(),
                     },
                     Cue {
+                        track: None,
                         start: 4.,
                         end: 5.,
                         text: "After a gap".into(),
                     },
                     Cue {
+                        track: None,
                         start: 8.,
                         end: 9.,
                         text: "Last valid".into(),
                     },
                     Cue {
+                        track: None,
                         start: 13.,
                         end: 14.,
                         text: "Outside video".into(),
@@ -1643,6 +1666,7 @@ impl Probe {
                 ensure!(!app.tasks.foreground.is_running(), "选择模式误触发后台任务");
                 app.handle(Action::VideoStopSentenceRepeat, window, cx);
                 app.video.set_cues(vec![Cue {
+                    track: None,
                     start: 6.,
                     end: 7.,
                     text: "Late after stop".into(),
@@ -1664,16 +1688,19 @@ impl Probe {
                 app.handle(Action::VideoSentenceRepeat(None, Some(3)), window, cx);
                 app.video.set_cues(vec![
                     Cue {
+                        track: None,
                         start: 1.,
                         end: 2.,
                         text: "First".into(),
                     },
                     Cue {
+                        track: None,
                         start: 6.,
                         end: 7.,
                         text: "Current when enabled".into(),
                     },
                     Cue {
+                        track: None,
                         start: 9.,
                         end: 10.,
                         text: "Last".into(),
@@ -1886,16 +1913,19 @@ impl Probe {
                     &path,
                     &[
                         Cue {
+                            track: None,
                             start: 0.,
                             end: 4.,
                             text: "Before resume.".into(),
                         },
                         Cue {
+                            track: None,
                             start: 4.,
                             end: 8.,
                             text: "Resume this sentence.".into(),
                         },
                         Cue {
+                            track: None,
                             start: 8.,
                             end: 12.,
                             text: "After resume.".into(),
@@ -1944,16 +1974,19 @@ impl Probe {
                     &path,
                     &[
                         Cue {
+                            track: None,
                             start: 0.,
                             end: 4.,
                             text: "Before resume.".into(),
                         },
                         Cue {
+                            track: None,
                             start: 4.,
                             end: 8.,
                             text: "Resume this sentence.".into(),
                         },
                         Cue {
+                            track: None,
                             start: 8.,
                             end: 12.,
                             text: "After resume.".into(),
@@ -3018,6 +3051,7 @@ impl Probe {
                 self.record(app, "越界选集锚点回退到当前播放 P")?;
                 let cues: Vec<Cue> = (0..200)
                     .map(|index| Cue {
+                        track: None,
                         start: index as f64 * 3.,
                         end: index as f64 * 3. + 2.8,
                         text: format!(
@@ -3116,6 +3150,7 @@ impl Probe {
                 app.video.set_cues(vec![]);
                 let cues: Vec<Cue> = (0..200)
                     .map(|index| Cue {
+                        track: None,
                         start: index as f64 * 3.,
                         end: index as f64 * 3. + 2.8,
                         text: format!(
@@ -3141,6 +3176,7 @@ impl Probe {
                 app.video.active = Some(100);
                 let translated = (0..200)
                     .map(|index| Cue {
+                        track: None,
                         start: index as f64 * 3.,
                         end: index as f64 * 3. + 2.8,
                         text: format!(
@@ -3276,6 +3312,7 @@ impl Probe {
                 );
                 let changed = (0..200)
                     .map(|index| Cue {
+                        track: None,
                         start: index as f64 * 3.,
                         end: index as f64 * 3. + 2.8,
                         text: format!("Changed transcript line {}", index + 1),
@@ -3456,12 +3493,14 @@ impl Probe {
                 };
                 let mut inserted = Vec::with_capacity(201);
                 inserted.push(Cue {
+                    track: None,
                     start: 0.,
                     end: 0.8,
                     text: "Inserted English paragraph".into(),
                 });
                 for cue in &app.video.cues {
                     inserted.push(Cue {
+                        track: None,
                         start: cue.start + 1.,
                         end: cue.end + 1.,
                         text: cue.text.clone(),
@@ -3501,6 +3540,7 @@ impl Probe {
                     .skip(1)
                     .enumerate()
                     .map(|(index, cue)| Cue {
+                        track: None,
                         start: index as f64 * 3.,
                         end: index as f64 * 3. + 2.8,
                         text: cue.text.clone(),
@@ -3536,11 +3576,13 @@ impl Probe {
                 app.video.reading_restore = Some(reading);
                 app.video.set_cues(vec![
                     Cue {
+                        track: None,
                         start: 0.,
                         end: 10.,
                         text: "Merged paragraph".into(),
                     },
                     Cue {
+                        track: None,
                         start: 10.1,
                         end: 12.,
                         text: "Next paragraph".into(),
@@ -3573,11 +3615,13 @@ impl Probe {
                 app.video.reading_restore = Some(reading);
                 let mut overlapping = vec![
                     Cue {
+                        track: None,
                         start: 9.0,
                         end: 10.0,
                         text: "Overlapping previous".into(),
                     },
                     Cue {
+                        track: None,
                         start: 9.9,
                         end: 11.0,
                         text: "Exact start target".into(),
@@ -3585,6 +3629,7 @@ impl Probe {
                 ];
                 for index in 0..20 {
                     overlapping.push(Cue {
+                        track: None,
                         start: 11.5 + index as f64 * 0.5,
                         end: 11.9 + index as f64 * 0.5,
                         text: format!("Overlap filler {index}"),

@@ -7,6 +7,7 @@ impl AppView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Result<()> {
+        let ui = self.ui_lang;
         ensure!(self.page == "library", "请在音频管理中删除练习组");
         ensure!(!self.tasks.foreground.is_running(), "请等待当前任务完成");
         let group = self.audio.practice_id.clone();
@@ -29,24 +30,24 @@ impl AppView {
             let confirm = view.clone();
             let group = group.clone();
             dialog
-                .title("删除这个练习组？")
+                .title(ui.text("删除这个练习组？", "¿Eliminar este grupo de estudio?"))
                 .confirm()
                 .w((window.viewport_size().width - px(32.)).min(px(480.)))
                 .margin_top(((window.viewport_size().height - px(280.)) / 2.).max(px(16.)))
                 .button_props(
                     DialogButtonProps::default()
-                        .cancel_text("取消")
-                        .ok_text("删除练习组")
+                        .cancel_text(ui.text("取消", "Cancelar"))
+                        .ok_text(ui.text("删除练习组", "Eliminar grupo"))
                         .ok_variant(ButtonVariant::Danger),
                 )
-                .child(div().text_sm().child(format!("练习组：{name}")))
+                .child(div().text_sm().child(match ui { UiLang::Zh => format!("练习组：{name}"), UiLang::Es => format!("Grupo: {name}") }))
                 .child(
                     div()
                         .text_sm()
                         .text_color(cx.theme().muted_foreground)
-                        .child(format!(
-                            "组内 {count} 条音频记录会一并删除；音频和字幕文件保留。此操作不可撤销。"
-                        )),
+                        .child(match ui { UiLang::Zh => format!("组内 {count} 条音频记录会一并删除；音频和字幕文件保留。此操作不可撤销。"
+                        ), UiLang::Es => format!("Se eliminarán {count} registros de forma permanente. Los archivos de audio y subtítulos se conservarán."
+                        ) }),
                 )
                 .on_ok(move |_, window, cx| {
                     confirm

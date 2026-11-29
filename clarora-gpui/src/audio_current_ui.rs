@@ -8,6 +8,7 @@ impl AppView {
         window: &Window,
         cx: &Context<Self>,
     ) -> AnyElement {
+        let ui = self.ui_lang;
         let active = self.selected_focus_cue().or(active);
         let cue = active.and_then(|index| self.audio.cues.get(index));
         let (original, translation) = cue
@@ -49,9 +50,9 @@ impl AppView {
                             .font_weight(FontWeight::SEMIBOLD)
                             .child(design::icon("listening", cx.theme().primary))
                             .child(if cue.is_some() {
-                                "当前句"
+                                ui.text("当前句", "Frase actual")
                             } else {
-                                "等待下一句"
+                                ui.text("等待下一句", "Esperando la próxima frase")
                             }),
                     )
                     .child(div().flex_1())
@@ -76,7 +77,10 @@ impl AppView {
                             .ghost()
                             .w(px(32.))
                             .h(px(32.))
-                            .tooltip("关闭当前句，可在“更多”中重新打开")
+                            .tooltip(ui.text(
+                                "关闭当前句，可在“更多”中重新打开",
+                                "Oculta la frase actual. Puedes volver a mostrarla desde «Más».",
+                            ))
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.handle(Action::AudioCurrent, window, cx);
                             })),

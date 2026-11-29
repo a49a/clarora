@@ -100,7 +100,9 @@ use clarora_gpui::{
     process::{self, Cancel},
     recording::Recorder,
     subtitles::{self, Cue},
-    timer_chimes, tts, video_jobs, video_library, video_progress, video_qa, video_subtitles,
+    timer_chimes, tts,
+    ui_language::UiLang,
+    video_jobs, video_library, video_progress, video_qa, video_subtitles,
     waveform::{self, Waveform},
 };
 use feedback_ui::FeedbackKind;
@@ -223,6 +225,7 @@ struct AppView {
     #[cfg(debug_assertions)]
     diagnostic: Option<diagnostics::Active>,
     lib: Library,
+    ui_lang: UiLang,
     data: clarora_gpui::view_data::State,
     loads: data_controller::Loads,
     settings: app_state::SettingsState,
@@ -303,7 +306,263 @@ struct AppView {
     assistant_width: f32,
     floating_window: Option<AnyWindowHandle>,
 }
+fn input_fields(ui: UiLang) -> impl IntoIterator<Item = (&'static str, &'static str, bool, bool)> {
+    [
+        (
+            "search",
+            ui.text("搜索内容", "Buscar contenido"),
+            false,
+            false,
+        ),
+        (
+            "library_search",
+            ui.text("搜索当前组的音频", "Buscar audio en el grupo"),
+            false,
+            false,
+        ),
+        (
+            "library_groups",
+            ui.text("搜索练习组", "Buscar grupos"),
+            false,
+            false,
+        ),
+        (
+            "library_name",
+            ui.text("输入名称", "Introduce un nombre"),
+            false,
+            false,
+        ),
+        (
+            "audio_note",
+            ui.text(
+                "这条音频的笔记、目标、生词…",
+                "Notas, objetivos o vocabulario…",
+            ),
+            true,
+            false,
+        ),
+        (
+            "library_audio_name",
+            ui.text("音频名称", "Nombre del audio"),
+            false,
+            false,
+        ),
+        (
+            "group",
+            ui.text("练习组名称", "Nombre del grupo"),
+            false,
+            false,
+        ),
+        (
+            "video_group_name",
+            ui.text("视频分组名称", "Nombre del grupo de vídeos"),
+            false,
+            false,
+        ),
+        (
+            "front",
+            ui.text("原文 / 单词", "Texto original o palabra"),
+            true,
+            false,
+        ),
+        (
+            "back",
+            ui.text("翻译 / 释义", "Traducción o definición"),
+            true,
+            false,
+        ),
+        (
+            "question",
+            ui.text(
+                "输入问题或粘贴内容，Enter 换行…",
+                "Escribe una pregunta o pega texto. Intro para otra línea…",
+            ),
+            true,
+            false,
+        ),
+        (
+            "sentence_query",
+            ui.text(
+                "例如 When、when is、Why did",
+                "Por ejemplo, When, when is, Why did",
+            ),
+            false,
+            false,
+        ),
+        (
+            "reference",
+            ui.text("朗读参考原文", "Texto de referencia para leer"),
+            true,
+            false,
+        ),
+        (
+            "speaking_group",
+            ui.text("分组名称", "Nombre del grupo"),
+            false,
+            false,
+        ),
+        (
+            "speaking_group_tag",
+            ui.text("例如：托福、校园", "Por ejemplo, TOEFL o campus"),
+            false,
+            false,
+        ),
+        (
+            "speaking_title",
+            ui.text("可选，方便查找题目", "Opcional, para localizar el tema"),
+            false,
+            false,
+        ),
+        (
+            "speaking_answer_draft",
+            ui.text(
+                "写下或粘贴你的口语作答草稿",
+                "Escribe o pega el borrador de tu respuesta oral",
+            ),
+            true,
+            false,
+        ),
+        (
+            "speaking_target_words",
+            ui.text("不设目标", "Sin objetivo"),
+            false,
+            false,
+        ),
+        (
+            "focus_note",
+            ui.text(
+                "记下此刻的想法、疑问或待办…",
+                "Anota ideas, preguntas o tareas…",
+            ),
+            true,
+            false,
+        ),
+        (
+            "tts_text",
+            ui.text(
+                "输入要合成的中文或英文（最多 10,000 字）",
+                "Introduce el texto en chino o inglés (hasta 10.000 caracteres)",
+            ),
+            true,
+            false,
+        ),
+        (
+            "tts_name",
+            ui.text("生成音频的名称", "Nombre del audio generado"),
+            false,
+            false,
+        ),
+        ("base_url", "https://api.example.com/v1", false, false),
+        (
+            "model",
+            ui.text(
+                "聊天／转写共用模型 ID",
+                "ID compartido para chat y transcripción",
+            ),
+            false,
+            false,
+        ),
+        (
+            "vision_model",
+            ui.text("视觉模型", "Modelo visual"),
+            false,
+            false,
+        ),
+        (
+            "chat_key",
+            ui.text("共用 API Key", "Clave API compartida"),
+            false,
+            true,
+        ),
+        ("ai_provider", "custom / opencode_go", false, false),
+        (
+            "ai_profile_name",
+            ui.text(
+                "例如：DeepSeek、公司代理",
+                "Por ejemplo, DeepSeek o proxy de empresa",
+            ),
+            false,
+            false,
+        ),
+        (
+            "storage_profile_name",
+            ui.text(
+                "例如：主存储、备用桶",
+                "Por ejemplo, almacén principal o bucket de respaldo",
+            ),
+            false,
+            false,
+        ),
+        ("local_model", "base.en", false, false),
+        ("engine", "local / compatible", false, false),
+        ("provider", "s3 / oss", false, false),
+        ("endpoint", "https://s3.example.com", false, false),
+        ("region", "Region", false, false),
+        ("bucket", "Bucket", false, false),
+        ("access_key", "Access Key ID", false, false),
+        ("secret_key", "Secret Access Key", false, true),
+        (
+            "session_token",
+            ui.text("Session Token（可选）", "Token de sesión (opcional)"),
+            false,
+            true,
+        ),
+        ("prefix", "clarora", false, false),
+        ("path_style", "true / false", false, false),
+        (
+            "daily_limit",
+            ui.text(
+                "每日新卡上限，例如 20",
+                "Límite de tarjetas nuevas por día (p. ej., 20)",
+            ),
+            false,
+            false,
+        ),
+        (
+            "document_url",
+            ui.text(
+                "X / Twitter 链接，例如 https://x.com/user/status/…",
+                "Enlace de X / Twitter, p. ej. https://x.com/user/status/…",
+            ),
+            false,
+            false,
+        ),
+    ]
+}
+
+fn subtitle_import(kind: &str, lib: &Library) -> subtitles::Import {
+    let lang = clarora_gpui::language::TargetLang::from_library(lib);
+    match kind {
+        "subtitle-zh" | "video-subtitle-translation" => subtitles::Import::Translation(lang),
+        "subtitle-bilingual" | "video-subtitle-bilingual" => subtitles::Import::Bilingual(lang),
+        _ => subtitles::Import::English,
+    }
+}
+
+fn read_timed_subtitle(path: &std::path::Path, ui: UiLang) -> Result<Vec<Cue>> {
+    let body = fs::read_to_string(path)?;
+    ensure!(
+        body.contains("-->"),
+        "{}",
+        ui.text(
+            "请选择带时间轴的 UTF-8 SRT / VTT 字幕",
+            "Selecciona un archivo SRT o VTT en UTF-8 con marcas de tiempo."
+        )
+    );
+    Ok(subtitles::parse(&body))
+}
+
 impl AppView {
+    fn set_ui_language(&mut self, ui: UiLang, window: &mut Window, cx: &mut Context<Self>) {
+        self.ui_lang = ui;
+        for (key, placeholder, _, _) in input_fields(ui) {
+            self.inputs[key].update(cx, |input, cx| {
+                input.set_placeholder(placeholder, window, cx)
+            });
+        }
+        cx.notify();
+    }
+
     fn new(lib: Library, window: &mut Window, cx: &mut Context<Self>) -> Self {
         cx.on_release(|this: &mut Self, cx| {
             this.save_media_position();
@@ -312,69 +571,8 @@ impl AppView {
         })
         .detach();
         let mut inputs = BTreeMap::new();
-        for (key, placeholder, multi, masked) in [
-            ("search", "搜索内容", false, false),
-            ("library_search", "搜索当前组的音频", false, false),
-            ("library_groups", "搜索练习组", false, false),
-            ("library_name", "输入名称", false, false),
-            ("audio_note", "这条音频的笔记、目标、生词…", true, false),
-            ("library_audio_name", "音频名称", false, false),
-            ("group", "练习组名称", false, false),
-            ("video_group_name", "视频分组名称", false, false),
-            ("front", "原文 / 单词", true, false),
-            ("back", "翻译 / 释义", true, false),
-            ("question", "输入问题或粘贴内容，Enter 换行…", true, false),
-            (
-                "sentence_query",
-                "例如 When、when is、Why did",
-                false,
-                false,
-            ),
-            ("reference", "朗读参考原文", true, false),
-            ("speaking_group", "分组名称", false, false),
-            ("speaking_group_tag", "例如：托福、校园", false, false),
-            ("speaking_title", "可选，方便查找题目", false, false),
-            (
-                "speaking_answer_draft",
-                "写下或粘贴你的口语作答草稿",
-                true,
-                false,
-            ),
-            ("speaking_target_words", "不设目标", false, false),
-            ("focus_note", "记下此刻的想法、疑问或待办…", true, false),
-            (
-                "tts_text",
-                "输入要合成的中文或英文（最多 10,000 字）",
-                true,
-                false,
-            ),
-            ("tts_name", "生成音频的名称", false, false),
-            ("base_url", "https://api.example.com/v1", false, false),
-            ("model", "聊天／转写共用模型 ID", false, false),
-            ("vision_model", "视觉模型", false, false),
-            ("chat_key", "共用 API Key", false, true),
-            ("ai_provider", "custom / opencode_go", false, false),
-            ("ai_profile_name", "例如：DeepSeek、公司代理", false, false),
-            ("storage_profile_name", "例如：主存储、备用桶", false, false),
-            ("local_model", "base.en", false, false),
-            ("engine", "local / compatible", false, false),
-            ("provider", "s3 / oss", false, false),
-            ("endpoint", "https://s3.example.com", false, false),
-            ("region", "Region", false, false),
-            ("bucket", "Bucket", false, false),
-            ("access_key", "Access Key ID", false, false),
-            ("secret_key", "Secret Access Key", false, true),
-            ("session_token", "Session Token（可选）", false, true),
-            ("prefix", "clarora", false, false),
-            ("path_style", "true / false", false, false),
-            ("daily_limit", "每日新卡上限，例如 20", false, false),
-            (
-                "document_url",
-                "X / Twitter 链接，例如 https://x.com/user/status/…",
-                false,
-                false,
-            ),
-        ] {
+        let ui_lang = UiLang::from_library(&lib);
+        for (key, placeholder, multi, masked) in input_fields(ui_lang) {
             inputs.insert(
                 key.into(),
                 cx.new(|cx| {
@@ -466,6 +664,7 @@ impl AppView {
                 .setting("review_loop")
                 .map(|value| value != "false")
                 .unwrap_or(true),
+            ui_lang,
             lib,
             writing: None,
             page: "flashcard".into(),
@@ -1123,11 +1322,16 @@ impl AppView {
         let kind = kind.to_string();
         let directory = kind == "directory" || kind == "audio-directory";
         let audio_group = self.audio.practice_id.clone();
+        let audio_id = self.audio.current_id.clone();
+        let video_path = self.media.session.path.clone();
         let picker = cx.prompt_for_paths(PathPromptOptions {
             files: !directory,
             directories: directory,
             multiple: kind == "audio" || kind == "merge" || kind == "video",
-            prompt: None,
+            prompt: kind.ends_with("-bilingual").then(|| self.ui_lang.text(
+                "请选择双语 SRT / VTT。英西字幕先写英文，再写西语。多行英文与西语之间用单独一行 --- 分隔。",
+                "Selecciona un SRT o VTT bilingüe. En inglés y español, pon primero el inglés. Si el inglés ocupa varias líneas, separa los idiomas con una línea que contenga ---.",
+            ).into()),
         });
         cx.spawn_in(window, async move |this, window| {
             let paths = match picker.await {
@@ -1141,6 +1345,13 @@ impl AppView {
                         this.report_status(
                             FeedbackKind::Error,
                             "选择文件期间练习组已切换，请在目标组重新导入".into(),
+                        );
+                    } else if (kind.starts_with("subtitle-") && this.audio.current_id != audio_id)
+                        || (kind.starts_with("video-subtitle") && this.media.session.path != video_path)
+                    {
+                        this.report_status(
+                            FeedbackKind::Error,
+                            this.ui_lang.text("所选媒体已切换，请重新导入字幕", "El medio seleccionado cambió. Vuelve a importar los subtítulos.").into(),
                         );
                     } else if kind == "audio-directory" {
                         if let Some(path) = paths.into_iter().next()
@@ -1287,36 +1498,45 @@ impl AppView {
                 }
             }
 
-            "video-subtitle" => {
+            "video-subtitle" | "video-subtitle-translation" | "video-subtitle-bilingual" => {
+                let ui = self.ui_lang;
                 let result = (|| -> Result<()> {
                     ensure!(
                         self.tasks.video_job.is_none(),
-                        "请先完成或取消后台字幕任务后再导入字幕"
+                        "{}",
+                        ui.text(
+                            "请先完成或取消后台字幕任务后再导入字幕",
+                            "Termina o cancela la tarea de subtítulos antes de importar."
+                        )
                     );
-                    let video = self.media.session.path.as_ref().context("请先打开视频")?;
-                    let mut cues = subtitles::parse(&fs::read_to_string(&path)?);
-                    ensure!(!cues.is_empty(), "请选择带时间轴的 UTF-8 SRT / VTT 字幕");
-                    cues.sort_by(|a, b| a.start.total_cmp(&b.start));
-                    video_subtitles::save(&self.lib, video, &cues, &process::cancel_token())?;
-                    self.media.player.command([
-                        "sub-add".into(),
-                        path.to_string_lossy().into_owned(),
-                        "select".into(),
-                    ]);
+                    let video = self
+                        .media
+                        .session
+                        .path
+                        .as_ref()
+                        .context(ui.text("请先打开视频", "Abre un vídeo primero."))?;
+                    let incoming = read_timed_subtitle(&path, ui)?;
+                    let existing = video_subtitles::load(&self.lib, video)?;
+                    let cues = subtitles::merge_import(
+                        &existing,
+                        &incoming,
+                        subtitle_import(kind, &self.lib),
+                    )?;
+                    let saved =
+                        video_subtitles::save(&self.lib, video, &cues, &process::cancel_token())?;
+                    self.media
+                        .player
+                        .command(["sub-add".into(), saved, "select".into()]);
                     self.load_video_subtitles(video.clone().as_path());
                     Ok(())
                 })();
-                self.report_status(
-                    if result.is_err() {
-                        FeedbackKind::Error
-                    } else {
-                        FeedbackKind::Info
-                    },
-                    match result {
-                        Ok(()) => "已加载并缓存字幕，可同步高亮及向 AI 提问".into(),
-                        Err(error) => error.to_string(),
-                    },
-                );
+                match result {
+                    Ok(()) => self.report_status(
+                        FeedbackKind::Info,
+                        ui.text("已导入字幕", "Subtítulos importados").into(),
+                    ),
+                    Err(error) => self.report_status(FeedbackKind::Error, error.to_string()),
+                }
             }
             "words" => self.begin("正在导入词条…", move |lib, _, _| {
                 Ok(Outcome::Message(format!(
@@ -1358,24 +1578,37 @@ impl AppView {
                     }
                 });
             }
-            "subtitle-en" | "subtitle-zh" => {
-                let zh = kind.ends_with("zh");
+            "subtitle-en" | "subtitle-zh" | "subtitle-bilingual" => {
+                let ui = self.ui_lang;
+                let import = subtitle_import(kind, &self.lib);
                 let row = self.selected();
-                self.begin("正在合并字幕…", move |lib, _, _| {
-                    let row = row.context("请先选择音频")?;
-                    let new = subtitles::parse(&fs::read_to_string(&path)?);
-                    let old = fs::read_to_string(text(&row, "subtitle_uri"))
-                        .ok()
-                        .map(|s| subtitles::parse(&s))
-                        .unwrap_or_default();
-                    let merged = subtitles::merge(&old, &new, zh)?;
-                    let target = lib.root.join("media").join(format!("{}.srt", id()));
+                self.begin(ui.text("正在合并字幕…", "Combinando subtítulos…"), move |lib, cancel, _| {
+                    let row = row.context(ui.text("请先选择音频", "Selecciona un audio primero."))?;
+                    let audio_id = text(&row, "id");
+                    let existing_uri = text(&row, "subtitle_uri");
+                    let incoming = read_timed_subtitle(&path, ui)?;
+                    let existing = match fs::read_to_string(&existing_uri) {
+                        Ok(body) => subtitles::parse_saved(&body, &existing_uri),
+                        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+                        Err(error) => return Err(error.into()),
+                    };
+                    let merged = subtitles::merge_import(&existing, &incoming, import)?;
+                    let marker = merged.iter().find_map(Cue::translation_language).map(|lang| lang.code()).unwrap_or("en");
+                    let target = lib.root.join("media").join(format!("{}-{marker}.srt", id()));
                     fs::write(&target, subtitles::srt(&merged))?;
-                    lib.db()?.execute(
-                        "UPDATE listening_audios SET subtitle_uri=? WHERE id=?",
-                        rusqlite::params![target.to_string_lossy(), text(&row, "id")],
-                    )?;
-                    Ok(Outcome::Message("字幕已导入".into()))
+                    let saved = (|| -> Result<()> {
+                        ensure!(!cancel.load(std::sync::atomic::Ordering::SeqCst), "{}", ui.text("已取消", "Cancelado"));
+                        ensure!(lib.db()?.execute(
+                            "UPDATE listening_audios SET subtitle_uri=? WHERE id=? AND subtitle_uri IS ?",
+                            rusqlite::params![target.to_string_lossy(), audio_id, existing_uri],
+                        )? == 1, "{}", ui.text("字幕已更改，请重新导入", "Los subtítulos cambiaron. Vuelve a importarlos."));
+                        Ok(())
+                    })();
+                    if let Err(error) = saved {
+                        let _ = fs::remove_file(&target);
+                        return Err(error);
+                    }
+                    Ok(Outcome::Message(ui.text("字幕已导入", "Subtítulos importados").into()))
                 });
             }
             "ocr" => {

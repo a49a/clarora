@@ -92,6 +92,7 @@ impl State {
         let document = Arc::new(Document::new(
             "probe-video".into(),
             &[Cue {
+                track: None,
                 start: 0.,
                 end: 1.,
                 text: text.into(),

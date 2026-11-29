@@ -271,6 +271,7 @@ pub fn run(parent: &Library, results: &mut Vec<Value>) -> Result<()> {
         "reopening appended the same full background twice"
     );
     let cue_a = clarora_gpui::subtitles::Cue {
+        track: None,
         start: 0.,
         end: 1.,
         text: "same timing".into(),

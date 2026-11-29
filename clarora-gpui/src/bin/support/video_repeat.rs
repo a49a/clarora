@@ -178,26 +178,31 @@ fn sequence(
     let duration = ready(player, video, traces)?.duration;
     let cues = vec![
         Cue {
+            track: None,
             start: 0.3,
             end: 0.65,
             text: "First".into(),
         },
         Cue {
+            track: None,
             start: 0.8,
             end: 0.8,
             text: "Invalid".into(),
         },
         Cue {
+            track: None,
             start: 0.9,
             end: 0.94,
             text: "Short second".into(),
         },
         Cue {
+            track: None,
             start: 2.55,
             end: duration + 0.08,
             text: "Last".into(),
         },
         Cue {
+            track: None,
             start: duration + 1.,
             end: duration + 2.,
             text: "Outside video".into(),
@@ -479,26 +484,31 @@ fn ordinary_navigation(
     let duration = ready(player, video, traces)?.duration;
     let cues = vec![
         Cue {
+            track: None,
             start: 0.3,
             end: 0.65,
             text: "First".into(),
         },
         Cue {
+            track: None,
             start: 0.8,
             end: 0.8,
             text: "Invalid".into(),
         },
         Cue {
+            track: None,
             start: 0.9,
             end: 0.94,
             text: "Short".into(),
         },
         Cue {
+            track: None,
             start: 2.55,
             end: duration,
             text: "Last".into(),
         },
         Cue {
+            track: None,
             start: duration + 1.,
             end: duration + 2.,
             text: "Outside".into(),

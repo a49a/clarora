@@ -16,23 +16,17 @@ pub struct Transcript {
     pub character_count: usize,
 }
 
-fn chinese(ch: char) -> bool {
-    matches!(ch as u32, 0x3400..=0x9fff | 0xf900..=0xfaff | 0x20000..=0x323af)
-}
-
 impl Transcript {
     pub fn from_cues(cues: &[Cue]) -> Self {
         let paragraphs = cues
             .iter()
             .filter_map(|cue| {
                 let paragraph = cue
-                    .text
+                    .parts()
+                    .0
                     .lines()
                     .map(|line| quick_xml::escape::unescape(line).unwrap_or_else(|_| line.into()))
-                    .filter(|line| {
-                        line.chars().any(|ch| ch.is_ascii_alphabetic())
-                            && !line.chars().any(chinese)
-                    })
+                    .filter(|line| line.chars().any(|ch| ch.is_ascii_alphabetic()))
                     .flat_map(|line| {
                         line.split_whitespace()
                             .map(str::to_owned)

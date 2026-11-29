@@ -3,8 +3,10 @@ use anyhow::{Context, Result, ensure};
 use clarora_gpui::{
     bilibili::{Part, Series},
     data::Library,
+    language::{self, TargetLang},
     process,
-    subtitles::Cue,
+    subtitles::{self, Cue},
+    ui_language,
     video_jobs::{Downloads, Event, Job, Mode, Plan, Report},
     video_subtitles,
 };
@@ -92,7 +94,12 @@ impl Server {
                 let bad = request["model"] == "bad"
                     || (request["model"] == "bad-second"
                         && message.contains("English sentence 32"));
-                let answer = cues.iter().map(|c| json!({"id":if bad {999} else {c["id"].as_u64().unwrap()},"text":"整集中文翻译"})).collect::<Vec<_>>();
+                let translation = if request["messages"][1]["content"] == TargetLang::Es.prompt() {
+                    "Traducción de todo el episodio"
+                } else {
+                    "整集中文翻译"
+                };
+                let answer = cues.iter().map(|c| json!({"id":if bad {999} else {c["id"].as_u64().unwrap()},"text":translation})).collect::<Vec<_>>();
                 requests
                     .lock()
                     .unwrap()
@@ -174,6 +181,7 @@ fn series(lib: &Library, count: usize) -> (Series, Vec<PathBuf>) {
 fn english(count: usize) -> Vec<Cue> {
     (0..count)
         .map(|i| Cue {
+            track: None,
             start: i as f64 + 0.125,
             end: i as f64 + 0.875,
             text: format!("English sentence {i}."),
@@ -231,6 +239,7 @@ pub fn run(parent: &Library, results: &mut Vec<Value>) -> Result<()> {
         &lib,
         &paths[3],
         &[Cue {
+            track: None,
             start: 0.,
             end: 1.,
             text: "1234".into(),
@@ -316,6 +325,7 @@ pub fn run(parent: &Library, results: &mut Vec<Value>) -> Result<()> {
             &changed_lib,
             &changed_path,
             &[Cue {
+                track: None,
                 start: 0.,
                 end: 1.,
                 text: "Newer English.\n保留中文".into(),
@@ -395,6 +405,80 @@ pub fn run(parent: &Library, results: &mut Vec<Value>) -> Result<()> {
         "cancel-during-HTTP-preserves-cache-and-stops-later-P",
         json!({"report":cancelled}),
     )?;
+
+    let (spanish_series, _) = series(&lib, 4);
+    let mut partial_spanish = english(2);
+    partial_spanish[0] = Cue::with_parts(
+        partial_spanish[0].start,
+        partial_spanish[0].end,
+        &partial_spanish[0].text,
+        "Traducción existente",
+        Some(TargetLang::Es),
+    );
+    let symbols = Cue::with_parts(0., 1., "♪ — !", "", None);
+    for (path, cues) in paths.iter().zip([
+        &en[..1],
+        &partial_spanish,
+        &bilingual,
+        std::slice::from_ref(&symbols),
+    ]) {
+        video_subtitles::save(&lib, path, cues, &cancel)?;
+    }
+    lib.set_setting(language::SETTING, TargetLang::Es.code())?;
+    lib.set_setting(ui_language::SETTING, "es-ES")?;
+    let changed_lib = lib.clone();
+    *server.hook.lock().unwrap() = Some(Box::new(move || {
+        changed_lib.set_setting(language::SETTING, TargetLang::Zh.code())
+    }));
+    let count = server.count();
+    let (spanish, progress, _) = run_plan(&lib, spanish_series)?;
+    ensure!(
+        TargetLang::from_library(&lib) == TargetLang::Zh
+            && spanish.translated == 2
+            && spanish.skipped == 1
+            && spanish.failed.len() == 1
+            && spanish.failed[0].0.starts_with("P4 ·")
+            && spanish.failed[0].1.contains("没有独立英文原文")
+            && server.count() == count + 2,
+        "Spanish batch did not keep its starting target or reject symbols: {}",
+        serde_json::to_string(&spanish)?
+    );
+    for index in [0, 2] {
+        let cues = video_subtitles::load(&lib, &paths[index])?;
+        ensure!(
+            subtitles::has_translation(&cues, TargetLang::Es)
+                && !subtitles::has_translation(&cues, TargetLang::Zh),
+            "P{} was not saved in the starting target language",
+            index + 1
+        );
+    }
+    ensure!(
+        subtitles::srt(&video_subtitles::load(&lib, &paths[1])?)
+            == subtitles::srt(&partial_spanish),
+        "partially Spanish P was modified"
+    );
+    let consistent_requests = server.seen.lock().unwrap()[count..].iter().all(|entry| {
+        let messages = &entry["request"]["messages"];
+        messages[1]["content"] == TargetLang::Es.prompt()
+            && messages[0]["content"]
+                .as_str()
+                .is_some_and(|system| system.contains("Explica en español"))
+    });
+    ensure!(
+        consistent_requests
+            && progress
+                .iter()
+                .any(|stage| stage.contains("Generando subtítulos en español"))
+            && progress.iter().any(|stage| stage.contains("Parte omitida")),
+        "the batch used inconsistent languages in its requests or progress"
+    );
+    record(
+        &root,
+        &mut evidence,
+        "starting-Spanish-target-survives-mid-job-settings-change",
+        json!({"report":spanish,"progress":progress,"target_after_first_request":TargetLang::Zh,"http_requests":server.count()-count}),
+    )?;
+
     fs::write(
         root.join("http-requests.json"),
         serde_json::to_vec_pretty(&*server.seen.lock().unwrap())?,

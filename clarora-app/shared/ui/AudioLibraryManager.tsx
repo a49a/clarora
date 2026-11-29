@@ -1,3 +1,6 @@
+import type { TargetLang } from '../data/language';
+import { uiText as t, useUiLang } from '../data/uiLanguage';
+import { translationName } from './subtitleImport';
 import { useState, type ReactNode } from 'react';
 import { Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import type { ListeningAudio, ListeningPractice } from '../data/database';
@@ -6,6 +9,7 @@ import { useAppTheme } from './ThemeContext';
 import { Details } from './Details';
 
 type Props = {
+  translationTarget: TargetLang;
   practices: ListeningPractice[];
   practice: ListeningPractice | null | undefined;
   audio: ListeningAudio | null | undefined;
@@ -29,6 +33,8 @@ type Props = {
 };
 
 export function AudioLibraryManager(props: Props) {
+  useUiLang();
+  const target = translationName(props.translationTarget);
   const { theme } = useAppTheme();
   const [query, setQuery] = useState('');
   const [groupQuery, setGroupQuery] = useState('');
@@ -79,12 +85,13 @@ export function AudioLibraryManager(props: Props) {
   const bilingual = available.filter(item => props.subtitleKinds[item.id] === 'bilingual').length;
   const badgeFor = (item: ListeningAudio): { text: string; known: boolean } => {
     if (!item.audio_uri) return { text: '本地文件已清理', known: false };
-    if (!item.subtitle_uri) return { text: '待配字幕', known: false };
+    if (!item.subtitle_uri) return { text: t('待配字幕', 'Faltan subtítulos'), known: false };
     const kind = props.subtitleKinds[item.id];
-    if (kind === 'bilingual') return { text: '双语字幕', known: true };
-    if (kind === 'chinese') return { text: '中文字幕', known: true };
+    if (kind === 'bilingual') return { text: t('双语字幕', 'Subtítulos bilingües'), known: true };
+    if (kind === 'chinese') return { text: t('中文字幕', 'Subtítulos en chino'), known: true };
+    if (kind === 'spanish') return { text: t('西班牙语字幕', 'Subtítulos en español'), known: true };
     if (kind === 'original') return { text: '仅原文', known: true };
-    return { text: '字幕就绪', known: false };
+    return { text: t('字幕就绪', 'Subtítulos disponibles'), known: false };
   };
   const rows = all.filter(item =>
     (filter === 'all'
@@ -161,24 +168,26 @@ export function AudioLibraryManager(props: Props) {
           {action(audio.audio_uri ? '▶ 开始学习' : '本地文件已清理', props.onStart ?? (() => {}), props.busy || !props.onStart || !audio.audio_uri, true)}
           <View style={s.divider} />
           {audio.audio_uri ? <>
-            <View style={s.between}><Text style={s.title}>字幕</Text><Text style={s.muted}>{
-              !audio.subtitle_uri ? '尚未添加'
-                : props.subtitleKinds[audio.id] === 'bilingual' ? '双语 · 已就绪'
-                : props.subtitleKinds[audio.id] === 'chinese' ? '中文 · 已就绪'
-                : '已就绪'
+            <View style={s.between}><Text style={s.title}>{t('字幕', 'Subtítulos')}</Text><Text style={s.muted}>{
+              !audio.subtitle_uri ? t('尚未添加', 'Pendiente')
+                : props.subtitleKinds[audio.id] === 'bilingual' ? t('双语 · 已就绪', 'Bilingüe · Disponible')
+                : props.subtitleKinds[audio.id] === 'chinese' ? t('中文 · 已就绪', 'Chino · Disponible')
+                : props.subtitleKinds[audio.id] === 'spanish' ? t('西班牙语 · 已就绪', 'Español · Disponible')
+                : t('已就绪', 'Disponible')
             }</Text></View>
             <Text style={s.muted}>{
-              !audio.subtitle_uri ? '可以直接听，也可以先生成或导入字幕。'
-                : props.subtitleKinds[audio.id] === 'bilingual' ? '原文 + 中文对照已就绪，可逐句对照学习。'
-                : props.subtitleKinds[audio.id] === 'chinese' ? '中文字幕已就绪。'
-                : '查看原文，或添加中文翻译辅助理解。'
+              !audio.subtitle_uri ? t('可以直接听，也可以先生成或导入字幕。', 'Escucha el audio o añade subtítulos antes de empezar.')
+                : props.subtitleKinds[audio.id] === 'bilingual' ? t('原文和译文已就绪，可逐句对照学习。', 'Original y traducción disponibles para comparar frase a frase.')
+                : props.subtitleKinds[audio.id] === 'chinese' ? t('中文字幕已就绪。', 'Subtítulos en chino disponibles.')
+                : props.subtitleKinds[audio.id] === 'spanish' ? t('西班牙语字幕已就绪。', 'Subtítulos en español disponibles.')
+                : t('查看原文，或添加译文辅助理解。', 'Consulta el original o añade una traducción.')
             }</Text>
             <View style={s.row}>
               {audio.subtitle_uri ? <>
-                {action('查看字幕', props.onView, props.busy)}
-                {action('翻译成中文', props.onTranslate, props.busy)}
-              </> : action('AI 生成字幕', props.onGenerate, props.busy)}
-              {action(audio.subtitle_uri ? '更换字幕' : '导入字幕', props.onUploadSubtitle, props.busy)}
+                {action(t('查看字幕', 'Ver subtítulos'), props.onView, props.busy)}
+                {action(t(`翻译成${target}`, `Traducir al ${target}`), props.onTranslate, props.busy || ['chinese', 'spanish'].includes(props.subtitleKinds[audio.id]))}
+              </> : action(t('AI 生成字幕', 'Generar subtítulos con IA'), props.onGenerate, props.busy)}
+              {action(audio.subtitle_uri ? t('更换字幕', 'Actualizar subtítulos') : t('导入字幕', 'Importar subtítulos'), props.onUploadSubtitle, props.busy)}
             </View>
           </> : <View style={s.cleared}>
             <Text style={s.title}>音频和字幕已从本机清理</Text>
@@ -187,8 +196,8 @@ export function AudioLibraryManager(props: Props) {
           {!!props.status && <Text accessibilityLiveRegion="polite" style={s.status}>{props.status}</Text>}
           <Details title="更多操作">
             <View style={{ gap: 12 }}>
-              {audio.audio_uri && audio.subtitle_uri && action('重新生成字幕', props.onGenerate, props.busy)}
-              {action('音频操作', props.onAudioMenu, props.busy)}
+              {audio.audio_uri && audio.subtitle_uri && action(t('重新生成字幕', 'Volver a generar subtítulos'), props.onGenerate, props.busy)}
+              {action(t('音频操作', 'Opciones de audio'), props.onAudioMenu, props.busy)}
               <Text style={s.label}>文件位置</Text><Text selectable style={s.path}>{audio.audio_uri || '已清理（可从云端备份恢复）'}</Text>
             </View>
           </Details>

@@ -42,10 +42,12 @@ pub mod audio_batch;
 pub mod audio_library;
 
 pub mod twitter_doc;
+pub mod ui_language;
 pub mod video_library;
 pub mod video_model;
 pub mod video_progress;
 pub mod video_source;
+pub mod video_stars;
 
 pub mod video_jobs;
 

@@ -29,6 +29,7 @@ pub fn run(lib: &Library, media: &std::path::Path, results: &mut Vec<Value>) -> 
     );
     let mut overlap = cues.clone();
     overlap.push(Cue {
+        track: None,
         start: 0.5,
         end: 0.9,
         text: "later overlap".into(),
@@ -123,6 +124,7 @@ pub fn run(lib: &Library, media: &std::path::Path, results: &mut Vec<Value>) -> 
     );
     chinese_state.revealed = Some(clarora_gpui::blind_listening::Revealed {
         cue: Cue {
+            track: None,
             start: 0.,
             end: 1.,
             text: "Hidden English answer.\n只在查看时显示。".into(),
@@ -145,11 +147,13 @@ pub fn run(lib: &Library, media: &std::path::Path, results: &mut Vec<Value>) -> 
     );
     let copy_cues = vec![
         Cue {
+            track: None,
             start: 0.,
             end: 1.,
             text: "Copy sentence.\n复制这句。".into(),
         },
         Cue {
+            track: None,
             start: 1.,
             end: 2.,
             text: "Other sentence.".into(),
@@ -229,6 +233,7 @@ pub fn run(lib: &Library, media: &std::path::Path, results: &mut Vec<Value>) -> 
     state.invalidate();
     ensure!(state.reference().is_empty(), "切源／定位失效未清空");
     let word_cue = Cue {
+        track: None,
         start: 0.2,
         end: 2.5,
         text: "First second third\n第一第二第三。".into(),

@@ -47,6 +47,8 @@ pub(super) enum Command {
     VideoConfirmRemove,
     VideoSubtitleExport,
     VideoGroupFilter(String),
+    VideoStar(String),
+    VideoStarFilter,
     VideoGroupNew,
     VideoGroupRename,
     VideoGroupDelete,
@@ -146,30 +148,35 @@ impl Command {
                 ensure!(app.page == "video", "请先进入视频学习");
                 ensure!(!app.tasks.foreground.is_running(), "请等待当前任务完成");
                 video_subtitles::english_source(&app.video.cues)?;
-                if video_subtitles::has_chinese(&app.video.cues) {
+                let target = clarora_gpui::language::TargetLang::from_library(&app.lib);
+                if subtitles::has_translation(&app.video.cues, target) {
+                    let ui = app.ui_lang;
+                    let (title, message) = ui.retranslate(target);
                     let view = cx.entity().downgrade();
                     window.open_dialog(cx, move |dialog, window, _cx| {
                         let view = view.clone();
                         dialog
-                            .title("重新翻译中文字幕？")
+                            .title(title.clone())
                             .confirm()
                             .w((window.viewport_size().width - px(32.)).min(px(480.)))
                             .button_props(
                                 DialogButtonProps::default()
-                                    .cancel_text("取消")
-                                    .ok_text("重新翻译"),
+                                    .cancel_text(ui.text("取消", "Cancelar"))
+                                    .ok_text(ui.text("重新翻译", "Volver a traducir")),
                             )
-                            .child(
-                                div().text_sm().child(
-                                    "当前中文字幕会被新译文覆盖，英文字幕和时间轴保持不变。",
-                                ),
-                            )
+                            .child(div().text_sm().child(message))
                             .on_ok(move |_, _window, cx| {
                                 let _ = view.update(cx, |this, cx| {
                                     if let Err(error) = this.begin_video_translate() {
                                         this.report_status(
                                             FeedbackKind::Error,
-                                            format!("重新翻译失败：{error:#}"),
+                                            format!(
+                                                "{}{error:#}",
+                                                this.ui_lang.text(
+                                                    "重新翻译失败：",
+                                                    "No se pudo repetir la traducción: "
+                                                )
+                                            ),
                                         );
                                     }
                                     cx.notify();
@@ -456,6 +463,24 @@ impl Command {
                 }
             }
 
+            Command::VideoStar(key) => {
+                let starred = clarora_gpui::video_stars::toggle(&app.lib, &key)?;
+                app.refresh();
+                app.report_status(
+                    FeedbackKind::Info,
+                    if starred {
+                        "已加入重点复习星标".into()
+                    } else {
+                        "已取消重点复习星标".into()
+                    },
+                );
+            }
+
+            Command::VideoStarFilter => {
+                app.video.star_only = !app.video.star_only;
+                app.refresh();
+            }
+
             Command::VideoGroupFilter(group) => {
                 ensure!(
                     group.is_empty()
@@ -636,19 +661,20 @@ impl Command {
                     .title
                     .clone();
                 app.video.remove = Some(key);
+                let ui = app.ui_lang;
                 let view = cx.entity().downgrade();
                 window.open_dialog(cx, move |dialog, window, cx| {
                     let confirm_view = view.clone();
                     let close_view = view.clone();
                     dialog
-                        .title("移除视频收藏？")
+                        .title(ui.text("移除视频收藏？", "¿Quitar el vídeo de la biblioteca?"))
                         .confirm()
                         .w((window.viewport_size().width - px(32.)).min(px(480.)))
                         .margin_top(((window.viewport_size().height - px(280.)) / 2.).max(px(16.)))
                         .button_props(
                             DialogButtonProps::default()
-                                .cancel_text("取消")
-                                .ok_text("确认移除")
+                                .cancel_text(ui.text("取消", "Cancelar"))
+                                .ok_text(ui.text("确认移除", "Confirmar eliminación"))
                                 .ok_variant(ButtonVariant::Danger),
                         )
                         .child(div().text_sm().child(title.clone()))
@@ -656,7 +682,7 @@ impl Command {
                             div()
                                 .text_sm()
                                 .text_color(cx.theme().muted_foreground)
-                                .child("视频文件和字幕缓存会保留。移除当前视频会停止播放。"),
+                                .child(ui.text("视频文件和字幕缓存会保留。移除当前视频会停止播放。", "Se conservan el archivo de vídeo y los subtítulos. Quitar el vídeo actual detendrá la reproducción.")),
                         )
                         .on_ok(move |_, window, cx| {
                             confirm_view
@@ -1184,10 +1210,11 @@ impl AppView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let ui = self.ui_lang;
         let title = if group.is_some() {
-            "重命名视频分组"
+            ui.text("重命名视频分组", "Cambiar nombre del grupo de vídeos")
         } else {
-            "新建视频分组"
+            ui.text("新建视频分组", "Nuevo grupo de vídeos")
         };
         let current = group.clone().unwrap_or_default();
         self.set("video_group_name", current, window, cx);
@@ -1206,8 +1233,8 @@ impl AppView {
                 .w((window.viewport_size().width - px(32.)).min(px(440.)))
                 .button_props(
                     DialogButtonProps::default()
-                        .cancel_text("取消")
-                        .ok_text("保存"),
+                        .cancel_text(ui.text("取消", "Cancelar"))
+                        .ok_text(ui.text("保存", "Guardar")),
                 )
                 .child(div().w_full().child(Input::new(&input)))
                 .on_ok(move |_, _, cx| {
@@ -1402,31 +1429,32 @@ impl AppView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let ui = self.ui_lang;
         let count = self.video.collection.group_count(&group);
         let view = cx.entity().downgrade();
         window.open_dialog(cx, move |dialog, window, cx| {
             let view = view.clone();
             let group = group.clone();
             let dialog = dialog
-                .title("删除这个视频分组？")
+                .title(ui.text("删除这个视频分组？", "¿Eliminar el grupo de vídeos?"))
                 .w((window.viewport_size().width - px(32.)).min(px(480.)))
                 .margin_top(((window.viewport_size().height - px(280.)) / 2.).max(px(16.)))
-                .child(div().text_sm().child(format!("分组：{group}")));
+                .child(div().text_sm().child(format!("{} {group}", ui.text("分组：", "Grupo:"))));
             if count == 0 {
                 let confirm = view.clone();
                 return dialog
                     .confirm()
                     .button_props(
                         DialogButtonProps::default()
-                            .cancel_text("取消")
-                            .ok_text("删除分组")
+                            .cancel_text(ui.text("取消", "Cancelar"))
+                            .ok_text(ui.text("删除分组", "Eliminar grupo"))
                             .ok_variant(ButtonVariant::Danger),
                     )
                     .child(
                         div()
                             .text_sm()
                             .text_color(cx.theme().muted_foreground)
-                            .child("这个分组没有视频，删除后不会影响其他内容。"),
+                            .child(ui.text("这个分组没有视频，删除后不会影响其他内容。", "El grupo está vacío. Puedes eliminarlo sin afectar al resto de la biblioteca.")),
                     )
                     .on_ok(move |_, _, cx| {
                         confirm
@@ -1466,11 +1494,11 @@ impl AppView {
                 .footer(move |_, _, _, _| {
                     vec![
                         Button::new("video-group-delete-cancel")
-                            .label("取消")
+                            .label(ui.text("取消", "Cancelar"))
                             .on_click(|_, window, cx| window.close_dialog(cx))
                             .into_any_element(),
                         Button::new("video-group-delete-keep")
-                            .label("仅删除分组")
+                            .label(ui.text("仅删除分组", "Eliminar solo el grupo"))
                             .on_click({
                                 let view = keep_view.clone();
                                 let group = keep_group.clone();
@@ -2051,6 +2079,24 @@ impl Completed {
                     && selected_matches
                     && favorite_matches
                 {
+                    let ui = app.ui_lang;
+                    let status = match cues.iter().find_map(Cue::translation_language) {
+                        Some(lang) => {
+                            let name = ui.translation_name(lang);
+                            match ui {
+                                UiLang::Zh => {
+                                    format!("{name}字幕已生成并保存，英文和时间轴已保留")
+                                }
+                                UiLang::Es => format!(
+                                    "Se guardaron los subtítulos en {name}. Se conservaron el original en inglés y los tiempos."
+                                ),
+                            }
+                        }
+                        None => ui.text(
+                            "字幕翻译已保存，英文和时间轴已保留",
+                            "Se guardó la traducción. Se conservaron el original en inglés y los tiempos.",
+                        ).into(),
+                    };
                     app.video.set_cues(cues);
                     app.refresh_saved_ranges();
                     app.video.active = None;
@@ -2060,14 +2106,14 @@ impl Completed {
                     app.media
                         .player
                         .command(["sub-add".into(), path, "select".into()]);
-                    app.report_status(
-                        FeedbackKind::Info,
-                        "中文字幕已生成并保存，英文和时间轴已保留".into(),
-                    );
+                    app.report_status(FeedbackKind::Info, status);
                 } else {
                     app.report_status(
                         FeedbackKind::Info,
-                        "翻译已完成，当前材料已改变，未切换显示".into(),
+                        app.ui_lang.text(
+                            "翻译已完成，当前材料已改变，未切换显示",
+                            "Se completó la traducción. La vista actual se mantuvo porque cambió el material.",
+                        ).into(),
                     );
                 }
             }
@@ -2138,9 +2184,16 @@ impl AppView {
             }
             None => None,
         };
+        let ui = self.ui_lang;
+        let language =
+            ui.translation_name(clarora_gpui::language::TargetLang::from_library(&self.lib));
+        let title = match ui {
+            UiLang::Zh => format!("生成{language}字幕"),
+            UiLang::Es => format!("Generar subtítulos en {language}"),
+        };
         self.begin_subtitle(
-            "生成中文字幕",
-            "正在准备英文字幕…",
+            &title,
+            ui.text("正在准备英文字幕…", "Preparando los subtítulos en inglés…"),
             move |lib, cancel, tx| {
                 let progress = |stage: &str| {
                     let _ = tx.send(TaskUpdate::SubtitleProgress(stage.into()));

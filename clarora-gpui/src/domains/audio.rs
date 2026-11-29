@@ -607,24 +607,23 @@ impl Command {
             }
 
             Command::Translate => {
-                if video_subtitles::has_chinese(&app.audio.cues) {
+                let target = clarora_gpui::language::TargetLang::from_library(&app.lib);
+                if subtitles::has_translation(&app.audio.cues, target) {
+                    let ui = app.ui_lang;
+                    let (title, message) = ui.retranslate(target);
                     let view = cx.entity().downgrade();
                     window.open_dialog(cx, move |dialog, window, _cx| {
                         let view = view.clone();
                         dialog
-                            .title("重新翻译中文字幕？")
+                            .title(title.clone())
                             .confirm()
                             .w((window.viewport_size().width - px(32.)).min(px(480.)))
                             .button_props(
                                 DialogButtonProps::default()
-                                    .cancel_text("取消")
-                                    .ok_text("重新翻译"),
+                                    .cancel_text(ui.text("取消", "Cancelar"))
+                                    .ok_text(ui.text("重新翻译", "Volver a traducir")),
                             )
-                            .child(
-                                div().text_sm().child(
-                                    "已有中文字幕会被新译文覆盖，英文字幕和时间轴保持不变。",
-                                ),
-                            )
+                            .child(div().text_sm().child(message))
                             .on_ok(move |_, _window, cx| {
                                 let _ = view.update(cx, |this, cx| {
                                     if let Err(error) = this.begin_audio_translate() {
@@ -672,7 +671,8 @@ impl AppView {
             name: text(&row, "name"),
             mode,
         };
-        let plan = if video_subtitles::has_chinese(&self.audio.cues) {
+        let lang = clarora_gpui::language::TargetLang::from_library(&self.lib);
+        let plan = if subtitles::has_translation(&self.audio.cues, lang) {
             clarora_gpui::audio_batch::Plan::single_retranslate(row)?
         } else {
             clarora_gpui::audio_batch::Plan::single(row, mode)?

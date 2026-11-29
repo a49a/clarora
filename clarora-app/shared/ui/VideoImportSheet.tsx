@@ -1,3 +1,4 @@
+import { uiText as t, useUiLang } from '../data/uiLanguage';
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ActivityIndicator,
@@ -35,6 +36,7 @@ function platformLabel(_platform: VideoImportPlatform): string {
 
 export default function VideoImportSheet({ request, onClose, onImported, onPendingSaved, onClipboardUsed }: Props) {
   const { theme } = useAppTheme();
+  useUiLang();
   const styles = useMemo(() => makeStyles(theme), [theme]);
   const [stage, setStage] = useState<Stage>("input");
   const [input, setInput] = useState("");
@@ -121,7 +123,7 @@ export default function VideoImportSheet({ request, onClose, onImported, onPendi
     const trimmed = text.trim();
     if (!trimmed) {
       if (seq === requestSeqRef.current) {
-        setError("请先粘贴或输入视频链接");
+        setError(t("请先粘贴或输入视频链接", "Pega o escribe un enlace de vídeo"));
         setStage("input");
       }
       return;
@@ -142,7 +144,7 @@ export default function VideoImportSheet({ request, onClose, onImported, onPendi
       setStage("confirm");
     } catch (e: any) {
       if (seq !== requestSeqRef.current) return;
-      setError(e?.message || "链接解析失败，请重试");
+      setError(e?.message || t("链接解析失败，请重试", "No se pudo leer el enlace. Inténtalo de nuevo."));
       setStage("input");
     }
   }, []);
@@ -176,7 +178,7 @@ export default function VideoImportSheet({ request, onClose, onImported, onPendi
       const current = await findExistingVideo(next);
       if (seq === partSeqRef.current) setExisting(current);
     } catch (e: any) {
-      if (seq === partSeqRef.current) setError(e?.message || "读取视频记录失败");
+      if (seq === partSeqRef.current) setError(e?.message || t("读取视频记录失败", "No se pudo cargar el vídeo"));
     } finally {
       if (seq === partSeqRef.current) setCheckingExisting(false);
     }
@@ -192,7 +194,7 @@ export default function VideoImportSheet({ request, onClose, onImported, onPendi
     }
     const text = snapshot.text;
     if (!text.trim()) {
-      setError("剪贴板里没有可读取的文字，请长按输入框手动粘贴");
+      setError(t("剪贴板里没有可读取的文字，请长按输入框手动粘贴", "No se pudo leer el portapapeles. Mantén pulsado el campo para pegar."));
       return;
     }
     setInput(text);
@@ -233,7 +235,7 @@ export default function VideoImportSheet({ request, onClose, onImported, onPendi
       closeSheet(true);
     } catch (e: any) {
       if (requestSequence === requestSeqRef.current) {
-        setError(e?.message || "保存待导入视频失败");
+        setError(e?.message || t("保存待导入视频失败", "No se pudo guardar el enlace"));
       }
     } finally {
       if (activeSaveClaimRef.current === saveClaim) activeSaveClaimRef.current = null;
@@ -294,7 +296,7 @@ export default function VideoImportSheet({ request, onClose, onImported, onPendi
       closeSheet(true);
     } catch (e: any) {
       if (requestSequence === requestSeqRef.current) {
-        setError(e?.message || "关联本地视频失败，请重试");
+        setError(e?.message || t("关联本地视频失败，请重试", "No se pudo vincular el archivo. Inténtalo de nuevo."));
       }
     } finally {
       if (activeSaveClaimRef.current === saveClaim) activeSaveClaimRef.current = null;
@@ -316,7 +318,7 @@ export default function VideoImportSheet({ request, onClose, onImported, onPendi
       ) return;
       if (current?.import_state !== "ready") {
         setExisting(current);
-        setError("这个视频刚刚被移回待导入，请重新选择本地文件。");
+        setError(t("这个视频刚刚被移回待导入，请重新选择本地文件。", "El vídeo volvió a la lista de pendientes. Elige un archivo local de nuevo."));
         return;
       }
       onImported(current);
@@ -327,7 +329,7 @@ export default function VideoImportSheet({ request, onClose, onImported, onPendi
         partSequence === partSeqRef.current &&
         request
       ) {
-        setError(e?.message || "读取这个视频的记录失败，请重试");
+        setError(e?.message || t("读取这个视频的记录失败，请重试", "No se pudo cargar el vídeo. Inténtalo de nuevo."));
       }
     }
   }, [activeExisting, closeSheet, onImported, request, resolved]);
@@ -335,16 +337,16 @@ export default function VideoImportSheet({ request, onClose, onImported, onPendi
   return (
     <Modal visible={!!request} transparent animationType="slide" onRequestClose={() => closeSheet()}>
       <View style={styles.backdrop}>
-        <Pressable style={styles.backdropTouch} onPress={() => closeSheet()} accessibilityLabel="关闭导入确认" />
+        <Pressable style={styles.backdropTouch} onPress={() => closeSheet()} accessibilityLabel={t("关闭导入确认", "Cerrar la confirmación de importación")} />
         <View style={styles.sheet}>
           <View style={styles.handle} />
           <View style={styles.headingRow}>
             <View style={{ flex: 1 }}>
               <Text style={styles.eyebrow}>VIDEO IMPORT</Text>
-              <Text style={styles.title}>导入视频</Text>
+              <Text style={styles.title}>{t("导入视频", "Importar vídeo")}</Text>
             </View>
-            <Pressable accessibilityRole="button" accessibilityLabel="取消导入" onPress={() => closeSheet()} style={styles.closeBtn}>
-              <Text style={styles.closeText}>取消</Text>
+            <Pressable accessibilityRole="button" accessibilityLabel={t("取消导入", "Cancelar importación")} onPress={() => closeSheet()} style={styles.closeBtn}>
+              <Text style={styles.closeText}>{t("取消", "Cancelar")}</Text>
             </Pressable>
           </View>
 
@@ -362,37 +364,37 @@ export default function VideoImportSheet({ request, onClose, onImported, onPendi
                 multiline
                 autoCapitalize="none"
                 autoCorrect={false}
-                placeholder="粘贴 B 站分享链接或 BV 号"
+                placeholder={t("粘贴 B 站分享链接或 BV 号", "Pega un enlace de Bilibili o un código BV")}
                 placeholderTextColor={theme.textMuted}
                 style={styles.input}
-                accessibilityLabel="视频链接输入框"
+                accessibilityLabel={t("视频链接输入框", "Enlace de vídeo")}
               />
               {error ? <Text style={styles.error}>{error}</Text> : null}
               <View style={styles.actions}>
                 <Pressable
                   accessibilityRole="button"
-                  accessibilityLabel="解析视频链接"
+                  accessibilityLabel={t("解析视频链接", "Leer enlace de vídeo")}
                   onPress={() => void resolve(input)}
                   style={({ pressed }) => [styles.primaryBtn, pressed && styles.pressed]}
                 >
-                  <Text style={styles.primaryText}>解析链接</Text>
+                  <Text style={styles.primaryText}>{t("解析链接", "Leer enlace")}</Text>
                 </Pressable>
                 <Pressable
                   accessibilityRole="button"
-                  accessibilityLabel="读取剪贴板"
+                  accessibilityLabel={t("读取剪贴板", "Leer portapapeles")}
                   onPress={() => void pasteClipboard()}
                   style={({ pressed }) => [styles.secondaryBtn, pressed && styles.pressed]}
                 >
-                  <Text style={styles.secondaryText}>从剪贴板粘贴</Text>
+                  <Text style={styles.secondaryText}>{t("从剪贴板粘贴", "Pegar desde el portapapeles")}</Text>
                 </Pressable>
               </View>
             </>
           )}
 
           {stage === "resolving" && (
-            <View style={styles.loadingBox} accessibilityLabel="正在解析视频">
+            <View style={styles.loadingBox} accessibilityLabel={t("正在解析视频", "Leyendo información del vídeo")}>
               <ActivityIndicator color={theme.accent} />
-              <Text style={styles.hint}>正在解析短链并读取视频信息…</Text>
+              <Text style={styles.hint}>{t("正在解析短链并读取视频信息…", "Leyendo el enlace y los datos del vídeo…")}</Text>
             </View>
           )}
 
@@ -403,7 +405,7 @@ export default function VideoImportSheet({ request, onClose, onImported, onPendi
               <Text style={styles.linkText} numberOfLines={2}>{resolved.url}</Text>
               {resolved.parts.length > 1 ? (
                 <>
-                  <Text style={styles.sectionLabel}>选集</Text>
+                  <Text style={styles.sectionLabel}>{t("选集", "Episodios")}</Text>
                   <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.partsScroll}>
                     <View style={styles.partsRow}>
                       {resolved.parts.map((part) => {
@@ -429,15 +431,15 @@ export default function VideoImportSheet({ request, onClose, onImported, onPendi
               ) : null}
               {checkingExisting ? (
                 <View style={styles.noticeBox}>
-                  <Text style={styles.noticeText}>正在读取该分集的记录…</Text>
+                  <Text style={styles.noticeText}>{t("正在读取该分集的记录…", "Cargando el episodio…")}</Text>
                 </View>
               ) : activeExisting?.import_state === "ready" ? (
                 <View style={styles.noticeBox}>
-                  <Text style={styles.noticeText}>这个视频已经导入，可直接打开。</Text>
+                  <Text style={styles.noticeText}>{t("这个视频已经导入，可直接打开。", "El vídeo ya está disponible para reproducirlo.")}</Text>
                 </View>
               ) : activeExisting?.import_state === "pending" ? (
                 <View style={styles.noticeBox}>
-                  <Text style={styles.noticeText}>这个视频已保存为待导入，选择本地文件后即可播放。</Text>
+                  <Text style={styles.noticeText}>{t("这个视频已保存为待导入，选择本地文件后即可播放。", "El vídeo está pendiente. Elige un archivo local para reproducirlo.")}</Text>
                 </View>
               ) : (
                 <View style={styles.noticeBox}>
@@ -449,29 +451,29 @@ export default function VideoImportSheet({ request, onClose, onImported, onPendi
               {error ? <Text style={styles.error}>{error}</Text> : null}
               <View style={styles.actions}>
                 {activeExisting?.import_state === "ready" ? (
-                  <Pressable accessibilityRole="button" accessibilityLabel="打开已导入视频" onPress={() => void openExisting()}
+                  <Pressable accessibilityRole="button" accessibilityLabel={t("打开已导入视频", "Abrir vídeo importado")} onPress={() => void openExisting()}
                     style={({ pressed }) => [styles.primaryBtn, pressed && styles.pressed]}>
-                    <Text style={styles.primaryText}>打开视频</Text>
+                    <Text style={styles.primaryText}>{t("打开视频", "Abrir vídeo")}</Text>
                   </Pressable>
                 ) : (
                   <>
                     <Pressable
                       accessibilityRole="button"
-                      accessibilityLabel="选择本地视频并关联"
+                      accessibilityLabel={t("选择本地视频并关联", "Elegir y vincular un vídeo local")}
                       disabled={busy || checkingExisting}
                       onPress={() => void chooseLocal()}
                       style={({ pressed }) => [styles.primaryBtn, (busy || checkingExisting) && styles.disabled, pressed && styles.pressed]}
                     >
-                      {busy ? <ActivityIndicator color={theme.bg} /> : <Text style={styles.primaryText}>选择本地视频</Text>}
+                      {busy ? <ActivityIndicator color={theme.bg} /> : <Text style={styles.primaryText}>{t("选择本地视频", "Elegir vídeo local")}</Text>}
                     </Pressable>
                     <Pressable
                       accessibilityRole="button"
-                      accessibilityLabel="保存为待导入"
+                      accessibilityLabel={t("保存为待导入", "Guardar para importar después")}
                       disabled={busy || checkingExisting}
                       onPress={() => void savePending()}
                       style={({ pressed }) => [styles.secondaryBtn, (busy || checkingExisting) && styles.disabled, pressed && styles.pressed]}
                     >
-                      <Text style={styles.secondaryText}>仅保存链接</Text>
+                      <Text style={styles.secondaryText}>{t("仅保存链接", "Guardar solo el enlace")}</Text>
                     </Pressable>
                   </>
                 )}

@@ -237,11 +237,13 @@ fn sequence(root: &Path, traces: &mut Vec<Value>, checks: &mut Vec<Value>) -> Re
     );
     let cues = vec![
         Cue {
+            track: None,
             start: 0.2,
             end: 0.42,
             text: "First sentence".into(),
         },
         Cue {
+            track: None,
             start: 0.7,
             end: 0.94,
             text: "Second sentence".into(),

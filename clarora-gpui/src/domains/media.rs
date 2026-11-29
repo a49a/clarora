@@ -16,7 +16,6 @@ pub(super) enum Command {
     LoopMode(usize),
     Mute,
     Subtitle(i64, bool),
-    SubtitleImport(bool),
     Clip,
     VideoSaveCue(usize),
 }
@@ -62,7 +61,6 @@ impl Command {
                     | Command::Repeat
                     | Command::LoopMode(..)
                     | Command::Subtitle(..)
-                    | Command::SubtitleImport(..)
             ),
             ..Effects::default()
         }
@@ -334,10 +332,6 @@ impl Command {
                         VideoCaptionSource::Track
                     };
                 }
-            }
-
-            Command::SubtitleImport(zh) => {
-                app.pick(if zh { "subtitle-zh" } else { "subtitle-en" }, window, cx)
             }
 
             Command::CopySelectedSubtitle => {

@@ -2,8 +2,10 @@
 use crate::{
     bilibili::Series,
     data::Library,
+    language::TargetLang,
     process::{self, Cancel},
     subtitles::Cue,
+    ui_language::UiLang,
     video_model, video_source, video_subtitles,
 };
 use anyhow::{Context, Result, ensure};
@@ -253,6 +255,7 @@ pub enum Event {
 }
 pub struct Job {
     pub mode: Mode,
+    pub translation_target: TargetLang,
     pub done: Arc<AtomicBool>,
     pub source_id: String,
     pub cancel: Cancel,
@@ -270,6 +273,7 @@ impl Job {
         let token = cancel.clone();
         let source_id = plan.source_id.clone();
         let mode = plan.mode;
+        let translation = video_subtitles::TranslationSettings::from_library(&lib);
         let done = Arc::new(AtomicBool::new(false));
         let completion = done.clone();
         std::thread::spawn(move || {
@@ -312,54 +316,56 @@ impl Job {
                     title.clone()
                 };
                 let progress = |stage: &str| {
-                    let _ = tx.send(Event::Progress(format!(
-                        "已处理 {done}/{} · {label}\n{stage}",
-                        report.total
-                    )));
+                    let total = report.total;
+                    let detail = if mode == Mode::Chinese && translation.ui == UiLang::Es {
+                        format!("Procesadas {done}/{total} · {label}\n{stage}")
+                    } else {
+                        format!("已处理 {done}/{total} · {label}\n{stage}")
+                    };
+                    let _ = tx.send(Event::Progress(detail));
                 };
-                progress(if mode == Mode::Chinese {
-                    "正在检查已有字幕；已有中文会跳过，不下载视频或重新识别"
+                let checking = if mode == Mode::Chinese {
+                    let name = translation.ui.translation_name(translation.target);
+                    match translation.ui {
+                        UiLang::Zh => {
+                            format!("正在检查已有字幕；已有{name}会跳过，不下载视频或重新识别")
+                        }
+                        UiLang::Es => format!(
+                            "Comprobando los subtítulos guardados. Se omitirán las partes que ya tengan subtítulos en {name}."
+                        ),
+                    }
                 } else {
-                    "正在准备视频，未下载的分P会先下载"
-                });
+                    "正在准备视频，未下载的分P会先下载".to_string()
+                };
+                progress(&checking);
                 let result = (|| -> Result<bool> {
                     if mode == Mode::Chinese {
-                        let expected = plan.targets.get(done).and_then(Clone::clone);
                         let path = translation_path(
                             &lib,
                             plan.series.as_ref(),
                             *index,
                             input.as_deref(),
                             &downloads,
-                            expected.as_ref().map(|target| target.instance_id.as_str()),
+                            target.as_ref().map(|token| token.instance_id.as_str()),
+                            translation.target,
                         )?;
-                        let translated = match expected.as_ref() {
-                            Some(expected) => {
-                                video_subtitles::translate_cached_with_checkpoint_for_instance(
-                                    &lib,
-                                    &path,
-                                    &expected.instance_id,
-                                    expected,
-                                    &token,
-                                    progress,
-                                    || {
-                                        if !video_model::target_is_current(&lib, expected) {
-                                            anyhow::bail!(
-                                                "TASK_STALE · 翻译目标已变化，结果未写回"
-                                            );
-                                        }
-                                        Ok(())
-                                    },
-                                )?
-                            }
-                            None => video_subtitles::translate_cached_with_checkpoint(
-                                &lib,
-                                &path,
-                                &token,
-                                progress,
-                                || Ok(()),
-                            )?,
-                        };
+                        let translated = video_subtitles::translate_cached_with_checkpoint(
+                            &lib,
+                            &path,
+                            translation,
+                            target.as_ref(),
+                            &token,
+                            progress,
+                            || {
+                                ensure!(
+                                    target.as_ref().is_none_or(|expected| {
+                                        video_model::target_is_current(&lib, expected)
+                                    }),
+                                    "TASK_STALE · 翻译目标已变化，结果未写回"
+                                );
+                                Ok(())
+                            },
+                        )?;
                         if let Some((subtitle, cues)) = translated {
                             if let Some(expected) = plan.targets.get(done).and_then(Option::as_ref)
                                 && !video_model::target_is_current(&lib, expected)
@@ -375,7 +381,6 @@ impl Job {
                             });
                             return Ok(true);
                         }
-                        progress("已有中文字幕，跳过本P");
                         return Ok(false);
                     }
                     let path = if let Some(series) = &plan.series {
@@ -492,6 +497,7 @@ impl Job {
         });
         Self {
             mode,
+            translation_target: translation.target,
             source_id,
             cancel,
             events,
@@ -509,6 +515,7 @@ fn translation_path(
     input: Option<&Path>,
     downloads: &Downloads,
     instance: Option<&str>,
+    translation_target: TargetLang,
 ) -> Result<PathBuf> {
     let mut candidates = vec![];
     if let Some(input) = input {
@@ -530,7 +537,7 @@ fn translation_path(
             Some(instance) => video_subtitles::load_for_instance(lib, &path, instance)?,
             None => video_subtitles::load(lib, &path)?,
         };
-        if video_subtitles::has_chinese(&cues) {
+        if crate::subtitles::has_translation(&cues, translation_target) {
             return Ok(path);
         }
         if !cues.is_empty() && english.is_none() {
