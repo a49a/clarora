@@ -85,12 +85,107 @@ pub(crate) fn check_deno(executable: &Path, cancel: &Cancel) -> Result<String> {
     Ok(line.to_owned())
 }
 
-fn drain(mut stream: impl Read) -> Vec<u8> {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum VideoDownloadProgress {
+    Downloading {
+        audio: bool,
+        downloaded: u64,
+        total: Option<u64>,
+    },
+    Finalizing,
+}
+
+type DownloadReporter = Arc<dyn Fn(VideoDownloadProgress) + Send + Sync>;
+
+fn download_progress(line: &[u8]) -> Option<VideoDownloadProgress> {
+    let line = std::str::from_utf8(line).ok()?.trim();
+    let mut fields = line.split('|');
+    match fields.next()? {
+        "clarora-progress" => {
+            let extension = fields.next()?;
+            let video_codec = fields.next()?;
+            let audio_codec = fields.next()?;
+            let has_codec = |codec| !matches!(codec, "" | "none" | "NA");
+            let audio = match extension {
+                "vtt" | "srt" | "ass" | "ssa" | "ttml" | "dfxp" | "json3" | "srv1" | "srv2"
+                | "srv3" => return None,
+                _ if has_codec(video_codec) => false,
+                _ if has_codec(audio_codec) => true,
+                "m4a" => true,
+                "mp4" | "webm" | "mkv" => false,
+                _ => return None,
+            };
+            let downloaded = fields.next()?.parse().ok()?;
+            let total = fields.next()?.parse().ok();
+            let estimate = fields
+                .next()?
+                .parse::<f64>()
+                .ok()
+                .filter(|size| size.is_finite() && *size >= 1.)
+                .map(|size| size.ceil() as u64);
+            let total = total.filter(|&size| size > 0).or(estimate);
+            Some(VideoDownloadProgress::Downloading {
+                audio,
+                downloaded,
+                total,
+            })
+        }
+        "clarora-finalizing" => {
+            let processor = fields.next()?;
+            (matches!(
+                processor,
+                "Merger" | "VideoRemuxer" | "EmbedSubtitle" | "MoveFiles"
+            ) && fields.next()? == "started")
+                .then_some(VideoDownloadProgress::Finalizing)
+        }
+        _ => None,
+    }
+}
+
+fn drain(mut stream: impl Read, report: Option<DownloadReporter>) -> Vec<u8> {
     let mut tail = vec![];
+    let mut line = Vec::new();
+    let mut last_transfer = None;
     let mut chunk = [0u8; 8192];
     while let Ok(n) = stream.read(&mut chunk) {
         if n == 0 {
             break;
+        }
+        if let Some(report) = &report {
+            for part in chunk[..n].split_inclusive(|&byte| byte == b'\n') {
+                if line.len() <= 512 {
+                    line.extend_from_slice(part);
+                }
+                if part.ends_with(b"\n") {
+                    if line.len() <= 512
+                        && let Some(progress) = download_progress(&line)
+                    {
+                        let send = match progress {
+                            VideoDownloadProgress::Downloading {
+                                audio,
+                                downloaded,
+                                total,
+                            } => {
+                                let now = Instant::now();
+                                let due = last_transfer.is_none_or(|(last_audio, last_update)| {
+                                    last_audio != audio
+                                        || now.duration_since(last_update)
+                                            >= Duration::from_millis(250)
+                                }) || total.is_some_and(|total| downloaded >= total);
+                                if due {
+                                    last_transfer = Some((audio, now));
+                                }
+                                due
+                            }
+                            VideoDownloadProgress::Finalizing => true,
+                        };
+                        if send {
+                            report(progress);
+                        }
+                    }
+                    line.clear();
+                }
+            }
         }
         tail.extend_from_slice(&chunk[..n]);
         if tail.len() > 1048576 {
@@ -116,7 +211,7 @@ pub fn run(
     cancel: &Cancel,
     timeout: Duration,
 ) -> Result<String> {
-    let output = run_output(executable, args, cancel, timeout)?;
+    let output = run_output(executable, args, cancel, timeout, None)?;
     if !output.status.success() {
         return Err(command_failure(executable, &output.stderr));
     }
@@ -128,6 +223,7 @@ fn run_output(
     args: &[String],
     cancel: &Cancel,
     timeout: Duration,
+    report: Option<DownloadReporter>,
 ) -> Result<Output> {
     ensure!(!cancel.load(Ordering::SeqCst), "已取消");
     let mut cmd = Command::new(executable);
@@ -175,13 +271,16 @@ fn run_output(
     };
     let stdout = child.stdout.take().context("stdout")?;
     let stderr = child.stderr.take().context("stderr")?;
-    let out = thread::spawn(move || drain(stdout));
-    let err = thread::spawn(move || drain(stderr));
+    let stderr_report = report.clone();
+    let out = thread::spawn(move || drain(stdout, report));
+    let err = thread::spawn(move || drain(stderr, stderr_report));
     let start = Instant::now();
     let mut aborted = false;
     let status = loop {
-        if let Some(status) = child.try_wait()? {
-            break status;
+        match child.try_wait() {
+            Ok(Some(status)) => break Ok(status),
+            Ok(None) => {}
+            Err(error) => break Err(error),
         }
         if cancel.load(Ordering::SeqCst) || start.elapsed() > timeout {
             aborted = true;
@@ -190,7 +289,7 @@ fn run_output(
                 libc::kill(-(child.id() as i32), libc::SIGKILL);
             }
             let _ = child.kill();
-            break child.wait()?;
+            break child.wait();
         }
         thread::sleep(Duration::from_millis(40));
     };
@@ -200,6 +299,11 @@ fn run_output(
     }
     #[cfg(windows)]
     drop(_job);
+    // Keep the invocation's reports scoped even if polling or waiting failed.
+    if status.is_err() {
+        let _ = child.kill();
+        let _ = child.wait();
+    }
     let out = out.join().unwrap_or_default();
     let err = err.join().unwrap_or_default();
     if aborted {
@@ -210,7 +314,7 @@ fn run_output(
         })
     }
     Ok(Output {
-        status,
+        status: status?,
         stdout: out,
         stderr: err,
     })
@@ -477,7 +581,13 @@ pub const YOUTUBE_BROWSERS: &[YoutubeBrowser] = &[
     YoutubeBrowser::Vivaldi,
 ];
 #[cfg(target_os = "windows")]
-pub const YOUTUBE_BROWSERS: &[YoutubeBrowser] = &[YoutubeBrowser::Firefox];
+pub const YOUTUBE_BROWSERS: &[YoutubeBrowser] = &[
+    YoutubeBrowser::Firefox,
+    YoutubeBrowser::Chrome,
+    YoutubeBrowser::Edge,
+    YoutubeBrowser::Brave,
+    YoutubeBrowser::Vivaldi,
+];
 #[cfg(not(any(target_os = "macos", target_os = "windows")))]
 pub const YOUTUBE_BROWSERS: &[YoutubeBrowser] = &[YoutubeBrowser::Chrome, YoutubeBrowser::Firefox];
 pub fn should_prompt_video_auth(browser: Option<YoutubeBrowser>, error: &anyhow::Error) -> bool {
@@ -669,6 +779,7 @@ fn download_tiktok(root: &Path, input: &str, cancel: &Cancel) -> Result<PathBuf>
                 None,
                 &["--socket-timeout", "30", "--use-extractors", "tiktok"],
                 cancel,
+                None,
             )
         },
     )
@@ -680,6 +791,7 @@ fn download_into(
     browser: Option<YoutubeBrowser>,
     options: &[&str],
     cancel: &Cancel,
+    report: Option<DownloadReporter>,
 ) -> Result<PathBuf> {
     let yt = tool("yt-dlp")?;
     let ffmpeg = tool("ffmpeg")?;
@@ -689,7 +801,6 @@ fn download_into(
             "--ignore-config",
             "--no-playlist",
             "--no-simulate",
-            "--no-progress",
             "--no-color",
             "--encoding",
             "utf-8",
@@ -715,6 +826,18 @@ fn download_into(
         ]
         .map(String::from)
         .to_vec();
+        if report.is_some() {
+            args.extend([
+                "--progress",
+                "--newline",
+                "--progress-template",
+                "download:clarora-progress|%(info.ext)s|%(info.vcodec)s|%(info.acodec)s|%(progress.downloaded_bytes)s|%(progress.total_bytes)s|%(progress.total_bytes_estimate)s",
+                "--progress-template",
+                "postprocess:clarora-finalizing|%(progress.postprocessor)s|%(progress.status)s",
+            ].map(str::to_owned));
+        } else {
+            args.push("--no-progress".into());
+        }
         if let Some(browser) = browser {
             args.extend(["--cookies-from-browser".into(), browser.id().into()]);
         }
@@ -737,7 +860,7 @@ fn download_into(
             "--".into(),
             url.to_owned(),
         ]);
-        let output = run_output(&yt, &args, cancel, Duration::from_secs(1800))
+        let output = run_output(&yt, &args, cancel, Duration::from_secs(1800), report)
             .map_err(|error| describe_browser_download_error(browser, error))?;
         check_cancel(cancel)?;
         if output.status.success() {
@@ -798,6 +921,17 @@ fn finished_download_path(directory: &Path, stdout: Vec<u8>) -> Result<PathBuf> 
     Ok(path)
 }
 
+const FIREFOX_RETRY: &str =
+    "请在「导入视频」中清除浏览器选择，再改用已登录 YouTube 的 Firefox 重试。";
+
+fn windows_firefox_fallback(browser: YoutubeBrowser) -> &'static str {
+    if cfg!(windows) && browser != YoutubeBrowser::Firefox {
+        FIREFOX_RETRY
+    } else {
+        ""
+    }
+}
+
 fn describe_browser_download_error(
     browser: Option<YoutubeBrowser>,
     error: anyhow::Error,
@@ -807,21 +941,21 @@ fn describe_browser_download_error(
     };
     let name = browser.label();
     let detail = error.to_string().to_ascii_lowercase();
+    let fallback = windows_firefox_fallback(browser);
     // yt-dlp uses the same database-copy error for Chromium-based browsers.
     if detail.contains("could not copy chrome cookie database")
         || detail.contains("could not copy chromium cookie database")
+        || detail.contains(&format!("could not copy {} cookie database", browser.id()))
     {
         anyhow::anyhow!(
-            "无法读取 {name} 的 Cookie。请完全退出 {name}（包括后台进程），再重试导入。"
+            "无法读取 {name} 的 Cookie。请完全退出 {name}（包括后台进程）后重试。{fallback}"
         )
     } else if detail.contains("failed to decrypt with dpapi") {
-        anyhow::anyhow!(
-            "{name} 的 Cookie 无法解密。请在「导入视频」中清除浏览器选择，再改用已登录 YouTube 的 Firefox 重试。"
-        )
+        anyhow::anyhow!("{name} 的 Cookie 无法解密。{FIREFOX_RETRY}")
     } else if detail.contains(&format!("could not find {} cookies database", browser.id())) {
         if cfg!(windows) {
             return anyhow::anyhow!(
-                "未找到 {name} 的 Cookie。请在同一台 Windows 电脑上用 Firefox 登录 YouTube 后重试。"
+                "未找到 {name} 的 Cookie。请先用这台电脑的 {name} 登录 YouTube 后重试。{fallback}"
             );
         }
         anyhow::anyhow!(
@@ -939,7 +1073,7 @@ pub fn download_youtube_with(
     browser: Option<YoutubeBrowser>,
     cancel: &Cancel,
 ) -> Result<PathBuf> {
-    download_youtube_cached(root, input, browser, cancel).map(|(path, _)| path)
+    download_youtube_cached(root, input, browser, cancel, None).map(|(path, _)| path)
 }
 
 fn download_youtube_cached(
@@ -947,12 +1081,14 @@ fn download_youtube_cached(
     input: &str,
     browser: Option<YoutubeBrowser>,
     cancel: &Cancel,
+    report: Option<DownloadReporter>,
 ) -> Result<(PathBuf, bool)> {
     #[cfg(windows)]
     if let Some(browser) = browser {
         ensure!(
             YOUTUBE_BROWSERS.contains(&browser),
-            "Windows 上的 YouTube 登录导入使用 Firefox，请在 Firefox 登录后重试。"
+            "Windows 上无法使用 {} 登录导入 YouTube。推荐使用 Firefox。",
+            browser.label()
         );
     }
     let url = normalize_youtube(input)?;
@@ -984,6 +1120,7 @@ fn download_youtube_cached(
                 browser,
                 &["--socket-timeout", "30"],
                 cancel,
+                report,
             )
             .map_err(|error| {
                 if error.to_string().contains("challenge solving failed") {
@@ -995,7 +1132,8 @@ fn download_youtube_cached(
                     let steps = if browser == YoutubeBrowser::Firefox {
                         "请在 Firefox 普通窗口确认同一视频能播放，从菜单完全退出 Firefox 后再试。".into()
                     } else {
-                        format!("请在 {name} 普通窗口确认同一视频能播放后再试。")
+                        let fallback = windows_firefox_fallback(browser);
+                        format!("请在 {name} 普通窗口确认同一视频能播放后再试。{fallback}")
                     };
                     error.context(format!("已用 {name} 重试，YouTube 仍要求验证。{steps}"))
                 } else {
@@ -1049,7 +1187,24 @@ pub fn download_external_reported(
         return download_external_with(source, root, input, browser, cancel)
             .map(|path| (path, false));
     }
-    let (path, downloaded) = download_youtube_cached(root, input, browser, cancel)?;
+    let (path, downloaded) = download_youtube_cached(root, input, browser, cancel, None)?;
+    Ok((path, browser.is_some() && downloaded))
+}
+
+/// Like `download_external_reported`, with live transfer updates for YouTube.
+pub fn download_external_with_progress(
+    source: VideoSource,
+    root: &Path,
+    input: &str,
+    browser: Option<YoutubeBrowser>,
+    cancel: &Cancel,
+    report: impl Fn(VideoDownloadProgress) + Send + Sync + 'static,
+) -> Result<(PathBuf, bool)> {
+    if source != VideoSource::YouTube {
+        return download_external_reported(source, root, input, browser, cancel);
+    }
+    let (path, downloaded) =
+        download_youtube_cached(root, input, browser, cancel, Some(Arc::new(report)))?;
     Ok((path, browser.is_some() && downloaded))
 }
 
@@ -1241,7 +1396,7 @@ pub fn download(root: &Path, input: &str, cancel: &Cancel) -> Result<PathBuf> {
     let probe = tool("ffprobe")?;
     let download = |options: &[&str]| {
         let directory = root.join("downloads").join(crate::data::id());
-        let path = download_into(&directory, &url, None, options, cancel)?;
+        let path = download_into(&directory, &url, None, options, cancel, None)?;
         if let Err(error) = require_video_picture(&probe, &path, cancel) {
             let _ = fs::remove_dir_all(&directory);
             return Err(error);

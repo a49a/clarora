@@ -36,6 +36,7 @@ pub fn run(root: &Path, results: &mut Vec<Value>) -> Result<()> {
         "new task can commit and reopen SQLite after panic",
         "stale chat completion cannot paint or finish a newer request",
         "YouTube completion selects the video and retains the import group",
+        "YouTube progress reaches the task card and clears on completion",
         "in-flight import follows the renamed target group",
         "in-flight import falls back to ungrouped after target deletion",
         "failed import keeps link, selected part and group for editing",

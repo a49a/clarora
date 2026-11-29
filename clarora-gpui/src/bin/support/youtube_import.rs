@@ -175,23 +175,35 @@ pub fn run(lib: &Library, results: &mut Vec<Value>) -> Result<()> {
     #[cfg(windows)]
     {
         ensure!(
-            process::YOUTUBE_BROWSERS == [YoutubeBrowser::Firefox]
-                && ["chrome", "edge", "brave", "vivaldi", "safari"]
+            process::YOUTUBE_BROWSERS
+                == [
+                    YoutubeBrowser::Firefox,
+                    YoutubeBrowser::Chrome,
+                    YoutubeBrowser::Edge,
+                    YoutubeBrowser::Brave,
+                    YoutubeBrowser::Vivaldi,
+                ]
+                && ["chrome", "edge", "brave", "vivaldi"]
                     .into_iter()
-                    .all(|id| YoutubeBrowser::from_id(id).is_none()),
-            "Windows 只能选择 Firefox，旧浏览器偏好应忽略"
+                    .all(|id| YoutubeBrowser::from_id(id).is_some())
+                && YoutubeBrowser::from_id("safari").is_none(),
+            "Windows 应推荐 Firefox、保留其他可选浏览器并排除 Safari"
         );
         let error = process::download_youtube_with(
             &lib.root,
             CANONICAL,
-            Some(YoutubeBrowser::Edge),
+            Some(YoutubeBrowser::Safari),
             &process::cancel_token(),
         )
-        .expect_err("Windows 接受了 Edge 登录会话");
+        .expect_err("Windows 接受了 Safari 登录会话");
         ensure!(
-            error.to_string().contains("Firefox"),
-            "Windows 未兼容的浏览器缺少 Firefox 切换提示"
+            error.to_string().contains("Safari") && error.to_string().contains("Firefox"),
+            "Windows 不支持的浏览器缺少替代方案"
         );
+        results.push(json!({
+            "workflow": "Windows 优先显示 Firefox，并保留 Chrome、Edge、Brave、Vivaldi",
+            "passed": true,
+        }));
     }
     #[cfg(not(windows))]
     ensure!(
@@ -693,6 +705,25 @@ case "$*" in
             while [ ! -f "$marker.race/release" ]; do sleep 0.02; done
             exit 8
         fi ;;
+    *PROGRESS001)
+        case "$*" in
+            *'--progress --newline --progress-template '*)
+                ;;
+            *) echo "expected streaming progress arguments" >&2; exit 6 ;;
+        esac
+        printf 'clarora-progress|vtt|NA|NA|32|64|NA\n'
+        printf 'clarora-progress|mp4|avc1|aac|bad|64|NA\n'
+        printf 'clarora-progress|webm|vp9|none|25|100|NA\r\n'
+        tries=0
+        while [ ! -f "$marker.release" ] && [ "$tries" -lt 400 ]; do
+            tries=$((tries + 1))
+            sleep 0.02
+        done
+        [ -f "$marker.release" ] || exit 6
+        printf 'clarora-progress|mp4|none|mp4a|2|NA|NA\n'
+        sleep 0.3
+        printf 'clarora-progress|webm|none|opus|5|NA|10.4\n'
+        printf 'clarora-finalizing|Merger|started\n' >&2 ;;
     *AUTHFIXTURE*|*FIREFOXAUTH*)
         case "$*" in
             *FIREFOXAUTH) [ "$browser" = firefox ] || exit 6 ;;
@@ -776,6 +807,75 @@ printf '"%s"\n' "$file"
         let cache = downloads.join("remote-youtube");
         let cached = fs::read_dir(&cache)?.count();
         ensure!(cached == 2, "YouTube 缓存缺少已完成目录或锁文件");
+        // The UI must receive byte progress while yt-dlp is still running.
+        // Subtitles and malformed lines should never replace media progress.
+        use process::VideoDownloadProgress::{Downloading, Finalizing};
+        let release_path = tools.join(".clarora-yt-dlp-fixture.release");
+        if release_path.exists() {
+            fs::remove_file(&release_path)?;
+        }
+        let (tx, rx) = std::sync::mpsc::channel();
+        let root = lib.root.join("live-progress");
+        let worker = std::thread::spawn(move || {
+            process::download_external_with_progress(
+                process::VideoSource::YouTube,
+                &root,
+                "https://youtu.be/PROGRESS001",
+                None,
+                &process::cancel_token(),
+                move |event| {
+                    let _ = tx.send(event);
+                },
+            )
+        });
+        let first = rx.recv_timeout(std::time::Duration::from_secs(5));
+        let release = fs::write(&release_path, "");
+        let remaining = rx.into_iter().collect::<Vec<_>>();
+        let (progress_path, _) = worker
+            .join()
+            .map_err(|_| anyhow::anyhow!("progress worker panicked"))??;
+        release?;
+        ensure!(progress_path.is_file());
+        ensure!(
+            first?
+                == Downloading {
+                    audio: false,
+                    downloaded: 25,
+                    total: Some(100)
+                }
+        );
+        ensure!(
+            remaining
+                .iter()
+                .filter(|event| **event == Finalizing)
+                .count()
+                == 1
+        );
+        ensure!(
+            remaining
+                .into_iter()
+                .filter(|event| *event != Finalizing)
+                .collect::<Vec<_>>()
+                == [
+                    Downloading {
+                        audio: true,
+                        downloaded: 2,
+                        total: None
+                    },
+                    Downloading {
+                        audio: true,
+                        downloaded: 5,
+                        total: Some(11)
+                    },
+                ],
+            "wrong download progress events"
+        );
+
+        results.push(json!({
+            "workflow": "YouTube 下载期间实时报告视频、音轨和合并阶段",
+            "passed": true,
+            "file": progress_path,
+        }));
         let auth_error = process::download_youtube(
             &lib.root,
             "https://youtu.be/AUTHFIXTURE",
@@ -1019,6 +1119,7 @@ printf '"%s"\n' "$file"
         fixture_picture_validation(lib, &fixtures, &marker, results)?;
         Ok(())
     })();
+    let _ = fs::remove_file(tools.join(".clarora-yt-dlp-fixture.release"));
     let _ = fs::remove_file(&marker);
     let _ = fs::remove_file(&yt);
     if !tools_existed {

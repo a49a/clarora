@@ -243,6 +243,36 @@ impl Probe {
                 let downloaded = app.lib.root.join("downloads/youtube-fixture.mp4");
                 fs::write(&downloaded, b"fixture")?;
                 let task = app.tasks.foreground.begin(TaskScope::Application)?;
+                let report = super::task_controller::video_download_reporter(&task.reporter());
+                use process::VideoDownloadProgress::{Downloading, Finalizing};
+                let progress = Downloading {
+                    audio: false,
+                    downloaded: 30,
+                    total: Some(100),
+                };
+                report(progress);
+                app.poll_tasks(window, cx);
+                ensure!(
+                    app.tasks.video_download_progress == Some(progress)
+                        && app.subtitle_task_banner(cx).is_some(),
+                    "video download progress did not reach the native task card"
+                );
+                report(Finalizing);
+                report(progress);
+                app.poll_tasks(window, cx);
+                ensure!(
+                    app.tasks.video_download_progress == Some(Finalizing),
+                    "late transfer progress overwrote the finalizing stage"
+                );
+                task.reporter()
+                    .send(TaskUpdate::VideoDownloadProgress(None))
+                    .map_err(|()| anyhow::anyhow!("batch reset reporter closed"))?;
+                report(progress);
+                app.poll_tasks(window, cx);
+                ensure!(
+                    app.tasks.video_download_progress == Some(progress),
+                    "next video did not clear the previous item's finalizing state"
+                );
                 task.complete(Ok(Outcome::VideoDownloaded(
                     downloaded.clone(),
                     None,
@@ -261,6 +291,14 @@ impl Probe {
                 );
                 self.record(
                     "YouTube completion selects the video and retains the import group",
+                    app,
+                )?;
+                ensure!(
+                    app.tasks.video_download_progress.is_none(),
+                    "progress survived task completion"
+                );
+                self.record(
+                    "YouTube progress reaches the task card and clears on completion",
                     app,
                 )?;
                 // An import confirmed before a group rename/deletion resolves

@@ -501,6 +501,7 @@ pub(super) struct TasksState {
     pub(super) backup_progress: Option<backup::UploadProgress>,
     #[cfg(debug_assertions)]
     pub(super) backup_fixture: Option<std::net::SocketAddr>,
+    pub(super) video_download_progress: Option<process::VideoDownloadProgress>,
     pub(super) progress_label: String,
     pub(super) progress_elapsed: u64,
     pub(super) retry: Option<feedback_ui::Retry>,
@@ -524,6 +525,7 @@ impl TasksState {
             backup_progress: None,
             #[cfg(debug_assertions)]
             backup_fixture: None,
+            video_download_progress: None,
             progress_label: String::new(),
             progress_elapsed: 0,
             retry: None,

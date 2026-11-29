@@ -314,13 +314,13 @@ pub(super) fn download(
         &url,
         cancel,
         |directory| {
-            let result = download_into(directory, &url, None, &options, cancel);
+            let result = download_into(directory, &url, None, &options, cancel, None);
             let result = match result {
                 Err(error) if source == VideoSource::X && x_metadata_error(&error) => {
                     check_cancel(cancel)?;
                     let mut fallback = options.clone();
                     fallback.extend(["--extractor-args", "twitter:api=syndication"]);
-                    download_into(directory, &url, None, &fallback, cancel)
+                    download_into(directory, &url, None, &fallback, cancel, None)
                 }
                 result => result,
             };

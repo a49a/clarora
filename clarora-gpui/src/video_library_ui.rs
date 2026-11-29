@@ -59,7 +59,7 @@ impl AppView {
             self.begin_scoped(
                 TaskScope::Application,
                 &format!("正在下载 {label} 视频…"),
-                move |lib, cancel, _| {
+                move |lib, cancel, report| {
                     let mut collection = video_library::Collection::load(&lib)?;
                     let video = collection
                         .items
@@ -81,12 +81,13 @@ impl AppView {
                     let mut downloaded_credential = false;
                     if !trusted {
                         let source = origin.platform.external().context("该视频来源不支持下载")?;
-                        let (path, used_credentials) = process::download_external_reported(
+                        let (path, used_credentials) = process::download_external_with_progress(
                             source,
                             &lib.root,
                             &origin.url,
                             browser,
                             &cancel,
+                            crate::task_controller::video_download_reporter(&report),
                         )?;
                         downloaded_credential = used_credentials
                             || clarora_gpui::video_source::Origin::read_sidecar(&path).is_some_and(

@@ -3,8 +3,9 @@ use gpui_component::spinner::Spinner;
 
 impl AppView {
     pub(super) fn subtitle_task_banner(&self, cx: &Context<Self>) -> Option<AnyElement> {
-        let foreground =
-            self.tasks.foreground.is_running() && self.tasks.notice.is_none() && !self.chat.running;
+        let foreground = self.tasks.foreground.is_running()
+            && self.tasks.notice.is_none()
+            && self.tasks.chat_request.is_none();
         if self.tasks.notice.is_none()
             && self.tasks.cloud_notice.is_none()
             && self.tasks.video_notice.is_none()
@@ -196,6 +197,53 @@ impl AppView {
             .into_any_element()
     }
 
+    fn video_download_progress_row(
+        &self,
+        progress: process::VideoDownloadProgress,
+        cx: &Context<Self>,
+    ) -> Stateful<Div> {
+        use process::VideoDownloadProgress::{Downloading, Finalizing};
+
+        let ui = self.ui_lang;
+        let row = div()
+            .id("video-download-progress")
+            .flex()
+            .items_center()
+            .gap_2()
+            .text_xs()
+            .text_color(cx.theme().muted_foreground);
+        match progress {
+            Downloading {
+                audio,
+                downloaded,
+                total,
+            } => {
+                let label = if audio {
+                    ui.text("下载音轨", "Descargando audio")
+                } else {
+                    ui.text("下载视频", "Descargando vídeo")
+                };
+                if let Some(total) = total.filter(|total| *total > 0) {
+                    let percent = (downloaded.min(total) as f64 / total as f64 * 100.) as f32;
+                    row.child(label)
+                        .child(
+                            Progress::new()
+                                .value(percent)
+                                .bg(cx.theme().primary)
+                                .flex_1(),
+                        )
+                        .child(format!("{percent:.0}%"))
+                } else {
+                    row.child(format!(
+                        "{label} · {:.1} MiB",
+                        downloaded as f64 / 1_048_576.
+                    ))
+                }
+            }
+            Finalizing => row.child(ui.text("正在合并或整理视频…", "Procesando el vídeo…")),
+        }
+    }
+
     fn task_notice_card(
         &self,
         notice: &TaskNotice,
@@ -216,6 +264,10 @@ impl AppView {
             TaskState::Failed => format!("{} · 失败", notice.title),
             TaskState::Cancelled => format!("{} · 已取消", notice.title),
         };
+        let download_progress = self
+            .tasks
+            .video_download_progress
+            .filter(|_| key == "foreground" && notice.state == TaskState::Running);
         if self.tasks.collapsed {
             let detail = notice.detail.lines().next().unwrap_or_default().to_string();
             let detail = notice
@@ -258,10 +310,19 @@ impl AppView {
                     div()
                         .flex_1()
                         .min_w_0()
-                        .truncate()
-                        .text_xs()
-                        .text_color(cx.theme().muted_foreground)
-                        .child(detail),
+                        .flex()
+                        .flex_col()
+                        .child(
+                            div()
+                                .truncate()
+                                .text_xs()
+                                .text_color(cx.theme().muted_foreground)
+                                .child(detail),
+                        )
+                        .children(
+                            download_progress
+                                .map(|progress| self.video_download_progress_row(progress, cx)),
+                        ),
                 )
                 .when(notice.active(), |row| {
                     row.child(
@@ -379,6 +440,10 @@ impl AppView {
                                 notice.elapsed / 60,
                                 notice.elapsed % 60
                             )),
+                    )
+                    .children(
+                        download_progress
+                            .map(|progress| self.video_download_progress_row(progress, cx)),
                     )
                     .when(key == "background-model", |v| {
                         v.when_some(

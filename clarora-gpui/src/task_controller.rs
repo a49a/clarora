@@ -78,11 +78,21 @@ pub(super) enum Outcome {
 }
 pub(super) enum TaskUpdate {
     SubtitleProgress(String),
+    VideoDownloadProgress(Option<process::VideoDownloadProgress>),
     Chunk(clarora_gpui::chat_store::Request, ai::ChatReply),
     BackupProgress(backup::UploadProgress),
 }
 
 type Reporter = task_runtime::Reporter<TaskUpdate, Outcome>;
+
+pub(super) fn video_download_reporter(
+    report: &Reporter,
+) -> impl Fn(process::VideoDownloadProgress) + Send + Sync + 'static {
+    let report = report.clone();
+    move |progress| {
+        let _ = report.send(TaskUpdate::VideoDownloadProgress(Some(progress)));
+    }
+}
 
 impl AppView {
     pub(super) fn begin(
@@ -163,6 +173,7 @@ impl AppView {
         self.tasks.chat_request = request;
         self.tasks.notice = None;
         self.tasks.progress_elapsed = 0;
+        self.tasks.video_download_progress = None;
         self.tasks.retry = self.feedback.retry_candidate.clone();
         self.report_status(FeedbackKind::Progress, label.into());
         true
@@ -224,10 +235,21 @@ impl AppView {
                             notice.detail = stage;
                         }
                     }
+                    TaskUpdate::VideoDownloadProgress(progress) => {
+                        // yt-dlp writes media and post-processing events on different pipes.
+                        // An already queued media update may arrive after finalizing begins.
+                        if progress.is_none()
+                            || self.tasks.video_download_progress
+                                != Some(process::VideoDownloadProgress::Finalizing)
+                        {
+                            self.tasks.video_download_progress = progress;
+                        }
+                    }
                     TaskUpdate::BackupProgress(progress) => self.update_backup_progress(progress),
                     TaskUpdate::Chunk(request, chunk) => self.update_chat_task(&request, chunk),
                 },
                 task_runtime::Event::Completed(done) => {
+                    self.tasks.video_download_progress = None;
                     let request = self.tasks.chat_request.take();
                     let result = done.result;
                     let task_retry = self.tasks.retry.take();

@@ -1074,27 +1074,30 @@ impl AppView {
         self.begin_scoped(
             TaskScope::Application,
             &format!("正在导入 {count} 个视频…"),
-            move |lib, cancel, _| {
+            move |lib, cancel, report| {
                 let mut videos = Vec::new();
                 let mut failed = Vec::new();
                 for link in &raw {
                     if cancel.load(Ordering::SeqCst) {
                         break;
                     }
+                    let _ = report.send(TaskUpdate::VideoDownloadProgress(None));
                     let result = (|| -> Result<video_jobs::DownloadedVideo> {
                         match process::resolve_video_link(link, &cancel)? {
                             process::VideoLink::External(source, url) => {
-                                let (path, used_credentials) = process::download_external_reported(
-                                    source,
-                                    &lib.root,
-                                    &url,
-                                    if source == process::VideoSource::YouTube {
-                                        browser
-                                    } else {
-                                        None
-                                    },
-                                    &cancel,
-                                )?;
+                                let (path, used_credentials) =
+                                    process::download_external_with_progress(
+                                        source,
+                                        &lib.root,
+                                        &url,
+                                        if source == process::VideoSource::YouTube {
+                                            browser
+                                        } else {
+                                            None
+                                        },
+                                        &cancel,
+                                        crate::task_controller::video_download_reporter(&report),
+                                    )?;
                                 let origin =
                                     clarora_gpui::video_source::Origin::from_link_for_path(
                                         &process::VideoLink::External(source, url),
@@ -1161,15 +1164,21 @@ impl AppView {
         let started = self.begin_scoped(
             TaskScope::Application,
             &format!("正在下载 {} 视频…", source.label()),
-            move |lib, cancel, _| {
+            move |lib, cancel, report| {
                 let (source, url) = match process::resolve_video_link(&url, &cancel)? {
                     process::VideoLink::External(source, url) => (source, url),
                     process::VideoLink::Bilibili(_) => {
                         anyhow::bail!("视频来源在下载前发生了变化")
                     }
                 };
-                match process::download_external_reported(source, &lib.root, &url, browser, &cancel)
-                {
+                match process::download_external_with_progress(
+                    source,
+                    &lib.root,
+                    &url,
+                    browser,
+                    &cancel,
+                    crate::task_controller::video_download_reporter(&report),
+                ) {
                     Ok((path, used_credentials)) => {
                         let video_origin = clarora_gpui::video_source::Origin::from_link_for_path(
                             &process::VideoLink::External(source, url),
@@ -1587,11 +1596,14 @@ impl AppView {
                 let retry_url = url.clone();
                 let retry_group = group.clone();
                 let browser = *browser;
-                browsers = browsers.child(
-                    Button::new(SharedString::from(format!("video-auth-{}", browser.id())))
-                        .label(browser.label())
-                        .outline()
-                        .on_click(move |_, window, cx| {
+                let button =
+                    Button::new(SharedString::from(format!("video-auth-{}", browser.id())));
+                let button = if cfg!(windows) && browser == process::YoutubeBrowser::Firefox {
+                    button.label("Firefox（推荐）").primary()
+                } else {
+                    button.label(browser.label()).outline()
+                };
+                browsers = browsers.child(button.on_click(move |_, window, cx| {
                             let _ = weak.update(cx, |this, cx| {
                                 let _ =
                                     this.lib.set_setting("youtube_cookie_browser", browser.id());
@@ -1612,7 +1624,7 @@ impl AppView {
             }
             let instructions = if cfg!(windows) {
                 format!(
-                    "请用这台电脑上 Firefox 的普通窗口打开 {} 并登录。已经登录时，直接点击 Firefox 重试。",
+                    "推荐在 Firefox 普通窗口打开 {} 并登录。也可以选择已登录的其他浏览器，部分 Chrome、Edge 等浏览器的 Cookie 可能受加密保护而无法读取。",
                     source.label()
                 )
             } else {

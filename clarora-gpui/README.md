@@ -459,7 +459,7 @@ YouTube、TikTok、微博、X、Facebook 和 Instagram 使用 yt-dlp 下载，�
 
 YouTube、抖音、TikTok、微博、X、Facebook 和 Instagram 下载结果记录平台、稳定作品 ID 和规范化链接；默认轻量备份只保存可重新下载的来源，恢复后点击“下载并播放”。手工关联的本地兜底文件会在收藏中显示“已保留本地原件”，并始终随轻量备份保留；其来源 sidecar 写入同目录的 `.<文件名>.clarora-video-source.json`。下载受网络、地区和视频可用性影响。
 
-YouTube 要求浏览器验证时，先在浏览器中登录 YouTube，再选择该浏览器让 yt-dlp 重试。Windows 上的登录导入使用 Firefox，旧版保存的 Chrome、Edge、Brave 等浏览器选择会自动忽略。应用会记住 Firefox 登录来源，可以在「导入视频」中清除。macOS 可以从验证弹窗里的浏览器按需选择。
+YouTube 要求浏览器验证时，先在浏览器中登录 YouTube，再选择该浏览器让 yt-dlp 重试。Windows 推荐 Firefox，也可以使用 Chrome、Edge、Brave、Vivaldi。部分较早版本的 Chrome 和 Edge 登录数据仍可读取，能否导入取决于浏览器里的 Cookie 是否可读和登录是否有效。若提示 Cookie 无法解密，可改用已登录 YouTube 的 Firefox。应用会记住你选择的浏览器，可以在「导入视频」中清除。macOS 可以从验证弹窗里的浏览器按需选择。
 
 ## 视频收藏与切换
 
