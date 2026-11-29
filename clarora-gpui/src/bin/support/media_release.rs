@@ -232,7 +232,7 @@ fn video_release(root: &Path, results: &mut Vec<Value>) -> Result<()> {
         .find(|item| item.path == keep)
         .context("protected favorite")?
         .keep_local = true;
-    collection.add_in_group_with_origin(&[link.clone()], None, "", Some(&origin))?;
+    collection.add_in_group_with_origin(std::slice::from_ref(&link), None, "", Some(&origin))?;
     collection.save(&lib)?;
     storage.upload_incremental_scope(&lib, &cancel, BackupScope::Light, |_| {})?;
 

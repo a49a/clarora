@@ -1892,11 +1892,11 @@ pub fn install_download_at(
         } else {
             None
         };
-        if let Err(error) = std::fs::rename(&canonical, &destination) {
+        if let Err(_rename_error) = std::fs::rename(&canonical, &destination) {
             // Cross-device fallback: copy next to the destination, then publish
             // by a same-directory rename so readers never see a partial file.
             #[cfg(unix)]
-            if error.raw_os_error() == Some(18) {
+            if _rename_error.raw_os_error() == Some(18) {
                 let temporary = destination.with_file_name(format!(".incoming-{}", Uuid::new_v4()));
                 let published = std::fs::copy(&canonical, &temporary)
                     .and_then(|_| std::fs::rename(&temporary, &destination));
@@ -1906,7 +1906,7 @@ pub fn install_download_at(
                 }
                 let _ = std::fs::remove_file(&canonical);
             } else {
-                return Err(error.into());
+                return Err(_rename_error.into());
             }
             #[cfg(windows)]
             {
@@ -1928,7 +1928,7 @@ pub fn install_download_at(
             }
             #[cfg(not(any(unix, windows)))]
             {
-                return Err(error.into());
+                return Err(_rename_error.into());
             }
         }
         #[cfg(windows)]
