@@ -665,10 +665,6 @@ impl RenderWorker {
                         Arc::as_ptr(&thread_signal) as *mut _,
                     );
                     let _ = ready_tx.send(Ok(()));
-                    // Prefer a native alpha-bearing packed format to avoid a
-                    // Rust per-pixel alpha pass. Older mpv builds may only
-                    // accept the baseline bgr0 format; keep that fallback.
-                    let mut alpha_format = true;
                     loop {
                         let (target, source, generation, dirty) = {
                             let mut state = thread_signal.state.lock().unwrap();
@@ -730,11 +726,7 @@ impl RenderWorker {
                             },
                             Param {
                                 kind: 18,
-                                data: if alpha_format {
-                                    c"bgra".as_ptr()
-                                } else {
-                                    c"bgr0".as_ptr()
-                                } as _,
+                                data: c"bgr0".as_ptr() as _,
                             },
                             Param {
                                 kind: 19,
@@ -753,17 +745,12 @@ impl RenderWorker {
                                 data: std::ptr::null_mut(),
                             },
                         ];
-                        let mut status = (api.render)(render, params.as_mut_ptr());
-                        if status < 0 && alpha_format {
-                            alpha_format = false;
-                            params[1].data = c"bgr0".as_ptr() as _;
-                            status = (api.render)(render, params.as_mut_ptr());
-                        }
+                        let status = (api.render)(render, params.as_mut_ptr());
                         ensure!(status >= 0, "视频帧渲染失败 ({status})");
-                        if !alpha_format {
-                            for pixel in buffer.chunks_exact_mut(4) {
-                                pixel[3] = 255;
-                            }
+                        // libmpv's bgr0 padding byte is undefined. The GPUI
+                        // video surface is opaque, including any letterboxing.
+                        for pixel in buffer.chunks_exact_mut(4) {
+                            pixel[3] = 255;
                         }
                         let image = image::RgbaImage::from_raw(width, height, buffer)
                             .context("视频帧大小")?;
@@ -780,8 +767,7 @@ impl RenderWorker {
                         state.frame_width = width;
                         state.frame_height = height;
                         state.render_stats.rendered_frames += 1;
-                        state.render_stats.pixel_format =
-                            if alpha_format { "bgra" } else { "bgr0" }.into();
+                        state.render_stats.pixel_format = "bgr0".into();
                         state.render_stats.render_microseconds +=
                             started.elapsed().as_micros() as u64;
                         state.render_stats.allocated_bytes +=

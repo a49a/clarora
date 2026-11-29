@@ -47,9 +47,17 @@ fn wait(
 fn save(path: &Path, state: &Playback) -> Result<()> {
     let image = state.frame.as_ref().context("missing decoded frame")?;
     let mut bytes = image.as_bytes(0).context("missing frame bytes")?.to_vec();
+    let nonopaque = bytes
+        .chunks_exact(4)
+        .filter(|pixel| pixel[3] != 255)
+        .count();
     ensure!(
-        bytes.chunks_exact(4).all(|pixel| pixel[3] == 255),
-        "libmpv packed video pixels are not opaque"
+        nonopaque == 0,
+        "libmpv packed video is {}x{} with {} nonopaque pixels ({})",
+        state.frame_width,
+        state.frame_height,
+        nonopaque,
+        state.render_stats.pixel_format
     );
     for pixel in bytes.chunks_exact_mut(4) {
         pixel.swap(0, 2);
@@ -260,6 +268,14 @@ pub fn run(lib: &Library, results: &mut Vec<Value>) -> Result<()> {
         },
     )?;
     save(&root.join("portrait.png"), &portrait_frame)?;
+    player.set_video_target(773, 517, true);
+    let odd_viewport = wait(
+        &player,
+        "portrait in odd viewport remains opaque",
+        &mut traces,
+        |s| s.frame_height == 517 && s.frame_revision > portrait_frame.frame_revision,
+    )?;
+    save(&root.join("portrait-odd-viewport.png"), &odd_viewport)?;
     let large = root.join("4k.mp4");
     process::run(
         &ffmpeg,
@@ -376,6 +392,31 @@ pub fn run(lib: &Library, results: &mut Vec<Value>) -> Result<()> {
         &mut traces,
         |s| s.path == fixture.to_string_lossy() && s.frame.is_some() && s.position > 0.1,
     )?;
+    if let Some(sample) = std::env::var_os("CLARORA_VIDEO_RENDER_SAMPLE") {
+        let sample = std::path::PathBuf::from(sample).canonicalize()?;
+        // Non-round viewport dimensions exercise the actual imported video's
+        // stride and aspect ratio rather than assuming a common 16:9 size.
+        player.set_video_target(773, 517, true);
+        player.open_range(&sample, 0., 0., true);
+        let state = wait(
+            &player,
+            "imported sample publishes visible pixels",
+            &mut traces,
+            |s| s.path == sample.to_string_lossy() && s.paused && s.frame.is_some(),
+        )?;
+        let pixels = state
+            .frame
+            .as_ref()
+            .and_then(|image| image.as_bytes(0))
+            .context("导入视频无帧数据")?;
+        ensure!(
+            pixels
+                .chunks_exact(4)
+                .any(|pixel| pixel[..3].iter().any(|&channel| channel > 16)),
+            "导入视频的首帧没有可见像素"
+        );
+        save(&root.join("imported-sample.png"), &state)?;
+    }
     let closing = Instant::now();
     drop(player);
     ensure!(
@@ -385,7 +426,7 @@ pub fn run(lib: &Library, results: &mut Vec<Value>) -> Result<()> {
     traces.push(
         json!({"stage":"active renderer shutdown","elapsed_ms":closing.elapsed().as_millis()}),
     );
-    let evidence = json!({"fixture":fixture,"ffmpeg":ffmpeg,"ffmpeg_args":args,"traces":traces,"images":["1080p.png","square-viewport.png","reshown.png","portrait.png","4k-capped.png"],"render_backend":"libmpv software frame API; hardware decoder is separately reported","checks":["dynamic viewport","paused resize","aspect ratio","portrait source","source and memory cap","broadcast notifications","immutable published pixels","hidden surface no frames","show resumes","stop clears","manual and automatic software fallback","EOF clears","audio-only no frames","preloader no frames","active render shutdown"]});
+    let evidence = json!({"fixture":fixture,"ffmpeg":ffmpeg,"ffmpeg_args":args,"traces":traces,"images":["1080p.png","square-viewport.png","reshown.png","portrait.png","portrait-odd-viewport.png","4k-capped.png"],"render_backend":"libmpv software frame API; hardware decoder is separately reported","checks":["dynamic viewport","paused resize","aspect ratio","portrait source","source and memory cap","broadcast notifications","immutable published pixels","hidden surface no frames","show resumes","stop clears","manual and automatic software fallback","EOF clears","audio-only no frames","preloader no frames","active render shutdown"]});
     fs::write(
         root.join("evidence.json"),
         serde_json::to_vec_pretty(&evidence)?,

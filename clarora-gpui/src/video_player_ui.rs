@@ -265,7 +265,34 @@ impl AppView {
     ) -> impl IntoElement {
         let ui = self.ui_lang;
         let active = self.video_is_active();
-        let frame = self.media.snapshot.frame.clone().filter(|_| active);
+        let state = &self.media.snapshot;
+        let audio_only = active
+            && state.tracks.iter().any(|track| track["type"] == "audio")
+            && !state
+                .tracks
+                .iter()
+                .any(|track| track["type"] == "video" && track["albumart"] != true);
+        let frame = state.frame.clone().filter(|_| active && !audio_only);
+        let message = if !active {
+            ui.text(
+                "导入或选择视频后开始学习",
+                "Importa o selecciona un vídeo para estudiar",
+            )
+        } else if audio_only {
+            ui.text(
+                "此文件只有声音或封面，没有可播放的视频画面。",
+                "Este archivo tiene audio o portada, pero no imagen de vídeo reproducible.",
+            )
+        } else if !state.error.is_empty() {
+            ui.text(
+                "无法显示视频画面。",
+                "No se puede mostrar la imagen del vídeo.",
+            )
+        } else if state.eof {
+            ui.text("播放已结束", "Reproducción finalizada")
+        } else {
+            ui.text("正在等待视频画面…", "Esperando la imagen del vídeo…")
+        };
         let active_caption = self.video_active_caption(active);
         div()
             .relative()
@@ -301,20 +328,21 @@ impl AppView {
                         .justify_center()
                         .gap_3()
                         .text_color(rgb(0x9bafa4))
-                        .child(ui.text(
-                            "导入或选择视频后开始学习",
-                            "Importa o selecciona un vídeo para estudiar",
-                        ))
-                        .child(
-                            self.button(
-                                "video-picture-import",
-                                ui.text("＋ 导入视频", "＋ Importar vídeo"),
-                                Action::VideoImport,
-                                cx,
+                        .px_4()
+                        .text_center()
+                        .child(message)
+                        .when(!active, |notice| {
+                            notice.child(
+                                self.button(
+                                    "video-picture-import",
+                                    ui.text("＋ 导入视频", "＋ Importar vídeo"),
+                                    Action::VideoImport,
+                                    cx,
+                                )
+                                .primary()
+                                .disabled(self.tasks.foreground.is_running()),
                             )
-                            .primary()
-                            .disabled(self.tasks.foreground.is_running()),
-                        ),
+                        }),
                 )
             })
             .when(!active_caption.is_empty(), |v| {
