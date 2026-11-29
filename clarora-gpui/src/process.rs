@@ -7,7 +7,7 @@ use std::{
     fs,
     io::Read,
     path::{Path, PathBuf},
-    process::{Command, Stdio},
+    process::{Command, Output, Stdio},
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
@@ -116,6 +116,19 @@ pub fn run(
     cancel: &Cancel,
     timeout: Duration,
 ) -> Result<String> {
+    let output = run_output(executable, args, cancel, timeout)?;
+    if !output.status.success() {
+        return Err(command_failure(executable, &output.stderr));
+    }
+    String::from_utf8(output.stdout).context("命令输出不是 UTF-8")
+}
+
+fn run_output(
+    executable: &Path,
+    args: &[String],
+    cancel: &Cancel,
+    timeout: Duration,
+) -> Result<Output> {
     ensure!(!cancel.load(Ordering::SeqCst), "已取消");
     let mut cmd = Command::new(executable);
     cmd.args(args)
@@ -196,13 +209,19 @@ pub fn run(
             "任务超时，已停止"
         })
     }
-    ensure!(
-        status.success(),
+    Ok(Output {
+        status,
+        stdout: out,
+        stderr: err,
+    })
+}
+
+fn command_failure(executable: &Path, stderr: &[u8]) -> anyhow::Error {
+    anyhow::anyhow!(
         "{} 执行失败：{}",
         executable.file_name().unwrap_or_default().to_string_lossy(),
-        String::from_utf8_lossy(&err[err.len().saturating_sub(4000)..])
-    );
-    String::from_utf8(out).context("命令输出不是 UTF-8")
+        String::from_utf8_lossy(&stderr[stderr.len().saturating_sub(4000)..])
+    )
 }
 pub fn normalize_bilibili(input: &str) -> Result<String> {
     let text = input.trim();
@@ -461,9 +480,13 @@ pub const YOUTUBE_BROWSERS: &[YoutubeBrowser] = &[
 pub const YOUTUBE_BROWSERS: &[YoutubeBrowser] = &[YoutubeBrowser::Firefox];
 #[cfg(not(any(target_os = "macos", target_os = "windows")))]
 pub const YOUTUBE_BROWSERS: &[YoutubeBrowser] = &[YoutubeBrowser::Chrome, YoutubeBrowser::Firefox];
-pub fn is_video_auth_error(error: &anyhow::Error) -> bool {
-    let text = format!("{error:#}");
-    text.contains("Sign in to confirm") || text.contains("--cookies-from-browser")
+pub fn should_prompt_video_auth(browser: Option<YoutubeBrowser>, error: &anyhow::Error) -> bool {
+    browser.is_none() && is_video_auth_error(error)
+}
+
+fn is_video_auth_error(error: &anyhow::Error) -> bool {
+    let text = format!("{error:#}").to_ascii_lowercase();
+    text.contains("sign in to confirm") || text.contains("use --cookies-from-browser")
 }
 pub fn normalize_youtube(input: &str) -> Result<String> {
     let link = share_link(input.trim()).context("请输入完整 YouTube 视频链接")?;
@@ -714,28 +737,65 @@ fn download_into(
             "--".into(),
             url.to_owned(),
         ]);
-        let output = run(&yt, &args, cancel, Duration::from_secs(1800))
+        let output = run_output(&yt, &args, cancel, Duration::from_secs(1800))
             .map_err(|error| describe_browser_download_error(browser, error))?;
-        ensure!(!cancel.load(Ordering::SeqCst), "已取消");
-        let file = output
-            .lines()
-            .filter_map(|line| serde_json::from_str::<String>(line).ok())
-            .next_back()
-            .context("下载器未返回完整视频")?;
-        let path = PathBuf::from(file).canonicalize()?;
-        ensure!(
-            path.is_file()
-                && path.starts_with(directory.canonicalize()?)
-                && path.extension().and_then(|s| s.to_str()) == Some("mp4")
-                && fs::metadata(&path)?.len() > 0,
-            "下载结果无效"
-        );
-        Ok(path)
+        check_cancel(cancel)?;
+        if output.status.success() {
+            return finished_download_path(directory, output.stdout);
+        }
+
+        let failure =
+            describe_browser_download_error(browser, command_failure(&yt, &output.stderr));
+        // yt-dlp can return 1 for a missing subtitle even after moving the merged media.
+        if output.status.code() != Some(1)
+            || !String::from_utf8_lossy(&output.stderr).lines().any(|line| {
+                line.trim_start()
+                    .starts_with("WARNING: Skipping embedding ")
+                    && line
+                        .trim_end()
+                        .ends_with(" subtitle because the file is missing")
+            })
+        {
+            return Err(failure);
+        }
+
+        let recovered = (|| {
+            let path = finished_download_path(directory, output.stdout)?;
+            let probe = tool("ffprobe")?;
+            require_video_picture(&probe, &path, cancel)?;
+            ensure!(
+                has_media_stream(&probe, &path, "a:0", cancel)?,
+                "成品缺少音轨"
+            );
+            Ok::<_, anyhow::Error>(path)
+        })();
+        check_cancel(cancel)?;
+        recovered.map_err(|error| {
+            failure.context(format!("字幕下载失败且无法验证音视频成品：{error:#}"))
+        })
     })();
     if result.is_err() {
         let _ = fs::remove_dir_all(directory);
     }
     result
+}
+
+fn finished_download_path(directory: &Path, stdout: Vec<u8>) -> Result<PathBuf> {
+    let text = String::from_utf8(stdout).context("命令输出不是 UTF-8")?;
+    let file = text
+        .lines()
+        .filter_map(|line| serde_json::from_str::<String>(line).ok())
+        .next_back()
+        .context("下载器未返回完整视频")?;
+    let path = PathBuf::from(file).canonicalize()?;
+    ensure!(
+        path.is_file()
+            && path.starts_with(directory.canonicalize()?)
+            && path.extension().and_then(|s| s.to_str()) == Some("mp4")
+            && fs::metadata(&path)?.len() > 0,
+        "下载结果无效"
+    );
+    Ok(path)
 }
 
 fn describe_browser_download_error(
@@ -928,6 +988,16 @@ fn download_youtube_cached(
             .map_err(|error| {
                 if error.to_string().contains("challenge solving failed") {
                     error.context("YouTube 的 JavaScript 挑战求解失败。请检查 Deno，并更新带有内置 EJS 脚本的官方 yt-dlp。")
+                } else if let Some(browser) = browser
+                    && is_video_auth_error(&error)
+                {
+                    let name = browser.label();
+                    let steps = if browser == YoutubeBrowser::Firefox {
+                        "请在 Firefox 普通窗口确认同一视频能播放，从菜单完全退出 Firefox 后再试。".into()
+                    } else {
+                        format!("请在 {name} 普通窗口确认同一视频能播放后再试。")
+                    };
+                    error.context(format!("已用 {name} 重试，YouTube 仍要求验证。{steps}"))
                 } else {
                     error
                 }
@@ -997,13 +1067,17 @@ fn cache_source_matches(path: &Path, url: &str) -> bool {
 
 fn has_video_picture(probe: &Path, path: &Path, cancel: &Cancel) -> Result<bool> {
     // Uppercase V excludes attached cover art, thumbnails and still pictures.
+    has_media_stream(probe, path, "V:0", cancel)
+}
+
+fn has_media_stream(probe: &Path, path: &Path, selector: &str, cancel: &Cancel) -> Result<bool> {
     let args = [
         "-v",
         "error",
         "-protocol_whitelist",
         "file",
         "-select_streams",
-        "V:0",
+        selector,
         "-show_entries",
         "stream=index",
         "-of",

@@ -151,11 +151,19 @@ pub fn run(lib: &Library, results: &mut Vec<Value>) -> Result<()> {
         "ERROR: [youtube] fixture: Sign in to confirm you’re not a bot. Use --cookies-from-browser or --cookies"
     );
     ensure!(
-        process::is_video_auth_error(&auth),
-        "未识别 YouTube 登录验证错误"
+        process::should_prompt_video_auth(None, &auth)
+            && !process::should_prompt_video_auth(Some(process::YoutubeBrowser::Firefox), &auth),
+        "登录来源只能在尚未尝试浏览器时询问"
     );
+    results.push(json!({
+        "workflow": "YouTube 登录验证在首次失败时提示，Firefox 重试失败时不循环",
+        "passed": true
+    }));
     ensure!(
-        !process::is_video_auth_error(&anyhow::anyhow!("ERROR: [youtube] fixture: Private video")),
+        !process::should_prompt_video_auth(
+            None,
+            &anyhow::anyhow!("ERROR: [youtube] fixture: Private video"),
+        ),
         "普通下载失败被误判为登录验证"
     );
     use process::YoutubeBrowser;
@@ -527,6 +535,24 @@ fn download_fixtures(library: &Library) -> Result<std::path::PathBuf> {
             ],
         ),
         (
+            "video-and-audio.mp4",
+            vec![
+                "-f",
+                "lavfi",
+                "-i",
+                "testsrc2=size=96x64:rate=4:duration=1",
+                "-f",
+                "lavfi",
+                "-i",
+                "sine=frequency=440:duration=1",
+                "-c:v",
+                "libx264",
+                "-c:a",
+                "aac",
+                "-shortest",
+            ],
+        ),
+        (
             "audio.mp4",
             vec![
                 "-f",
@@ -667,9 +693,32 @@ case "$*" in
             while [ ! -f "$marker.race/release" ]; do sleep 0.02; done
             exit 8
         fi ;;
-    *AUTHFIXTURE*)
-        echo "ERROR: [youtube] AUTHFIXTURE: Sign in to confirm you’re not a bot. Use --cookies-from-browser or --cookies for the authentication." >&2
+    *AUTHFIXTURE*|*FIREFOXAUTH*)
+        case "$*" in
+            *FIREFOXAUTH) [ "$browser" = firefox ] || exit 6 ;;
+            *) [ -z "$browser" ] || exit 6 ;;
+        esac
+        echo "ERROR: [youtube] fixture: Sign in to confirm you’re not a bot. Use --cookies-from-browser or --cookies for the authentication." >&2
         exit 7 ;;
+    *SUBTLSGOOD1|*SUBTLSNONE1|*SUBTLSMUTE1|*VIDTLSFAIL1)
+        [ "$browser" = firefox ] || exit 6
+        echo 'ERROR: [download] Got error: curl: (35) BoringSSL SSL_connect: Connection closed abruptly' >&2
+        case "$*" in
+            *VIDTLSFAIL1) ;;
+            *) echo 'WARNING: Skipping embedding en subtitle because the file is missing' >&2 ;;
+        esac
+        case "$*" in
+            *SUBTLSNONE1) ;;
+            *SUBTLSMUTE1)
+                file="$dir/Subtitle fixture.mp4"
+                cp "$fixtures/video.mp4" "$file"
+                printf '"%s"\n' "$file" ;;
+            *)
+                file="$dir/Subtitle fixture.mp4"
+                cp "$fixtures/video-and-audio.mp4" "$file"
+                printf '"%s"\n' "$file" ;;
+        esac
+        exit 1 ;;
     *EJSFAILURE1*)
         [ "$browser" = firefox ] || exit 6
         echo "WARNING: [youtube] EJSFAILURE1: n challenge solving failed" >&2
@@ -734,12 +783,29 @@ printf '"%s"\n' "$file"
         )
         .unwrap_err();
         ensure!(
-            process::is_video_auth_error(&auth_error),
+            process::should_prompt_video_auth(None, &auth_error),
             "未识别 YouTube 登录验证错误"
         );
         ensure!(
             fs::read_dir(&cache)?.count() == cached,
             "登录验证失败未清理临时目录"
+        );
+        let firefox = process::YoutubeBrowser::Firefox;
+        let retry_error = process::download_external_reported(
+            process::VideoSource::YouTube,
+            &lib.root,
+            "https://youtu.be/FIREFOXAUTH",
+            Some(firefox),
+            &process::cancel_token(),
+        )
+        .expect_err("Firefox 登录被 YouTube 拒绝时不能报告成功");
+        let retry_detail = format!("{retry_error:#}");
+        ensure!(
+            retry_detail.contains("已用 Firefox 重试")
+                && retry_detail.contains("Sign in to confirm")
+                && !process::should_prompt_video_auth(Some(firefox), &retry_error)
+                && fs::read_dir(&cache)?.count() == cached,
+            "Firefox 重试失败应保留原因并清理临时目录：{retry_detail}"
         );
         let ejs_error = process::download_external_reported(
             process::VideoSource::YouTube,
@@ -753,7 +819,7 @@ printf '"%s"\n' "$file"
         ensure!(
             ejs_detail.contains("JavaScript 挑战")
                 && ejs_detail.contains("n challenge solving failed")
-                && !process::is_video_auth_error(&ejs_error)
+                && !process::should_prompt_video_auth(None, &ejs_error)
                 && fs::read_dir(&cache)?.count() == cached,
             "挑战失败应提供诊断、保留工具错误并清理临时目录：{ejs_detail}"
         );
@@ -774,6 +840,43 @@ printf '"%s"\n' "$file"
             fs::read_dir(&cache)?.count() == cached + 1,
             "Cookie 重试未使用独立缓存"
         );
+        let subtitle_root = lib.root.join("subtitle-download-recovery");
+        let subtitle_cache = subtitle_root.join("downloads/remote-youtube");
+        let recover_subtitles = |id| {
+            process::download_external_reported(
+                process::VideoSource::YouTube,
+                &subtitle_root,
+                &format!("https://youtu.be/{id}"),
+                Some(firefox),
+                &process::cancel_token(),
+            )
+        };
+        let (subtitle_video, credentials) = recover_subtitles("SUBTLSGOOD1")?;
+        ensure!(
+            credentials
+                && fs::read(&subtitle_video)? == fs::read(fixtures.join("video-and-audio.mp4"))?,
+            "字幕失败后没有保留已完成的音视频文件"
+        );
+        video_source::stamp_path(
+            &subtitle_video,
+            &video_source::Origin::parse_url("https://youtu.be/SUBTLSGOOD1")?,
+        );
+        ensure!(
+            recover_subtitles("SUBTLSGOOD1")? == (subtitle_video, false),
+            "字幕降级后的音视频缓存不能复用"
+        );
+        for id in ["SUBTLSNONE1", "SUBTLSMUTE1", "VIDTLSFAIL1"] {
+            let error = recover_subtitles(id).expect_err("未验证的结果不能视为下载成功");
+            ensure!(
+                format!("{error:#}").contains("SSL_connect")
+                    && fs::read_dir(&subtitle_cache)?.count() == 2,
+                "应保留下载器错误且清理暂存目录：{id} {error:#}"
+            );
+        }
+        results.push(json!({
+            "workflow":"YouTube 字幕连接失败时保留已合并的音视频，真正的失败不能发布",
+            "passed":true
+        }));
         let cookie_failures = [
             (
                 "EDGECOPY001",
@@ -814,7 +917,7 @@ printf '"%s"\n' "$file"
             ensure!(
                 message.contains(expected)
                     && (browser != process::YoutubeBrowser::Edge || !message.contains("Chrome"))
-                    && !process::is_video_auth_error(&error),
+                    && !process::should_prompt_video_auth(None, &error),
                 "{browser:?} 下载失败提示错误：{message}"
             );
             if ["EDGEDPAPI01", "EDGENOFILE1"].contains(&id) {
@@ -860,7 +963,7 @@ printf '"%s"\n' "$file"
         )
         .unwrap_err();
         ensure!(
-            !process::is_video_auth_error(&failed),
+            !process::should_prompt_video_auth(None, &failed),
             "普通下载失败被误判为登录验证"
         );
         ensure!(

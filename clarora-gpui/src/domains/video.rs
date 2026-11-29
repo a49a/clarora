@@ -1190,7 +1190,7 @@ impl AppView {
                     }
                     Err(error)
                         if source == process::VideoSource::YouTube
-                            && process::is_video_auth_error(&error) =>
+                            && process::should_prompt_video_auth(browser, &error) =>
                     {
                         Ok(Outcome::VideoAuthRequired(
                             url,
@@ -1612,7 +1612,7 @@ impl AppView {
             }
             let instructions = if cfg!(windows) {
                 format!(
-                    "请先在这台电脑上用 Firefox 打开 {} 并登录，再点 Firefox 重试。",
+                    "请用这台电脑上 Firefox 的普通窗口打开 {} 并登录。已经登录时，直接点击 Firefox 重试。",
                     source.label()
                 )
             } else {
