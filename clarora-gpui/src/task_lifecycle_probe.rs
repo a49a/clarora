@@ -464,6 +464,10 @@ impl Probe {
                         },
                     ],
                 };
+                for (index, path) in [(0, &first), (1, &second)] {
+                    clarora_gpui::video_source::Origin::from_bilibili_series(&series, index)?
+                        .write_sidecar(path)?;
+                }
                 let mut videos = video_library::Collection::load(&app.lib)?;
                 let ids = videos.add_in_group(
                     std::slice::from_ref(&first),
