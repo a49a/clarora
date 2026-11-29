@@ -1,4 +1,12 @@
 fn main() {
+    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows")
+        && std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc")
+    {
+        // GPUI builds the first window on the main thread. Leave headroom
+        // for the larger frames produced by unoptimized debug builds.
+        println!("cargo:rustc-link-arg-bin=clarora-gpui=/STACK:33554432");
+    }
+
     #[cfg(windows)]
     {
         use std::{env, fs, path::PathBuf};

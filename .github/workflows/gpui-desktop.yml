@@ -58,9 +58,6 @@ jobs:
   windows:
     runs-on: windows-2022
     timeout-minutes: 100
-    env:
-      # GPUI's first Windows frame exceeds the 1 MiB MSVC default stack.
-      RUSTFLAGS: "-C link-arg=/STACK:16777216"
     defaults:
       run:
         shell: pwsh
@@ -90,9 +87,8 @@ jobs:
       - run: cargo check --locked --all-targets
       - run: cargo clippy --locked --all-targets -- -D warnings
       - name: Build debug binaries and run hidden-window UI smoke
-        # The hidden debug frame currently overflows the Windows stack before it
-        # can write its report. Keep the artifact non-blocking; the installer
-        # verification below launches the real packaged app as the release gate.
+        # Keep hidden-window diagnostics non-blocking on hosted runners.
+        # The installer verification below launches the packaged app.
         continue-on-error: true
         timeout-minutes: 15
         run: |

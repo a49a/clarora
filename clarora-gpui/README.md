@@ -47,7 +47,7 @@ cargo run --manifest-path clarora-gpui/Cargo.toml --locked
 
 需要 Rust 1.93.1。macOS 需要 Xcode Command Line Tools；Windows 使用 Rust MSVC 工具链、Visual Studio 2022 的 C++ 桌面开发工作负载与 Windows SDK。统一入口 `npm run gpui` 还需要 Node.js。
 
-也可以在仓库根目录统一执行 `npm run gpui`（macOS / Windows 相同，需要 Node；脚本会自动调用 `dev.sh` 或 `dev.ps1`）。macOS 仍可直接运行 `sh clarora-gpui/scripts/dev.sh` 或 `make gpui`，Windows 仍可直接运行 `powershell -File clarora-gpui/scripts/dev.ps1`。首次启动需要联网安装固定版本的 PDFium，之后直接复用本机文件。Windows 的开发启动使用系统自带的 PowerShell、`curl.exe` 和 `tar.exe`，无需安装 Python。macOS 会打包带 Dock 图标的调试 `.app` 再启动。
+也可以在仓库根目录统一执行 `npm run gpui`（macOS / Windows 相同，需要 Node；脚本会自动调用 `dev.sh` 或 `dev.ps1`）。macOS 仍可直接运行 `sh clarora-gpui/scripts/dev.sh` 或 `make gpui`，Windows 仍可直接运行 `powershell -File clarora-gpui/scripts/dev.ps1`。首次启动需要联网安装固定版本的 PDFium，之后直接复用本机文件。Windows 的开发启动使用系统自带的 PowerShell、`curl.exe` 和 `tar.exe`，无需安装 Python。Windows 会编译并启动 `clarora-gpui/target/debug/clarora-gpui.exe`，构建时自动为 GPUI 窗口线程预留足够的栈空间。macOS 会打包带 Dock 图标的调试 `.app` 再启动。
 
 开发启动脚本会提示缺失或不可用的 Cargo、macOS 开发工具和首次安装 PDFium 所需的工具。Windows 构建若报告缺少 `link.exe` 或 Windows SDK，请用 Visual Studio Installer 安装「使用 C++ 的桌面开发」工作负载及 Windows SDK。
 
