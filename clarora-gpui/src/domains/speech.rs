@@ -180,7 +180,7 @@ fn native_clipboard_image() -> Option<Vec<u8>> {
             continue;
         }
         let size = unsafe { GlobalSize(handle) };
-        if size < 40 || size > 30 * 1024 * 1024 {
+        if !(40..=30 * 1024 * 1024).contains(&size) {
             continue;
         }
         let pointer = unsafe { GlobalLock(handle) };
