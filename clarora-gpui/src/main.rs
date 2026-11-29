@@ -2149,6 +2149,15 @@ fn main() -> Result<()> {
         return Ok(());
     }
     if let Some(path) = &startup.runtime {
+        #[cfg(windows)]
+        unsafe {
+            use windows_sys::Win32::System::Diagnostics::Debug::{
+                GetErrorMode, SEM_FAILCRITICALERRORS, SEM_NOGPFAULTERRORBOX, SetErrorMode,
+            };
+            // The diagnostic runs in a separate process. Return loader errors
+            // as component failures even when an executable or DLL is corrupt.
+            SetErrorMode(GetErrorMode() | SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX);
+        }
         let report = clarora_gpui::runtime::check(path)?;
         ensure!(report.passed, "运行环境检查失败，详情见 {}", path.display());
         return Ok(());

@@ -40,6 +40,12 @@ pub fn library_candidates(names: &[&str]) -> Vec<PathBuf> {
                 paths.push(Path::new(dir).join(name));
             }
         }
+        #[cfg(windows)]
+        if let Some(path) = std::env::var_os("PATH") {
+            for dir in std::env::split_paths(&path).filter(|dir| dir.is_absolute()) {
+                paths.extend(names.iter().map(|name| dir.join(name)));
+            }
+        }
         paths.extend(names.iter().map(PathBuf::from));
     }
     paths
