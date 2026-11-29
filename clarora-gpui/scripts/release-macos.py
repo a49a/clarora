@@ -291,6 +291,11 @@ class Assembler:
         required = {"libmpv": "libmpv.2.dylib", "pdfium": "libpdfium.dylib", "ffmpeg": "tools/ffmpeg", "ffprobe": "tools/ffprobe", "asr": "tools/clarora-asr", "tts": "tools/clarora-tts", "ggml_cpu": "tools/libggml-cpu.so"}
         for component, relative in required.items():
             self.copy(path(self.config["components"][component]), self.macos / relative)
+        if deno := self.config["components"].get("deno"):
+            deno_binary = path(deno)
+            if not macho(deno_binary):
+                raise RuntimeError("components.deno must be a native Mach-O executable")
+            self.copy(deno_binary, self.macos / "tools/deno")
         downloader = path(self.config["components"]["yt_dlp"])
         if macho(downloader):
             self.copy(downloader, self.macos / "tools/yt-dlp")
@@ -349,6 +354,7 @@ def main():
     parser.add_argument("--build-number", type=int, default=1)
     parser.add_argument("--sign-identity", default="-", help="Developer ID identity, or '-' for local ad-hoc signing")
     parser.add_argument("--notarize-profile", help="Existing notarytool Keychain profile; requires Developer ID signing")
+    parser.add_argument("--require-deno", action="store_true", help="Require bundled Deno for YouTube imports")
     parser.add_argument("--dmg", action="store_true", help="Also create an Applications-link drag-to-install DMG")
     args = parser.parse_args()
     if platform.system() != "Darwin":
@@ -366,6 +372,8 @@ def main():
     config = json.loads(args.runtime_config.read_text())
     if config.get("schema_version") != 1:
         parser.error("runtime-config schema_version must be 1")
+    if args.require_deno and not config["components"].get("deno"):
+        parser.error("--require-deno needs components.deno in the runtime config")
     if not args.binary:
         subprocess.run(["cargo", "build", "--manifest-path", str(ROOT / "Cargo.toml"), "--locked", "--offline", "--release", "--bin", "clarora-gpui"], check=True)
     binary = args.binary.resolve(strict=True) if args.binary else ROOT / "target/release/clarora-gpui"
@@ -375,12 +383,21 @@ def main():
         manifest = assembler.assemble(binary)
         # Sign each nested image before the outer app. Hardened runtime only for Developer ID.
         options = [] if args.sign_identity == "-" else ["--options", "runtime", "--timestamp"]
+        deno_relative = "Contents/MacOS/tools/deno"
+        deno_entitlements = Path(temporary) / "deno-entitlements.plist"
+        if options and deno_relative in assembler.records:
+            with deno_entitlements.open("wb") as stream:
+                plistlib.dump({"com.apple.security.cs.allow-jit": True}, stream)
         for relative in sorted(assembler.records, key=lambda p: p.count("/"), reverse=True):
-            run(["/usr/bin/codesign", "--force", "--sign", args.sign_identity, *options, app / relative])
+            entitlements = ["--entitlements", deno_entitlements] if relative == deno_relative and deno_entitlements.is_file() else []
+            run(["/usr/bin/codesign", "--force", "--sign", args.sign_identity, *options, *entitlements, app / relative])
         write_manifest(app, manifest)
         run(["/usr/bin/codesign", "--force", "--sign", args.sign_identity, *options, app])
         run(["/usr/bin/codesign", "--verify", "--deep", "--strict", app])
-        run([sys.executable, ROOT / "scripts/verify-macos-package.py", app, "--evidence", output / "verification"])
+        verify = [sys.executable, ROOT / "scripts/verify-macos-package.py", app, "--evidence", output / "verification"]
+        if args.require_deno:
+            verify.append("--require-deno")
+        run(verify)
         if args.notarize_profile:
             upload = Path(temporary) / "notarization.zip"
             run(["/usr/bin/ditto", "-c", "-k", "--keepParent", app, upload])

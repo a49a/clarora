@@ -144,6 +144,13 @@ def verify(args, report):
         raise RuntimeError("FFmpeg fixture missing audio/video")
     commands.append(probe)
     commands.append(execute([tools / "yt-dlp", "--ignore-config", "--version"], env))
+    deno = tools / "deno"
+    if args.require_deno and not deno.is_file():
+        raise RuntimeError("Required bundled Deno is missing")
+    if deno.is_file():
+        deno_env = dict(env, DENO_DIR=str(evidence / "deno-cache"), DENO_NO_UPDATE_CHECK="1")
+        commands.append(execute([deno, "--version"], deno_env))
+        commands.append(execute([deno, "eval", "if (1 + 1 !== 2) throw new Error('Cannot evaluate JavaScript')"], deno_env))
     python_home = app / "Contents/Resources/python"
     if python_home.is_dir():
         interpreters = sorted((python_home / "bin").glob("python*"))
@@ -210,6 +217,7 @@ def main():
     parser.add_argument("app", type=Path)
     parser.add_argument("--evidence", type=Path, required=True)
     parser.add_argument("--launch-seconds", type=float, default=0)
+    parser.add_argument("--require-deno", action="store_true", help="Require and exercise bundled Deno")
     args = parser.parse_args()
     args.evidence.mkdir(parents=True, exist_ok=True)
     report = {"schema_version": 1, "passed": False, "app": str(args.app.resolve()), "checked_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}

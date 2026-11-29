@@ -12,12 +12,12 @@
 python3 scripts/release-macos.py \
   --runtime-config /absolute/path/runtime.json \
   --output ../../artifacts/clarora/gpui/macos/release-001 \
-  --dmg
+  --require-deno --dmg
 ```
 
 输出目录必须是工作区 `artifacts/clarora/` 下尚不存在的新目录。默认执行 `cargo build --release --locked --offline`，收集 Mach-O 传递依赖及 GGML CPU 后端，重写包内加载路径，生成图标、许可证与清单，再逐项签名和校验。`--binary` 仅用于明确复用已构建二进制，来源会写入清单。
 
-`yt-dlp` 可配置已校验的独立可执行文件；开发机只有 Python 版本时，构建流程可随包收集解释器、标准库、模块与依赖，使用原生启动器隔离 Python 环境，不要求用户安装 Python。配置和收集结果均须通过真实提取检查。
+`yt-dlp` 可配置已校验的独立可执行文件；开发机只有 Python 版本时，构建流程可随包收集解释器、标准库、模块与依赖，使用原生启动器隔离 Python 环境，不要求用户安装 Python。配置和收集结果均须通过真实提取检查。包含 YouTube 导入的分发包应配置 `components.deno`，将已校验版本随包打入，并使用带内置 EJS 的官方 yt-dlp。
 
 产物包含 `.app`、ZIP、可选拖放安装 DMG，以及校验和与构建清单。默认使用本地 ad-hoc 签名。正式签名需显式传入 `--sign-identity 'Developer ID Application: …'`，公证另需 `--notarize-profile <已有的 notarytool profile>`。脚本不会创建凭证或默认提交公证。
 
@@ -25,7 +25,7 @@ python3 scripts/release-macos.py \
 python3 scripts/verify-macos-package.py \
   ../../artifacts/clarora/gpui/macos/release-001/Clarora.app \
   --evidence ../../artifacts/clarora/gpui/macos/verify-001 \
-  --launch-seconds 3
+  --require-deno --launch-seconds 3
 ```
 
 校验在隔离 HOME、精简 PATH 且没有开发机 Python／DYLD 配置的环境执行：签名、架构、最低系统版本、依赖闭包、文件哈希、FFmpeg 编解码、ffprobe、yt-dlp 本机 HTTP 提取、语音辅助程序加载、播放器与 PDFium 初始化。GUI 冒烟只启动本次独立进程，不操作已有应用；它不替代界面交互和真实声卡验收。解压 ZIP 到含空格／中文的新目录后，应再次执行同一校验。当前实际验证范围为 macOS arm64。

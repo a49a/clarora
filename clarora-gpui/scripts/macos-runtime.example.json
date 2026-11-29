@@ -9,6 +9,7 @@
     "ffmpeg": "/opt/homebrew/bin/ffmpeg",
     "ffprobe": "/opt/homebrew/bin/ffprobe",
     "yt_dlp": "/absolute/path/to/checksum-verified/yt-dlp_macos",
+    "deno": "/absolute/path/to/checksum-verified/deno",
     "pdfium": "/absolute/path/to/checksum-verified/libpdfium.dylib",
     "asr": "/absolute/path/to/just-built/clarora-asr",
     "tts": "/absolute/path/to/just-built/clarora-tts",
@@ -29,8 +30,8 @@
     },
     {
       "name": "yt-dlp",
-      "version": "2026.08.19",
-      "source": "https://github.com/yt-dlp/yt-dlp/releases/tag/2026.08.19",
+      "version": "2026.11.23",
+      "source": "https://github.com/yt-dlp/yt-dlp/releases/tag/2026.11.23",
       "roots": [
         "/absolute/path/to/checksum-verified/yt-dlp_macos"
       ],
@@ -38,6 +39,13 @@
         "/absolute/path/to/yt-dlp-LICENSE",
         "/absolute/path/to/standalone-THIRD_PARTY_LICENSES"
       ]
+    },
+    {
+      "name": "deno",
+      "version": "2.9.8",
+      "source": "https://github.com/denoland/deno/releases/tag/v2.9.8",
+      "roots": ["/absolute/path/to/checksum-verified/deno"],
+      "licenses": ["/absolute/path/to/deno-LICENSE.md"]
     },
     {
       "name": "pdfium",
