@@ -6,6 +6,13 @@ $Output = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPat
 $target = Join-Path $Output 'pdfium.dll'
 if (Test-Path -LiteralPath $target -PathType Leaf) { return }
 
+$missingTools = @('curl.exe', 'tar.exe' | Where-Object {
+    -not (Get-Command $_ -CommandType Application -ErrorAction SilentlyContinue)
+})
+if ($missingTools.Count -gt 0) {
+    throw "无法准备 PDFium，找不到 $($missingTools -join '、')。请确认这些 Windows 自带工具可用、系统目录已加入 PATH，再打开终端重试。"
+}
+
 $lock = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'windows-runtime-lock.json') -Raw -Encoding UTF8 |
     ConvertFrom-Json
 $pdfium = @($lock.artifacts | Where-Object { $_.name -eq 'pdfium' })
