@@ -25,7 +25,7 @@ const LEARNING_ROWS: ProfileRow[] = [
   {
     key: "audio-manager",
     title: ["音频管理", "Gestionar audio"],
-    detail: ["整理练习组、添加音频，或清理本机缓存。", "Organiza grupos, añade audios y libera espacio local."],
+    detail: ["整理练习组、添加音频，或释放本机空间。", "Organiza grupos, añade audios y libera espacio local."],
   },
   {
     key: "stats",

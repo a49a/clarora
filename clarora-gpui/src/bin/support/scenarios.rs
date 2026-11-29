@@ -261,6 +261,7 @@ asr_models::run(&Library::open(output.join("library"))?, results)
 focus_timer::run(output, results)
             .and_then(|()| focus_mode_native::run(output, results))
     },
+    "--media-release-only",0,0 => {media_release::run(output, results)},
     "--cloud-v3-only",0,0 => {
 let lib = Library::open(output.join(format!("cloud-v3-{}", data::id())))?;
         cloud_v3::run(&lib, results)

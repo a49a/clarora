@@ -118,6 +118,66 @@ export const DocumentPicker = {
   },
 };
 
+export type ManagedMediaStat = { path: string; stamp: string; bytes: number; links: number; canRelease: boolean };
+
+function mediaFileBridge() {
+  const module = Platform.OS === "android" ? NativeModules.RNAndroidFilePicker : NativeModules.RNIOSFilePicker;
+  if (!usesRNFS || !module?.inspectOrReleaseMedia) throw new Error("当前客户端无法安全释放本机文件");
+  return module;
+}
+
+export async function installManagedMedia(uri: string, source: string): Promise<void> {
+  await mediaFileBridge().inspectOrReleaseMedia(nativePath(uri), null, source);
+}
+
+export async function inspectManagedMedia(uri: string, expected?: string): Promise<ManagedMediaStat | null> {
+  const module = mediaFileBridge();
+  const path = nativePath(uri);
+  if (expected === undefined) return module.inspectOrReleaseMedia(path, null, null);
+  return withNativeAudio(async () => {
+    if (isManagedMediaPlaying(uri)) {
+      throw new Error("音频正在使用，请先结束播放");
+    }
+    const result = await module.inspectOrReleaseMedia(path, expected, null) as ManagedMediaStat;
+    return result;
+  });
+}
+
+export function mediaPathIdentity(uri: string): string {
+  const path = nativePath(uri);
+  if (!path.startsWith('/')) return path;
+  const normalized: string[] = [];
+  for (const part of path.split('/')) {
+    if (part === '..') normalized.pop();
+    else if (part && part !== '.') normalized.push(part);
+  }
+  return ('/' + normalized.join('/')).replace(/^\/private\/var\//, "/var/").replace(/^\/data\/user\/0\//, "/data/data/");
+}
+
+export function isManagedMediaPlaying(uri: string): boolean {
+  return loadedSoundPath !== undefined && mediaPathIdentity(loadedSoundPath) === mediaPathIdentity(uri);
+}
+
+let hashRequestId = 0;
+export async function hashRemoteMedia(url: string, headers: Record<string, string>, bytes: number, signal?: AbortSignal): Promise<string | null> {
+  const module = mediaFileBridge();
+  if (signal?.aborted) throw new Error('已取消检查');
+  if (!module.hashRemoteMedia) throw new Error('当前客户端无法验证备份附件');
+  const token = String(++hashRequestId);
+  const cancel = () => module.cancelRemoteMediaHash(token);
+  signal?.addEventListener('abort', cancel);
+  try {
+    return await module.hashRemoteMedia(token, url, headers, bytes);
+  } finally {
+    signal?.removeEventListener('abort', cancel);
+  }
+}
+
+export function mediaFileHash(uri: string): Promise<string> {
+  if (!usesRNFS) throw new Error("当前客户端无法验证本机文件");
+  return RNFS.hash(nativePath(uri), "sha256");
+}
+
 export const FileSystem = {
   async getDocumentDirectoryAsync(): Promise<string> {
     if (usesRNFS) return `${RNFS.DocumentDirectoryPath}/`;
@@ -321,6 +381,7 @@ function getNativeAudio(): NativeAudio {
 // status poll from a previous screen must not touch its replacement.
 let nativeAudioTail: Promise<unknown> = Promise.resolve();
 let retireCurrentSound: (() => void) | undefined;
+let loadedSoundPath: string | undefined;
 
 function withNativeAudio<T>(operation: () => Promise<T>): Promise<T> {
   const task = nativeAudioTail.then(operation);
@@ -361,8 +422,10 @@ export const Audio = {
         const retire = () => {
           clearInterval(interval);
           retireCurrentSound = undefined;
+          loadedSoundPath = undefined;
         };
         retireCurrentSound = retire;
+        loadedSoundPath = nativePath(source.uri);
         return {
           sound: {
             unloadAsync: () => withNativeAudio(async () => {

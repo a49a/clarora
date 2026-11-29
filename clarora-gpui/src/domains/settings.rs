@@ -21,8 +21,11 @@ pub(super) enum Command {
     SelectModel(String),
     BackupScope(bool),
     EstimateBackup,
-    CacheReport,
-    CacheClear(bool),
+    PreviewMediaRelease,
+    ConfirmMediaRelease,
+    CancelMediaRelease,
+    MediaReleaseDetails,
+    RestoreReleasedMedia(clarora_gpui::local_cache::Released),
     Theme,
 }
 impl Command {
@@ -373,44 +376,69 @@ impl Command {
                 );
             }
 
-            Command::CacheReport => {
-                let report = clarora_gpui::local_cache::report(&app.lib)?;
-                app.settings.cache_report = Some(report.clone());
-                app.settings.cache_cleanup_armed = false;
-                app.report_status(
-                    FeedbackKind::Info,
-                    format!(
-                        "本地音视频文件：{} 个，共 {:.1} MB",
-                        report.files,
-                        report.bytes as f64 / 1_048_576.
-                    ),
+            Command::PreviewMediaRelease => {
+                let active = active_media(app);
+                let storage = match media_storage(app) {
+                    Ok(storage) => Some(storage),
+                    Err(_) if app.lib.setting("storage_config")?.is_empty() => None,
+                    Err(error) => return Err(error),
+                };
+                app.settings.media_release_preview = None;
+                app.settings.media_release_details = false;
+                app.begin_cloud("正在检查可释放空间…", move |lib, cancel, _| {
+                    let plan = clarora_gpui::local_cache::preview(
+                        &lib,
+                        storage.as_ref(),
+                        &active,
+                        &cancel,
+                    )
+                    .context("暂时无法验证备份，本机文件已保留")?;
+                    let released = clarora_gpui::local_cache::released(&lib)?;
+                    Ok(Outcome::MediaReleasePreview(plan, released))
+                });
+            }
+            Command::CancelMediaRelease => {
+                app.settings.media_release_preview = None;
+                app.settings.media_release_details = false;
+            }
+            Command::MediaReleaseDetails => {
+                app.settings.media_release_details = !app.settings.media_release_details;
+            }
+            Command::ConfirmMediaRelease => {
+                ensure!(
+                    !app.tasks.cloud.is_running() && media_idle(app),
+                    "请先完成当前媒体或云任务"
+                );
+                let plan = app
+                    .settings
+                    .media_release_preview
+                    .take()
+                    .context("请重新检查可释放空间")?;
+                ensure!(plan.files() > 0, "没有可释放的副本");
+                let storage = media_storage(app)?;
+                app.begin_cloud(
+                    "正在再次验证所选副本…",
+                    move |lib, cancel, _| {
+                        let verified =
+                            clarora_gpui::local_cache::verify(&lib, &storage, plan, &cancel)
+                                .context("暂时无法验证备份，本机文件已保留")?;
+                        Ok(Outcome::MediaReleaseVerified(verified))
+                    },
                 );
             }
-
-            Command::CacheClear(confirm) => {
-                if !confirm {
-                    app.settings.cache_cleanup_armed = true;
-                    app.settings.cache_report = Some(clarora_gpui::local_cache::report(&app.lib)?);
-                    app.report_status(
-                        FeedbackKind::Info,
-                        "再次点击「确认清理」才会删除本地音视频文件；资料库记录和云端备份会保留"
-                            .into(),
-                    );
-                } else if app.settings.cache_cleanup_armed {
-                    let report = clarora_gpui::local_cache::clear(&app.lib)?;
-                    app.settings.cache_cleanup_armed = false;
-                    app.settings.cache_report = Some(clarora_gpui::local_cache::report(&app.lib)?);
-                    app.report_status(
-                        FeedbackKind::Info,
-                        format!(
-                            "已清理本地音视频 {} 个，释放 {:.1} MB；资料库记录和云端备份未删除",
-                            report.files,
-                            report.bytes as f64 / 1_048_576.
-                        ),
-                    );
-                } else {
-                    anyhow::bail!("请先点「清理本地音视频」再确认");
-                }
+            Command::RestoreReleasedMedia(item) => {
+                ensure!(media_idle(app), "请先完成当前媒体任务");
+                let storage = media_storage(app)?;
+                app.begin_cloud(
+                    "正在从指定备份恢复本机副本…",
+                    move |lib, cancel, _| {
+                        clarora_gpui::local_cache::restore(&lib, &storage, &item, &cancel)?;
+                        Ok(Outcome::MediaRestored(
+                            item.name,
+                            clarora_gpui::local_cache::released(&lib)?,
+                        ))
+                    },
+                );
             }
 
             Command::ChatGpt(command) => app.handle_chatgpt(command, cx)?,
@@ -712,5 +740,75 @@ impl Completed {
                 );
             }
         }
+    }
+}
+
+fn media_storage(app: &AppView) -> Result<backup::Storage> {
+    #[cfg(debug_assertions)]
+    if let Some(fixture) = app.tasks.backup_fixture {
+        return backup::Storage::loopback_fixture(fixture);
+    }
+    backup::Storage::load(&app.lib)
+}
+
+fn active_media(app: &AppView) -> Vec<PathBuf> {
+    let mut paths: Vec<_> = app.media.session.path.iter().cloned().collect();
+    paths.extend(app.recorded.iter().cloned());
+    let preload = app.media.preloader.snapshot().path;
+    if !preload.is_empty() {
+        paths.push(PathBuf::from(preload));
+    }
+    if let Some(pending) = &app.video.pending_start {
+        paths.push(pending.path.clone());
+    }
+    paths
+}
+
+fn media_idle(app: &AppView) -> bool {
+    !app.tasks.foreground.is_running()
+        && app.tasks.video_job.is_none()
+        && !app.tasks.audio_subtitles.lane.is_running()
+        && app.audio.waveform_rx.is_none()
+        && app.recording.is_none()
+}
+
+pub(super) fn finish_media_release(
+    app: &mut AppView,
+    verified: clarora_gpui::local_cache::VerifiedRelease,
+) {
+    let result = (|| -> Result<_> {
+        ensure!(media_idle(app), "媒体任务正在使用本机文件，请重新检查");
+        clarora_gpui::local_cache::release(
+            &app.lib,
+            &media_storage(app)?,
+            verified,
+            &active_media(app),
+        )
+    })();
+    match result {
+        Ok(result) => {
+            app.settings.released_media =
+                clarora_gpui::local_cache::released(&app.lib).unwrap_or_default();
+            let size = clarora_gpui::local_cache::format_bytes(result.bytes);
+            let message = match app.ui_lang {
+                UiLang::Zh => format!(
+                    "已释放 {size} · {} 个文件，跳过 {} 个文件",
+                    result.files, result.skipped
+                ),
+                UiLang::Es => format!(
+                    "{size} liberados · {} archivos, {} omitidos",
+                    result.files, result.skipped
+                ),
+            };
+            if result.files == 0 && result.skipped > 0 {
+                app.report_status(FeedbackKind::Error, app.ui_lang.text(
+                    "本机文件已保留。备份、文件或使用状态已变化，请重新检查。",
+                    "Se conservaron los archivos. Cambió la copia o el estado local. Vuelve a comprobarlo.",
+                ).into());
+            } else {
+                app.report_status(FeedbackKind::Info, message);
+            }
+        }
+        Err(error) => app.report_status(FeedbackKind::Error, error.to_string()),
     }
 }

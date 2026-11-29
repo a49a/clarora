@@ -19,6 +19,10 @@ pub(super) fn prepare(out: &Path) -> Result<Library> {
     file.write_all(b"Clarora isolated native backup progress fixture")?;
     file.set_len(32 * 1024 * 1024)?;
     lib.put("clip_cards", json!({"id":"native-backup-fixture","en_text":"Native backup fixture.","zh_text":"后台备份探针。","audio_uri":path.to_string_lossy(),"start_ms":0,"end_ms":1000,"created_at":clarora_gpui::data::now()}))?;
+    let release_path = lib.root.join("media/native-release.wav");
+    fs::write(&release_path, b"Native local media release fixture")?;
+    lib.put("listening_practices", json!({"id":"native-release-practice","name":"Native release fixture","note":"","created_at":clarora_gpui::data::now()}))?;
+    lib.put("listening_audios", json!({"id":"native-release-audio","name":"Fixture audio","practice_id":"native-release-practice","audio_uri":release_path,"subtitle_uri":"","note":"","created_at":clarora_gpui::data::now()}))?;
     lib.set_setting("last_page", "settings")?;
     Ok(lib)
 }
@@ -819,6 +823,76 @@ impl Probe {
                 ensure!(!app.cloud.automatic, "automatic sync opt-out failed");
                 self.note(
                     "retention and explicit automatic-sync opt-in persist through real actions",
+                    app,
+                    cx,
+                )?;
+                app.handle(Action::Page("settings".into()), window, cx);
+                app.handle(Action::PreviewMediaRelease, window, cx);
+                self.advance();
+            }
+            13 => {
+                if app.tasks.cloud.is_running() {
+                    return Ok(false);
+                }
+                ensure!(
+                    app.settings
+                        .media_release_preview
+                        .as_ref()
+                        .is_some_and(|plan| plan.files() == 1),
+                    "Settings preview did not find the exact verified audio: {}",
+                    app.status
+                );
+                let path = app.lib.root.join("media/native-release.wav");
+                ensure!(path.is_file(), "Settings preview removed local audio");
+                app.handle(Action::CancelMediaRelease, window, cx);
+                ensure!(
+                    path.is_file() && app.settings.media_release_preview.is_none(),
+                    "Cancelling release affected the file or kept the confirmation"
+                );
+                self.note(
+                    "settings media release preview and cancel retain original",
+                    app,
+                    cx,
+                )?;
+                app.handle(Action::PreviewMediaRelease, window, cx);
+                self.advance();
+            }
+            14 => {
+                if app.tasks.cloud.is_running() {
+                    return Ok(false);
+                }
+                ensure!(
+                    app.settings.media_release_preview.is_some(),
+                    "second preview did not complete"
+                );
+                app.handle(Action::ConfirmMediaRelease, window, cx);
+                self.advance();
+            }
+            15 => {
+                if app.tasks.cloud.is_running() {
+                    return Ok(false);
+                }
+                let path = app.lib.root.join("media/native-release.wav");
+                let mut released = clarora_gpui::local_cache::released(&app.lib)?;
+                ensure!(
+                    released.len() == 1 && !path.exists(),
+                    "Settings confirmation did not release the file: {}",
+                    app.status
+                );
+                app.handle(Action::RestoreReleasedMedia(released.remove(0)), window, cx);
+                self.advance();
+            }
+            16 => {
+                if app.tasks.cloud.is_running() {
+                    return Ok(false);
+                }
+                ensure!(
+                    fs::read(app.lib.root.join("media/native-release.wav"))?
+                        == b"Native local media release fixture",
+                    "Settings restore changed the original bytes"
+                );
+                self.note(
+                    "settings confirmation releases and reconnects the verified bytes",
                     app,
                     cx,
                 )?;

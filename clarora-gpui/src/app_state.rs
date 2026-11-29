@@ -551,8 +551,9 @@ pub(super) struct SettingsState {
     )>,
     pub(super) backup_estimate_error: Option<String>,
     pub(super) backup_estimate_loading: bool,
-    pub(super) cache_report: Option<clarora_gpui::local_cache::CacheReport>,
-    pub(super) cache_cleanup_armed: bool,
+    pub(super) media_release_preview: Option<clarora_gpui::local_cache::Preview>,
+    pub(super) media_release_details: bool,
+    pub(super) released_media: Vec<clarora_gpui::local_cache::Released>,
 }
 impl SettingsState {
     pub(super) fn new(lib: &Library) -> Self {
@@ -566,8 +567,9 @@ impl SettingsState {
             backup_estimate: None,
             backup_estimate_error: None,
             backup_estimate_loading: false,
-            cache_report: None,
-            cache_cleanup_armed: false,
+            media_release_preview: None,
+            media_release_details: false,
+            released_media: clarora_gpui::local_cache::released(lib).unwrap_or_default(),
         }
     }
 }

@@ -20,6 +20,7 @@ type Props = {
   onSelectPractice: (practice: ListeningPractice) => void;
   onSelectAudio: (audio: ListeningAudio) => void;
   onStart?: () => void;
+  onOpenRelease?: () => void;
   onCreate: () => void;
   onAdd: () => void;
   onPracticeMenu: () => void;
@@ -84,7 +85,10 @@ export function AudioLibraryManager(props: Props) {
   const missing = available.filter(item => !item.subtitle_uri).length;
   const bilingual = available.filter(item => props.subtitleKinds[item.id] === 'bilingual').length;
   const badgeFor = (item: ListeningAudio): { text: string; known: boolean } => {
-    if (!item.audio_uri) return { text: '本地文件已清理', known: false };
+    if (!item.audio_uri) return {
+      text: item.released_locally ? t('已释放本机副本', 'Copia local liberada') : t('本机文件缺失', 'Falta el archivo local'),
+      known: false,
+    };
     if (!item.subtitle_uri) return { text: t('待配字幕', 'Faltan subtítulos'), known: false };
     const kind = props.subtitleKinds[item.id];
     if (kind === 'bilingual') return { text: t('双语字幕', 'Subtítulos bilingües'), known: true };
@@ -165,7 +169,9 @@ export function AudioLibraryManager(props: Props) {
         {audio ? <View style={s.detail}>
           <Text style={s.label}>当前音频</Text>
           <Text style={s.detailName}>{audio.name}</Text>
-          {action(audio.audio_uri ? '▶ 开始学习' : '本地文件已清理', props.onStart ?? (() => {}), props.busy || !props.onStart || !audio.audio_uri, true)}
+          {props.onStart ? action(t('▶ 开始学习', '▶ Empezar a estudiar'), props.onStart, props.busy, true)
+            : props.onOpenRelease ? action(t('从备份恢复', 'Recuperar desde la copia'), props.onOpenRelease, props.busy, true)
+              : null}
           <View style={s.divider} />
           {audio.audio_uri ? <>
             <View style={s.between}><Text style={s.title}>{t('字幕', 'Subtítulos')}</Text><Text style={s.muted}>{
@@ -190,15 +196,15 @@ export function AudioLibraryManager(props: Props) {
               {action(audio.subtitle_uri ? t('更换字幕', 'Actualizar subtítulos') : t('导入字幕', 'Importar subtítulos'), props.onUploadSubtitle, props.busy)}
             </View>
           </> : <View style={s.cleared}>
-            <Text style={s.title}>音频和字幕已从本机清理</Text>
-            <Text style={s.muted}>资料库条目、学习记录和云端已有备份仍然保留。到「设置 → 同步与备份」恢复包含此音频的版本后，会重新下载到本机。</Text>
+            <Text style={s.title}>{audio.released_locally ? t('已释放本机副本', 'Copia local liberada') : t('本机文件缺失', 'Falta el archivo local')}</Text>
+            {audio.subtitle_uri && action(t('查看字幕', 'Ver subtítulos'), props.onView, props.busy)}
           </View>}
           {!!props.status && <Text accessibilityLiveRegion="polite" style={s.status}>{props.status}</Text>}
           <Details title="更多操作">
             <View style={{ gap: 12 }}>
               {audio.audio_uri && audio.subtitle_uri && action(t('重新生成字幕', 'Volver a generar subtítulos'), props.onGenerate, props.busy)}
               {action(t('音频操作', 'Opciones de audio'), props.onAudioMenu, props.busy)}
-              <Text style={s.label}>文件位置</Text><Text selectable style={s.path}>{audio.audio_uri || '已清理（可从云端备份恢复）'}</Text>
+              {audio.audio_uri && <><Text style={s.label}>{t('文件位置', 'Ubicación del archivo')}</Text><Text selectable style={s.path}>{audio.audio_uri}</Text></>}
             </View>
           </Details>
         </View> : <View style={s.empty}><Text style={s.title}>选择一条音频</Text><Text style={s.muted}>选中后即可开始学习或处理字幕。</Text></View>}

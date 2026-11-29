@@ -3,6 +3,7 @@ import { validateVault, type VaultData } from '../data/vault';
 import { FileSystem } from './platform';
 import { mapVaultMedia } from './librarySync';
 import { ObjectStorage, loadStorageConfig } from './objectStorage';
+import { withLibraryOperation } from './libraryOperation';
 
 // ── 恢复协调器:备份合并的 inspect → checkpoint → stage → commit → finalize ──
 // 目标(设计 4.2):崩溃可恢复、提交原子、恢复点保护旧资料。文件系统与
@@ -47,13 +48,6 @@ function manifestFingerprint(m: { id: string; version: number; data: VaultData; 
 
 /** 进程级互斥:同一时间只允许一个恢复操作推进。必须等待整个任务完成,
  * 否则并发调用会在前一个操作完成前解锁(复审问题 7)。 */
-let running = false;
-async function exclusive<T>(action: () => Promise<T>): Promise<T> {
-  if (running) throw new Error("已有恢复任务正在进行");
-  running = true;
-  try { return await action(); } finally { running = false; }
-}
-
 export type RestorePreview = {
   operation_id: string;
   summary: { words: number; practices: number; audios: number; clips: number; aiCards: number; sentenceCards: number; schedules: number };
@@ -72,7 +66,7 @@ export type RestorePreview = {
  * 校验失败不会创建任何操作状态。
  */
 export async function inspectBackup(backupKey: string): Promise<RestorePreview> {
-  return exclusive(async () => {
+  return withLibraryOperation(async () => {
     const store = new ObjectStorage(await loadStorageConfig());
     const manifest = JSON.parse(await store.request("GET", backupKey)) as { version: number; id: string; data: VaultData; files: Record<string, string> };
     validateVault(manifest.data);
@@ -116,7 +110,7 @@ async function writeOperation(operation: RestoreOperation | null): Promise<void>
  * 返回被撤销清理的操作标识列表,供诊断展示。
  */
 export async function resumePendingRestore(): Promise<string[]> {
-  return exclusive(async () => {
+  return withLibraryOperation(async () => {
     const operation = await readOperation();
     if (!operation) return [];
     const cleaned: string[] = [];
@@ -141,7 +135,7 @@ export async function resumePendingRestore(): Promise<string[]> {
  */
 export async function runRestore(backupKey: string, preview: RestorePreview,
                                  onProgress?: (message: string) => void): Promise<{ operation_id: string }> {
-  return exclusive(async () => {
+  return withLibraryOperation(async () => {
     const operation = await readOperation();
     if (operation) throw new Error("存在未完成的恢复操作,请先重启应用完成清理");
     const store = new ObjectStorage(await loadStorageConfig());
@@ -216,13 +210,15 @@ export async function hasRestorePoint(): Promise<boolean> {
 /** 从恢复点回退:将合并前的学习数据全量替换写回数据库,恢复点的清除与
  * 替换同一事务——回退提交后不会再出现"数据已还原但恢复点仍在"的状态。 */
 export async function restoreFromCheckpoint(): Promise<void> {
-  const raw = await getSetting(RESTORE_POINT_KEY);
-  if (!raw) throw new Error("没有可用的恢复点");
-  const data: VaultData = JSON.parse(raw);
-  await replaceVaultData(data, { [RESTORE_POINT_KEY]: "" });
+  await withLibraryOperation(async () => {
+    const raw = await getSetting(RESTORE_POINT_KEY);
+    if (!raw) throw new Error("没有可用的恢复点");
+    const data: VaultData = JSON.parse(raw);
+    await replaceVaultData(data, { [RESTORE_POINT_KEY]: "" });
+  });
 }
 
 /** 放弃恢复点(用户确认合并结果满意,不再需要回退)。 */
-export function discardRestorePoint(): void {
-  setSetting(RESTORE_POINT_KEY, "");
+export function discardRestorePoint(): Promise<void> {
+  return withLibraryOperation(() => setSetting(RESTORE_POINT_KEY, ""));
 }

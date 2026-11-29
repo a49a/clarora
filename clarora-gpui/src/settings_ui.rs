@@ -167,63 +167,144 @@ impl AppView {
                     .outline(),
                 ),
         );
-        let cache = self.settings.cache_report.clone().unwrap_or_default();
-        let cache_dirs = clarora_gpui::local_cache::directories(&self.lib)
-            .into_iter()
-            .map(|path| path.to_string_lossy().into_owned())
-            .collect::<Vec<_>>()
-            .join("\n");
-        content = content.child(
-            panel(cx)
-                .child(div().text_lg().child(self.ui_lang.text("本地音视频存储", "Almacenamiento local de audio y vídeo")))
-                .child(
-                    div()
-                        .text_sm()
-                        .text_color(cx.theme().muted_foreground)
-                        .child(ui.text("清理只删除本机 audio/video 文件；视频收藏、音频记录、字幕和云端备份都保留。清理后播放需重新下载或从云端恢复。", "Libera espacio eliminando los archivos locales de audio y vídeo. Conserva los registros, subtítulos y copias. Para reproducirlos, vuelve a descargarlos o restáuralos.")),
-                )
-                .child(
-                    div()
-                        .text_xs()
-                        .text_color(cx.theme().muted_foreground)
-                        .child(cache_dirs),
-                )
-                .child(
-                    div()
-                        .text_sm()
-                        .child(match ui { UiLang::Zh => format!("可清理：{} 个文件，约 {:.1} MB",
-                            cache.files,
-                            cache.bytes as f64 / 1_048_576.
-                        ), UiLang::Es => format!("{} archivos disponibles para limpiar, unos {:.1} MB",
-                            cache.files,
-                            cache.bytes as f64 / 1_048_576.
-                        ) }),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .gap_2()
-                        .flex_wrap()
-                        .child(
-                            self.button("cache-report", ui.text("统计本地缓存", "Calcular espacio local"), Action::CacheReport, cx)
-                                .outline(),
-                        )
-                        .child(
-                            self.button(
-                                "cache-clear",
-                                if self.settings.cache_cleanup_armed {
-                                    ui.text("确认清理本地音视频", "Confirmar limpieza de audio y vídeo")
-                                } else {
-                                    ui.text("清理本地音视频", "Limpiar audio y vídeo locales")
-                                },
-                                Action::CacheClear(self.settings.cache_cleanup_armed),
-                                cx,
-                            )
-                            .outline()
-                            .selected(self.settings.cache_cleanup_armed),
+        let cloud_busy = self.tasks.cloud.is_running();
+        let mut media = panel(cx)
+            .child(div().text_lg().child(ui.text("本地音视频存储", "Almacenamiento local de audio y vídeo")))
+            .child(div().text_sm().text_color(cx.theme().muted_foreground).child(ui.text(
+                "释放已验证可从备份恢复的本机媒体副本。",
+                "Libera copias locales verificadas que puedes recuperar desde una copia de seguridad.",
+            )));
+        if let Some(plan) = &self.settings.media_release_preview {
+            let size = clarora_gpui::local_cache::format_bytes(plan.bytes());
+            let summary = if plan.files() == 0 && plan.retained.is_empty() {
+                ui.text("没有本机媒体文件", "No hay archivos multimedia locales")
+                    .to_owned()
+            } else if plan.files() == 0 {
+                ui.text("没有可释放的副本", "No hay copias disponibles para liberar")
+                    .to_owned()
+            } else {
+                match ui {
+                    UiLang::Zh => format!("可释放 {size} · {} 个文件", plan.files()),
+                    UiLang::Es => format!("Se pueden liberar {size} · {} archivos", plan.files()),
+                }
+            };
+            media = media.child(div().text_sm().child(summary));
+            let retained = plan.retained.len();
+            if retained > 0 {
+                media = media.child(div().text_sm().child(match ui {
+                    UiLang::Zh => format!("将保留 {retained} 个文件"),
+                    UiLang::Es => format!("Se conservan {retained} archivos"),
+                }));
+            }
+            if self.settings.media_release_details || (plan.files() == 0 && retained <= 5) {
+                for item in plan.eligible() {
+                    media = media.child(div().text_sm().child(format!(
+                        "{} · {} · {}",
+                        item.name,
+                        item.size_label(),
+                        item.date
+                    )));
+                }
+                for (name, reason) in &plan.retained {
+                    let reason = match *reason {
+                        "unowned" => ui.text(
+                            "本机文件缺少可验证的资料库引用",
+                            "Sin referencia verificable en la biblioteca",
                         ),
+                        "changed" => {
+                            ui.text("当前版本尚未备份", "La versión actual no está respaldada")
+                        }
+                        "unbacked" => ui.text(
+                            "当前文件尚无可核验的备份",
+                            "Sin copia verificable del archivo actual",
+                        ),
+                        "configure" => ui.text(
+                            "请先配置存储并备份",
+                            "Configura el almacenamiento y crea una copia",
+                        ),
+                        "link" => ui.text("备份仅保存链接", "La copia solo incluye el enlace"),
+                        "cannot-pin" => ui.text(
+                            "当前存储无法锁定备份版本",
+                            "El almacenamiento no permite bloquear la copia",
+                        ),
+                        "unverified" => {
+                            ui.text("暂时无法验证备份", "No se pudo comprobar la copia")
+                        }
+                        _ => ui.text("受保护或使用中", "Protegido o en uso"),
+                    };
+                    media = media.child(div().text_sm().child(format!("{name} · {reason}")));
+                }
+            }
+            let mut actions = div().flex().gap_2().flex_wrap();
+            if plan.files() > 0 {
+                let label = match ui {
+                    UiLang::Zh => format!("释放 {size}"),
+                    UiLang::Es => format!("Liberar {size}"),
+                };
+                actions = actions.child(
+                    self.button("release-media", label, Action::ConfirmMediaRelease, cx)
+                        .primary()
+                        .disabled(cloud_busy),
+                );
+            }
+            if plan.files() + retained > 0 {
+                actions = actions.child(
+                    self.button(
+                        "release-details",
+                        ui.text("详情", "Detalles"),
+                        Action::MediaReleaseDetails,
+                        cx,
+                    )
+                    .outline(),
+                );
+            }
+            media = media.child(
+                actions.child(
+                    self.button(
+                        "release-back",
+                        ui.text("返回", "Volver"),
+                        Action::CancelMediaRelease,
+                        cx,
+                    )
+                    .outline(),
                 ),
-        );
+            );
+        } else {
+            media = media.child(
+                self.button(
+                    "preview-media-release",
+                    ui.text("检查可释放空间", "Comprobar espacio disponible"),
+                    Action::PreviewMediaRelease,
+                    cx,
+                )
+                .outline()
+                .disabled(cloud_busy),
+            );
+        }
+        for (index, item) in self.settings.released_media.iter().enumerate() {
+            media = media.child(
+                div()
+                    .flex()
+                    .gap_2()
+                    .items_center()
+                    .child(
+                        div()
+                            .text_sm()
+                            .child(format!("{} · {}", item.name, item.date)),
+                    )
+                    .child(
+                        self.button(
+                            format!("restore-local-media-{index}"),
+                            ui.text("从备份恢复", "Recuperar desde la copia"),
+                            Action::RestoreReleasedMedia(item.clone()),
+                            cx,
+                        )
+                        .outline()
+                        .disabled(cloud_busy),
+                    ),
+            );
+        }
+        content = content.child(media);
         let credential_locked = self.tasks.foreground.is_running()
             || self.tasks.video_job.is_some()
             || self.tasks.audio_subtitles.lane.is_running()

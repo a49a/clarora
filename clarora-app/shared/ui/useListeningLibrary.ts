@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { resumePendingMediaRelease } from '../services/localMediaRelease';
 import { getSetting, listListeningPractices, setSetting, type ListeningPractice } from '../data/database';
 
 export type ListeningSelection = {
@@ -90,6 +91,7 @@ export function useListeningLibrary(
   const refreshPractices = useCallback(async () => {
     const revision = ++readRevision.current;
     try {
+      await resumePendingMediaRelease().catch(() => {});
       const list = await listListeningPractices();
       if (revision !== readRevision.current) return;
       setPractices(list);

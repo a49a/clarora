@@ -1,10 +1,10 @@
 import { uiText as t, useUiLang } from '../data/uiLanguage';
 import {
-  clearLibraryAudioCache,
   mergeLibraryAudio,
   removeLibraryAudio,
   removeLibraryPractice,
 } from '../services/listeningLibrary';
+import { formatMediaBytes, previewMediaRelease, releaseLocalMedia, restoreReleasedMedia } from '../services/localMediaRelease';
 import { LibraryActionMenu } from '../ui/LibraryActionMenu';
 import { AudioLibraryManager } from '../ui/AudioLibraryManager';
 import { useCallback, useEffect, useRef, useState } from 'react';
@@ -37,9 +37,10 @@ function formatTime(seconds: number): string {
 
 type AudioManagerProps = ListeningSelection & {
   onStartStudy: (practiceId: string, audioId: string) => void;
+  onOpenBackup?: () => void;
 };
 
-export default function AudioManagerScreen({ onStartStudy, ...selection }: AudioManagerProps) {
+export default function AudioManagerScreen({ onStartStudy, onOpenBackup, ...selection }: AudioManagerProps) {
   const { theme, scheme } = useAppTheme();
   const subtitleTarget = useTranslationTargetLang();
   useUiLang();
@@ -87,7 +88,7 @@ export default function AudioManagerScreen({ onStartStudy, ...selection }: Audio
 
   // Prompt dialog state (cross-platform replacement for Alert.prompt)
   const [promptVisible, setPromptVisible] = useState(false);
-  const [libraryMenu, setLibraryMenu] = useState<'audio' | 'practice' | null>(null);
+  const [libraryMenu, setLibraryMenu] = useState<'audio' | 'practice' | 'restore' | null>(null);
   const [promptTitle, setPromptTitle] = useState('');
   // 字幕查看器：生成或导入后可以直接翻看转录结果。
   const [subtitleViewerVisible, setSubtitleViewerVisible] = useState(false);
@@ -350,13 +351,6 @@ export default function AudioManagerScreen({ onStartStudy, ...selection }: Audio
     showToast('音频已删除');
   }, [selectedAudio, refreshPractices, showToast]);
 
-  const handleClearAudioCache = useCallback(async () => {
-    if (!selectedAudio) return;
-    await clearLibraryAudioCache(selectedAudio.id);
-    await refreshPractices();
-    showToast('本地音频和字幕已清理，可从云端备份恢复');
-  }, [selectedAudio, refreshPractices, showToast]);
-
   // ── Batch practice management ───────────────────────────────────────────────
 
   const allBatchSelected = practices.length > 0 && batchSelected.length === practices.length;
@@ -519,7 +513,7 @@ export default function AudioManagerScreen({ onStartStudy, ...selection }: Audio
             <View style={styles.headerCopy}>
               <Text style={styles.title}>音频管理</Text>
               <Text style={styles.subtitle}>
-                整理练习组、导入音频，或清理本机缓存。
+                整理练习组、导入音频，或释放本机空间。
               </Text>
             </View>
           </View>
@@ -553,6 +547,7 @@ export default function AudioManagerScreen({ onStartStudy, ...selection }: Audio
               onAdd={handleAddAudio}
               onPracticeMenu={showPracticeMenu}
               onAudioMenu={showAudioMenu}
+              onOpenRelease={selectedAudio?.released_locally ? () => setLibraryMenu('restore') : undefined}
               onBatch={toggleBatchAudioMode}
               onGenerate={handleAiSubtitle}
               onView={() => {
@@ -759,14 +754,30 @@ export default function AudioManagerScreen({ onStartStudy, ...selection }: Audio
           {libraryMenu && (
             <LibraryActionMenu
               key={libraryMenu}
-              kind={libraryMenu}
-              name={(libraryMenu === 'audio' ? selectedAudio?.name : selectedPractice?.name) || ''}
+              kind={libraryMenu === 'practice' ? 'practice' : 'audio'}
+              name={(libraryMenu === 'practice' ? selectedPractice?.name : selectedAudio?.name) || ''}
               onClose={() => setLibraryMenu(null)}
-              onRename={libraryMenu === 'audio' ? handleRenameAudio : handleRenamePractice}
-              onDelete={libraryMenu === 'audio' ? handleDeleteAudio : handleDeletePractice}
-              onBatch={libraryMenu === 'audio' ? toggleBatchAudioMode : toggleBatchMode}
-              onClearCache={libraryMenu === 'audio' ? handleClearAudioCache : undefined}
-              cacheCleared={libraryMenu === 'audio' && !selectedAudio?.audio_uri}
+              onRename={libraryMenu === 'practice' ? handleRenamePractice : handleRenameAudio}
+              onDelete={libraryMenu === 'practice' ? handleDeletePractice : handleDeleteAudio}
+              onBatch={libraryMenu === 'practice' ? toggleBatchMode : toggleBatchAudioMode}
+              showReleaseOnOpen={libraryMenu === 'restore'}
+              onInspectMedia={libraryMenu !== 'practice' && selectedAudio ? signal => subtitleTaskRef.current
+                ? Promise.resolve({ state: 'playing' })
+                : previewMediaRelease(selectedAudio.id, signal) : undefined}
+              onReleaseMedia={async proof => {
+                if (subtitleTaskRef.current || proof.id !== selectedAudio?.id) throw new Error(t('音频正在使用或已切换', 'El audio está en uso o ha cambiado'));
+                const bytes = await releaseLocalMedia(proof);
+                await refreshPractices();
+                const size = formatMediaBytes(bytes);
+                showToast(t(`已释放 ${size}`, `${size} liberados`));
+              }}
+              onRestoreMedia={selectedAudio ? async () => {
+                await restoreReleasedMedia(selectedAudio.id);
+                await refreshPractices();
+                showToast(t('音频已恢复', 'Audio recuperado'));
+              } : undefined}
+              releasedLocally={!!selectedAudio?.released_locally}
+              onOpenBackup={onOpenBackup}
             />
           )}
 

@@ -511,6 +511,11 @@ pub(super) fn collect_cancellable(
         None
     };
     let (data, settings) = lib.vault_with_settings()?;
+    let released = crate::local_cache::records(
+        settings
+            .get(crate::local_cache::RELEASED_KEY)
+            .map_or("", String::as_str),
+    )?;
     let sync = policy == MediaPolicy::SyncLegacy;
     let mut library = library_state(lib, &data, &settings, cancel, sync)?;
     if let Some(videos) = loaded_videos {
@@ -564,6 +569,8 @@ pub(super) fn collect_cancellable(
     map_manifest(&mut manifest, |uri| {
         check_cancel(cancel)?;
         let original = local_path(uri)?;
+        let released_missing =
+            !original.is_file() && released.iter().any(|entry| entry.is_path(&original));
         let origin = source_origins.get(&original).or_else(|| {
             original
                 .canonicalize()
@@ -600,11 +607,17 @@ pub(super) fn collect_cancellable(
                 }
             }
         });
-        if let Some((origin, _)) = origin.filter(|_| linkable) {
+        if let Some((origin, _)) =
+            origin.filter(|_| linkable && (!released_missing || policy != MediaPolicy::Full))
+        {
             let reference = format!("source:{}", origin.source_key());
             sources.insert(reference.clone(), origin.url.clone());
             return Ok(reference);
         }
+        ensure!(
+            !released_missing,
+            "请先在「本地音视频存储」恢复已释放的媒体，再继续备份或同步"
+        );
         let path = original.canonicalize().with_context(|| {
             format!(
                 "备份附件缺失：{}",

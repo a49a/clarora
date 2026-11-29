@@ -496,6 +496,7 @@ pub(crate) enum Payload {
         reporter: Arc<UploadReporter>,
     },
 }
+#[derive(Clone)]
 pub struct Storage {
     config: StorageConfig,
     secret: String,

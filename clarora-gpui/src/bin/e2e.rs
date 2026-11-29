@@ -60,6 +60,8 @@ mod focus_timer;
 mod gpu_memory;
 #[path = "support/kokoro.rs"]
 mod kokoro;
+#[path = "support/media_release.rs"]
+mod media_release;
 #[path = "support/model_navigation_native.rs"]
 mod model_navigation_native;
 #[path = "support/model_progress.rs"]
@@ -387,6 +389,7 @@ fn reliability(lib: &Library, results: &mut Vec<Value>) -> Result<()> {
     backup_progress::run(lib, results)?;
     backup_progress_native::run(&lib.root, results)?;
     cloud_v3::run(lib, results)?;
+    media_release::run(&lib.root, results)?;
     Ok(())
 }
 fn run(output: &Path, results: &mut Vec<Value>) -> Result<()> {

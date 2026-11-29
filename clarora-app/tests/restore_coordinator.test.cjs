@@ -9,6 +9,7 @@ const ts = require('typescript');
 const vm = require('node:vm');
 
 const ROOT = path.join(__dirname, '..');
+const load = require('./helpers/load-ts.cjs');
 
 function makeVault(words = 2) {
   return {
@@ -42,8 +43,10 @@ function setup({ persisted = null, importFails = false } = {}) {
     getFile: async (key, target) => fs.writeFileSync(target, 'attachment content'),
     key: suffix => `rhetor/${suffix}`,
   };
+  const operation = load()(path.join(ROOT, "shared/services/libraryOperation.ts"));
   const requireStub = name => {
     const mocks = {
+      './libraryOperation': operation,
       '../data/database': {
         getSetting: async key => settingsMap.get(key) ?? null,
         setSetting: async (key, value) => { settingsMap.set(key, value); },

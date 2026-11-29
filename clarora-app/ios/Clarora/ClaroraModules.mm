@@ -4,8 +4,95 @@
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 #import <React/RCTBridgeModule.h>
 #import <React/RCTUtils.h>
+#include <sys/stat.h>
+#include <unistd.h>
+#include <errno.h>
+
+#import <CommonCrypto/CommonDigest.h>
+
+@interface ClaroraMediaHash : NSObject <NSURLSessionDataDelegate>
+- (void)start:(NSURLRequest *)request size:(long long)size
+      resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject
+      cleanup:(dispatch_block_t)cleanup;
+- (void)cancel;
+@end
+
+@implementation ClaroraMediaHash {
+  CC_SHA256_CTX _hash;
+  long long _size;
+  long long _received;
+  BOOL _differentSize;
+  NSURLSession *_session;
+  NSURLSessionDataTask *_task;
+  RCTPromiseResolveBlock _resolve;
+  RCTPromiseRejectBlock _reject;
+  dispatch_block_t _cleanup;
+}
+- (void)start:(NSURLRequest *)request size:(long long)size
+      resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject
+      cleanup:(dispatch_block_t)cleanup
+{
+  _size = size;
+  _resolve = [resolve copy];
+  _reject = [reject copy];
+  _cleanup = [cleanup copy];
+  CC_SHA256_Init(&_hash);
+  NSURLSessionConfiguration *config = NSURLSessionConfiguration.ephemeralSessionConfiguration;
+  config.timeoutIntervalForRequest = 20;
+  config.timeoutIntervalForResource = 1800;
+  _session = [NSURLSession sessionWithConfiguration:config delegate:self delegateQueue:nil];
+  _task = [_session dataTaskWithRequest:request];
+  [_task resume];
+}
+- (void)cancel { [_task cancel]; }
+- (void)URLSession:(NSURLSession *)session task:(NSURLSessionTask *)task
+  willPerformHTTPRedirection:(NSHTTPURLResponse *)response newRequest:(NSURLRequest *)request
+  completionHandler:(void (^)(NSURLRequest *))complete
+{
+  complete(nil);
+}
+- (void)URLSession:(NSURLSession *)session dataTask:(NSURLSessionDataTask *)task
+    didReceiveResponse:(NSURLResponse *)response
+    completionHandler:(void (^)(NSURLSessionResponseDisposition))complete
+{
+  if (![(NSHTTPURLResponse *)response isKindOfClass:NSHTTPURLResponse.class] ||
+      ((NSHTTPURLResponse *)response).statusCode != 200) {
+    complete(NSURLSessionResponseCancel);
+    return;
+  }
+  _differentSize = response.expectedContentLength >= 0 && response.expectedContentLength != _size;
+  complete(_differentSize ? NSURLSessionResponseCancel : NSURLSessionResponseAllow);
+}
+- (void)URLSession:(NSURLSession *)session dataTask:(NSURLSessionDataTask *)task didReceiveData:(NSData *)bytes
+{
+  _received += bytes.length;
+  if (_received > _size) {
+    _differentSize = YES;
+    [task cancel];
+    return;
+  }
+  CC_SHA256_Update(&_hash, bytes.bytes, (CC_LONG)bytes.length);
+}
+- (void)URLSession:(NSURLSession *)session task:(NSURLSessionTask *)task didCompleteWithError:(NSError *)error
+{
+  if (_differentSize || (!error && _received != _size)) {
+    _resolve(nil);
+  } else if (error) {
+    _reject(@"media_hash_failed", @"Could not verify the backed-up media", error);
+  } else {
+    unsigned char digest[CC_SHA256_DIGEST_LENGTH];
+    CC_SHA256_Final(digest, &_hash);
+    NSMutableString *text = [NSMutableString stringWithCapacity:CC_SHA256_DIGEST_LENGTH * 2];
+    for (unsigned char byte : digest) [text appendFormat:@"%02x", byte];
+    _resolve(text);
+  }
+  _cleanup();
+  [_session finishTasksAndInvalidate];
+}
+@end
 
 @interface RNIOSFilePicker : NSObject <RCTBridgeModule, UIDocumentPickerDelegate>
+@property(nonatomic, strong) NSMutableDictionary<NSString *, ClaroraMediaHash *> *hashTasks;
 @property(nonatomic, copy) RCTPromiseResolveBlock resolve;
 @property(nonatomic, copy) RCTPromiseRejectBlock reject;
 @end
@@ -14,6 +101,95 @@
 RCT_EXPORT_MODULE();
 + (BOOL)requiresMainQueueSetup { return YES; }
 - (dispatch_queue_t)methodQueue { return dispatch_get_main_queue(); }
+RCT_EXPORT_METHOD(hashRemoteMedia:(NSString *)token url:(NSString *)url
+                  headers:(NSDictionary<NSString *, NSString *> *)headers size:(double)size
+                  resolver:(RCTPromiseResolveBlock)resolve rejecter:(RCTPromiseRejectBlock)reject)
+{
+  NSURL *target = [NSURL URLWithString:url];
+  if (![target.scheme isEqualToString:@"https"] || size <= 0) {
+    reject(@"media_hash_failed", @"Invalid media request", nil);
+    return;
+  }
+  NSMutableURLRequest *request = [NSMutableURLRequest requestWithURL:target];
+  request.allHTTPHeaderFields = headers;
+  [request setValue:@"identity" forHTTPHeaderField:@"Accept-Encoding"];
+  if (!self.hashTasks) self.hashTasks = [NSMutableDictionary dictionary];
+  ClaroraMediaHash *hash = [ClaroraMediaHash new];
+  self.hashTasks[token] = hash;
+  __weak RNIOSFilePicker *owner = self;
+  [hash start:request size:(long long)size resolve:resolve reject:reject cleanup:^{
+    dispatch_async(dispatch_get_main_queue(), ^{ [owner.hashTasks removeObjectForKey:token]; });
+  }];
+}
+RCT_EXPORT_METHOD(cancelRemoteMediaHash:(NSString *)token) { [self.hashTasks[token] cancel]; }
+RCT_EXPORT_METHOD(inspectOrReleaseMedia:(NSString *)path
+                  expected:(NSString *)expected
+                  installFrom:(NSString *)installFrom
+                  resolver:(RCTPromiseResolveBlock)resolve
+                  rejecter:(RCTPromiseRejectBlock)reject)
+{
+  static dispatch_queue_t mediaQueue;
+  static dispatch_once_t once;
+  dispatch_once(&once, ^{ mediaQueue = dispatch_queue_create("com.clarora.media", DISPATCH_QUEUE_SERIAL); });
+  dispatch_async(mediaQueue, ^{
+    NSFileManager *files = [NSFileManager defaultManager];
+    for (NSNumber *value in @[@(NSDocumentDirectory), @(NSCachesDirectory)]) {
+      NSURL *root = [files URLsForDirectory:(NSSearchPathDirectory)value.unsignedIntegerValue
+                                inDomains:NSUserDomainMask].firstObject;
+      NSString *prefix = [root.path stringByAppendingString:@"/"];
+      NSString *realRoot = root.URLByResolvingSymlinksInPath.path;
+      if (![path hasPrefix:prefix]) prefix = [realRoot stringByAppendingString:@"/"];
+      if (![path hasPrefix:prefix]) continue;
+      NSArray<NSString *> *parts = [[path substringFromIndex:prefix.length] componentsSeparatedByString:@"/"];
+      NSString *current = realRoot;
+      for (NSUInteger index = 0; index < parts.count; index++) {
+        NSString *part = parts[index];
+        if (!part.length || [part isEqualToString:@"."] || [part isEqualToString:@".."]) break;
+        current = [current stringByAppendingPathComponent:part];
+        struct stat info;
+        if (lstat(current.fileSystemRepresentation, &info) != 0) {
+          if (errno != ENOENT) break;
+          if (!installFrom) {
+            if (!expected) { resolve(nil); return; }
+            break;
+          }
+          if (index + 1 < parts.count) {
+            if (mkdir(current.fileSystemRepresentation, S_IRWXU) != 0 ||
+                lstat(current.fileSystemRepresentation, &info) != 0) break;
+          } else {
+            NSURL *documents = [files URLsForDirectory:NSDocumentDirectory inDomains:NSUserDomainMask].firstObject;
+            NSString *sourcePrefix = [documents.URLByResolvingSymlinksInPath.path stringByAppendingString:@"/Clarora/RestoreMedia/"];
+            struct stat source;
+            if (![installFrom hasPrefix:sourcePrefix] ||
+                lstat(installFrom.fileSystemRepresentation, &source) != 0 || !S_ISREG(source.st_mode) ||
+                link(installFrom.fileSystemRepresentation, current.fileSystemRepresentation) != 0) break;
+            resolve(nil);
+            return;
+          }
+        }
+        if (index + 1 < parts.count) {
+          if (!S_ISDIR(info.st_mode)) break;
+          continue;
+        }
+        if (installFrom || !S_ISREG(info.st_mode)) break;
+        NSSet *extensions = [NSSet setWithArray:@[@"mp3", @"m4a", @"m4b", @"wav", @"aac", @"flac", @"ogg",
+            @"opus", @"aif", @"aiff", @"caf", @"wma", @"amr", @"mp4", @"webm", @"mka"]];
+        BOOL restoredAttachment = parts.count >= 4 && [parts[0] isEqualToString:@"Clarora"] &&
+            [parts[1] isEqualToString:@"Restore"] && [parts[parts.count - 2] isEqualToString:@"attachments"] &&
+            [part rangeOfString:@"^media_[0-9]+$" options:NSRegularExpressionSearch].location != NSNotFound;
+        BOOL canRelease = restoredAttachment || [extensions containsObject:part.pathExtension.lowercaseString];
+        NSString *stamp = [NSString stringWithFormat:@"%lld:%llu:%lld:%lld:%ld:%lld:%ld",
+            (long long)info.st_dev, (unsigned long long)info.st_ino, (long long)info.st_size,
+            (long long)info.st_mtimespec.tv_sec, info.st_mtimespec.tv_nsec,
+            (long long)info.st_ctimespec.tv_sec, info.st_ctimespec.tv_nsec];
+        if (expected && (!canRelease || info.st_nlink != 1 || ![expected isEqualToString:stamp] || unlink(current.fileSystemRepresentation) != 0)) break;
+        resolve(@{@"path": current, @"stamp": stamp, @"bytes": @(info.st_size), @"links": @(info.st_nlink), @"canRelease": @(canRelease)});
+        return;
+      }
+    }
+    reject(@"media_release_unsafe", @"Local media is protected, in use, or has changed", nil);
+  });
+}
 RCT_EXPORT_METHOD(pickFile:(NSDictionary *)options resolver:(RCTPromiseResolveBlock)resolve rejecter:(RCTPromiseRejectBlock)reject)
 {
   if (self.resolve) { reject(@"picker_busy", @"请先完成当前文件选择", nil); return; }

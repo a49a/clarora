@@ -6,14 +6,22 @@ import android.database.Cursor
 import android.net.Uri
 import android.provider.MediaStore
 import android.provider.OpenableColumns
+import android.system.ErrnoException
+import android.system.Os
+import android.system.OsConstants
 import com.facebook.react.bridge.ActivityEventListener
 import com.facebook.react.bridge.Arguments
 import com.facebook.react.bridge.Promise
 import com.facebook.react.bridge.ReactApplicationContext
 import com.facebook.react.bridge.ReactContextBaseJavaModule
 import com.facebook.react.bridge.ReactMethod
+import com.facebook.react.bridge.ReadableMap
 import java.io.File
 import java.io.FileOutputStream
+import java.net.HttpURLConnection
+import java.net.URL
+import java.security.MessageDigest
+import java.util.concurrent.ConcurrentHashMap
 
 class ClaroraFilePickerModule(private val context: ReactApplicationContext) :
   ReactContextBaseJavaModule(context), ActivityEventListener {
@@ -27,6 +35,138 @@ class ClaroraFilePickerModule(private val context: ReactApplicationContext) :
   }
 
   override fun getName(): String = "RNAndroidFilePicker"
+
+  private class MediaHashTask {
+    @Volatile var cancelled = false
+    @Volatile var connection: HttpURLConnection? = null
+  }
+
+  private val releaseExtensions = setOf(
+    "mp3", "m4a", "m4b", "wav", "aac", "flac", "ogg", "opus", "aif", "aiff", "caf", "wma", "amr", "mp4", "webm", "mka"
+  )
+  private val releaseAttachmentName = Regex("media_[0-9]+")
+  private val mediaHashes = ConcurrentHashMap<String, MediaHashTask>()
+
+  @ReactMethod
+  fun cancelRemoteMediaHash(token: String) {
+    mediaHashes[token]?.let {
+      it.cancelled = true
+      it.connection?.disconnect()
+    }
+  }
+
+  @ReactMethod
+  fun hashRemoteMedia(token: String, url: String, headers: ReadableMap, size: Double, promise: Promise) {
+    val task = MediaHashTask()
+    mediaHashes[token] = task
+    Thread {
+      try {
+        val target = URL(url)
+        require(target.protocol == "https" && size > 0)
+        val connection = (target.openConnection() as HttpURLConnection).apply {
+          connectTimeout = 15000
+          readTimeout = 20000
+          instanceFollowRedirects = false
+          setRequestProperty("Accept-Encoding", "identity")
+          for ((name, value) in headers.toHashMap()) setRequestProperty(name, value as String)
+        }
+        task.connection = connection
+        check(!task.cancelled)
+        check(connection.responseCode == 200)
+        val expected = size.toLong()
+        val declared = connection.getHeaderField("Content-Length")?.toLongOrNull()
+        if (declared != null && declared != expected) {
+          promise.resolve(null)
+          return@Thread
+        }
+        val digest = MessageDigest.getInstance("SHA-256")
+        var received = 0L
+        connection.inputStream.use { input ->
+          val buffer = ByteArray(65536)
+          while (true) {
+            check(!task.cancelled)
+            val count = input.read(buffer)
+            if (count < 0) break
+            received += count
+            if (received > expected) {
+              promise.resolve(null)
+              return@Thread
+            }
+            digest.update(buffer, 0, count)
+          }
+        }
+        check(!task.cancelled)
+        promise.resolve(if (received == expected) digest.digest().joinToString("") { "%02x".format(it) } else null)
+      } catch (error: Exception) {
+        promise.reject("media_hash_failed", "Could not verify the backed-up media", error)
+      } finally {
+        task.connection?.disconnect()
+        mediaHashes.remove(token)
+      }
+    }.start()
+  }
+
+  @ReactMethod
+  fun inspectOrReleaseMedia(path: String, expected: String?, installFrom: String?, promise: Promise) {
+    try {
+      val roots = listOf(context.filesDir, context.cacheDir)
+      val relativeRoot = roots.flatMap { listOf(it.absolutePath, it.canonicalPath) }
+        .firstOrNull { path.startsWith(it + "/") }
+        ?: throw IllegalArgumentException("Media is outside app storage")
+      val parts = path.removePrefix(relativeRoot + "/").split("/")
+      require(parts.all { it.isNotEmpty() && it != "." && it != ".." })
+      var current = File(relativeRoot).canonicalFile
+      for ((index, part) in parts.withIndex()) {
+        current = File(current, part)
+        val info = try {
+          Os.lstat(current.path)
+        } catch (error: ErrnoException) {
+          if (installFrom == null || error.errno != OsConstants.ENOENT) throw error
+          if (index < parts.lastIndex) {
+            Os.mkdir(current.path, 448) // Owner-only directory, 0700.
+          } else {
+            require(installFrom.startsWith(context.filesDir.canonicalPath + "/Clarora/RestoreMedia/"))
+            val source = Os.lstat(installFrom)
+            require(OsConstants.S_ISREG(source.st_mode))
+            Os.link(installFrom, current.path)
+            promise.resolve(null)
+            return
+          }
+          Os.lstat(current.path)
+        }
+        if (index < parts.lastIndex) {
+          require(OsConstants.S_ISDIR(info.st_mode))
+          continue
+        }
+        require(installFrom == null && OsConstants.S_ISREG(info.st_mode))
+        val name = parts.last()
+        val mediaExtension = name.substringAfterLast('.', "").lowercase() in releaseExtensions
+        val restoredAttachment = parts.size >= 4 && parts[0] == "Clarora" && parts[1] == "Restore" &&
+          parts[parts.lastIndex - 1] == "attachments" && name.matches(releaseAttachmentName)
+        val canRelease = mediaExtension || restoredAttachment
+        val nanos = if (android.os.Build.VERSION.SDK_INT >= 27) {
+          ":${info.st_mtim.tv_nsec}:${info.st_ctim.tv_nsec}"
+        } else ""
+        val stamp = "${info.st_dev}:${info.st_ino}:${info.st_size}:${info.st_mtime}:${info.st_ctime}$nanos"
+        if (expected != null) {
+          require(canRelease && expected == stamp && info.st_nlink == 1L)
+          Os.remove(current.path)
+        }
+        promise.resolve(Arguments.createMap().apply {
+          putString("path", current.path)
+          putString("stamp", stamp)
+          putDouble("bytes", info.st_size.toDouble())
+          putDouble("links", info.st_nlink.toDouble())
+          putBoolean("canRelease", canRelease)
+        })
+      }
+    } catch (error: ErrnoException) {
+      if (error.errno == OsConstants.ENOENT && expected == null && installFrom == null) promise.resolve(null)
+      else promise.reject("media_release_failed", "Could not access local media", error)
+    } catch (error: Exception) {
+      promise.reject("media_release_unsafe", "Local media is protected or has changed", error)
+    }
+  }
 
   /** Launch the camera app and save the full-resolution photo into Imports. */
   @ReactMethod

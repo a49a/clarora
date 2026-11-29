@@ -1,17 +1,12 @@
-import { exportVaultData, importVaultData } from '../data/database';
+import { exportVaultData, getListeningRelease, importVaultData } from '../data/database';
 import { newVaultId, validateVault, type VaultData } from '../data/vault';
 import { FileSystem } from './platform';
 import { ObjectStorage, loadStorageConfig } from './objectStorage';
+import { withLibraryOperation } from './libraryOperation';
 
 type Manifest = { version: 2; id: string; createdAt: string; data: VaultData; files: Record<string, string> };
 export type BackupInfo = { key: string; id: string; createdAt?: string };
 export type SyncSummary = { words: number; practices: number; audios: number; clips: number; aiCards: number; sentenceCards: number; schedules: number; files: number };
-let running = false;
-async function exclusive<T>(action: () => Promise<T>): Promise<T> {
-  if (running) throw new Error('已有同步任务正在进行');
-  running = true;
-  try { return await action(); } finally { running = false; }
-}
 function summary(data: VaultData, files: number): SyncSummary {
   return { words: data.words.length, practices: data.listening_practices.length, audios: data.listening_audios.length,
     clips: data.clip_cards.length, aiCards: data.ai_cards.length, sentenceCards: data.sentence_cards.length, schedules: data.review_schedule.length, files };
@@ -27,10 +22,10 @@ export async function mapVaultMedia(data: VaultData, map: (uri: string) => Promi
     row.payload = JSON.stringify(payload);
   }
 }
-export async function listBackups(): Promise<BackupInfo[]> {
-  const store = new ObjectStorage(await loadStorageConfig());
+export async function listBackups(store?: ObjectStorage, signal?: AbortSignal): Promise<BackupInfo[]> {
+  store ??= new ObjectStorage(await loadStorageConfig());
   const prefix = store.key('snapshots/');
-  const backups = (await store.listDetailed(prefix))
+  const backups = (await store.listDetailed(prefix, signal))
     .filter(object => /^[a-z0-9-]+\.json$/.test(object.key.slice(prefix.length)))
     .map(object => ({
       key: object.key,
@@ -43,10 +38,15 @@ export async function listBackups(): Promise<BackupInfo[]> {
   });
 }
 export async function uploadLibrary(onProgress?: (message: string) => void): Promise<SyncSummary> {
-  return exclusive(async () => {
+  return withLibraryOperation(async () => {
     const store = new ObjectStorage(await loadStorageConfig());
     const id = newVaultId();
     const data = await exportVaultData();
+    for (const row of data.listening_audios) {
+      if (!row.audio_uri && await getListeningRelease(String(row.id))) {
+        throw new Error('请先恢复已释放的本机音频，再创建备份');
+      }
+    }
     const files: Record<string, string> = {};
     const byUri = new Map<string, string>();
     await mapVaultMedia(data, async uri => {
@@ -67,23 +67,29 @@ export async function uploadLibrary(onProgress?: (message: string) => void): Pro
     return summary(data, byUri.size);
   });
 }
+export async function readBackupManifest(store: ObjectStorage, backupKey: string, signal?: AbortSignal): Promise<Manifest> {
+  const prefix = store.key('snapshots/');
+  if (!backupKey.startsWith(prefix) || !/^[a-z0-9-]+\.json$/.test(backupKey.slice(prefix.length))) throw new Error('备份路径无效');
+  const manifest = JSON.parse(await store.request('GET', backupKey, {}, undefined, signal)) as Manifest;
+  if (manifest.version !== 2 || !/^[a-z0-9-]+$/.test(manifest.id) || backupKey !== `${prefix}${manifest.id}.json`) throw new Error('不支持的备份版本或标识');
+  validateVault(manifest.data);
+  if (!manifest.files || typeof manifest.files !== 'object' || Array.isArray(manifest.files)) throw new Error('附件清单无效');
+  const mediaPrefix = store.key(`media/${manifest.id}/`);
+  const keys = Object.values(manifest.files);
+  for (const key of keys) if (typeof key !== 'string' || !key.startsWith(mediaPrefix) || !/^\d+\.[A-Za-z0-9]{1,8}$/.test(key.slice(mediaPrefix.length))) throw new Error('附件路径无效');
+  // Check every reference before downloading or modifying the database.
+  await mapVaultMedia(manifest.data, async reference => {
+    if (!/^media:\d+$/.test(reference) || !Object.hasOwnProperty.call(manifest.files, reference)) throw new Error('备份缺少附件');
+    return reference;
+  });
+  return manifest;
+}
 export async function downloadLibrary(backupKey: string, onProgress?: (message: string) => void): Promise<SyncSummary> {
-  return exclusive(async () => {
+  return withLibraryOperation(async () => {
     const store = new ObjectStorage(await loadStorageConfig());
-    const prefix = store.key('snapshots/');
-    if (!backupKey.startsWith(prefix) || !/^[a-z0-9-]+\.json$/.test(backupKey.slice(prefix.length))) throw new Error('备份路径无效');
-    const manifest = JSON.parse(await store.request('GET', backupKey)) as Manifest;
-    if (manifest.version !== 2 || !/^[a-z0-9-]+$/.test(manifest.id) || backupKey !== `${prefix}${manifest.id}.json`) throw new Error('不支持的备份版本或标识');
-    validateVault(manifest.data);
-    if (!manifest.files || typeof manifest.files !== 'object' || Array.isArray(manifest.files)) throw new Error('附件清单无效');
+    const manifest = await readBackupManifest(store, backupKey);
     const mediaPrefix = store.key(`media/${manifest.id}/`);
     const keys = Object.values(manifest.files);
-    for (const key of keys) if (typeof key !== 'string' || !key.startsWith(mediaPrefix) || !/^\d+\.[A-Za-z0-9]{1,8}$/.test(key.slice(mediaPrefix.length))) throw new Error('附件路径无效');
-    // Check every reference before downloading or modifying the database.
-    await mapVaultMedia(manifest.data, async reference => {
-      if (!/^media:\d+$/.test(reference) || !Object.hasOwnProperty.call(manifest.files, reference)) throw new Error('备份缺少附件');
-      return reference;
-    });
     const root = `${await FileSystem.getDocumentDirectoryAsync()}Clarora/Restored/${newVaultId()}`;
     await FileSystem.makeDirectoryAsync(root);
     const local = new Map<string, string>();

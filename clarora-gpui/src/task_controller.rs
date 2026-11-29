@@ -57,6 +57,12 @@ pub(super) enum Outcome {
         clarora_gpui::backup::BackupEstimate,
     ),
     BackupEstimateFailed(String),
+    MediaReleasePreview(
+        clarora_gpui::local_cache::Preview,
+        Vec<clarora_gpui::local_cache::Released>,
+    ),
+    MediaRestored(String, Vec<clarora_gpui::local_cache::Released>),
+    MediaReleaseVerified(clarora_gpui::local_cache::VerifiedRelease),
     CloudVersions(Vec<backup::BackupVersion>),
     CloudCleanupPlan(backup::CleanupPlan),
     CloudCleaned(backup::CleanupResult, Vec<backup::BackupVersion>),

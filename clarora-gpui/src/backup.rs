@@ -121,3 +121,5 @@ use manifest::{
     valid_extension,
 };
 use restore::finish_restore;
+
+pub(crate) use attachments::file_hash as local_media_hash;

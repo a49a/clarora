@@ -298,6 +298,7 @@ function Shell() {
           initialAudioId={listeningSelection.audioId}
           onSelectionChange={rememberListeningSelection}
           onStartStudy={startListeningStudy}
+          onOpenBackup={() => openScreen("settings")}
         />
       );
       break;

@@ -225,8 +225,11 @@ pub(super) enum Action {
     CloudBackup,
     BackupScope(bool),
     BackupEstimate,
-    CacheReport,
-    CacheClear(bool),
+    PreviewMediaRelease,
+    ConfirmMediaRelease,
+    CancelMediaRelease,
+    MediaReleaseDetails,
+    RestoreReleasedMedia(clarora_gpui::local_cache::Released),
     CloudRestore(String),
     CloudSync,
     CloudAutoSync,
@@ -530,8 +533,13 @@ impl From<Action> for Command {
             Action::CloudBackup => Routed::Cloud(cloud::Command::Backup),
             Action::BackupScope(v0) => Routed::Settings(settings::Command::BackupScope(v0)),
             Action::BackupEstimate => Routed::Settings(settings::Command::EstimateBackup),
-            Action::CacheReport => Routed::Settings(settings::Command::CacheReport),
-            Action::CacheClear(v0) => Routed::Settings(settings::Command::CacheClear(v0)),
+            Action::PreviewMediaRelease => Routed::Settings(settings::Command::PreviewMediaRelease),
+            Action::ConfirmMediaRelease => Routed::Settings(settings::Command::ConfirmMediaRelease),
+            Action::CancelMediaRelease => Routed::Settings(settings::Command::CancelMediaRelease),
+            Action::MediaReleaseDetails => Routed::Settings(settings::Command::MediaReleaseDetails),
+            Action::RestoreReleasedMedia(item) => {
+                Routed::Settings(settings::Command::RestoreReleasedMedia(item))
+            }
             Action::CloudRestore(v0) => Routed::Cloud(cloud::Command::Restore(v0)),
             Action::CloudSync => Routed::Cloud(cloud::Command::Sync),
             Action::CloudAutoSync => Routed::Cloud(cloud::Command::AutoSync),
@@ -773,6 +781,30 @@ pub(super) fn complete(
         }
         Outcome::BackupEstimateFailed(v0) => {
             settings::Completed::BackupEstimateFailed(v0).apply(app, context, window, cx)
+        }
+        Outcome::MediaReleasePreview(plan, released) => {
+            if !context.cancelled {
+                app.settings.media_release_preview = Some(plan);
+                app.settings.released_media = released;
+                app.report_status(
+                    FeedbackKind::Info,
+                    app.ui_lang.text("检查完成", "Comprobación completa").into(),
+                );
+            }
+        }
+        Outcome::MediaRestored(name, released) => {
+            context.cancelled = false;
+            app.settings.released_media = released;
+            let message = match app.ui_lang {
+                UiLang::Zh => format!("已恢复「{name}」的本机副本"),
+                UiLang::Es => format!("Copia local recuperada: {name}"),
+            };
+            app.report_status(FeedbackKind::Info, message);
+        }
+        Outcome::MediaReleaseVerified(verified) => {
+            if !context.cancelled {
+                settings::finish_media_release(app, verified);
+            }
         }
         Outcome::CloudVersions(v0) => {
             cloud::Completed::CloudVersions(v0).apply(app, context, window, cx)

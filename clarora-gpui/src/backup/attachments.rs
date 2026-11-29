@@ -58,7 +58,7 @@ pub(super) fn copy_cancellable(
     check_cancel(cancel)?;
     Ok(length)
 }
-pub(super) fn file_hash(path: &Path, cancel: &Cancel) -> Result<String> {
+pub(crate) fn file_hash(path: &Path, cancel: &Cancel) -> Result<String> {
     let mut file = fs::File::open(path)?;
     let mut hash = Sha256::new();
     let mut bytes = [0; 128 * 1024];

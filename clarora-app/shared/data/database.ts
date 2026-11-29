@@ -5,7 +5,7 @@ import type { DiscoverItem } from './discover';
 
 SQLite.enablePromise(true);
 
-export type ListeningAudio = { id: string; name: string; audio_uri: string; subtitle_uri: string; created_at: string };
+export type ListeningAudio = { id: string; name: string; audio_uri: string; subtitle_uri: string; created_at: string; released_locally?: boolean };
 export type ListeningPractice = { id: string; name: string; audios: ListeningAudio[]; created_at: string };
 export type SyncedWord = { word: string; meaning: string; source: string; created_at: string };
 export type SyncedClip = {
@@ -86,6 +86,7 @@ async function initializeDb(): Promise<SQLiteDatabase> {
       tx.executeSql("CREATE TABLE IF NOT EXISTS words (id INTEGER PRIMARY KEY AUTOINCREMENT, word TEXT NOT NULL UNIQUE, meaning TEXT NOT NULL, source TEXT NOT NULL DEFAULT 'manual', created_at TEXT NOT NULL DEFAULT (datetime('now')))");
       tx.executeSql("CREATE TABLE IF NOT EXISTS listening_practices (id TEXT PRIMARY KEY, name TEXT NOT NULL, created_at TEXT NOT NULL DEFAULT (datetime('now')))");
       tx.executeSql("CREATE TABLE IF NOT EXISTS listening_audios (id TEXT PRIMARY KEY, practice_id TEXT NOT NULL, name TEXT NOT NULL, audio_uri TEXT NOT NULL, subtitle_uri TEXT NOT NULL, created_at TEXT NOT NULL DEFAULT (datetime('now')), FOREIGN KEY (practice_id) REFERENCES listening_practices(id) ON DELETE CASCADE)");
+      tx.executeSql("CREATE TABLE IF NOT EXISTS released_listening_media (audio_id TEXT PRIMARY KEY, original_uri TEXT NOT NULL, proof TEXT NOT NULL, pending INTEGER NOT NULL, FOREIGN KEY (audio_id) REFERENCES listening_audios(id) ON DELETE CASCADE)");
       tx.executeSql("CREATE TABLE IF NOT EXISTS audio_stars (audio_id TEXT PRIMARY KEY, created_at TEXT NOT NULL DEFAULT (datetime('now')), FOREIGN KEY (audio_id) REFERENCES listening_audios(id) ON DELETE CASCADE)");
       tx.executeSql("CREATE TABLE IF NOT EXISTS audio_stats (audio_id TEXT PRIMARY KEY, listen_seconds REAL NOT NULL DEFAULT 0, updated_at TEXT NOT NULL DEFAULT (datetime('now')), FOREIGN KEY (audio_id) REFERENCES listening_audios(id) ON DELETE CASCADE)");
       tx.executeSql("CREATE TABLE IF NOT EXISTS clip_cards (id TEXT PRIMARY KEY, en_text TEXT NOT NULL, zh_text TEXT, audio_uri TEXT NOT NULL, start_ms INTEGER NOT NULL, end_ms INTEGER NOT NULL, created_at TEXT NOT NULL DEFAULT (datetime('now')))");
@@ -691,7 +692,7 @@ export async function listListeningPractices(): Promise<ListeningPractice[]> {
   const [practicesResult] = await database.executeSql("SELECT id, name, created_at FROM listening_practices");
   const practices: ListeningPractice[] = [];
   for (const practice of practicesResult.rows.raw() as Array<Omit<ListeningPractice, "audios">>) {
-    const [audioResult] = await database.executeSql("SELECT id, name, audio_uri, subtitle_uri, created_at FROM listening_audios WHERE practice_id = ? ORDER BY created_at ASC", [practice.id]);
+    const [audioResult] = await database.executeSql("SELECT a.id, a.name, a.audio_uri, a.subtitle_uri, a.created_at, (a.audio_uri = '' AND EXISTS (SELECT 1 FROM released_listening_media r WHERE r.audio_id = a.id)) AS released_locally FROM listening_audios a WHERE a.practice_id = ? ORDER BY a.created_at ASC", [practice.id]);
     practices.push({ ...practice, audios: audioResult.rows.raw() as ListeningAudio[] });
   }
   // Practice groups are navigation entries; keep A–Z order independent of the
@@ -1229,8 +1230,11 @@ export async function deleteListeningPractice(practiceId: string): Promise<strin
   const files = (rows.rows.raw() as Array<{ audio_uri: string; subtitle_uri: string }>)
     .flatMap((row) => [row.audio_uri, row.subtitle_uri])
     .filter(Boolean);
-  await database.executeSql("DELETE FROM listening_audios WHERE practice_id = ?", [practiceId]);
-  await database.executeSql("DELETE FROM listening_practices WHERE id = ?", [practiceId]);
+  await database.transaction((tx: any) => {
+    tx.executeSql("DELETE FROM released_listening_media WHERE audio_id IN (SELECT id FROM listening_audios WHERE practice_id = ?)", [practiceId]);
+    tx.executeSql("DELETE FROM listening_audios WHERE practice_id = ?", [practiceId]);
+    tx.executeSql("DELETE FROM listening_practices WHERE id = ?", [practiceId]);
+  });
   return files;
 }
 export async function deleteListeningAudio(audioId: string): Promise<string[]> {
@@ -1238,7 +1242,10 @@ export async function deleteListeningAudio(audioId: string): Promise<string[]> {
   const [row] = await database.executeSql("SELECT audio_uri, subtitle_uri FROM listening_audios WHERE id = ?", [audioId]);
   const files = (row.rows.raw() as Array<{ audio_uri: string; subtitle_uri: string }>)[0];
   const list = files ? [files.audio_uri, files.subtitle_uri].filter(Boolean) : [];
-  await database.executeSql("DELETE FROM listening_audios WHERE id = ?", [audioId]);
+  await database.transaction((tx: any) => {
+    tx.executeSql("DELETE FROM released_listening_media WHERE audio_id = ?", [audioId]);
+    tx.executeSql("DELETE FROM listening_audios WHERE id = ?", [audioId]);
+  });
   return list;
 }
 
@@ -1255,20 +1262,54 @@ export async function getListeningAudioFiles(audioId: string): Promise<Listening
 
 /** Keep the library entry and its learning records, but detach local media so
     the app-managed files can be removed. Cloud backups keep the old references. */
-export async function detachListeningAudioFiles(audioId: string): Promise<ListeningAudioFiles | null> {
+type ReleaseRow = { audio_id: string; proof: string; pending: number };
+
+export async function getListeningRelease(id: string): Promise<ReleaseRow | undefined> {
   const database = await getDb();
-  const files = await getListeningAudioFiles(audioId);
-  if (!files) return null;
-  await database.executeSql(
-    "UPDATE listening_audios SET audio_uri = '', subtitle_uri = '' WHERE id = ?",
-    [audioId],
-  );
-  if (files.audio_uri) {
-    // Captured listening clips reuse the full audio file, so detach them too;
-    // restoring the audio later re-links these cards from the backup.
-    await database.executeSql("UPDATE clip_cards SET audio_uri = '' WHERE audio_uri = ?", [files.audio_uri]);
-  }
-  return files;
+  const [result] = await database.executeSql("SELECT * FROM released_listening_media WHERE audio_id = ?", [id]);
+  return (result.rows.raw() as ReleaseRow[])[0];
+}
+
+export async function listPendingListeningReleases(): Promise<ReleaseRow[]> {
+  const database = await getDb();
+  const [result] = await database.executeSql("SELECT * FROM released_listening_media WHERE pending = 1");
+  return result.rows.raw() as ReleaseRow[];
+}
+
+export async function prepareListeningRelease(id: string, uri: string, proof: string): Promise<void> {
+  const database = await getDb();
+  await database.transaction((tx: any) => {
+    tx.executeSql(
+      "INSERT INTO released_listening_media(audio_id, original_uri, proof, pending) SELECT id, audio_uri, ?, 1 FROM listening_audios WHERE id = ? AND audio_uri = ?",
+      [proof, id, uri],
+    );
+    tx.executeSql(
+      "UPDATE listening_audios SET audio_uri = '' WHERE id = ? AND audio_uri = ? AND EXISTS (SELECT 1 FROM released_listening_media WHERE audio_id = ? AND proof = ? AND pending = 1)",
+      [id, uri, id, proof],
+    );
+  });
+  if ((await getListeningRelease(id))?.proof !== proof) throw new Error('音频条目已改变，请重新检查');
+}
+
+export async function completeListeningRelease(id: string): Promise<void> {
+  const database = await getDb();
+  await database.executeSql("UPDATE released_listening_media SET pending = 0 WHERE audio_id = ?", [id]);
+}
+
+/** Reconnect the original after a rollback, or a verified download after release. */
+export async function reconnectListeningMedia(id: string, uri: string): Promise<void> {
+  const database = await getDb();
+  await database.transaction((tx: any) => {
+    tx.executeSql(
+      "UPDATE listening_audios SET audio_uri = ? WHERE id = ? AND audio_uri = '' AND EXISTS (SELECT 1 FROM released_listening_media WHERE audio_id = ?)",
+      [uri, id, id],
+    );
+    tx.executeSql(
+      "DELETE FROM released_listening_media WHERE audio_id = ? AND EXISTS (SELECT 1 FROM listening_audios WHERE id = ? AND audio_uri = ?)",
+      [id, id, uri],
+    );
+  });
+  if ((await getListeningAudioFiles(id))?.audio_uri !== uri) throw new Error('音频条目已改变');
 }
 
 /** Delete the current review card — a word, a captured clip, a video clip, or an AI answer. */
@@ -1330,6 +1371,10 @@ export async function replaceVaultData(data: VaultData, settingsUpdates?: Record
   validateVault(data);
   const database = await getDb();
   await database.transaction((tx: any) => {
+    // Restore-point rollback replaces the portable tables. Keep the device's
+    // release records and any already restored audio for retained rows.
+    tx.executeSql("CREATE TEMP TABLE rollback_media AS SELECT a.id, a.audio_uri, r.original_uri, r.proof, r.pending FROM listening_audios a LEFT JOIN released_listening_media r ON r.audio_id = a.id");
+    tx.executeSql("DELETE FROM released_listening_media");
     for (const table of VAULT_TABLES) tx.executeSql(`DELETE FROM ${table}`);
     for (const table of VAULT_TABLES) {
       for (const row of data[table]) {
@@ -1342,6 +1387,10 @@ export async function replaceVaultData(data: VaultData, settingsUpdates?: Record
         );
       }
     }
+    tx.executeSql("INSERT INTO released_listening_media(audio_id, original_uri, proof, pending) SELECT a.id, r.original_uri, r.proof, r.pending FROM listening_audios a JOIN rollback_media r ON r.id = a.id WHERE r.proof IS NOT NULL AND (a.audio_uri = '' OR a.audio_uri = r.original_uri)");
+    tx.executeSql("UPDATE listening_audios SET audio_uri = '' WHERE id IN (SELECT audio_id FROM released_listening_media)");
+    tx.executeSql("UPDATE listening_audios SET audio_uri = (SELECT r.audio_uri FROM rollback_media r WHERE r.id = listening_audios.id) WHERE audio_uri = '' AND id IN (SELECT id FROM rollback_media WHERE proof IS NULL AND audio_uri <> '')");
+    tx.executeSql("DROP TABLE rollback_media");
     applySettingsUpdates(tx, settingsUpdates);
   });
 }
@@ -1391,10 +1440,9 @@ export async function importVaultData(data: VaultData, settingsUpdates?: Record<
       const columns = VAULT_COLUMNS[table];
       let suffix = '';
       if (table === 'listening_audios') {
-        // A cleared local cache leaves the row in place with empty URIs. Restore
-        // the media references from the backup, but never wipe a usable local
-        // file with an empty reference from a newer backup.
-        suffix = " ON CONFLICT(id) DO UPDATE SET audio_uri=excluded.audio_uri, subtitle_uri=excluded.subtitle_uri WHERE listening_audios.audio_uri = '' AND excluded.audio_uri <> ''";
+        // Merge supplements missing attachments while preserving local
+        // revisions, including a subtitle edited after the selected snapshot.
+        suffix = " ON CONFLICT(id) DO UPDATE SET audio_uri=CASE WHEN listening_audios.audio_uri = '' THEN excluded.audio_uri ELSE listening_audios.audio_uri END, subtitle_uri=CASE WHEN listening_audios.subtitle_uri = '' THEN excluded.subtitle_uri ELSE listening_audios.subtitle_uri END";
       }
       if (table === 'clip_cards') {
         suffix = " ON CONFLICT(id) DO UPDATE SET audio_uri=excluded.audio_uri WHERE clip_cards.audio_uri = '' AND excluded.audio_uri <> ''";
@@ -1407,6 +1455,7 @@ export async function importVaultData(data: VaultData, settingsUpdates?: Record<
       if (table === 'audio_stats') suffix = " ON CONFLICT(audio_id) DO UPDATE SET listen_seconds=MAX(audio_stats.listen_seconds,excluded.listen_seconds), updated_at=CASE WHEN excluded.updated_at > audio_stats.updated_at THEN excluded.updated_at ELSE audio_stats.updated_at END";
       tx.executeSql(`INSERT INTO ${table} (${columns.join(',')}) VALUES (${columns.map(() => '?').join(',')})${suffix || " ON CONFLICT DO NOTHING"}`, columns.map(c => row[c]));
     }
+    tx.executeSql("DELETE FROM released_listening_media WHERE audio_id IN (SELECT id FROM listening_audios WHERE audio_uri <> '')");
     applySettingsUpdates(tx, settingsUpdates);
   });
 }

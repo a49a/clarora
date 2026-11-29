@@ -182,12 +182,13 @@ impl<'a> Session<'a> {
         format!("{}/v3", self.storage.config().prefix)
     }
     pub fn scope(&self) -> String {
+        Self::storage_scope(self.storage)
+    }
+    pub(crate) fn storage_scope(storage: &Storage) -> String {
+        let config = storage.config();
         hash(&format!(
             "{}|{}|{}|{}",
-            self.storage.config().provider,
-            self.storage.config().endpoint,
-            self.storage.config().bucket,
-            self.storage.config().prefix
+            config.provider, config.endpoint, config.bucket, config.prefix
         ))
     }
     pub fn key(&self, suffix: &str) -> String {
@@ -399,6 +400,13 @@ impl<'a> Session<'a> {
                     );
                 }
             }
+            ensure!(
+                !objects.iter().any(|key| c.garbage.contains_key(key))
+                    && snapshot
+                        .as_ref()
+                        .is_none_or(|key| !c.garbage.contains_key(key)),
+                "备份附件已进入云端清理"
+            );
             c.pins.insert(
                 pin.clone(),
                 Pin {
@@ -593,6 +601,41 @@ impl<'a> Session<'a> {
         }
         Ok(())
     }
+    pub(crate) fn read_snapshot(&self, remote: &Remote) -> Result<Snapshot> {
+        let mut snapshot = decode_snapshot(&self.remote_bytes(remote)?)?;
+        self.validate_snapshot(&mut snapshot)?;
+        Ok(snapshot)
+    }
+
+    pub(crate) fn verify_local_media(&self, file: &Attachment) -> Result<()> {
+        let mut hash = Sha256::new();
+        for chunk in &file.chunks {
+            check_cancel(self.cancel)?;
+            let bytes = self.read_media_chunk(chunk)?;
+            ensure!(
+                bytes.len() as u64 == chunk.length && checksum(&bytes) == chunk.sha256,
+                "备份附件分块校验失败"
+            );
+            hash.update(bytes);
+        }
+        ensure!(
+            hex::encode(hash.finalize()) == file.sha256,
+            "备份附件校验失败"
+        );
+        Ok(())
+    }
+
+    fn read_media_chunk(&self, chunk: &Chunk) -> Result<Vec<u8>> {
+        let (bytes, _) = self.objects.get(&chunk.key)?.context("备份附件分块缺失")?;
+        Ok(bytes)
+    }
+
+    pub(crate) fn restore_local_media(&self, file: &Attachment, path: &Path) -> Result<()> {
+        super::attachments::materialize_chunks(file, path, self.cancel, |chunk| {
+            self.read_media_chunk(chunk)
+        })
+    }
+
     pub fn download(&self, snapshot: &mut Snapshot, lib: &Library, root: &Path) -> Result<()> {
         self.validate_snapshot(snapshot)?;
         let mut mapped = HashMap::new();
@@ -600,10 +643,7 @@ impl<'a> Session<'a> {
             check_cancel(self.cancel)?;
             let path = root.join(&snapshot.manifest.files[reference]);
             ensure!(path.parent() == Some(root), "附件落盘路径无效");
-            super::attachments::materialize_chunks(file, &path, self.cancel, |chunk| {
-                let (bytes, _) = self.objects.get(&chunk.key)?.context("备份附件分块缺失")?;
-                Ok(bytes)
-            })?;
+            self.restore_local_media(file, &path)?;
             mapped.insert(reference.clone(), path.to_string_lossy().into_owned());
         }
         let sources = snapshot.manifest.sources.clone();

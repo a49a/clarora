@@ -3,7 +3,7 @@ import { hmac } from '@noble/hashes/hmac.js';
 import { bytesToHex } from '@noble/hashes/utils.js';
 import { XMLParser } from 'fast-xml-parser';
 import { getSetting, setSetting } from '../data/database';
-import { FileSystem } from './platform';
+import { FileSystem, hashRemoteMedia } from './platform';
 import { SECRET_NAMES, discardGeneration, isDevBuild, secretGeneration, secretStore, setSecretsAtomic, versionedSecretName } from './secrets';
 
 export type StorageConfig = {
@@ -186,7 +186,7 @@ const digest = (value: string) => bytesToHex(sha256(utf8ToBytes(value)));
 const mac = (key: string | Uint8Array, value: string) => hmac(sha256, typeof key === 'string' ? utf8ToBytes(key) : key, utf8ToBytes(value));
 
 /** Pure SigV4 signer: OSS uses its own scope and bucket-prefixed canonical URI. */
-export function signStorageRequest(config: StorageConfig, method: string, key = '', query: Record<string, string> = {}, now = new Date(), contentType = '') {
+export function signStorageRequest(config: StorageConfig, method: string, key = '', query: Record<string, string> = {}, now = new Date(), contentType = '', conditions: Record<string, string> = {}) {
   validateStorageConfig(config);
   const oss = config.provider === 'oss';
   const host = config.endpoint.replace(/^https:\/\//, '').replace(/\/$/, '');
@@ -203,6 +203,7 @@ export function signStorageRequest(config: StorageConfig, method: string, key = 
     [`${prefix}-content-sha256`]: 'UNSIGNED-PAYLOAD',
   };
   if (contentType) headers['content-type'] = contentType;
+  Object.assign(headers, conditions);
   if (config.sessionToken) headers[`${prefix}-security-token`] = config.sessionToken;
   const canonicalHeaders: Record<string, string> = { ...headers, ...(!oss ? { host: requestHost } : {}) };
   const names = Object.keys(canonicalHeaders).sort();
@@ -238,16 +239,30 @@ function storageError(status: number, body: string): string {
 export class ObjectStorage {
   constructor(readonly config: StorageConfig) { validateStorageConfig(config); }
   key(relative: string) { return `${this.config.prefix}/${relative}`; }
-  async request(method: string, key = '', query: Record<string, string> = {}, body?: string) {
-    const signed = signStorageRequest(this.config, method, key, query, new Date(), body === undefined ? '' : 'application/json');
+  async request(method: string, key = '', query: Record<string, string> = {}, body?: string, signal?: AbortSignal) {
+    const result = await this.requestObject(method, key, query, body, undefined, signal);
+    if (result.status < 200 || result.status >= 300) throw new Error(storageError(result.status, result.text));
+    return result.text;
+  }
+  async requestObject(method: string, key: string, query: Record<string, string> = {}, body?: string, condition?: { name: string; value: string }, signal?: AbortSignal) {
+    const signed = signStorageRequest(this.config, method, key, query, new Date(),
+      body === undefined ? '' : 'application/json', condition && { [condition.name]: condition.value });
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 60000);
+    if (signal?.aborted) throw new Error('已取消检查');
+    const cancel = () => controller.abort();
+    signal?.addEventListener('abort', cancel);
+    const timer = setTimeout(cancel, 60000);
     try {
       const response = await fetch(signed.url, { method, headers: signed.headers, body, signal: controller.signal, redirect: 'error' });
-      const text = await response.text();
-      if (!response.ok) throw new Error(storageError(response.status, text));
-      return text;
-    } finally { clearTimeout(timer); }
+      return { status: response.status, text: await response.text(), etag: response.headers?.get('etag') ?? null };
+    } finally {
+      signal?.removeEventListener('abort', cancel);
+      clearTimeout(timer);
+    }
+  }
+  fileHash(key: string, bytes: number, signal?: AbortSignal) {
+    const signed = signStorageRequest(this.config, 'GET', key);
+    return hashRemoteMedia(signed.url, signed.headers, bytes, signal);
   }
   async putFile(key: string, uri: string) {
     const signed = signStorageRequest(this.config, 'PUT', key, {}, new Date(), 'application/octet-stream');
@@ -258,13 +273,13 @@ export class ObjectStorage {
     const signed = signStorageRequest(this.config, 'GET', key);
     await FileSystem.downloadFileAsync(signed.url, uri, signed.headers);
   }
-  async listDetailed(prefix: string): Promise<Array<{ key: string; lastModified?: string }>> {
+  async listDetailed(prefix: string, signal?: AbortSignal): Promise<Array<{ key: string; lastModified?: string }>> {
     const objects: Array<{ key: string; lastModified?: string }> = [];
     let token = '';
     const seen = new Set<string>();
     const parser = new XMLParser({ ignoreAttributes: true, parseTagValue: false, processEntities: true });
     do {
-      const xml = await this.request('GET', '', { 'list-type': '2', prefix, ...(token ? { 'continuation-token': token } : {}) });
+      const xml = await this.request('GET', '', { 'list-type': '2', prefix, ...(token ? { 'continuation-token': token } : {}) }, undefined, signal);
       if (/<!DOCTYPE|<!ENTITY/i.test(xml)) throw new Error('存储返回了不支持的 XML');
       const result = parser.parse(xml)?.ListBucketResult;
       if (!result) throw new Error('存储未返回有效的对象列表');
