@@ -9,6 +9,13 @@ use url::Url;
 
 pub(super) fn source_for_host(host: &str) -> Option<VideoSource> {
     match host {
+        "facebook.com"
+        | "www.facebook.com"
+        | "m.facebook.com"
+        | "web.facebook.com"
+        | "mbasic.facebook.com"
+        | "fb.watch" => Some(VideoSource::Facebook),
+        "instagram.com" | "www.instagram.com" | "m.instagram.com" => Some(VideoSource::Instagram),
         "weibo.com" | "www.weibo.com" | "m.weibo.cn" | "video.weibo.com" | "t.cn" => {
             Some(VideoSource::Weibo)
         }
@@ -20,10 +27,16 @@ pub(super) fn source_for_host(host: &str) -> Option<VideoSource> {
 
 fn short_host(source: VideoSource) -> Option<&'static str> {
     match source {
+        VideoSource::Facebook => Some("fb.watch"),
         VideoSource::Weibo => Some("t.cn"),
         VideoSource::X => Some("t.co"),
         _ => None,
     }
+}
+
+fn needs_redirect(source: VideoSource, url: &Url) -> bool {
+    short_host(source) == url.host_str()
+        || (source == VideoSource::Facebook && url.path().starts_with("/share/"))
 }
 
 pub(super) fn normalize(source: VideoSource, url: &Url) -> Result<String> {
@@ -45,14 +58,19 @@ pub(super) fn normalize(source: VideoSource, url: &Url) -> Result<String> {
         .skip(1)
         .collect();
     if short_host(source) == Some(host) {
-        if let [code] = path.as_slice()
-            && alphanumeric(code, 64)
-        {
-            return Ok(format!("https://{host}/{code}"));
+        if let [code] = path.as_slice() {
+            if source == VideoSource::Facebook && facebook_share_code(code) {
+                return Ok(format!("https://{host}/{code}/"));
+            }
+            if source != VideoSource::Facebook && alphanumeric(code, 64) {
+                return Ok(format!("https://{host}/{code}"));
+            }
         }
         bail!("{}分享短链接无效", source.label());
     }
     match source {
+        VideoSource::Facebook => normalize_facebook(&path, url),
+        VideoSource::Instagram => normalize_instagram(&path),
         VideoSource::Weibo => normalize_weibo(host, &path, url),
         VideoSource::X => normalize_x(&path),
         _ => bail!("不支持此视频来源"),
@@ -71,6 +89,77 @@ fn positive_number(value: &str) -> Option<u64> {
     } else {
         None
     }
+}
+
+fn facebook_share_code(code: &str) -> bool {
+    !code.is_empty()
+        && code.len() <= 64
+        && code
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-'))
+}
+
+fn normalize_facebook(path: &[&str], url: &Url) -> Result<String> {
+    let id = match path {
+        ["share", kind @ ("v" | "r" | "p"), code] if facebook_share_code(code) => {
+            return Ok(format!("https://www.facebook.com/share/{kind}/{code}/"));
+        }
+        ["watch" | "video.php"] | ["watch", "live"] | ["video", "video.php"] => {
+            let mut ids = url
+                .query_pairs()
+                .filter(|(key, _)| matches!(key.as_ref(), "v" | "video_id"));
+            let (_, id) = ids.next().context("Facebook 视频链接缺少编号")?;
+            ensure!(ids.next().is_none(), "Facebook 视频链接包含多个编号");
+            id
+        }
+        ["reel" | "reels" | "videos", id] | [_, "videos", id] | [_, "videos", _, id] => {
+            (*id).into()
+        }
+        _ => bail!("请复制 Facebook 的公开视频或 Reel 链接"),
+    };
+    ensure!(
+        !id.is_empty()
+            && id.len() <= 25
+            && !id.starts_with('0')
+            && id.bytes().all(|byte| byte.is_ascii_digit()),
+        "Facebook 视频编号无效"
+    );
+    // Reels and ordinary video URLs with the same numeric ID refer to the
+    // same video. The Facebook extractor also uses Watch links for Reels.
+    Ok(format!("https://www.facebook.com/watch/?v={id}"))
+}
+
+fn normalize_instagram(path: &[&str]) -> Result<String> {
+    let code = match path {
+        ["p" | "reel" | "reels", code] => *code,
+        [account, "p" | "reel" | "reels", code]
+            if !matches!(
+                *account,
+                "accounts" | "explore" | "p" | "reel" | "reels" | "share" | "stories"
+            ) && (1..=30).contains(&account.len())
+                && account
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'.')) =>
+        {
+            *code
+        }
+        _ => bail!("请复制 Instagram 的公开 Reel 或视频帖子链接"),
+    };
+    ensure!(valid_instagram_shortcode(code), "Instagram 视频短码无效");
+    // The extractor accepts the post route for Reels and videos. Both copy
+    // links identify the same media by case-sensitive shortcode.
+    Ok(instagram_post_url(code))
+}
+
+pub(crate) fn valid_instagram_shortcode(code: &str) -> bool {
+    (1..=64).contains(&code.len())
+        && code
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-'))
+}
+
+pub(crate) fn instagram_post_url(code: &str) -> String {
+    format!("https://www.instagram.com/p/{code}/")
 }
 
 fn normalize_weibo(host: &str, path: &[&str], url: &Url) -> Result<String> {
@@ -136,7 +225,7 @@ fn normalize_x(path: &[&str]) -> Result<String> {
 
 pub(super) fn resolve(source: VideoSource, mut url: Url, cancel: &Cancel) -> Result<String> {
     check_cancel(cancel)?;
-    if short_host(source) != url.host_str() {
+    if !needs_redirect(source, &url) {
         return Ok(url.into());
     }
 
@@ -163,10 +252,21 @@ pub(super) fn resolve(source: VideoSource, mut url: Url, cancel: &Cancel) -> Res
                         format!("{}短链接未跳转到作品，请复制完整链接", source.label())
                     })?;
                 let redirect = url.join(location.to_str()?)?;
+                if source == VideoSource::Facebook
+                    && matches!(
+                        redirect.path().trim_end_matches('/'),
+                        "/login" | "/login.php"
+                    )
+                    && redirect.host_str().is_some_and(|host| {
+                        source_for_host(host) == Some(source) || host == "www.fb.watch"
+                    })
+                {
+                    bail!("Facebook 分享链接要求登录，请复制可公开播放的完整视频链接");
+                }
                 let canonical = normalize(source, &redirect)
                     .with_context(|| format!("{}短链接未指向本站的视频作品", source.label()))?;
                 url = Url::parse(&canonical)?;
-                if short_host(source) != url.host_str() {
+                if !needs_redirect(source, &url) {
                     return Ok(canonical);
                 }
             }
@@ -184,11 +284,13 @@ pub(super) fn download(
     let url = normalize(source, &Url::parse(link)?)?;
     let url = resolve(source, Url::parse(&url)?, cancel)?;
     let (prefix, extractors) = match source {
+        VideoSource::Facebook => (".facebook-", "facebook"),
+        VideoSource::Instagram => (".instagram-", "Instagram"),
         VideoSource::Weibo => (".weibo-", "Weibo,WeiboVideo"),
         VideoSource::X => (".x-", "twitter,twitter:amplify"),
         _ => bail!("不支持此视频来源"),
     };
-    let options = [
+    let mut options = vec![
         "--socket-timeout",
         "20",
         "--playlist-items",
@@ -196,6 +298,12 @@ pub(super) fn download(
         "--use-extractors",
         extractors,
     ];
+    if source == VideoSource::Instagram {
+        options.extend([
+            "--format",
+            "bv*[vcodec^=avc1]+ba[acodec^=mp4a]/b[ext=mp4]/bv[ext=mp4]",
+        ]);
+    }
     download_cached(
         root,
         DownloadCache {
@@ -210,7 +318,7 @@ pub(super) fn download(
             let result = match result {
                 Err(error) if source == VideoSource::X && x_metadata_error(&error) => {
                     check_cancel(cancel)?;
-                    let mut fallback = options.to_vec();
+                    let mut fallback = options.clone();
                     fallback.extend(["--extractor-args", "twitter:api=syndication"]);
                     download_into(directory, &url, None, &fallback, cancel)
                 }
@@ -219,6 +327,7 @@ pub(super) fn download(
             result.map_err(|error| explain_failure(source, error))
         },
     )
+    .map(|(path, _)| path)
 }
 
 fn x_metadata_error(error: &anyhow::Error) -> bool {
@@ -238,6 +347,7 @@ fn explain_failure(source: VideoSource, error: anyhow::Error) -> anyhow::Error {
     if [
         "no video could be found",
         "no video formats found",
+        "there is no video in this post",
         "no suitable extractor",
         "media #",
     ]
@@ -248,6 +358,21 @@ fn explain_failure(source: VideoSource, error: anyhow::Error) -> anyhow::Error {
     } else if ["http error 401", "http error 403", "login required"]
         .iter()
         .any(|reason| message.contains(reason))
+        || (source == VideoSource::Facebook
+            && ["require login", "not available", "private video"]
+                .iter()
+                .any(|reason| message.contains(reason)))
+        || (source == VideoSource::Instagram
+            && [
+                "login page",
+                "log in",
+                "logged-in",
+                "registered users",
+                "rate-limit",
+                "cookies-from-browser",
+            ]
+            .iter()
+            .any(|reason| message.contains(reason)))
     {
         error.context(format!(
             "{}暂时拒绝访问，请确认作品可公开播放后重试",

@@ -47,6 +47,18 @@ const CASES: &[PlatformCase] = &[
         cache_folder: "remote-x",
         id: "7607104129969849063",
     },
+    PlatformCase {
+        name: "Facebook",
+        url: "https://www.facebook.com/reel/1195289147628387",
+        cache_folder: "remote-facebook",
+        id: "1195289147628387",
+    },
+    PlatformCase {
+        name: "Instagram",
+        url: "https://www.instagram.com/reel/Chunk8-jurw/",
+        cache_folder: "remote-instagram",
+        id: "Chunk8-jurw",
+    },
 ];
 
 pub fn run(parent: &Library, fixture: &Path, results: &mut Vec<serde_json::Value>) -> Result<()> {
@@ -1318,9 +1330,9 @@ pub fn run(parent: &Library, fixture: &Path, results: &mut Vec<serde_json::Value
     );
 
     let report = json!({
-        "workflow": "六平台视频轻量/完整备份、来源恢复和重新下载后的学习资料接回",
+        "workflow": "多平台视频轻量/完整备份、来源恢复和重新下载后的学习资料接回",
         "passed": true,
-        "platforms": ["bilibili", "YouTube", "抖音", "TikTok", "微博", "X"],
+        "platforms": ["bilibili", "YouTube", "抖音", "TikTok", "微博", "X", "Facebook", "Instagram"],
         "estimate": {
             "light_bytes": light_estimate.bytes,
             "light_link_only": light_estimate.link_only,
@@ -1368,6 +1380,8 @@ fn backfill_url(case: &PlatformCase) -> String {
         "TikTok" => format!("https://www.tiktok.com/@_/video/{}", case.id),
         "微博" => format!("https://weibo.com/0/{}", case.id),
         "X" => format!("https://x.com/i/web/status/{}", case.id),
+        "Facebook" => format!("https://www.facebook.com/watch/?v={}", case.id),
+        "Instagram" => format!("https://www.instagram.com/p/{}/", case.id),
         other => panic!("未知平台夹具：{other}"),
     }
 }

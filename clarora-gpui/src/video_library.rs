@@ -1476,7 +1476,10 @@ fn title(path: &Path, series: Option<&bilibili::Series>) -> String {
             "remote-douyin" | "remote-tiktok" => {
                 (15..=25).contains(&id.len()) && id.bytes().all(|byte| byte.is_ascii_digit())
             }
-            "remote-x" => !id.is_empty() && id.bytes().all(|byte| byte.is_ascii_digit()),
+            "remote-x" | "remote-facebook" => {
+                !id.is_empty() && id.bytes().all(|byte| byte.is_ascii_digit())
+            }
+            "remote-instagram" => crate::process::valid_instagram_shortcode(id),
             "remote-weibo" => {
                 !id.is_empty()
                     && id

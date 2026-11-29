@@ -1,5 +1,5 @@
 use anyhow::{Context, Result, ensure};
-use clarora_gpui::{data::Library, process};
+use clarora_gpui::{data::Library, process, video_source};
 use serde_json::{Value, json};
 #[cfg(unix)]
 use std::fs;
@@ -9,6 +9,8 @@ const DOUYIN: &str = "https://www.douyin.com/video/7607104129969849061";
 
 pub fn run(lib: &Library, results: &mut Vec<Value>) -> Result<()> {
     social_links()?;
+    facebook_links(results)?;
+    instagram_links(results)?;
     let text = "分享 https://youtu.be/jNQXAC9IVRw?t=42";
     ensure!(
         process::normalize_youtube(text)? == CANONICAL,
@@ -172,6 +174,18 @@ pub fn run(lib: &Library, results: &mut Vec<Value>) -> Result<()> {
     for (source, env) in [
         (process::VideoSource::Weibo, "CLARORA_WEIBO_LIVE_VIDEO"),
         (process::VideoSource::X, "CLARORA_X_LIVE_VIDEO"),
+        (
+            process::VideoSource::Facebook,
+            "CLARORA_FACEBOOK_LIVE_VIDEO",
+        ),
+        (
+            process::VideoSource::Instagram,
+            "CLARORA_INSTAGRAM_LIVE_REEL",
+        ),
+        (
+            process::VideoSource::Instagram,
+            "CLARORA_INSTAGRAM_LIVE_POST",
+        ),
     ] {
         if let Ok(link) = std::env::var(env) {
             live_social_video(lib, source, &link, results)?;
@@ -346,6 +360,199 @@ fn social_links() -> Result<()> {
     Ok(())
 }
 
+fn facebook_links(results: &mut Vec<Value>) -> Result<()> {
+    use clarora_gpui::video_source::{Origin, Platform};
+    use process::{VideoLink, VideoSource};
+
+    let canonical = "https://www.facebook.com/watch/?v=1000001";
+    let origin = Origin::parse_url(canonical)?;
+    ensure!(origin.platform == Platform::Facebook && origin.id == "1000001");
+    for input in [
+        canonical,
+        "Facebook 分享 https://m.facebook.com/watch/?ref=sharing&v=1000001。",
+        "https://www.facebook.com/reel/1000001/?mibextid=fixture",
+        "https://www.facebook.com/fixture/videos/1000001/",
+        "https://www.facebook.com/fixture/videos/title/1000001",
+        "https://www.facebook.com/video.php?video_id=1000001",
+    ] {
+        ensure!(
+            matches!(process::normalize_video_link(input)?, VideoLink::External(VideoSource::Facebook, link) if link == canonical)
+                && Origin::parse_url(input)?.source_key() == origin.source_key(),
+            "Facebook 视频未正确解析或未使用统一来源：{input}"
+        );
+    }
+    for (input, expected) in [
+        (
+            "https://fb.watch/short_1/?mibextid=fixture",
+            "https://fb.watch/short_1/",
+        ),
+        (
+            "https://m.facebook.com/share/v/Vid1/?mibextid=fixture",
+            "https://www.facebook.com/share/v/Vid1/",
+        ),
+        (
+            "https://www.facebook.com/share/r/Reel1/",
+            "https://www.facebook.com/share/r/Reel1/",
+        ),
+        (
+            "https://www.facebook.com/share/p/Post1/",
+            "https://www.facebook.com/share/p/Post1/",
+        ),
+    ] {
+        ensure!(
+            matches!(process::normalize_video_link(input)?, VideoLink::External(VideoSource::Facebook, link) if link == expected)
+                && Origin::parse_url(input).is_err(),
+            "Facebook 分享链接未正确解析，或未经展开就创建了来源：{input}"
+        );
+    }
+    for input in [
+        "https://www.facebook.com/fixture",
+        "https://www.facebook.com/reels/",
+        "https://www.facebook.com/share/v/",
+        "https://www.facebook.com/share/v/Id/extra",
+        "https://fb.watch/",
+        "https://www.facebook.com/watch/?v=1000001&video_id=1000002",
+        "https://www.facebook.com/watch/?v=nonvideo",
+        "https://www.facebook.com/reel/0",
+        "https://facebook.com.evil.test/reel/1000001",
+        "https://login@www.facebook.com/reel/1000001",
+        "https://www.facebook.com:8443/reel/1000001",
+        "https://www.facebook.com/l.php?u=https://example.com/",
+    ] {
+        ensure!(
+            process::normalize_video_link(input).is_err(),
+            "无效 Facebook 链接：{input}"
+        );
+    }
+    let cancel = process::cancel_token();
+    cancel.store(true, std::sync::atomic::Ordering::SeqCst);
+    ensure!(process::resolve_video_link("https://fb.watch/short_1/", &cancel).is_err());
+    results.push(json!({"workflow":"Facebook 链接路由、稳定来源、短链预检和取消","passed":true}));
+    Ok(())
+}
+
+fn instagram_links(results: &mut Vec<Value>) -> Result<()> {
+    use process::VideoSource::Instagram;
+
+    let canonical = "https://www.instagram.com/p/Reel_Qa-1/";
+    let origin = video_source::Origin::parse_url(canonical)?;
+    ensure!(origin.platform == video_source::Platform::Instagram && origin.id == "Reel_Qa-1");
+    for input in [
+        canonical,
+        "分享 https://instagram.com/reel/Reel_Qa-1/?igsh=example。",
+        "https://m.instagram.com/reels/Reel_Qa-1/",
+        "https://www.instagram.com/creator.abc/reel/Reel_Qa-1/",
+    ] {
+        ensure!(
+            matches!(process::resolve_video_link(input, &process::cancel_token())?, process::VideoLink::External(Instagram, link) if link == canonical)
+                && video_source::Origin::parse_url(input)?.source_key() == origin.source_key(),
+            "Instagram 链接未正确规范化：{input}"
+        );
+    }
+    ensure!(
+        video_source::Origin::parse_url("https://www.instagram.com/p/reel_qa-1/")?.source_key()
+            != origin.source_key(),
+        "Instagram 视频短码大小写不可合并"
+    );
+    for input in [
+        "https://www.instagram.com/",
+        "https://www.instagram.com/creator/",
+        "https://www.instagram.com/stories/creator/123/",
+        "https://www.instagram.com/reels/audio/123/",
+        "https://www.instagram.com/share/reel/AbCd/",
+        "https://www.instagram.com/p/",
+        "https://www.instagram.com/p/%2e%2e/",
+        "https://www.instagram.com/p/invalid%2Fcode/",
+        "https://www.instagram.com/p/Valid1/extra",
+        "https://instagram.com.evil.test/p/Valid1/",
+        "https://user@www.instagram.com/p/Valid1/",
+        "https://www.instagram.com:8443/p/Valid1/",
+    ] {
+        ensure!(
+            process::normalize_video_link(input).is_err(),
+            "无效 Instagram 链接：{input}"
+        );
+    }
+    results.push(
+        json!({"workflow":"Instagram Reel／视频帖路由、短码大小写、无效链接拒绝","passed":true}),
+    );
+    Ok(())
+}
+
+#[cfg(unix)]
+fn download_fixtures(library: &Library) -> Result<std::path::PathBuf> {
+    use std::time::Duration;
+
+    let folder = library.root.join("download-fixtures");
+    fs::create_dir_all(&folder)?;
+    let ffmpeg = process::tool("ffmpeg")?;
+    for (file, options) in [
+        (
+            "video.mp4",
+            vec![
+                "-f",
+                "lavfi",
+                "-i",
+                "testsrc2=size=96x64:rate=4:duration=1",
+                "-an",
+                "-c:v",
+                "libx264",
+            ],
+        ),
+        (
+            "audio.mp4",
+            vec![
+                "-f",
+                "lavfi",
+                "-i",
+                "sine=frequency=440:duration=1",
+                "-vn",
+                "-c:a",
+                "aac",
+            ],
+        ),
+        (
+            "cover.mp4",
+            vec![
+                "-f",
+                "lavfi",
+                "-i",
+                "sine=frequency=440:duration=1",
+                "-f",
+                "lavfi",
+                "-i",
+                "color=red:s=64x64:r=1",
+                "-map",
+                "0:a",
+                "-map",
+                "1:v",
+                "-c:a",
+                "aac",
+                "-c:v",
+                "mjpeg",
+                "-frames:v",
+                "1",
+                "-disposition:v",
+                "attached_pic",
+            ],
+        ),
+    ] {
+        let args = ["-hide_banner", "-loglevel", "error"]
+            .into_iter()
+            .chain(options)
+            .map(str::to_owned)
+            .chain([folder.join(file).to_string_lossy().into_owned()])
+            .collect::<Vec<_>>();
+        process::run(
+            &ffmpeg,
+            &args,
+            &process::cancel_token(),
+            Duration::from_secs(15),
+        )?;
+    }
+    Ok(folder)
+}
+
 #[cfg(unix)]
 fn fixture_download(lib: &Library, results: &mut Vec<Value>) -> Result<()> {
     use std::os::unix::fs::PermissionsExt;
@@ -363,10 +570,13 @@ fn fixture_download(lib: &Library, results: &mut Vec<Value>) -> Result<()> {
         "测试工具目录已有 yt-dlp，拒绝覆盖：{}",
         yt.display()
     );
+    let fixtures = download_fixtures(lib)?;
+    let video_bytes = fs::read(fixtures.join("video.mp4"))?;
     let script = r#"#!/bin/sh
 set -eu
 marker="$(dirname "$0")/.clarora-yt-dlp-fixture"
 [ -f "$marker" ] || exit 3
+fixtures="$(cat "$marker")"
 dir=""
 prev=""
 for arg in "$@"; do
@@ -377,6 +587,7 @@ for arg in "$@"; do
 done
 [ -n "$dir" ] || exit 4
 name="Example video [jNQXAC9IVRw].mp4"
+fixture="video.mp4"
 case "$*" in
     *'/0/1000001'|*'/status/1000001'*)
         case "$*" in
@@ -390,6 +601,29 @@ case "$*" in
                 exit 8 ;;
             *) echo "expected a single platform video" >&2; exit 6 ;;
         esac ;;
+    *'www.facebook.com/watch/?v=1000001')
+        case "$*" in
+            *'--cookies-from-browser '*) echo "unexpected browser cookies" >&2; exit 9 ;;
+            *'--playlist-items 1 '*'--use-extractors facebook '*) name="Facebook fixture [1000001].mp4" ;;
+            *) echo "expected a single Facebook video" >&2; exit 6 ;;
+        esac ;;
+    *'www.facebook.com/watch/?v=1000002')
+        echo "ERROR: [facebook] 1000002: Cannot parse data. This video may require login." >&2
+        exit 8 ;;
+    *'www.facebook.com/watch/?v=1000003'|*'bilibili.com/video/BV1xx411c7mD') fixture="audio.mp4" ;;
+    *'www.facebook.com/watch/?v=1000004') fixture="cover.mp4" ;;
+    *'www.instagram.com/p/Reel_Qa-1/')
+        case "$*" in
+            *'--cookies-from-browser '*) echo "unexpected browser cookies" >&2; exit 9 ;;
+            *'--use-extractors Instagram '*'bv[ext=mp4]'*|*'bv[ext=mp4]'*'--use-extractors Instagram '*) name="Instagram fixture [Reel_Qa-1].mp4" ;;
+            *) echo "expected Instagram extractor and silent video fallback" >&2; exit 6 ;;
+        esac ;;
+    *'www.instagram.com/p/Image_Qa-2/')
+        echo "ERROR: [Instagram] Image_Qa-2: There is no video in this post" >&2
+        exit 8 ;;
+    *'www.instagram.com/p/Login_Qa-3/')
+        echo "ERROR: [Instagram] Login_Qa-3: The webpage request was redirected to the login page" >&2
+        exit 8 ;;
     *'/status/1000002')
         echo "ERROR: [twitter] 1000002: No video could be found in this tweet" >&2
         exit 8 ;;
@@ -412,13 +646,13 @@ case "$*" in
     *FAILFIXTURE*) exit 5 ;;
 esac
 file="$dir/$name"
-printf 'fixture-video-bytes' > "$file"
+cp "$fixtures/$fixture" "$file"
 printf '"%s"\n' "$file"
 "#;
     let outcome = (|| -> Result<()> {
         fs::write(&yt, script)?;
         fs::set_permissions(&yt, fs::Permissions::from_mode(0o755))?;
-        fs::write(&marker, b"fixture")?;
+        fs::write(&marker, fixtures.to_string_lossy().as_bytes())?;
         let downloads = lib.root.join("downloads");
         let before = fs::read_dir(&downloads)
             .map(|entries| entries.count())
@@ -435,10 +669,7 @@ printf '"%s"\n' "$file"
             "下载结果路径错误：{}",
             path.display()
         );
-        ensure!(
-            fs::read(&path)? == b"fixture-video-bytes",
-            "下载结果内容错误"
-        );
+        ensure!(fs::read(&path)? == video_bytes, "下载结果内容错误");
         let mut videos = clarora_gpui::video_library::Collection::load(lib)?;
         let ids = videos.add(std::slice::from_ref(&path), None)?;
         ensure!(
@@ -464,14 +695,17 @@ printf '"%s"\n' "$file"
             fs::read_dir(&cache)?.count() == cached,
             "登录验证失败未清理临时目录"
         );
-        let cookie_path = process::download_youtube_with(
+        let (cookie_path, used_browser) = process::download_external_reported(
+            process::VideoSource::YouTube,
             &lib.root,
             "https://youtu.be/COOKIEFIXTU",
             Some(process::YoutubeBrowser::Chrome),
             &process::cancel_token(),
         )?;
         ensure!(
-            cookie_path.is_file() && cookie_path.starts_with(downloads.join("remote-youtube")),
+            used_browser
+                && cookie_path.is_file()
+                && cookie_path.starts_with(downloads.join("remote-youtube")),
             "浏览器 Cookie 重试结果错误"
         );
         ensure!(
@@ -487,6 +721,7 @@ printf '"%s"\n' "$file"
             path.starts_with(downloads.join("remote-youtube")),
             "YouTube 缓存目录错误"
         );
+        video_source::stamp_path(&path, &video_source::Origin::parse_url(CANONICAL)?);
         fs::remove_file(&marker)?;
         ensure!(
             process::download_youtube(
@@ -496,7 +731,7 @@ printf '"%s"\n' "$file"
             )? == path,
             "重复导入未复用已下载视频"
         );
-        fs::write(&marker, b"fixture")?;
+        fs::write(&marker, fixtures.to_string_lossy().as_bytes())?;
         let failed = process::download_youtube(
             &lib.root,
             "https://youtu.be/FAILFIXTURE",
@@ -540,9 +775,10 @@ printf '"%s"\n' "$file"
             fs::remove_dir_all(&race)?;
         }
         let second = second?;
+        video_source::stamp_path(&second, &video_source::Origin::parse_url(url)?);
         ensure!(
             failed.is_err()
-                && fs::read(&second)? == b"fixture-video-bytes"
+                && fs::read(&second)? == video_bytes
                 && process::download_youtube(&lib.root, url, &process::cancel_token())? == second
                 && fs::read_dir(&cache)?.count() == cached + 2,
             "并发下载读取了未完成文件、失败删除了成功文件，或留下暂存目录"
@@ -550,12 +786,13 @@ printf '"%s"\n' "$file"
         fs::remove_file(&path)?;
         ensure!(
             process::download_youtube(&lib.root, CANONICAL, &process::cancel_token())? == path
-                && fs::read(&path)? == b"fixture-video-bytes"
+                && fs::read(&path)? == video_bytes
                 && fs::read_dir(&cache)?.count() == cached + 2,
             "媒体被移走后无法修复缓存"
         );
         results.push(json!({"workflow":"YouTube 同链接并发导入及失败清理","passed":true,"cached_file":second}));
         fixture_social_video(lib, results)?;
+        fixture_picture_validation(lib, &fixtures, &marker, results)?;
         Ok(())
     })();
     let _ = fs::remove_file(&marker);
@@ -568,7 +805,7 @@ printf '"%s"\n' "$file"
 
 #[cfg(unix)]
 fn fixture_social_video(lib: &Library, results: &mut Vec<Value>) -> Result<()> {
-    use process::VideoSource::{Weibo, X};
+    use process::VideoSource::{Facebook, Instagram, Weibo, X};
     let cancel = process::cancel_token();
     for (source, first, duplicate, expected) in [
         (
@@ -583,6 +820,18 @@ fn fixture_social_video(lib: &Library, results: &mut Vec<Value>) -> Result<()> {
             "https://x.com/user/status/1000001?s=20",
             "X fixture [1000001].mp4",
         ),
+        (
+            Facebook,
+            "https://www.facebook.com/reel/1000001/",
+            "https://m.facebook.com/fixture/videos/1000001/?ref=share",
+            "Facebook fixture [1000001].mp4",
+        ),
+        (
+            Instagram,
+            "https://www.instagram.com/reel/Reel_Qa-1/?igsh=fixture",
+            "https://m.instagram.com/p/Reel_Qa-1/",
+            "Instagram fixture [Reel_Qa-1].mp4",
+        ),
     ] {
         let path = process::download_external_with(
             source,
@@ -591,6 +840,7 @@ fn fixture_social_video(lib: &Library, results: &mut Vec<Value>) -> Result<()> {
             Some(process::YoutubeBrowser::Chrome),
             &cancel,
         )?;
+        video_source::stamp_path(&path, &video_source::Origin::parse_url(first)?);
         ensure!(
             path.file_name().and_then(|name| name.to_str()) == Some(expected)
                 && path
@@ -614,7 +864,95 @@ fn fixture_social_video(lib: &Library, results: &mut Vec<Value>) -> Result<()> {
             && fs::read_dir(&cache)?.count() == files,
         "无视频的帖子应解释原因并清理下载目录"
     );
-    results.push(json!({"workflow":"微博 / X 单视频下载、等价链接缓存、X 公开接口重试、失败清理","passed":true}));
+    let facebook_cache = lib.root.join("downloads/remote-facebook");
+    let files = fs::read_dir(&facebook_cache)?.count();
+    let restricted = process::download_external_with(
+        Facebook,
+        &lib.root,
+        "https://www.facebook.com/reel/1000002/",
+        None,
+        &cancel,
+    );
+    ensure!(
+        restricted.is_err_and(|error| error.to_string().contains("公开播放"))
+            && fs::read_dir(&facebook_cache)?.count() == files,
+        "Facebook 访问受限应有公开播放提示，且清理本次下载目录"
+    );
+    let instagram_cache = lib.root.join("downloads/remote-instagram");
+    let files = fs::read_dir(&instagram_cache)?.count();
+    for (id, expected) in [
+        ("Image_Qa-2", "没有可下载的视频"),
+        ("Login_Qa-3", "公开播放"),
+    ] {
+        let link = format!("https://www.instagram.com/p/{id}/");
+        let failure = process::download_external_with(Instagram, &lib.root, &link, None, &cancel);
+        ensure!(
+            failure.is_err_and(|error| error.to_string().contains(expected))
+                && fs::read_dir(&instagram_cache)?.count() == files,
+            "Instagram 失败应提示正确原因并清理暂存目录：{id}"
+        );
+    }
+    results.push(json!({"workflow":"微博 / X / Facebook / Instagram 单视频下载、等价链接缓存、X 公开接口重试、失败清理","passed":true}));
+    Ok(())
+}
+
+#[cfg(unix)]
+fn fixture_picture_validation(
+    lib: &Library,
+    fixtures: &std::path::Path,
+    marker: &std::path::Path,
+    results: &mut Vec<Value>,
+) -> Result<()> {
+    use process::VideoSource::Facebook;
+
+    let cancel = process::cancel_token();
+    let cache = lib.root.join("downloads/remote-facebook");
+    let count = fs::read_dir(&cache)?.count();
+    for (id, symptom) in [(1000003, "仅音轨"), (1000004, "音轨和封面")] {
+        let link = format!("https://www.facebook.com/reel/{id}/");
+        let result = process::download_external_with(Facebook, &lib.root, &link, None, &cancel);
+        ensure!(
+            result.is_err_and(|error| error.to_string().contains("没有可播放的视频画面"))
+                && fs::read_dir(&cache)?.count() == count,
+            "下载器返回{symptom}时仍当成视频导入",
+        );
+    }
+    let count = fs::read_dir(lib.root.join("downloads"))?.count();
+    let result = process::download(
+        &lib.root,
+        "https://www.bilibili.com/video/BV1xx411c7mD",
+        &cancel,
+    );
+    ensure!(
+        result.is_err_and(|error| error.to_string().contains("没有可播放的视频画面"))
+            && fs::read_dir(lib.root.join("downloads"))?.count() == count,
+        "B 站接受了只有声音的 MP4"
+    );
+
+    let link = "https://www.facebook.com/reel/1000001/";
+    let path = process::download_external_with(Facebook, &lib.root, link, None, &cancel)?;
+    fs::copy(fixtures.join("audio.mp4"), &path)?;
+    fs::write(
+        path.parent().context("下载目录缺失")?.join("completed"),
+        path.file_name()
+            .context("下载文件名缺失")?
+            .to_string_lossy()
+            .as_bytes(),
+    )?;
+    let marker_contents = fs::read(marker)?;
+    fs::remove_file(marker)?;
+    let failed = process::download_external_with(Facebook, &lib.root, link, None, &cancel);
+    fs::write(marker, marker_contents)?;
+    ensure!(
+        failed.is_err() && fs::read(&path)? == fs::read(fixtures.join("audio.mp4"))?,
+        "重新下载失败时应保留原缓存"
+    );
+    ensure!(
+        path == process::download_external_with(Facebook, &lib.root, link, None, &cancel)?
+            && fs::read(&path)? == fs::read(fixtures.join("video.mp4"))?,
+        "等价链接仍复用了只有声音的旧下载"
+    );
+    results.push(json!({"workflow":"下载验画面、仅音轨与封面拒绝、无声视频接受、旧缓存重新下载","passed":true}));
     Ok(())
 }
 
@@ -686,13 +1024,25 @@ fn live_social_video(
     use std::time::Duration;
 
     let cancel = process::cancel_token();
-    let path = process::download_external_with(source, &lib.root, input, None, &cancel)?;
-    let duplicate = process::download_external_with(source, &lib.root, input, None, &cancel)?;
+    let link = process::resolve_video_link(input, &cancel)?;
+    let process::VideoLink::External(actual_source, url) = &link else {
+        anyhow::bail!("未解析到外部视频来源");
+    };
+    ensure!(*actual_source == source, "公开视频被分派到错误平台");
+    let (path, used_credentials) =
+        process::download_external_reported(source, &lib.root, url, None, &cancel)?;
+    let origin = video_source::Origin::from_link_for_path(&link, &path, used_credentials)?;
+    video_source::stamp_path(&path, &origin);
+    let duplicate = process::download_external_with(source, &lib.root, url, None, &cancel)?;
     ensure!(duplicate == path, "再次导入没有复用已下载的视频");
 
     let mut videos = Collection::load(lib)?;
-    let group = videos.create_group(source.label())?;
-    let ids = videos.add_in_group(std::slice::from_ref(&path), None, &group)?;
+    let group = source.label();
+    if !videos.has_group(group) {
+        videos.create_group(group)?;
+    }
+    let ids =
+        videos.add_in_group_with_origin(std::slice::from_ref(&path), None, group, Some(&origin))?;
     let saved = videos.select(&ids[0])?;
     ensure!(
         saved.group == group && saved.path == path && saved.series.is_none(),
@@ -706,7 +1056,7 @@ fn live_social_video(
     ensure!(
         Collection::load(lib)?
             .active()
-            .is_some_and(|video| video.path == path),
+            .is_some_and(|video| video.path == path && video.origin.as_ref() == Some(&origin)),
         "重开应用后没有找到视频"
     );
 
@@ -727,11 +1077,9 @@ fn live_social_video(
     let media: Value = serde_json::from_str(&report)?;
     ensure!(
         media["streams"].as_array().is_some_and(|streams| {
-            ["video", "audio"]
-                .iter()
-                .all(|kind| streams.iter().any(|stream| stream["codec_type"] == *kind))
+            streams.iter().any(|stream| stream["codec_type"] == "video")
         }),
-        "公开视频样本缺少可读取的画面或音轨"
+        "公开视频样本缺少可读取的画面"
     );
     results.push(json!({
         "workflow": format!("{} 真实下载、缓存复用与收藏重开", source.label()),

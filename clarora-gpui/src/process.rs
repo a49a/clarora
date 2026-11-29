@@ -2,6 +2,7 @@ use crate::object_storage::check_cancel;
 use anyhow::{Context, Result, bail, ensure};
 mod douyin;
 mod social;
+pub(crate) use social::{instagram_post_url, valid_instagram_shortcode};
 use std::{
     fs,
     io::Read,
@@ -222,6 +223,8 @@ pub fn normalize_bilibili(input: &str) -> Result<String> {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum VideoSource {
     Douyin,
+    Facebook,
+    Instagram,
     TikTok,
     Weibo,
     X,
@@ -241,9 +244,10 @@ pub fn resolve_video_link(input: &str, cancel: &Cancel) -> Result<VideoLink> {
                 VideoSource::YouTube => url,
                 VideoSource::Douyin => douyin::resolve(&url, cancel)?,
                 VideoSource::TikTok => resolve_tiktok(&url, cancel)?,
-                VideoSource::Weibo | VideoSource::X => {
-                    social::resolve(source, url::Url::parse(&url)?, cancel)?
-                }
+                VideoSource::Facebook
+                | VideoSource::Instagram
+                | VideoSource::Weibo
+                | VideoSource::X => social::resolve(source, url::Url::parse(&url)?, cancel)?,
             };
             Ok(VideoLink::External(source, resolved))
         }
@@ -281,7 +285,7 @@ pub fn normalize_video_link(input: &str) -> Result<VideoLink> {
             normalize_bilibili(text).map(VideoLink::Bilibili)
         }
         _ => bail!(
-            "请粘贴 B 站、YouTube、抖音、TikTok、微博或 X 的视频链接，或输入有效的 BV / av 编号"
+            "请粘贴 B 站、YouTube、抖音、TikTok、微博、X、Facebook 或 Instagram 的视频链接，或输入有效的 BV / av 编号"
         ),
     }
 }
@@ -343,6 +347,8 @@ impl VideoSource {
     pub fn label(self) -> &'static str {
         match self {
             Self::Douyin => "抖音",
+            Self::Facebook => "Facebook",
+            Self::Instagram => "Instagram",
             Self::TikTok => "TikTok",
             Self::Weibo => "微博",
             Self::X => "X",
@@ -350,9 +356,11 @@ impl VideoSource {
         }
     }
 
-    fn cache_folder(self) -> &'static str {
+    pub(crate) fn cache_folder(self) -> &'static str {
         match self {
             Self::Douyin => "remote-douyin",
+            Self::Facebook => "remote-facebook",
+            Self::Instagram => "remote-instagram",
             Self::TikTok => "remote-tiktok",
             Self::Weibo => "remote-weibo",
             Self::X => "remote-x",
@@ -363,6 +371,8 @@ impl VideoSource {
     pub fn from_cache_folder(folder: &str) -> Option<Self> {
         [
             Self::Douyin,
+            Self::Facebook,
+            Self::Instagram,
             Self::TikTok,
             Self::Weibo,
             Self::X,
@@ -624,6 +634,7 @@ fn download_tiktok(root: &Path, input: &str, cancel: &Cancel) -> Result<PathBuf>
             )
         },
     )
+    .map(|(path, _)| path)
 }
 fn download_into(
     directory: &Path,
@@ -817,6 +828,15 @@ pub fn download_youtube_with(
     browser: Option<YoutubeBrowser>,
     cancel: &Cancel,
 ) -> Result<PathBuf> {
+    download_youtube_cached(root, input, browser, cancel).map(|(path, _)| path)
+}
+
+fn download_youtube_cached(
+    root: &Path,
+    input: &str,
+    browser: Option<YoutubeBrowser>,
+    cancel: &Cancel,
+) -> Result<(PathBuf, bool)> {
     let url = normalize_youtube(input)?;
     download_cached(
         root,
@@ -857,6 +877,7 @@ pub fn download_douyin(root: &Path, input: &str, cancel: &Cancel) -> Result<Path
         cancel,
         |directory| douyin::download(directory, &url, cancel),
     )
+    .map(|(path, _)| path)
 }
 pub fn download_external_with(
     source: VideoSource,
@@ -869,11 +890,13 @@ pub fn download_external_with(
         VideoSource::YouTube => download_youtube_with(root, input, browser, cancel),
         VideoSource::Douyin => download_douyin(root, input, cancel),
         VideoSource::TikTok => download_tiktok(root, input, cancel),
-        VideoSource::Weibo | VideoSource::X => social::download(source, root, input, cancel),
+        VideoSource::Facebook | VideoSource::Instagram | VideoSource::Weibo | VideoSource::X => {
+            social::download(source, root, input, cancel)
+        }
     }
 }
-/// Like `download_external_with`, but reports whether the returned file came
-/// from an anonymous cache hit (credentials were not actually used).
+/// Like `download_external_with`, but also reports whether this download
+/// published a file using browser credentials.
 pub fn download_external_reported(
     source: VideoSource,
     root: &Path,
@@ -885,19 +908,8 @@ pub fn download_external_reported(
         return download_external_with(source, root, input, browser, cancel)
             .map(|path| (path, false));
     }
-    let url = normalize_youtube(input)?;
-    let cache = root
-        .join("downloads")
-        .join(VideoSource::YouTube.cache_folder());
-    let key = {
-        use sha2::{Digest, Sha256};
-        hex::encode(Sha256::digest(url.as_bytes()))
-    };
-    let existed = published_video(&cache.join(format!("v2-{key}")))
-        .or_else(|| legacy_video(&cache.join(&key)))
-        .is_some_and(|path| cache_source_matches(&path, &url));
-    let path = download_youtube_with(root, input, browser, cancel)?;
-    Ok((path, browser.is_some() && !existed))
+    let (path, downloaded) = download_youtube_cached(root, input, browser, cancel)?;
+    Ok((path, browser.is_some() && downloaded))
 }
 
 struct DownloadCache<'a> {
@@ -912,38 +924,73 @@ fn cache_source_matches(path: &Path, url: &str) -> bool {
     crate::video_source::verify_media(path, &origin) == crate::video_source::MediaEvidence::Verified
 }
 
+fn has_video_picture(probe: &Path, path: &Path, cancel: &Cancel) -> Result<bool> {
+    // Uppercase V excludes attached cover art, thumbnails and still pictures.
+    let args = [
+        "-v",
+        "error",
+        "-protocol_whitelist",
+        "file",
+        "-select_streams",
+        "V:0",
+        "-show_entries",
+        "stream=index",
+        "-of",
+        "csv=p=0",
+        "-i",
+    ]
+    .into_iter()
+    .map(str::to_owned)
+    .chain([path.to_string_lossy().into_owned()])
+    .collect::<Vec<_>>();
+    let output = run(probe, &args, cancel, Duration::from_secs(10))?;
+    check_cancel(cancel)?;
+    Ok(output
+        .lines()
+        .any(|line| line.trim().parse::<u32>().is_ok()))
+}
+
+fn require_video_picture(probe: &Path, path: &Path, cancel: &Cancel) -> Result<()> {
+    ensure!(
+        has_video_picture(probe, path, cancel)?,
+        "下载结果没有可播放的视频画面，只有音频或封面。请核对原链接后重试。"
+    );
+    Ok(())
+}
+
 fn download_cached(
     root: &Path,
     cache: DownloadCache<'_>,
     url: &str,
     cancel: &Cancel,
     fetch: impl FnOnce(&Path) -> Result<PathBuf>,
-) -> Result<PathBuf> {
+) -> Result<(PathBuf, bool)> {
     let DownloadCache {
         folder,
         stage_prefix,
         noun,
     } = cache;
     use sha2::{Digest, Sha256};
-    ensure!(!cancel.load(Ordering::SeqCst), "已取消");
+    check_cancel(cancel)?;
+    let probe = tool("ffprobe")?;
     let cache = root.join("downloads").join(folder);
     let key = hex::encode(Sha256::digest(url.as_bytes()));
     let directory = cache.join(format!("v2-{key}"));
-    if let Some(path) = published_video(&directory).or_else(|| legacy_video(&cache.join(key))) {
-        // Reuse a cache hit only when it proves this exact source, not merely
-        // that some sidecar exists.
-        if cache_source_matches(&path, url) {
-            return path.canonicalize().map_err(Into::into);
-        }
-        // Old or incomplete cache entries are redownloaded instead of being
-        // stamped by the caller as if they came from this request.
+    let reusable = |path: &Path| {
+        cache_source_matches(path, url) && has_video_picture(&probe, path, cancel).unwrap_or(false)
+    };
+    if let Some(path) = published_video(&directory).or_else(|| legacy_video(&cache.join(key)))
+        && reusable(&path)
+    {
+        return Ok((path.canonicalize()?, false));
     }
+    check_cancel(cancel)?;
     fs::create_dir_all(&cache)?;
     let stage = tempfile::Builder::new()
         .prefix(stage_prefix)
         .tempdir_in(&cache)?;
     let path = fetch(stage.path())?;
-    ensure!(!cancel.load(Ordering::SeqCst), "已取消");
+    require_video_picture(&probe, &path, cancel)?;
     let name = path
         .file_name()
         .and_then(|name| name.to_str())
@@ -969,13 +1016,12 @@ fn download_cached(
         }
     }
     if let Some(path) = published_video(&directory)
-        && cache_source_matches(&path, url)
+        && reusable(&path)
     {
-        return path.canonicalize().map_err(Into::into);
+        return Ok((path.canonicalize()?, false));
     }
-    // Re-checked under the publish lock: an unverified cache left by an older
-    // build is retired below instead of being returned as fresh.
-    // A stale cache can remain after the user removes its media file.
+    check_cancel(cancel)?;
+    // Replace an invalid existing cache only after validating the new download.
     let retired = if directory.try_exists()? {
         let retired = tempfile::tempdir_in(&cache)?;
         fs::rename(&directory, retired.path().join("cache"))?;
@@ -992,7 +1038,7 @@ fn download_cached(
     }
     drop(lock);
     drop(retired);
-    directory.join(name).canonicalize().map_err(Into::into)
+    Ok((directory.join(name).canonicalize()?, true))
 }
 
 fn published_video(directory: &Path) -> Option<PathBuf> {
@@ -1047,14 +1093,15 @@ fn interrupted_video_download(error: &anyhow::Error) -> bool {
 
 pub fn download(root: &Path, input: &str, cancel: &Cancel) -> Result<PathBuf> {
     let url = normalize_bilibili(input)?;
+    let probe = tool("ffprobe")?;
     let download = |options: &[&str]| {
-        download_into(
-            &root.join("downloads").join(crate::data::id()),
-            &url,
-            None,
-            options,
-            cancel,
-        )
+        let directory = root.join("downloads").join(crate::data::id());
+        let path = download_into(&directory, &url, None, options, cancel)?;
+        if let Err(error) = require_video_picture(&probe, &path, cancel) {
+            let _ = fs::remove_dir_all(&directory);
+            return Err(error);
+        }
+        Ok(path)
     };
     let mut options = vec![
         "--socket-timeout",

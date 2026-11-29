@@ -38,6 +38,8 @@ pub enum Platform {
     Bilibili,
     Youtube,
     Douyin,
+    Facebook,
+    Instagram,
     TikTok,
     Weibo,
     X,
@@ -49,6 +51,8 @@ impl Platform {
             Self::Bilibili => "bilibili",
             Self::Youtube => "youtube",
             Self::Douyin => "douyin",
+            Self::Facebook => "facebook",
+            Self::Instagram => "instagram",
             Self::TikTok => "tiktok",
             Self::Weibo => "weibo",
             Self::X => "x",
@@ -60,6 +64,8 @@ impl Platform {
             Self::Bilibili => "bilibili",
             Self::Youtube => "YouTube",
             Self::Douyin => "抖音",
+            Self::Facebook => "Facebook",
+            Self::Instagram => "Instagram",
             Self::TikTok => "TikTok",
             Self::Weibo => "微博",
             Self::X => "X",
@@ -71,6 +77,8 @@ impl Platform {
             Self::Bilibili => None,
             Self::Youtube => Some(process::VideoSource::YouTube),
             Self::Douyin => Some(process::VideoSource::Douyin),
+            Self::Facebook => Some(process::VideoSource::Facebook),
+            Self::Instagram => Some(process::VideoSource::Instagram),
             Self::TikTok => Some(process::VideoSource::TikTok),
             Self::Weibo => Some(process::VideoSource::Weibo),
             Self::X => Some(process::VideoSource::X),
@@ -81,6 +89,8 @@ impl Platform {
         match source {
             process::VideoSource::YouTube => Self::Youtube,
             process::VideoSource::Douyin => Self::Douyin,
+            process::VideoSource::Facebook => Self::Facebook,
+            process::VideoSource::Instagram => Self::Instagram,
             process::VideoSource::TikTok => Self::TikTok,
             process::VideoSource::Weibo => Self::Weibo,
             process::VideoSource::X => Self::X,
@@ -227,6 +237,22 @@ impl Origin {
                     .context("抖音链接缺少视频 ID")?;
                 (id, None)
             }
+            Platform::Facebook => {
+                let id = parsed
+                    .query_pairs()
+                    .find_map(|(key, value)| {
+                        (path == "/watch" && key == "v").then(|| value.into_owned())
+                    })
+                    .context("Facebook 分享链接尚未展开到视频")?;
+                (id, None)
+            }
+            Platform::Instagram => {
+                let id = path
+                    .strip_prefix("/p/")
+                    .filter(|code| process::valid_instagram_shortcode(code))
+                    .context("Instagram 链接缺少视频短码")?;
+                (id.to_owned(), None)
+            }
             Platform::TikTok => {
                 let segments = path.trim_start_matches('/').split('/').collect::<Vec<_>>();
                 let id = match segments.as_slice() {
@@ -296,6 +322,12 @@ impl Origin {
             }
             Platform::TikTok if (15..=25).contains(&id.len()) => {
                 vec![format!("https://www.tiktok.com/@_/video/{id}")]
+            }
+            Platform::Facebook if id.bytes().all(|byte| byte.is_ascii_digit()) => {
+                vec![format!("https://www.facebook.com/watch/?v={id}")]
+            }
+            Platform::Instagram if process::valid_instagram_shortcode(&id) => {
+                vec![process::instagram_post_url(&id)]
             }
             Platform::Weibo if valid_id(&id) => vec![format!("https://weibo.com/0/{id}")],
             Platform::X if id.chars().all(|c| c.is_ascii_digit()) => {
@@ -453,14 +485,9 @@ impl Origin {
     }
 
     fn cache_folder(&self) -> &'static str {
-        match self.platform {
-            Platform::Bilibili => "remote-bilibili",
-            Platform::Youtube => "remote-youtube",
-            Platform::Douyin => "remote-douyin",
-            Platform::TikTok => "remote-tiktok",
-            Platform::Weibo => "remote-weibo",
-            Platform::X => "remote-x",
-        }
+        self.platform
+            .external()
+            .map_or("remote-bilibili", process::VideoSource::cache_folder)
     }
 
     pub(crate) fn cached_copy(&self, lib: &Library) -> Option<PathBuf> {
@@ -569,14 +596,9 @@ fn cache_identity(path: &Path) -> Option<(Platform, String)> {
     if !is_hex64(key) {
         return None;
     }
-    let platform = match file_dir.parent()?.file_name()?.to_str()? {
-        "remote-youtube" => Platform::Youtube,
-        "remote-douyin" => Platform::Douyin,
-        "remote-tiktok" => Platform::TikTok,
-        "remote-weibo" => Platform::Weibo,
-        "remote-x" => Platform::X,
-        _ => return None,
-    };
+    let platform =
+        process::VideoSource::from_cache_folder(file_dir.parent()?.file_name()?.to_str()?)
+            .map(Platform::from_external)?;
     if file_dir.parent()?.parent()?.file_name()?.to_str()? != "downloads" {
         return None;
     }
