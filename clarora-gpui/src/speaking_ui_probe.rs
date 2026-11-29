@@ -19,6 +19,7 @@ pub(crate) fn prepare(out: &Path) -> Result<Library> {
     }
     wav.finalize()?;
     fs::write(lib.root.join("draft.md"), "# Notes\r\n第二行")?;
+    image::RgbImage::new(16, 16).save(lib.root.join("question.png"))?;
     Ok(lib)
 }
 
@@ -49,6 +50,20 @@ fn click_track(
             native_probe_input::MouseEvent::Up(position),
         ],
     )
+}
+
+fn verify_close(app: &mut AppView, window: &mut Window, cx: &mut Context<AppView>) -> Result<bool> {
+    app.set("speaking_answer_draft", "Flush on close.", window, cx);
+    app.prepare_close(cx);
+    let current = app
+        .speaking
+        .current
+        .as_ref()
+        .context("missing speaking question at close")?;
+    ensure!(
+        current.answer_draft == "Flush on close." && speaking::list(&app.lib)?.contains(current)
+    );
+    Ok(true)
 }
 
 #[derive(Default)]
@@ -307,10 +322,11 @@ impl diagnostics::Probe for Probe {
                     app.speaking_review_action(ReviewAction::FollowUp(id), window, cx);
                     ensure!(app.assistant_open);
                 }
-                app.remove_speaking_prompt(window, cx);
-                ensure!(app.value("reference", cx).is_empty());
+                let reference = app.value("reference", cx);
+                app.remove_speaking_prompt(cx);
                 ensure!(
-                    app.speaking_translation(cx).is_none() && app.speaking_prompt_audio().is_none()
+                    app.value("reference", cx) == reference
+                        && app.speaking_prompt_audio().is_none()
                 );
                 app.save_speaking_question(cx);
             }
@@ -319,11 +335,7 @@ impl diagnostics::Probe for Probe {
                     return Ok(false);
                 }
                 let question = app.speaking.current.as_ref().unwrap();
-                ensure!(
-                    question.audio.is_none()
-                        && question.text.is_empty()
-                        && question.translation.is_none()
-                );
+                ensure!(question.audio.is_none() && !question.text.is_empty());
                 ensure!(speaking::list(&app.lib)?.contains(question));
                 app.set(
                     "speaking_answer_draft",
@@ -403,7 +415,7 @@ impl diagnostics::Probe for Probe {
                 window.resize(size(px(760.), px(760.)));
                 draw_next_frame(window, cx);
             }
-            _ => {
+            10 => {
                 let Some(detail) = app.speaking.layout_probe.as_ref().unwrap().get() else {
                     draw_next_frame(window, cx);
                     return Ok(false);
@@ -413,14 +425,156 @@ impl diagnostics::Probe for Probe {
                     return Ok(false);
                 }
                 ensure!(detail.size.width > px(400.), "窄窗口内容区过窄：{detail:?}");
-                app.set("speaking_answer_draft", "Flush on close.", window, cx);
-                app.prepare_close(cx);
-                let current = app.speaking.current.as_ref().unwrap();
+                let previous_id = app.speaking.current.as_ref().unwrap().id.clone();
+                app.begin_speaking_question(window, cx);
                 ensure!(
-                    current.answer_draft == "Flush on close."
+                    app.speaking
+                        .current
+                        .as_ref()
+                        .is_some_and(|next| next.id != previous_id)
+                );
+                ensure!(
+                    app.inputs["reference"]
+                        .read(cx)
+                        .focus_handle(cx)
+                        .is_focused(window)
+                );
+                app.set(
+                    "reference",
+                    "Describe a place you like.\nGive two reasons.",
+                    window,
+                    cx,
+                );
+                app.save_speaking_question(cx);
+            }
+            11 => {
+                if app.speaking.saving {
+                    return Ok(false);
+                }
+                let current = app
+                    .speaking
+                    .current
+                    .as_ref()
+                    .context("missing typed question")?;
+                ensure!(
+                    current.audio.is_none()
+                        && current.text.contains("Give two reasons.")
                         && speaking::list(&app.lib)?.contains(current)
                 );
-                return Ok(true);
+                if std::env::var_os("CLARORA_SPEAKING_REVIEW_FIXTURE").is_none() {
+                    return verify_close(app, window, cx);
+                }
+                app.start_speaking_image(current.id.clone(), app.lib.root.join("draft.md"), cx);
+            }
+            12 => {
+                if app.tasks.foreground.is_running() {
+                    return Ok(false);
+                }
+                ensure!(
+                    app.status.contains("OCR 请使用"),
+                    "invalid image did not report why: {}",
+                    app.status
+                );
+                let current = app
+                    .speaking
+                    .current
+                    .as_ref()
+                    .context("missing typed question")?;
+                ensure!(app.value("reference", cx) == current.text);
+                let id = current.id.clone();
+                app.start_speaking_image(
+                    "other-question".into(),
+                    app.lib.root.join("question.png"),
+                    cx,
+                );
+                ensure!(
+                    !app.tasks.foreground.is_running(),
+                    "stale picker started OCR"
+                );
+                app.finish_speaking_text(
+                    id.clone(),
+                    PromptText::ImageText("Cancelled OCR".into()),
+                    true,
+                    window,
+                    cx,
+                );
+                let before = app.value("reference", cx);
+                ensure!(!before.contains("Cancelled OCR"));
+                app.finish_speaking_text(
+                    id.clone(),
+                    PromptText::ImageText("x".repeat(speaking::MAX_QUESTION_TEXT_CHARS)),
+                    false,
+                    window,
+                    cx,
+                );
+                ensure!(app.value("reference", cx) == before && app.status.contains("30,000"));
+                app.start_speaking_image(id, app.lib.root.join("question.png"), cx);
+            }
+            13 => {
+                if app.tasks.foreground.is_running() {
+                    return Ok(false);
+                }
+                let current = app
+                    .speaking
+                    .current
+                    .as_ref()
+                    .context("missing typed question")?;
+                let text = app.value("reference", cx);
+                ensure!(
+                    text == "Describe a place you like.\nGive two reasons.\n\nClarora OCR",
+                    "unexpected OCR draft: {text:?}"
+                );
+                ensure!(
+                    speaking::list(&app.lib)?.contains(current)
+                        && !current.text.contains("Clarora OCR"),
+                    "OCR was saved without confirmation"
+                );
+                ensure!(
+                    app.lib
+                        .rows("SELECT id FROM ai_records WHERE kind='ocr'", &[])?
+                        .is_empty()
+                );
+                let id = current.id.clone();
+                app.finish_speaking_text(
+                    id,
+                    PromptText::Translation {
+                        source: text.clone(),
+                        text: "描述你喜欢的地方。".into(),
+                    },
+                    false,
+                    window,
+                    cx,
+                );
+                ensure!(!app.speaking.saving && app.speaking_question_dirty(cx));
+                ensure!(
+                    speaking::list(&app.lib)?
+                        .iter()
+                        .all(|q| !q.text.contains("Clarora OCR"))
+                );
+                app.set(
+                    "reference",
+                    text.replace("Clarora OCR", "Name the place."),
+                    window,
+                    cx,
+                );
+                app.save_speaking_question(cx);
+            }
+            _ => {
+                if app.speaking.saving {
+                    return Ok(false);
+                }
+                let reopened = Library::open(app.lib.root.clone())?;
+                let current = app
+                    .speaking
+                    .current
+                    .as_ref()
+                    .context("missing OCR question")?;
+                ensure!(
+                    current.audio.is_none()
+                        && current.text.ends_with("Name the place.")
+                        && speaking::list(&reopened)?.contains(current)
+                );
+                return verify_close(app, window, cx);
             }
         }
         self.stage += 1;

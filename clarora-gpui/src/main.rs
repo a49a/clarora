@@ -391,7 +391,10 @@ fn input_fields(ui: UiLang) -> impl IntoIterator<Item = (&'static str, &'static 
         ),
         (
             "reference",
-            ui.text("朗读参考原文", "Texto de referencia para leer"),
+            ui.text(
+                "输入或粘贴题目文字",
+                "Escribe o pega el texto del ejercicio",
+            ),
             true,
             false,
         ),
@@ -579,6 +582,8 @@ impl AppView {
                     let mut input = InputState::new(window, cx).placeholder(placeholder);
                     if key == "question" {
                         input = input.auto_grow(4, 10).soft_wrap(true);
+                    } else if key == "reference" {
+                        input = input.multi_line(true).rows(3).soft_wrap(true);
                     } else if key == "audio_note" {
                         input = input.multi_line(true).rows(5);
                     } else if multi {

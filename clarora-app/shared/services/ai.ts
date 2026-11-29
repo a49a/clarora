@@ -525,14 +525,29 @@ export async function updateAsrEngine(_backend: string, model?: string) {
   return { backend: 'compatible', label: '自定义转写 API', model: model || config.asrModel, available: !!(model || config.asrModel) };
 }
 
+/** Recognize text for an editable draft without creating a history entry. */
+export async function recognizeImageText(
+  uri: string, name: string, { signal, maxBytes }: { signal?: AbortSignal; maxBytes?: number } = {},
+): Promise<string> {
+  if (!/\.(jpe?g|png|webp)$/i.test(name)) throw new Error('OCR 请使用 JPG、PNG 或 WebP 图片');
+  const mime = /\.png$/i.test(name) ? 'image/png' : /\.webp$/i.test(name) ? 'image/webp' : 'image/jpeg';
+  if (signal?.aborted) throw new Error('已取消识别');
+  const image = await FileSystem.readBase64Async(uri, maxBytes);
+  if (maxBytes !== undefined && image.length > Math.ceil(maxBytes / 3) * 4) {
+    throw new Error(`图片超过 ${maxBytes / 1048576} MB`);
+  }
+  if (signal?.aborted) throw new Error('已取消识别');
+  return completion([{ role: 'user', content: [
+    { type: 'text', text: '按阅读顺序逐字转录图片中的文字，保留段落，不翻译、不添加解释。' },
+    { type: 'image_url', image_url: { url: `data:${mime};base64,${image}` } },
+  ] }], signal, true);
+}
+
 export async function ocrPage(uri: string, name: string) {
   const pageId = newVaultId();
   const record: OcrPageStatus = { pageId, sourceName: name, status: 'processing', text: null, error: null, createdAt: new Date().toISOString() };
   try {
-    if (!/\.(jpe?g|png|webp)$/i.test(name)) throw new Error('OCR 请使用 JPG、PNG 或 WebP 图片');
-    const mime = /\.png$/i.test(name) ? 'image/png' : /\.webp$/i.test(name) ? 'image/webp' : 'image/jpeg';
-    const image = await FileSystem.readBase64Async(uri);
-    record.text = await completion([{ role: 'user', content: [{ type: 'text', text: '按阅读顺序逐字转录图片中的文字，保留段落，不翻译、不添加解释。' }, { type: 'image_url', image_url: { url: `data:${mime};base64,${image}` } }] }], undefined, true);
+    record.text = await recognizeImageText(uri, name);
     record.status = 'completed';
   } catch (error) { record.status = 'failed'; record.error = String((error as Error).message); }
   await saveAiRecord(pageId, 'ocr', record); return { pageId };

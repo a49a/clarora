@@ -10,6 +10,7 @@ const SPEAKING_RATES: [f64; 8] = [0.6, 0.7, 0.8, 0.9, 1., 1.25, 1.5, 2.];
 
 pub(super) enum PromptText {
     Transcript(String),
+    ImageText(String),
     Translation { source: String, text: String },
 }
 
@@ -418,6 +419,66 @@ impl AppView {
         .detach();
     }
 
+    fn begin_speaking_question(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.may_switch_speaking_question(cx)
+            && let Some(group_id) = self
+                .speaking
+                .current
+                .as_ref()
+                .map(|question| question.group_id.clone())
+        {
+            self.set_speaking_question(Question::draft(group_id), window, cx);
+            self.inputs["reference"].update(cx, |input, cx| input.focus(window, cx));
+        }
+        cx.notify();
+    }
+
+    fn pick_speaking_image(&mut self, cx: &mut Context<Self>) {
+        if self.speaking_locked() {
+            return;
+        }
+        let Some(question) = &self.speaking.current else {
+            return;
+        };
+        let id = question.id.clone();
+        let picker = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: None,
+        });
+        cx.spawn(async move |this, cx| {
+            if let Ok(Ok(Some(paths))) = picker.await
+                && let Some(path) = paths.into_iter().next()
+            {
+                let _ = this.update(cx, |this, cx| this.start_speaking_image(id, path, cx));
+            }
+        })
+        .detach();
+    }
+
+    fn start_speaking_image(&mut self, id: String, path: PathBuf, cx: &mut Context<Self>) {
+        if self.page != "speaking"
+            || self.speaking_locked()
+            || self
+                .speaking
+                .current
+                .as_ref()
+                .is_none_or(|question| question.id != id)
+        {
+            return;
+        }
+        self.begin_scoped(
+            TaskScope::Material,
+            "正在识别题目图片…",
+            move |lib, cancel, _| {
+                let text = ai::recognize_image_text(&lib, &path, &cancel)?;
+                Ok(Outcome::SpeakingTextReady(id, PromptText::ImageText(text)))
+            },
+        );
+        cx.notify();
+    }
+
     fn save_speaking_question(&mut self, cx: &mut Context<Self>) {
         self.persist_speaking_question(None, cx);
     }
@@ -500,7 +561,7 @@ impl AppView {
         }
         let draft = self.value("speaking_answer_draft", cx);
         let validation = if self.value("reference", cx).trim().is_empty() {
-            Err(anyhow::anyhow!("请先转写题目音频"))
+            Err(anyhow::anyhow!("请先输入或提取题目文字"))
         } else if draft.trim().is_empty() {
             Err(anyhow::anyhow!("请先填写作答草稿"))
         } else {
@@ -602,7 +663,7 @@ impl AppView {
         cx.notify();
     }
 
-    fn remove_speaking_prompt(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn remove_speaking_prompt(&mut self, cx: &mut Context<Self>) {
         if self.speaking_locked() || self.speaking_prompt_audio().is_none() {
             return;
         }
@@ -617,10 +678,6 @@ impl AppView {
         } else {
             AudioEdit::Keep
         };
-        if matches!(self.speaking.audio_edit, AudioEdit::Remove) {
-            self.set("reference", "", window, cx);
-            self.speaking.translation = None;
-        }
         cx.notify();
     }
 
@@ -955,11 +1012,46 @@ impl AppView {
                     self.set("reference", text, window, cx);
                 }
             }
+            PromptText::ImageText(text) => {
+                if self.page != "speaking" {
+                    return;
+                }
+                let existing = self.value("reference", cx);
+                let draft = if existing.trim().is_empty() {
+                    text.trim().to_owned()
+                } else {
+                    format!("{}\n\n{}", existing.trim_end(), text.trim())
+                };
+                if draft.chars().count() > speaking::MAX_QUESTION_TEXT_CHARS {
+                    self.report_status(
+                        FeedbackKind::Error,
+                        "识别后的题目超过 30,000 字符，原题面已保留".into(),
+                    );
+                    return;
+                }
+                self.set("reference", draft, window, cx);
+                self.inputs["reference"].update(cx, |input, cx| input.focus(window, cx));
+                self.report_status(
+                    FeedbackKind::Info,
+                    "图片文字已填入题面，可修改后保存".into(),
+                );
+                cx.notify();
+                return;
+            }
             PromptText::Translation { source, text } => {
                 if self.value("reference", cx) != source {
                     return;
                 }
+                let saved_text = self
+                    .speaking
+                    .current
+                    .as_ref()
+                    .is_some_and(|q| q.text == source);
                 self.speaking.translation = Some((source, text));
+                if !saved_text {
+                    cx.notify();
+                    return;
+                }
             }
         }
         if self.speaking_dirty(cx) {

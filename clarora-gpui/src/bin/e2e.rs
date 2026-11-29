@@ -353,6 +353,15 @@ fn mock_ai() -> Result<(String, Arc<AtomicBool>, thread::JoinHandle<Vec<String>>
                     json!({"choices":[{"message":{"content":"请朗读这句话。"},"finish_reason":"stop"}]}).to_string(),
                 )
             } else if body.contains("image_url") {
+                let request: Value = serde_json::from_str(&body).expect("OCR request JSON");
+                assert!(
+                    request["messages"][0]["content"][1]["image_url"]["url"]
+                        .as_str()
+                        .is_some_and(
+                            |url| url.starts_with("data:image/png;base64,") && url.len() > 22
+                        ),
+                    "OCR request lacks a PNG payload"
+                );
                 (
                     "application/json",
                     json!({"choices":[{"message":{"content":"Clarora OCR"}}]}).to_string(),

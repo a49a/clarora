@@ -216,6 +216,7 @@ impl Question {
     }
 }
 
+pub const MAX_QUESTION_TEXT_CHARS: usize = 30_000;
 pub const MAX_ANSWER_DRAFT_CHARS: usize = 60_000;
 pub const MAX_TARGET_WORDS: usize = MAX_ANSWER_DRAFT_CHARS.div_ceil(2);
 
@@ -424,7 +425,7 @@ fn save_question(
         "题目名称最多 256 字符"
     );
     ensure!(
-        question.text.chars().count() <= 30_000,
+        question.text.chars().count() <= MAX_QUESTION_TEXT_CHARS,
         "题目文字最多 30,000 字符"
     );
     ensure!(
@@ -511,7 +512,7 @@ fn save_question(
         };
         ensure!(
             existing || !question.text.trim().is_empty() || question.audio.is_some(),
-            "请先添加题目音频"
+            "请输入题目文字或添加题目音频"
         );
         tx.execute("INSERT INTO ai_records(id,kind,payload,created_at) VALUES(?,'speaking_question',?,?) ON CONFLICT(id) DO UPDATE SET payload=excluded.payload",
             params![question.id, serde_json::to_string(&question)?, now()])?;

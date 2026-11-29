@@ -17,13 +17,15 @@ import {
 import {
   deleteSpeakingAttempt,
   listSpeakingAttempts,
+  recognizeImageText,
   speakingAttempt,
   waitForSpeaking,
   type SpeakingAttemptSummary,
   type SpeakingScore,
 } from "../services/ai";
-import { audioRecorder } from "../services/platform";
+import { audioRecorder, DocumentPicker, FileSystem } from "../services/platform";
 import { useAppTheme } from "../ui/ThemeContext";
+import { uiText as t, useUiLang } from "../data/uiLanguage";
 
 // 口语跟读：输入/粘贴一句英文 → 录音跟读 → 本机 ASR + 词级对齐打分 +
 // LLM 点评;历史记录存在本机,可通过存储备份合并。
@@ -31,9 +33,11 @@ import { useAppTheme } from "../ui/ThemeContext";
 export default function SpeakingScreen() {
   const { theme, scheme } = useAppTheme();
   const styles = makeStyles(theme);
+  useUiLang();
 
   const [reference, setReference] = useState("");
   const [recording, setRecording] = useState(false);
+  const [imageStage, setImageStage] = useState<"picking" | "recognizing" | "cancelling" | null>(null);
   const [elapsed, setElapsed] = useState(0);
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -46,6 +50,9 @@ export default function SpeakingScreen() {
   } | null>(null);
   const [attempts, setAttempts] = useState<SpeakingAttemptSummary[]>([]);
   const [expandedId, setExpandedId] = useState<string | null>(null);
+  const imageRequest = useRef<AbortController | null>(null);
+  const startingRecording = useRef(false);
+  const [starting, setStarting] = useState(false);
   const timerRef = useRef<ReturnType<typeof setInterval> | null>(null);
 
   const showToast = useCallback((msg: string) => {
@@ -65,38 +72,86 @@ export default function SpeakingScreen() {
     void refresh();
     return () => {
       if (timerRef.current) clearInterval(timerRef.current);
+      imageRequest.current?.abort();
+      imageRequest.current = null;
     };
   }, [refresh]);
 
-  const startRecording = useCallback(async () => {
+  const pickPromptImage = async () => {
+    if (imageRequest.current || startingRecording.current || recording || busy) return;
+    const request = new AbortController();
+    imageRequest.current = request;
+    setImageStage("picking");
+    setError(null);
+    let pickedUri: string | undefined;
+    let recognized: string | undefined;
+    try {
+      const picked = await DocumentPicker.getDocumentAsync({ type: "image/*", copyToCacheDirectory: true });
+      const file = picked.assets?.[0];
+      if (picked.canceled || !file) return;
+      pickedUri = file.uri;
+      if (request.signal.aborted) return;
+      setImageStage("recognizing");
+      recognized = (await recognizeImageText(file.uri, file.name, {
+        signal: request.signal,
+        maxBytes: 30 * 1024 * 1024,
+      })).trim();
+    } catch (e: unknown) {
+      if (!request.signal.aborted) {
+        const message = e instanceof Error ? e.message : String(e);
+        setError(t(`图片识别失败：${message}`, `No se pudo reconocer la imagen: ${message}`));
+      }
+    } finally {
+      // Android and iOS return a new app-owned copy from their document pickers.
+      if (pickedUri && (Platform.OS === "android" || Platform.OS === "ios")) {
+        await FileSystem.deleteAsync(pickedUri).catch(() => {});
+      }
+      if (imageRequest.current === request) {
+        const text = recognized;
+        if (!request.signal.aborted && text) {
+          setReference(current => current.trim() ? `${current.trimEnd()}\n\n${text}` : text);
+        }
+        imageRequest.current = null;
+        setImageStage(null);
+      }
+    }
+  };
+
+  const startRecording = async () => {
+    if (imageRequest.current || startingRecording.current || recording || busy) return;
     if (!reference.trim()) {
       showToast("先在上方输入要跟读的英文句子");
       return;
     }
+    startingRecording.current = true;
+    setStarting(true);
     setError(null);
-    if (Platform.OS === "android") {
-      const granted = await PermissionsAndroid.request(
-        PermissionsAndroid.PERMISSIONS.RECORD_AUDIO,
-        {
-          title: "麦克风权限",
-          message: "口语跟读需要使用麦克风录制你的朗读",
-          buttonPositive: "确定",
-        }
-      ).catch(() => "denied");
-      if (granted !== PermissionsAndroid.RESULTS.GRANTED) {
-        setError("麦克风权限被拒绝，请在系统设置中允许");
-        return;
-      }
-    }
     try {
+      if (Platform.OS === "android") {
+        const granted = await PermissionsAndroid.request(
+          PermissionsAndroid.PERMISSIONS.RECORD_AUDIO,
+          {
+            title: "麦克风权限",
+            message: "口语跟读需要使用麦克风录制你的朗读",
+            buttonPositive: "确定",
+          }
+        ).catch(() => "denied");
+        if (granted !== PermissionsAndroid.RESULTS.GRANTED) {
+          setError("麦克风权限被拒绝，请在系统设置中允许");
+          return;
+        }
+      }
       await audioRecorder.start();
       setRecording(true);
       setElapsed(0);
       timerRef.current = setInterval(() => setElapsed((s) => s + 1), 1000);
     } catch (e: any) {
       setError(`录音失败：${e?.message ?? e}`);
+    } finally {
+      startingRecording.current = false;
+      setStarting(false);
     }
-  }, [reference, showToast]);
+  };
 
   const stopAndSubmit = useCallback(async () => {
     if (timerRef.current) clearInterval(timerRef.current);
@@ -241,12 +296,36 @@ export default function SpeakingScreen() {
         </View>
 
         <View style={styles.panel}>
-          <Text style={styles.panelLabel}>跟读句子</Text>
+          <View style={styles.promptHeader}>
+            <Text style={styles.panelLabel}>{t("跟读文字", "Texto de práctica")}</Text>
+            <Pressable
+              accessibilityRole="button"
+              disabled={imageStage === "picking" || imageStage === "cancelling" || starting || recording || !!busy}
+              onPress={() => {
+                if (imageStage === "recognizing") {
+                  setImageStage("cancelling");
+                  imageRequest.current?.abort();
+                } else {
+                  void pickPromptImage();
+                }
+              }}
+            >
+              <Text style={styles.imageAction}>
+                {imageStage === "picking" ? t("正在选取图片…", "Seleccionando imagen…")
+                  : imageStage === "recognizing" ? t("取消识别", "Cancelar reconocimiento")
+                    : imageStage === "cancelling" ? t("正在取消…", "Cancelando…")
+                      : reference.trim() ? t("追加图片文字", "Añadir texto de una imagen")
+                        : t("图片转文字", "Extraer texto de una imagen")}
+              </Text>
+            </Pressable>
+          </View>
           <TextInput
             style={styles.referenceInput}
             value={reference}
             onChangeText={setReference}
-            placeholder="输入或粘贴要跟读的英文句子"
+            accessibilityLabel={t("跟读文字", "Texto de práctica")}
+            editable={!recording && !starting && !busy}
+            placeholder={t("输入或粘贴要跟读的英文", "Escribe o pega el texto en inglés")}
             placeholderTextColor={theme.textMuted}
             multiline
           />
@@ -255,10 +334,15 @@ export default function SpeakingScreen() {
               <Text style={styles.recordBtnText}>⏹ 停止并评分（{elapsed}s）</Text>
             </Pressable>
           ) : (
-            <Pressable style={styles.recordBtn} onPress={() => { void startRecording(); }}>
+            <Pressable
+              style={[styles.recordBtn, (imageStage !== null || starting || !!busy) && styles.disabled]}
+              disabled={imageStage !== null || starting || !!busy}
+              onPress={() => void startRecording()}
+            >
               <Text style={styles.recordBtnText}>● 开始录音跟读</Text>
             </Pressable>
           )}
+          {imageStage === "recognizing" && <Text accessibilityLiveRegion="polite" style={styles.busyText}>{t("正在识别图片…", "Reconociendo imagen…")}</Text>}
           {busy ? <Text style={styles.busyText}>{busy}</Text> : null}
           {error ? (
             <View style={styles.errorBanner}>
@@ -334,6 +418,9 @@ function makeStyles(theme: ReturnType<typeof useAppTheme>["theme"]) {
       ...ui.subtitle,
     },
 
+    promptHeader: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: 8 },
+    imageAction: { color: theme.accent, fontSize: 14, fontWeight: "600", paddingVertical: 8 },
+    disabled: { opacity: 0.45 },
     panel: {
       gap: 10,
       ...ui.panel,

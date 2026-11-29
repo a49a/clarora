@@ -138,9 +138,15 @@ export const FileSystem = {
     if (usesRNFS) return RNFS.readFile(nativePath(uri), "utf8");
     return getNativeFilePicker().readFile(nativePath(uri));
   },
-  async readBase64Async(uri: string): Promise<string> {
-    if (usesRNFS) return RNFS.readFile(nativePath(uri), "base64");
-    return getNativeFilePicker().readBase64(nativePath(uri));
+  async readBase64Async(uri: string, maxBytes?: number): Promise<string> {
+    const path = nativePath(uri);
+    if (usesRNFS) {
+      if (maxBytes !== undefined && Number((await RNFS.stat(path)).size) > maxBytes) {
+        throw new Error(`文件超过 ${maxBytes / 1048576} MB`);
+      }
+      return RNFS.readFile(path, "base64");
+    }
+    return getNativeFilePicker().readBase64(path);
   },
   async putFileAsync(url: string, uri: string, headers: Record<string, string>): Promise<{ status: number; body: string }> {
     const path = nativePath(uri);

@@ -630,6 +630,19 @@ fn ocr_with_name(
     display_name: Option<&str>,
     cancel: &Cancel,
 ) -> Result<String> {
+    let text = recognize_image_text(lib, path, cancel)?;
+    let fallback_name = path.file_name().unwrap_or_default().to_string_lossy();
+    let name = display_name.unwrap_or(&fallback_name);
+    save_record(
+        lib,
+        "ocr",
+        json!({"pageId":id(),"text":text,"name":name,"sourceName":name,"status":"completed","error":null,"createdAt":now()}),
+    )?;
+    Ok(text)
+}
+
+/// Extract editable text for another workflow without creating an OCR history entry.
+pub fn recognize_image_text(lib: &Library, path: &Path, cancel: &Cancel) -> Result<String> {
     ensure!(!cancel.load(Ordering::SeqCst), "已取消");
     let size = fs::metadata(path)?.len();
     ensure!(size <= 30 * 1024 * 1024, "图片超过 30 MB");
@@ -698,13 +711,6 @@ fn ocr_with_name(
     };
     ensure!(!text.trim().is_empty(), "视觉模型没有返回文字");
     ensure!(!cancel.load(Ordering::SeqCst), "已取消");
-    let fallback_name = path.file_name().unwrap_or_default().to_string_lossy();
-    let name = display_name.unwrap_or(&fallback_name);
-    save_record(
-        lib,
-        "ocr",
-        json!({"pageId":id(),"text":text,"name":name,"sourceName":name,"status":"completed","error":null,"createdAt":now()}),
-    )?;
     Ok(text)
 }
 pub fn transcribe(lib: &Library, path: &Path, cancel: &Cancel) -> Result<Vec<Cue>> {

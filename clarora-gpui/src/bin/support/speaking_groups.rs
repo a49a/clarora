@@ -260,7 +260,13 @@ pub fn run(root: &Path, results: &mut Vec<Value>) -> Result<()> {
             .join()
             .map_err(|_| anyhow::anyhow!("speaking native AI fixture panicked"))?;
         let status = status?;
-        ensure!(requests.len() == 1 && requests[0].contains("/chat/completions"));
+        ensure!(
+            requests.len() == 2
+                && requests
+                    .iter()
+                    .all(|request| request.contains("/chat/completions")),
+            "expected native question review and image OCR requests"
+        );
         let report_path = out.join("diagnostic-run.json");
         let report: Value = serde_json::from_slice(&fs::read(&report_path)?)?;
         ensure!(
@@ -268,7 +274,7 @@ pub fn run(root: &Path, results: &mut Vec<Value>) -> Result<()> {
             "口语题库原生验证失败：{}",
             report["error"]
         );
-        results.push(json!({"workflow":"原生口语题库：宽窄布局、音轨定位、草稿自动保存与批改追问","passed":true,"report":report_path}));
+        results.push(json!({"workflow":"原生口语题库：文本新题、图片 OCR、音轨与草稿","passed":true,"report":report_path}));
     }
     Ok(())
 }

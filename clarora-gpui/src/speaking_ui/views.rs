@@ -148,7 +148,7 @@ impl AppView {
                             div()
                                 .text_sm()
                                 .text_color(muted)
-                                .child("创建一个分组，即可添加音频题目。"),
+                                .child("创建一个分组，即可添加题目。"),
                         )
                 },
             ));
@@ -599,20 +599,7 @@ impl AppView {
                                 .label("＋ 题目")
                                 .tooltip("新建题目")
                                 .on_click(cx.listener(|this, _, window, cx| {
-                                    if this.may_switch_speaking_question(cx)
-                                        && let Some(group_id) = this
-                                            .speaking
-                                            .current
-                                            .as_ref()
-                                            .map(|q| q.group_id.clone())
-                                        {
-                                            this.set_speaking_question(
-                                                Question::draft(group_id),
-                                                window,
-                                                cx,
-                                            );
-                                        }
-                                    cx.notify();
+                                    this.begin_speaking_question(window, cx);
                                 })),
                         )
                     }),
@@ -899,7 +886,7 @@ impl AppView {
                                 .tooltip(if has_prompt {
                                     "先保存草稿，再发送题目文字和草稿给设置中的聊天模型"
                                 } else {
-                                    "请先转写题目音频"
+                                    "请先输入或提取题目文字"
                                 })
                                 .disabled(locked || !has_prompt || chars > limit)
                                 .dropdown_menu(move |mut menu, _, _| {
@@ -1172,10 +1159,55 @@ impl AppView {
             .rounded_lg()
             .border_1()
             .border_color(cx.theme().border)
-            .child(div().font_weight(FontWeight::SEMIBOLD).child("题目音频"));
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .flex_wrap()
+                    .gap_2()
+                    .child(
+                        div()
+                            .flex_1()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child("题目文字"),
+                    )
+                    .child(
+                        Button::new("speaking-pick-image")
+                            .small()
+                            .outline()
+                            .disabled(locked)
+                            .label(if has_text {
+                                "追加图片文字"
+                            } else {
+                                "图片转文字"
+                            })
+                            .on_click(cx.listener(|this, _, _, cx| this.pick_speaking_image(cx))),
+                    ),
+            )
+            .child(Input::new(&self.inputs["reference"]).disabled(locked))
+            .when(has_text, |card| {
+                card.child(
+                    Button::new("speaking-translate-prompt")
+                        .small()
+                        .outline()
+                        .disabled(locked)
+                        .label(if translation.is_some() {
+                            "重新翻译"
+                        } else {
+                            "翻译成中文"
+                        })
+                        .on_click(
+                            cx.listener(|this, _, _, cx| this.start_speaking_text_task(true, cx)),
+                        ),
+                )
+            })
+            .when_some(translation, |card, text| {
+                card.child(speaking_result_body("speaking-translation", text))
+            });
 
         if let Some((path, name)) = &audio {
             card = card
+                .child(div().font_weight(FontWeight::SEMIBOLD).child("题目音频"))
                 .child(
                     div()
                         .w_full()
@@ -1217,119 +1249,33 @@ impl AppView {
                                 .outline()
                                 .label("移除音频")
                                 .disabled(locked)
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    this.remove_speaking_prompt(window, cx);
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.remove_speaking_prompt(cx);
+                                })),
+                        )
+                        .child(
+                            Button::new("speaking-transcribe-prompt")
+                                .small()
+                                .outline()
+                                .label(if has_text {
+                                    "转写并替换题目文字"
+                                } else {
+                                    "音频转文字"
+                                })
+                                .disabled(locked)
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.start_speaking_text_task(false, cx)
                                 })),
                         ),
                 );
         } else {
-            card = card
-                .child(
-                    div()
-                        .text_sm()
-                        .text_color(cx.theme().muted_foreground)
-                        .child("尚未添加音频"),
-                )
-                .child(
-                    div().flex().flex_wrap().gap_2().child(
-                        Button::new("speaking-pick-prompt")
-                            .small()
-                            .primary()
-                            .disabled(locked)
-                            .label("添加音频")
-                            .on_click(cx.listener(|this, _, _, cx| this.pick_speaking_prompt(cx))),
-                    ),
-                );
-        }
-
-        if audio.is_some() || has_text {
             card = card.child(
-                div()
-                    .min_w_0()
-                    .flex()
-                    .flex_col()
-                    .gap_2()
-                    .p_3()
-                    .rounded_lg()
-                    .bg(cx.theme().muted)
-                    .child(
-                        div()
-                            .flex()
-                            .flex_wrap()
-                            .items_center()
-                            .gap_2()
-                            .child(div().flex_1().font_weight(FontWeight::SEMIBOLD).child(
-                                if audio.is_some() {
-                                    "题目转写"
-                                } else {
-                                    "已保存的题目文字"
-                                },
-                            ))
-                            .when(audio.is_some(), |bar| {
-                                bar.child(
-                                    Button::new("speaking-transcribe-prompt")
-                                        .small()
-                                        .outline()
-                                        .label(if has_text {
-                                            "重新转写"
-                                        } else {
-                                            "音频转文字"
-                                        })
-                                        .disabled(locked)
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            this.start_speaking_text_task(false, cx);
-                                        })),
-                                )
-                            })
-                            .when(has_text, |bar| {
-                                bar.child(
-                                    Button::new("speaking-translate-prompt")
-                                        .small()
-                                        .outline()
-                                        .label(if translation.is_some() {
-                                            "重新翻译"
-                                        } else {
-                                            "翻译成中文"
-                                        })
-                                        .disabled(locked)
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            this.start_speaking_text_task(true, cx);
-                                        })),
-                                )
-                            }),
-                    )
-                    .when_else(
-                        has_text,
-                        |panel| {
-                            panel.child(speaking_result_body("speaking-transcript", &transcript))
-                        },
-                        |panel| {
-                            panel.child(
-                                div()
-                                    .text_sm()
-                                    .text_color(cx.theme().muted_foreground)
-                                    .child("转写后，原文会显示在这里，也可用于跟读评分。"),
-                            )
-                        },
-                    )
-                    .when_some(translation, |panel, text| {
-                        panel.child(
-                            div()
-                                .flex()
-                                .flex_col()
-                                .gap_2()
-                                .border_t_1()
-                                .border_color(cx.theme().border)
-                                .pt_2()
-                                .child(
-                                    div()
-                                        .text_sm()
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .child("中文译文"),
-                                )
-                                .child(speaking_result_body("speaking-translation", text)),
-                        )
-                    }),
+                Button::new("speaking-pick-prompt")
+                    .small()
+                    .outline()
+                    .disabled(locked)
+                    .label("添加音频")
+                    .on_click(cx.listener(|this, _, _, cx| this.pick_speaking_prompt(cx))),
             );
         }
 
