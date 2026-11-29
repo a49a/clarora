@@ -441,7 +441,7 @@ cmake --build clarora-gpui/target/native --config Release
 
 ## YouTube、抖音、TikTok、微博、X、Facebook 和 Instagram 单视频导入
 
-Windows 上新下载 YouTube 视频需要 Deno 2.3.0 或更新版本，用于运行 yt-dlp 的 YouTube 挑战求解脚本。完整安装包含 Deno 和内置 EJS 脚本的官方 yt-dlp。开发环境可运行 `npm run gpui` 并确认补装缺少的组件。
+Windows 上新下载 YouTube 视频需要官方 yt-dlp 2026.11.23 或更新版本，以及 Deno 2.3.0 或更新版本来运行内置的 EJS 挑战求解脚本。完整安装包含这两个组件。开发环境可运行 `npm run gpui` 并确认补装缺失或过旧的工具。
 
 在「视频学习 → 导入视频」弹窗中粘贴作品链接或分享文案，点击「下载并导入」。
 

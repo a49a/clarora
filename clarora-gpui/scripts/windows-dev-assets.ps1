@@ -80,6 +80,13 @@ function Get-DevArtifact($Pin, [string]$Cache, [string]$Source, [string]$MirrorU
     }
 }
 
+function Get-DevRuntimePins {
+    $pins = @{}
+    (Get-Content -LiteralPath (Join-Path $PSScriptRoot 'windows-runtime-lock.json') -Raw -Encoding UTF8 | ConvertFrom-Json).artifacts |
+        ForEach-Object { $pins[$_.name] = $_ }
+    return $pins
+}
+
 function Get-DevMediaReport([string]$Exe) {
     $report = Join-Path ([IO.Path]::GetTempPath()) "clarora-runtime-$([Guid]::NewGuid()).json"
     try {
@@ -99,6 +106,15 @@ function Get-DevMediaReport([string]$Exe) {
         $names = @('ffmpeg', 'ffprobe', 'yt-dlp', 'deno', 'libmpv')
         $components = @($data.components | Where-Object name -In $names)
         if ($components.Count -ne $names.Count) { throw 'Clarora 的媒体检查报告不完整。' }
+        $downloader = $components | Where-Object name -eq 'yt-dlp'
+        if ($downloader.passed) {
+            $required = (Get-DevRuntimePins)['yt-dlp'].version
+            $release = [regex]::Match($downloader.detail, '^(\d{4}\.\d{1,2}\.\d{1,2})(?:[.\s+-]|$)')
+            if (-not $release.Success -or [version]$release.Groups[1].Value -lt [version]$required) {
+                $downloader.passed = $false
+                $downloader.detail = "检测到 yt-dlp $($downloader.detail)，需要 $required 或更新版本。"
+            }
+        }
         return $components
     } finally {
         Remove-Item -LiteralPath $report -Force -ErrorAction SilentlyContinue
@@ -133,9 +149,7 @@ function Install-DevMedia([string]$Exe, [string]$Source, [string]$Cache) {
     catch [IO.IOException] { throw '另一份 Clarora 正在准备媒体组件，请等待其完成后重试。' }
     $stage = Join-Path $output ".media-$([Guid]::NewGuid().ToString('N'))"
     try {
-        $assets = @{}
-        (Get-Content -LiteralPath (Join-Path $PSScriptRoot 'windows-runtime-lock.json') -Raw -Encoding UTF8 | ConvertFrom-Json).artifacts |
-            ForEach-Object { $assets[$_.name] = $_ }
+        $assets = Get-DevRuntimePins
         $missing = @(Get-DevMediaReport $Exe | Where-Object { -not $_.passed } | Select-Object -ExpandProperty name)
         if (-not $missing.Count) { return }
 
@@ -157,17 +171,18 @@ function Install-DevMedia([string]$Exe, [string]$Source, [string]$Cache) {
         }
         if ('yt-dlp' -in $missing) {
             $null = [IO.Directory]::CreateDirectory($stage)
-            foreach ($name in 'yt-dlp-license','yt-dlp-notices','yt-dlp') {
-                $pin = $assets[$name]
+            $ytPins = $assets['yt-dlp-license'], $assets['yt-dlp-notices'], $assets['yt-dlp']
+            foreach ($pin in $ytPins) {
                 $from = Get-DevArtifact $pin $Cache $Source
-                $copy = Join-Path $stage $pin.filename
-                Copy-Item -LiteralPath $from -Destination $copy
+                Copy-Item -LiteralPath $from -Destination (Join-Path $stage $pin.filename)
+            }
+            foreach ($pin in $ytPins) {
                 $destination = Join-Path $licenses "yt-dlp/$($pin.filename)"
-                if ($name -eq 'yt-dlp') {
+                if ($pin.name -eq 'yt-dlp') {
                     $local = Join-Path $output 'yt-dlp.exe'
                     $destination = if (Test-Path -LiteralPath $local -PathType Leaf) { $local } else { Join-Path $tools 'yt-dlp.exe' }
                 }
-                Publish-DevFile $copy $destination -KeepExisting:($name -ne 'yt-dlp')
+                Publish-DevFile (Join-Path $stage $pin.filename) $destination
             }
         }
         if ('deno' -in $missing) {
