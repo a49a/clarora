@@ -2055,7 +2055,11 @@ fn phase_a1_trust(root: &Path, fixture: &Path) -> Result<()> {
     // Re-stamping an already matching part must not fsync/rename its sidecar:
     // switching P used to rewrite every part and caused visible lag.
     let marker = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000_000);
-    fs::File::open(&p1_sidecar_path)?.set_modified(marker)?;
+    fs::OpenOptions::new()
+        .write(true)
+        .open(&p1_sidecar_path)?
+        .set_modified(marker)
+        .context("设置 A1 P1 来源文件的修改时间")?;
     video_source::stamp_path(&p1, &p1_origin);
     let restamp_preserved = fs::metadata(&p1_sidecar_path)?
         .modified()
