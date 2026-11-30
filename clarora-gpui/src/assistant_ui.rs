@@ -285,10 +285,9 @@ impl AppView {
         )
     }
 
-    /// Free-form questions typed in the video AI panel must carry the same
-    /// subtitle material as the explicit "ask current/full transcript" actions.
-    /// Without this, `Command::Chat` sends only the user's typed question (or an
-    /// unrelated selection), so the model has no video context.
+    /// Supply video context for free-form questions without a transcript
+    /// background. A background already included in the draft can belong to
+    /// a different video and must stay the only automatic context on send.
     pub(super) fn ensure_video_question_context(
         &mut self,
         window: &mut Window,
@@ -297,15 +296,17 @@ impl AppView {
         if self.page != "video" || self.video.cues.is_empty() {
             return Ok(());
         }
+        if self
+            .assistant
+            .references
+            .iter()
+            .any(|reference| reference.kind == ReferenceKind::TranscriptBackground)
+        {
+            return Ok(());
+        }
         let Some((source, revision)) = self.subtitle_source() else {
             return Ok(());
         };
-        if self.assistant.references.iter().any(|reference| {
-            reference.kind == ReferenceKind::TranscriptBackground
-                && reference.source.as_deref() == Some(source.as_str())
-        }) {
-            return Ok(());
-        }
         let transcript = if self.video.transcript.text.trim().is_empty() {
             self.video
                 .cues
