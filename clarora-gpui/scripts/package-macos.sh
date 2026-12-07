@@ -9,8 +9,7 @@ output=${1:-"$root/target/Clarora.app"}
 cargo build --manifest-path "$root/Cargo.toml" --locked
 version=$(awk -F '"' '/^version[[:space:]]*=/ { print $2; exit }' "$root/Cargo.toml")
 [ -n "$version" ]
-# Use the same public Clarora artwork as the React Native macOS app.
-icon_source="$root/../clarora-app/macos/Clarora-macOS/Assets.xcassets/AppIcon.appiconset"
+icon_source="$root/assets/AppIcon.appiconset"
 icon_work=$(mktemp -d)
 trap 'rm -rf "$icon_work"' EXIT HUP INT TERM
 mkdir "$icon_work/Clarora.iconset"

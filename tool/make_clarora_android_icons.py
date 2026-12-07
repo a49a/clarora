@@ -69,9 +69,8 @@ def write_android_icons(assets: Path) -> None:
 
 
 def write_macos_icons(source: Path, master: Image.Image) -> None:
-    macos = APP / "macos/Clarora-macOS"
-    copyfile(source / "clarora-desktop-dark.svg", macos / "app-icon.svg")
-    icons = macos / "Assets.xcassets/AppIcon.appiconset"
+    copyfile(source / "clarora-desktop-dark.svg", GPUI_ASSETS / "app-icon.svg")
+    icons = GPUI_ASSETS / "AppIcon.appiconset"
     catalog = json.loads((icons / "Contents.json").read_text())
     for item in catalog["images"]:
         size = int(item["size"].split("x")[0]) * int(item["scale"].removesuffix("x"))

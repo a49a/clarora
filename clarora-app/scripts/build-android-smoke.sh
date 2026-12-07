@@ -20,7 +20,6 @@ test -f "$CLARORA_ANDROID_KEYSTORE" || {
 }
 
 echo "Building debug-signed smoke APK (not production signing)."
-bash scripts/ensure-android-hermes.sh
 cd android
 ./gradlew --no-daemon :app:assembleRelease
 echo "Smoke APK: android/app/build/outputs/apk/release/app-release.apk"

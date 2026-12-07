@@ -35,5 +35,7 @@
 		<key>NSExtensionPrincipalClass</key>
 		<string>ShareViewController</string>
 	</dict>
+	<key>RCTNewArchEnabled</key>
+	<false/>
 </dict>
 </plist>

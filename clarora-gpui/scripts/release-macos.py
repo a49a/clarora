@@ -313,7 +313,7 @@ class Assembler:
         with tempfile.TemporaryDirectory(prefix="clarora-icon-") as temp:
             iconset = Path(temp) / "Clarora.iconset"
             iconset.mkdir()
-            artwork = ROOT.parent / "clarora-app/macos/Clarora-macOS/Assets.xcassets/AppIcon.appiconset"
+            artwork = ROOT / "assets/AppIcon.appiconset"
             for image in artwork.glob("icon_*.png"):
                 shutil.copy2(image, iconset)
             run(["/usr/bin/iconutil", "--convert", "icns", iconset, "--output", self.resources / "Clarora.icns"])

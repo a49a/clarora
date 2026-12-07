@@ -39,7 +39,7 @@ Clarora 分为两条产品线：macOS / Windows 使用 GPUI 原生桌面版，An
 - 官网（功能介绍、使用指南和下载入口）：<https://a49a.github.io/clarora-web/>
 - 桌面安装包未做代码签名；语音模型不随安装包提供，在应用内下载；个人学习资料只保存在本机或你配置的存储。
 - 移动端不提供桌面视频下载、Anki 卡组导入、目录导入等桌面能力；具体差异见[移动端发布](docs/mobile-releases.md)和[平台说明](docs/platform-builds.md)。
-- RN Windows 桌面工程与构建链已移除；RN macOS 仅保留历史维护代码。桌面请使用上面的 GPUI 版本，移动端 Android / iOS 继续维护。
+- RN 桌面工程（macOS / Windows）与构建链均已移除。桌面请使用上面的 GPUI 版本，移动端 Android / iOS 继续维护。
 
 首次使用桌面版：安装后进入「音频学习」导入本地音频，或进入「视频学习」导入本地视频；没有字幕时可在字幕工具栏生成。移动端安装后可在「设置 → 同步与备份」读取桌面备份；文本词卡、OCR 和文件导入以各平台支持范围为准。
 
@@ -47,7 +47,7 @@ Clarora 分为两条产品线：macOS / Windows 使用 GPUI 原生桌面版，An
 
 桌面 GPUI 原生客户端位于 `clarora-gpui/`，使用 Rust；React Native 客户端位于 `clarora-app/`，两者启动方式独立。GPUI 日常启动统一用 `npm run gpui`（macOS / Windows 相同，需要 Node；内部自动调用对应平台的 `dev.sh` / `dev.ps1`）。macOS 仍可用 `make gpui`，Windows 仍可直接运行 `powershell -File clarora-gpui/scripts/dev.ps1`。完整打包步骤见下方[从源码打包桌面应用](#从源码打包桌面应用)。
 
-RN Windows 桌面工程与构建链已移除，RN macOS 仅保留历史维护代码；桌面请使用 GPUI。Android / iOS 仍维护。
+RN 桌面工程（macOS / Windows）与构建链均已移除；桌面请使用 GPUI。Android / iOS 仍维护。
 
 RN 移动端开发需要 Node.js 24、Android Studio 或 Xcode：
 

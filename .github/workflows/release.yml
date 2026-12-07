@@ -50,77 +50,6 @@ jobs:
           code="$(python3 -c 'import sys; a,b,c=map(int,sys.argv[1].split(".")); assert 0<=a<999 and 0<=b<1000 and 0<=c<1000; print(a*1000000+b*1000+c+1)' "$pkg_version")"
           echo "android_build_number=$code" >> "$GITHUB_OUTPUT"
           echo "resolved: $tag @ $sha"
-  macos:
-    name: macOS release build
-    needs: resolve
-    # Homebrew bottles follow the host OS, not Xcode's deployment target.
-    # Build on the supported baseline until compatible dependencies are vendored.
-    runs-on: macos-14
-    timeout-minutes: 90
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          # 按 resolve 出的提交 SHA 固定检出,而非 tag 名:tag 在流水线中途被
-          # 移动也不会造成"构建的代码与校验的来源不一致"。
-          ref: ${{ needs.resolve.outputs.source_sha }}
-      - uses: actions/setup-node@v7
-        with:
-          node-version: 24
-          cache: npm
-          cache-dependency-path: clarora-app/package-lock.json
-      - name: Require macOS 14 arm64 dependency host
-        run: |
-          test "$(uname -m)" = arm64
-          test "$(sw_vers -productVersion | cut -d. -f1)" = 14
-      - name: Select Xcode 16.2 for React Native
-        run: |
-          test -d /Applications/Xcode_16.2.app/Contents/Developer
-          sudo xcode-select --switch /Applications/Xcode_16.2.app/Contents/Developer
-          xcodebuild -version
-      - run: brew install mpv whisper-cpp
-      - name: Install sherpa-onnx libraries
-        run: sh clarora-app/scripts/install-macos-asr-libs.sh
-      - run: npm ci
-        working-directory: clarora-app
-      - run: node scripts/ensure-macos-pods.cjs
-        working-directory: clarora-app
-      - name: Build Release app
-        working-directory: clarora-app
-        run: |
-          xcodebuild -workspace macos/Clarora.xcworkspace \
-            -scheme Clarora-macOS -configuration Release \
-            -destination 'platform=macOS' \
-            -derivedDataPath macos/build/release CODE_SIGNING_ALLOWED=NO build
-      - name: Bundle runtime dylibs
-        run: bash scripts/bundle-macos-libs.sh macos/build/release/Build/Products/Release/Clarora.app
-        working-directory: clarora-app
-      - name: Verify release capabilities
-        run: bash scripts/verify-release.sh macos/build/release/Build/Products/Release/Clarora.app
-        working-directory: clarora-app
-      - name: Smoke test packaged app on macOS 14
-        working-directory: clarora-app
-        run: python3 scripts/smoke-macos-release.py macos/build/release/Build/Products/Release/Clarora.app macos-smoke
-      - uses: actions/upload-artifact@v7
-        if: always()
-        with:
-          name: Clarora-macos-smoke
-          path: clarora-app/macos-smoke/
-          if-no-files-found: ignore
-      - name: Package dmg
-        working-directory: clarora-app
-        run: |
-          APP="macos/build/release/Build/Products/Release/Clarora.app"
-          test -d "$APP"
-          rm -rf /tmp/clarora-stage && mkdir -p /tmp/clarora-stage
-          cp -R "$APP" /tmp/clarora-stage/
-          hdiutil create -volname "Clarora" -srcfolder /tmp/clarora-stage \
-            -ov -format UDZO "Clarora-macos-arm64.zip.dmg" >/dev/null
-          mv "Clarora-macos-arm64.zip.dmg" "Clarora-macos-arm64.dmg"
-      - uses: actions/upload-artifact@v7
-        with:
-          name: Clarora-macos-arm64
-          path: clarora-app/Clarora-macos-arm64.dmg
-          if-no-files-found: error
   android:
     name: Android release build
     if: vars.CLARORA_ANDROID_RELEASE_ENABLED == 'true'
@@ -141,11 +70,10 @@ jobs:
     name: Publish GitHub Release
     runs-on: ubuntu-latest
     timeout-minutes: 20
-    needs: [resolve, macos, android, ios]
+    needs: [resolve, android, ios]
     if: >-
       always() &&
       needs.resolve.result == 'success' &&
-      needs.macos.result == 'success' &&
       needs.ios.result == 'success' &&
       (needs.android.result == 'success' || needs.android.result == 'skipped')
     steps:
@@ -158,7 +86,6 @@ jobs:
       - name: Rename artifacts, generate checksums and metadata
         run: |
           mkdir -p release
-          cp dist/Clarora-macos-arm64/Clarora-macos-arm64.dmg release/
           if [ -f dist/Clarora-android/Clarora-android.apk ]; then
             cp dist/Clarora-android/Clarora-android.apk release/
             cp dist/Clarora-android/android-build.json release/
@@ -188,7 +115,7 @@ jobs:
             "assets_base": "https://github.com/a49a/clarora/releases/download/$RELEASE_TAG",
             "latest_url": "https://github.com/a49a/clarora/releases/tag/$RELEASE_TAG",
             "platforms": {
-              "macos": { "status": "released", "arch": "arm64", "asset_name": "Clarora-macos-arm64.dmg", "url": "https://github.com/a49a/clarora/releases/download/$RELEASE_TAG/Clarora-macos-arm64.dmg" },
+              "macos": { "status": "planned" },
               "windows": { "status": "planned" },
               "android": $android_metadata,
               "ios": { "status": "planned" }
@@ -214,7 +141,7 @@ jobs:
               metadata['platforms']['ios'] = dict(status='released', channel=channel, url=url)
               with open(path, 'w') as f: json.dump(metadata, f, indent=2)
           PYMETA
-          (cd release && shopt -s nullglob && sha256sum *.dmg *.zip *.apk *.ipa *.json > SHA256SUMS.txt)
+          (cd release && shopt -s nullglob && sha256sum *.apk *.ipa *.json > SHA256SUMS.txt)
           cat > release-notes.md <<'NOTES'
           ### iOS IPA（未签名 / unsigned）
           `Clarora-ios-unsigned.ipa` 是供自行签名使用的 iOS 真机 Release 包。
@@ -261,7 +188,6 @@ jobs:
           require(android_result in ('success', 'skipped'), f'Unexpected Android job result: {android_result}')
           android_released = android_result == 'success'
           common = {
-              'Clarora-macos-arm64.dmg',
               'Clarora-ios-unsigned.ipa', 'ios-unsigned-build.json',
               'release-metadata.json', 'SHA256SUMS.txt',
           }

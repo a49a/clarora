@@ -15,7 +15,7 @@ import SpeakingScreen from "./shared/screens/speaking";
 import SentenceSearchScreen from "./shared/screens/sentences";
 import StatsScreen from "./shared/screens/stats";
 import SettingsScreen from "./shared/screens/settings";
-import VideoLearningScreen from "./shared/screens/video";
+import VideoLearningScreen from "./shared/screens/videoMobile";
 import { type Theme } from "./shared/ui/theme";
 import VideoImportSheet from "./shared/ui/VideoImportSheet";
 import { useVideoImportInbox } from "./shared/ui/useVideoImportInbox";

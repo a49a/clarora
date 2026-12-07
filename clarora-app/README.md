@@ -1,6 +1,6 @@
 # Clarora
 
-> ⚠️ **平台状态（2026-11-17）：** React Native 的 **Windows 桌面工程与构建链已移除**，macOS 桌面构建仅保留历史维护代码。桌面请使用 [`clarora-gpui/`](../clarora-gpui/)；Android / iOS 的 RN 构建继续维护。当前 Android / iOS 暂时隐藏「随便学学」「口语跟读」和「词汇表」入口，页面代码保留；词汇表已与桌面客户端保持一致（桌面使用闪卡列表）。
+> ⚠️ **平台状态：** React Native 桌面工程（macOS / Windows）与构建链均已移除。桌面请使用 [`clarora-gpui/`](../clarora-gpui/)；Android / iOS 的 RN 构建继续维护。当前 Android / iOS 暂时隐藏「随便学学」「口语跟读」和「词汇表」入口，页面代码保留；词汇表已与桌面客户端保持一致（桌面使用闪卡列表）。
 
 React Native 移动客户端：Android、iOS 共用 `App.tsx`、学习页面、自有存储备份和 SQLite 数据模型。
 
@@ -171,7 +171,7 @@ clarora-app/
 └── package.json
 ```
 
-历史 macOS 工程目录保留在仓库中，仅用于旧版本维护，不再提供构建或使用说明；Windows 工程目录及 `react-native-windows` 构建链已移除。桌面主版本见 [`clarora-gpui/`](../clarora-gpui/)。
+桌面端（macOS / Windows）RN 工程及构建链已全部移除。桌面主版本见 [`clarora-gpui/`](../clarora-gpui/)。
 
 ## 导入格式
 

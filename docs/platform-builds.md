@@ -1,6 +1,6 @@
 # React Native 移动端工程
 
-> **平台状态（2026-11-17）：** React Native 的 **Windows 桌面工程与构建链已移除**，macOS 桌面构建仅保留历史维护代码。桌面请使用 [`clarora-gpui/`](../clarora-gpui/)；Android / iOS 的 RN 构建继续维护。
+> **平台状态：** React Native 桌面工程（macOS / Windows）与构建链均已移除。桌面请使用 [`clarora-gpui/`](../clarora-gpui/)；Android / iOS 的 RN 构建继续维护。
 
 | 平台 | 实现 | 当前范围 |
 | --- | --- | --- |
@@ -40,7 +40,7 @@ CI 的 Android job 使用 debug keystore 构建一份仅用于 smoke 的 release
 
 ## iOS
 
-需要 macOS、Xcode（含 iOS SDK / Simulator）、Node.js 和 CocoaPods。工程使用 iOS 15.1+，支持 iPhone / iPad；复用仓库现有 React Native 0.81 macOS fork（`react-native-macos@0.81.9`）的 iOS 实现，Pod 保持旧架构，与当前原生模块匹配。
+需要 macOS、Xcode（含 iOS SDK / Simulator）、Node.js 和 CocoaPods。工程使用 iOS 15.1+，支持 iPhone / iPad；使用标准 React Native 0.81（`react-native@0.81.6`），Pod 保持旧架构，与当前原生模块匹配。
 
 ```sh
 cd clarora-app

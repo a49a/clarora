@@ -18,10 +18,7 @@ android/build/
 android/app/build/
 android/.cxx/
 android/app/.cxx/
-macos/build/
 *.xcuserstate
 *.xcuserdatad/
 *.xcworkspace/xcuserdata/
 *.xcodeproj/xcuserdata/
-
-macos/.xcode.env.local
