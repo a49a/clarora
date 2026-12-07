@@ -29,7 +29,6 @@ import {
   PermissionsAndroid,
   Platform,
   Pressable,
-  processColor,
   ScrollView,
   StatusBar,
   StyleSheet,
@@ -39,7 +38,6 @@ import {
 import { audioRecorder, FileSystem } from '../services/platform';
 
 import { ListeningPractice, ListeningAudio, getSetting, setSetting, saveClipCard } from '../data/database';
-import { type TargetLang } from '../data/language';
 import { getTranslationTargetLang, useTranslationTargetLang } from '../data/languageSettings';
 import { cueLanguages, parseSubtitleCues, subtitleTrackStatus, SubtitleCue } from '../data/subtitles';
 import { askAboutPassage, speakingAttempt, waitForSpeaking, type SpeakingScore } from '../services/ai';
@@ -65,183 +63,19 @@ type ListeningScreenProps = ListeningSelection & {
 
 const AI_QUESTION_TIMEOUT_MS = 60_000;
 
-// RCTViewManager's custom NSColor props receive an already processed native
-// color value, unlike ordinary React Native style colors which are processed
-// by the style system automatically.
-function toNativeColor(color: string): number | null {
-  const processed = processColor(color);
-  return typeof processed === "number" ? processed : null;
-}
+import {
+  KEY_MARK_COLOR,
+  KEY_POINTS_PROMPTS,
+  type KeyPoint,
+  type KeyMark,
+  formatTime,
+  matchKeyPoints,
+  parseKeyPoints,
+  toNativeColor,
+  tokenizeWords as tokenizeCue,
+} from "./listening/helpers";
 
-// AI 标重点：让模型只返回 JSON，客户端把短语匹配回转写文本的字符区间。
-const KEY_MARK_COLOR = "#b8860b";
-const KEY_POINTS_PROMPTS: Record<TargetLang, string> = {
-  zh: '请从这段文本中挑出学习重点（核心词汇、关键短语、重要表达），只返回严格的 JSON，格式：' +
-    '{"points":[{"phrase":"原文中连续出现的原词或原短语","note":"一句话中文说明（含义或为什么重要）"}]}。' +
-    "要求：phrase 必须逐字符出现在原文中（大小写可以不同），每条不超过 6 个单词；最多 10 条，按重要性排序；不要返回 JSON 以外的任何文字。",
-  es: 'Selecciona el vocabulario, las frases y las expresiones más útiles para estudiar este texto. Devuelve solo JSON con esta estructura: ' +
-    '{"points":[{"phrase":"palabra o frase contigua del original","note":"una frase en español que explique el significado o por qué es importante"}]}. ' +
-    'Copia cada phrase literalmente del original, salvo diferencias de mayúsculas y minúsculas. Incluye hasta 10 elementos por orden de importancia, con un máximo de 6 palabras por phrase. No incluyas texto fuera del JSON.',
-};
-
-type KeyPoint = { phrase: string; note: string };
-type KeyMark = { start: number; length: number };
-
-function parseKeyPoints(answer: string): KeyPoint[] {
-  const start = answer.indexOf("{");
-  const end = answer.lastIndexOf("}");
-  if (start === -1 || end <= start) return [];
-  try {
-    const parsed = JSON.parse(answer.slice(start, end + 1));
-    const points = Array.isArray(parsed?.points) ? parsed.points : [];
-    const result: KeyPoint[] = [];
-    for (const item of points) {
-      const phrase = typeof item?.phrase === "string" ? item.phrase.trim() : "";
-      const note = typeof item?.note === "string" ? item.note.trim() : "";
-      if (phrase) result.push({ phrase, note });
-      if (result.length >= 16) break;
-    }
-    return result;
-  } catch {
-    return [];
-  }
-}
-
-/** Locate each phrase in the transcript (case-insensitive), dropping overlaps. */
-function matchKeyPoints(text: string, points: KeyPoint[]): { marks: KeyMark[]; matched: KeyPoint[] } {
-  const lowerText = text.toLowerCase();
-  const candidates = points
-    .map((point) => {
-      const start = lowerText.indexOf(point.phrase.toLowerCase());
-      return { point, start, length: point.phrase.length };
-    })
-    .filter((candidate) => candidate.start >= 0)
-    .sort((a, b) => a.start - b.start);
-  const marks: KeyMark[] = [];
-  const matched: KeyPoint[] = [];
-  let cursor = 0;
-  for (const candidate of candidates) {
-    if (candidate.start < cursor) continue;
-    marks.push({ start: candidate.start, length: candidate.length });
-    matched.push(candidate.point);
-    cursor = candidate.start + candidate.length;
-  }
-  return { marks, matched };
-}
-
-function formatTime(seconds: number): string {
-  const m = Math.floor(seconds / 60);
-  const s = Math.floor(seconds % 60);
-  return `${m}:${s.toString().padStart(2, "0")}`;
-}
-
-function ABTimelineBar(props: {
-  durationMs: number;
-  startMs: number;
-  endMs: number;
-  onChange: (which: "A" | "B", ms: number) => void;
-}) {
-  const { theme } = useAppTheme();
-  const [width, setWidth] = useState(0);
-  const dragRef = useRef<"A" | "B" | null>(null);
-  const trackRef = useRef<any>(null);
-  // Absolute window X of the track. Touch events on the handles report
-  // locationX relative to the handle view itself, which made the B handle
-  // impossible to grab — so always compute from pageX instead.
-  const trackXRef = useRef(0);
-  const stateRef = useRef({ durationMs: 0, startMs: 0, endMs: 0, width: 0 });
-  stateRef.current = {
-    durationMs: props.durationMs,
-    startMs: props.startMs,
-    endMs: props.endMs,
-    width,
-  };
-  const onChangeRef = useRef(props.onChange);
-  onChangeRef.current = props.onChange;
-
-  const measureTrack = useCallback(() => {
-    trackRef.current?.measureInWindow?.((x: number) => {
-      if (typeof x === "number") trackXRef.current = x;
-    });
-  }, []);
-
-  const pan = useRef(
-    PanResponder.create({
-      onStartShouldSetPanResponder: () => true,
-      onMoveShouldSetPanResponder: () => true,
-      onPanResponderGrant: (e: any) => {
-        const s = stateRef.current;
-        measureTrack();
-        if (s.width <= 0 || s.durationMs <= 0) return;
-        const x = Math.max(0, Math.min(s.width, e.nativeEvent.pageX - trackXRef.current));
-        const aX = (s.startMs / s.durationMs) * s.width;
-        const bX = (s.endMs / s.durationMs) * s.width;
-        dragRef.current = Math.abs(x - aX) <= Math.abs(x - bX) ? "A" : "B";
-        onChangeRef.current(dragRef.current, Math.max(0, Math.min(s.durationMs, (x / s.width) * s.durationMs)));
-      },
-      onPanResponderMove: (e: any) => {
-        const s = stateRef.current;
-        if (!dragRef.current || s.width <= 0 || s.durationMs <= 0) return;
-        const x = Math.max(0, Math.min(s.width, e.nativeEvent.pageX - trackXRef.current));
-        onChangeRef.current(dragRef.current, Math.max(0, Math.min(s.durationMs, (x / s.width) * s.durationMs)));
-      },
-    })
-  ).current;
-
-  const styles = makeListeningStyles(theme);
-  const aPct = props.durationMs > 0 ? Math.min(100, (props.startMs / props.durationMs) * 100) : 0;
-  const bPct = props.durationMs > 0 ? Math.min(100, (props.endMs / props.durationMs) * 100) : 100;
-
-  return (
-    <View
-      ref={trackRef}
-      {...pan.panHandlers}
-      onLayout={(e) => {
-        setWidth(e.nativeEvent.layout.width);
-        measureTrack();
-      }}
-      style={styles.abTrack}
-    >
-      <View
-        style={[
-          styles.abRange,
-          {
-            left: `${aPct}%`,
-            width: `${Math.max(0, bPct - aPct)}%`,
-          },
-        ]}
-      />
-      <View style={[styles.abHandle, { left: `${aPct}%` }]}>
-        <View style={[styles.abLine, { backgroundColor: theme.accent }]} />
-        <Text style={[styles.abArrow, { color: theme.accent }]}>▶</Text>
-      </View>
-      <View style={[styles.abHandleB, { left: `${bPct}%` }]}>
-        <Text style={[styles.abArrow, { color: theme.accent }]}>◀</Text>
-        <View style={[styles.abLine, { backgroundColor: theme.accent }]} />
-      </View>
-    </View>
-  );
-}
-
-// Split a cue into word/whitespace tokens, keeping character offsets so each
-// word can be mapped to an estimated time range (linear interpolation).
-function tokenizeCue(text: string): CueToken[] {
-  const tokens: CueToken[] = [];
-  let cursor = 0;
-  const wordPattern = /\S+/g;
-  let match: RegExpExecArray | null;
-  while ((match = wordPattern.exec(text)) !== null) {
-    if (match.index > cursor) {
-      tokens.push({ text: text.slice(cursor, match.index), isWord: false, offset: cursor });
-    }
-    tokens.push({ text: match[0], isWord: true, offset: match.index });
-    cursor = match.index + match[0].length;
-  }
-  if (cursor < text.length) {
-    tokens.push({ text: text.slice(cursor), isWord: false, offset: cursor });
-  }
-  return tokens;
-}
+import { ABTimelineBar } from "./listening/ABTimelineBar";
 
 export default function ListeningScreen({
   onExitStudy,
