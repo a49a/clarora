@@ -48,7 +48,7 @@ impl Command {
 
             Command::StatsRange(range) => {
                 ensure!(range <= 3, "统计范围无效");
-                app.stats_range = range;
+                app.stats.range = range;
                 cx.notify();
             }
 
@@ -59,8 +59,8 @@ impl Command {
                         "统计日期无效"
                     );
                 }
-                app.stats_day = day;
-                app.stats_hour = None;
+                app.stats.day = day;
+                app.stats.hour = None;
                 cx.notify();
             }
 

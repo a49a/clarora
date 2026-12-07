@@ -652,6 +652,72 @@ impl AppView {
         if self.audio.starred_review {
             audios.retain(|r| self.audio.library.starred.contains(&text(r, "id")));
         }
+        let available = !self.audio.current_id.is_empty();
+        let header = self.audio_study_header(ui, &audios, available, cx);
+        let active = video_subtitles::active(&self.audio.cues, self.media.snapshot.position);
+        let transcript = self.audio_study_transcript(ui, cx);
+        let reading = {
+            div()
+                .flex_1()
+                .min_h_0()
+                .flex()
+                .flex_col()
+                .overflow_hidden()
+                .when_some(self.audio.review.as_ref(), |v, review| {
+                    v.child(self.audio_review_bar(review, cx))
+                })
+                .when(
+                    !self.audio.blind.enabled
+                        && self.audio.show_current
+                        && !self.audio.cues.is_empty(),
+                    |v| v.child(self.audio_current_cue(active, window, cx)),
+                )
+                .when(audios.is_empty(), |v| v.child(self.audio_empty_state(cx)))
+                .when(!audios.is_empty() && self.audio.cues.is_empty(), |v| {
+                    v.child(
+                        div()
+                            .flex_1()
+                            .p_8()
+                            .text_sm()
+                            .text_color(cx.theme().muted_foreground)
+                            .child(if available && self.audio.blind.enabled {
+                                ui.text("暂无字幕；可继续盲听，或点击“管理字幕”退出盲听后生成字幕。", "Puedes seguir escuchando o generar subtítulos desde «Gestionar subtítulos».")
+                            } else if available {
+                                ui.text("点击上方“生成字幕”开始逐句学习，再点“翻译成中文”添加译文。已有字幕可从“更多”导入。", "Genera subtítulos para estudiar por frases o impórtalos desde «Más». Luego puedes traducirlos.")
+                            } else {
+                                ui.text("选择练习组和音频后开始学习，也可前往“管理音频”导入材料。", "Elige un grupo y un audio. También puedes importar archivos en «Gestionar audio».")
+                            }),
+                    )
+                })
+                .when(!self.audio.cues.is_empty(), |v| v.child(transcript))
+                .when(self.audio.blind.enabled, |v| v.child(self.blind_panel(cx)))
+                .into_any_element()
+        };
+        let footer = self.audio_study_footer(ui, available, cx);
+        div()
+            .w_full()
+            .flex_1()
+            .min_h(px(360.))
+            .flex()
+            .flex_col()
+            .overflow_hidden()
+            .rounded_2xl()
+            .border_1()
+            .border_color(cx.theme().border)
+            .bg(cx.theme().background)
+            .child(header)
+            .child(reading)
+            .child(footer)
+            .into_any_element()
+    }
+
+    fn audio_study_header(
+        &self,
+        ui: UiLang,
+        audios: &[&Row],
+        available: bool,
+        cx: &mut Context<Self>,
+    ) -> Div {
         let group_starred = self.audio.audios.iter().any(|r| {
             text(r, "practice_id") == self.audio.practice_id
                 && self.audio.library.starred.contains(&text(r, "id"))
@@ -669,7 +735,6 @@ impl AppView {
         let page = index
             .map(|i| format!("{} / {}", i + 1, audios.len()))
             .unwrap_or_else(|| format!("0 / {}", audios.len()));
-        let available = !self.audio.current_id.is_empty();
         let navigation = div()
             .flex()
             .items_center()
@@ -859,7 +924,10 @@ impl AppView {
                 audios.len(),
                 cx,
             )));
-        let active = video_subtitles::active(&self.audio.cues, self.media.snapshot.position);
+        header
+    }
+
+    fn audio_study_transcript(&self, ui: UiLang, cx: &mut Context<Self>) -> AnyElement {
         let transcript = centered_list(
             &self.audio.center,
             self.audio.scroll.clone(),
@@ -1244,43 +1312,10 @@ impl AppView {
         .flex_1()
         .min_h_0()
         .w_full();
-        let reading = {
-            div()
-                .flex_1()
-                .min_h_0()
-                .flex()
-                .flex_col()
-                .overflow_hidden()
-                .when_some(self.audio.review.as_ref(), |v, review| {
-                    v.child(self.audio_review_bar(review, cx))
-                })
-                .when(
-                    !self.audio.blind.enabled
-                        && self.audio.show_current
-                        && !self.audio.cues.is_empty(),
-                    |v| v.child(self.audio_current_cue(active, window, cx)),
-                )
-                .when(audios.is_empty(), |v| v.child(self.audio_empty_state(cx)))
-                .when(!audios.is_empty() && self.audio.cues.is_empty(), |v| {
-                    v.child(
-                        div()
-                            .flex_1()
-                            .p_8()
-                            .text_sm()
-                            .text_color(cx.theme().muted_foreground)
-                            .child(if available && self.audio.blind.enabled {
-                                ui.text("暂无字幕；可继续盲听，或点击“管理字幕”退出盲听后生成字幕。", "Puedes seguir escuchando o generar subtítulos desde «Gestionar subtítulos».")
-                            } else if available {
-                                ui.text("点击上方“生成字幕”开始逐句学习，再点“翻译成中文”添加译文。已有字幕可从“更多”导入。", "Genera subtítulos para estudiar por frases o impórtalos desde «Más». Luego puedes traducirlos.")
-                            } else {
-                                ui.text("选择练习组和音频后开始学习，也可前往“管理音频”导入材料。", "Elige un grupo y un audio. También puedes importar archivos en «Gestionar audio».")
-                            }),
-                    )
-                })
-                .when(!self.audio.cues.is_empty(), |v| v.child(transcript))
-                .when(self.audio.blind.enabled, |v| v.child(self.blind_panel(cx)))
-                .into_any_element()
-        };
+        transcript.into_any_element()
+    }
+
+    fn audio_study_footer(&self, ui: UiLang, available: bool, cx: &mut Context<Self>) -> Div {
         let valid = self.clip_range().is_some();
         let rates = [0.6, 0.7, 0.8, 0.9, 1., 1.2, 1.25, 1.5, 2.]
             .into_iter()
@@ -1617,21 +1652,7 @@ impl AppView {
                 );
             }
         }
-        div()
-            .w_full()
-            .flex_1()
-            .min_h(px(360.))
-            .flex()
-            .flex_col()
-            .overflow_hidden()
-            .rounded_2xl()
-            .border_1()
-            .border_color(cx.theme().border)
-            .bg(cx.theme().background)
-            .child(header)
-            .child(reading)
-            .child(footer)
-            .into_any_element()
+        footer
     }
     pub(super) fn audio_seek_step_enabled(&self) -> bool {
         !self.audio.repeat_mode.is_sentence() || !self.audio.cues.is_empty()
@@ -1778,11 +1799,11 @@ impl AppView {
         let ready = self.data.tts_ready;
         let voice = tts::VOICES
             .iter()
-            .find(|(sid, _)| *sid == self.tts_voice)
+            .find(|(sid, _)| *sid == self.tts.voice)
             .map(|(_, name)| name.to_string())
             .unwrap_or_else(|| match ui {
-                UiLang::Zh => format!("音色 {}", self.tts_voice),
-                UiLang::Es => format!("Voz {}", self.tts_voice),
+                UiLang::Zh => format!("音色 {}", self.tts.voice),
+                UiLang::Es => format!("Voz {}", self.tts.voice),
             });
         let mut content = panel(cx)
             .child(div().text_lg().child(ui.text("文字转音频 · Kokoro ONNX", "Texto a voz · Kokoro ONNX")))
@@ -1808,7 +1829,7 @@ impl AppView {
                                     (
                                         name.to_string(),
                                         Action::TtsVoice(*sid),
-                                        *sid == self.tts_voice,
+                                        *sid == self.tts.voice,
                                         false,
                                     )
                                 })
@@ -1819,14 +1840,14 @@ impl AppView {
                     .child(
                         self.player_menu(
                             "tts-speed",
-                            match ui { UiLang::Zh => format!("语速 {:.2}×", self.tts_speed), UiLang::Es => format!("Velocidad {:.2}×", self.tts_speed) },
+                            match ui { UiLang::Zh => format!("语速 {:.2}×", self.tts.speed), UiLang::Es => format!("Velocidad {:.2}×", self.tts.speed) },
                             [0.5, 0.75, 1., 1.25, 1.5, 2.]
                                 .into_iter()
                                 .map(|rate| {
                                     (
                                         format!("{rate:.2}×"),
                                         Action::TtsSpeed(rate),
-                                        rate == self.tts_speed,
+                                        rate == self.tts.speed,
                                         false,
                                     )
                                 })
@@ -1857,7 +1878,7 @@ impl AppView {
                             ),
                     ),
             );
-        if let Some(row) = &self.tts_last {
+        if let Some(row) = &self.tts.last {
             content = content
                 .child(div().text_sm().child(match ui {
                     UiLang::Zh => format!("最近生成：{}", text(row, "name")),

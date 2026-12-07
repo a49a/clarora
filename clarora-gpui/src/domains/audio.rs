@@ -814,7 +814,7 @@ impl Completed {
                 if text(&row, "practice_id") == app.audio.practice_id {
                     app.audio.library.selected = text(&row, "id");
                 }
-                app.tts_last = Some(row);
+                app.tts.last = Some(row);
             }
 
             Completed::KeyPoints(audio, points) if !context.cancelled => {

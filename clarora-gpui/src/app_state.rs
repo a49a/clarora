@@ -589,3 +589,71 @@ impl Drop for AudioState {
         }
     }
 }
+
+pub(super) struct TtsState {
+    pub(super) voice: i32,
+    pub(super) speed: f32,
+    pub(super) last: Option<Row>,
+}
+impl TtsState {
+    pub(super) fn new(lib: &Library) -> Self {
+        Self {
+            voice: lib
+                .setting("tts_voice")
+                .ok()
+                .and_then(|v| v.parse().ok())
+                .filter(|v| (0..54).contains(v))
+                .unwrap_or(0),
+            speed: lib
+                .setting("tts_speed")
+                .ok()
+                .and_then(|v| v.parse::<f32>().ok())
+                .filter(|v| v.is_finite() && (0.5..=2.).contains(v))
+                .unwrap_or(1.),
+            last: None,
+        }
+    }
+}
+
+#[derive(Default)]
+pub(super) struct StatsState {
+    pub(super) range: u8,
+    /// Selected study day for the focus-period breakdown; empty means today.
+    pub(super) day: String,
+    pub(super) hour: Option<usize>,
+}
+
+pub(super) struct ReadingState {
+    pub(super) pdf_path: Option<PathBuf>,
+    pub(super) pdf_image: Option<std::sync::Arc<RenderImage>>,
+    pub(super) pdf_page: u16,
+    pub(super) pdf_pages: u16,
+    pub(super) pdf_width: i32,
+    pub(super) pdf_bookmarks: Vec<(String, u16)>,
+    pub(super) ebook_reading: Option<ebook::Reading>,
+    pub(super) toc_open: bool,
+    pub(super) library_open: bool,
+    pub(super) document_text: String,
+}
+impl Default for ReadingState {
+    fn default() -> Self {
+        Self {
+            pdf_path: None,
+            pdf_image: None,
+            pdf_page: 0,
+            pdf_pages: 0,
+            pdf_width: 1000,
+            pdf_bookmarks: vec![],
+            ebook_reading: None,
+            toc_open: false,
+            library_open: false,
+            document_text: String::new(),
+        }
+    }
+}
+
+#[derive(Default)]
+pub(super) struct OcrState {
+    pub(super) text: String,
+    pub(super) path: Option<PathBuf>,
+}

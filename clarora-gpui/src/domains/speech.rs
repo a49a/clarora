@@ -453,13 +453,13 @@ impl Command {
 
             Command::TtsVoice(voice) => {
                 ensure!((0..54).contains(&voice), "音色编号无效");
-                app.tts_voice = voice;
+                app.tts.voice = voice;
                 app.lib.set_setting("tts_voice", &voice.to_string())?;
             }
 
             Command::TtsSpeed(speed) => {
                 ensure!(speed.is_finite() && (0.5..=2.).contains(&speed), "语速无效");
-                app.tts_speed = speed;
+                app.tts.speed = speed;
                 app.lib.set_setting("tts_speed", &speed.to_string())?;
             }
 
@@ -479,8 +479,8 @@ impl Command {
                     name = format!("Kokoro · {}", chrono::Local::now().format("%m-%d %H:%M:%S"));
                 }
                 let group = app.audio.practice_id.clone();
-                let voice = app.tts_voice;
-                let speed = app.tts_speed;
+                let voice = app.tts.voice;
+                let speed = app.tts.speed;
                 app.begin_scoped(
                     TaskScope::Application,
                     "正在本机生成语音（首次加载模型需稍候）…",
@@ -501,7 +501,7 @@ impl Command {
             }
 
             Command::TtsPlay => {
-                let row = app.tts_last.clone().context("请先生成音频")?;
+                let row = app.tts.last.clone().context("请先生成音频")?;
                 ensure!(
                     PathBuf::from(text(&row, "audio_uri")).is_file(),
                     "生成的音频已被移除"
@@ -532,7 +532,7 @@ impl Completed {
     ) {
         match self {
             Completed::Ocr(text) if !context.cancelled => {
-                app.ocr_text = text.clone();
+                app.ocr.text = text.clone();
                 app.output = text;
                 app.report_status(FeedbackKind::Info, "图片文字已识别".into());
             }

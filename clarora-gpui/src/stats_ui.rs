@@ -4,7 +4,7 @@ use super::*;
 pub(super) fn content(app: &AppView, cx: &mut Context<AppView>) -> Div {
     let mut content = div();
     let rows = &app.data.stats;
-    let range = app.stats_range;
+    let range = app.stats.range;
     let days = match range {
         0 => 1,
         1 => 7,
@@ -108,10 +108,10 @@ pub(super) fn content(app: &AppView, cx: &mut Context<AppView>) -> Div {
                     .child(format!("{pomodoro:.0} 轮")),
             ),
     );
-    let selected_day = if app.stats_day.is_empty() {
+    let selected_day = if app.stats.day.is_empty() {
         clarora_gpui::data::current_study_day()
     } else {
-        app.stats_day.clone()
+        app.stats.day.clone()
     };
     let selected_date = chrono::NaiveDate::parse_from_str(&selected_day, "%Y-%m-%d")
         .unwrap_or_else(|_| clarora_gpui::data::current_study_date());
@@ -547,7 +547,7 @@ fn hourly_focus_panel(
                 "{date} · {prefix}{clock:02}:00–{:02}:00 · {status}",
                 (clock + 1) % 24,
             );
-            let active = selected && app.stats_hour == Some(index);
+            let active = selected && app.stats.hour == Some(index);
             if active {
                 detail.clone_from(&description);
             }
@@ -614,7 +614,7 @@ fn hourly_focus_panel(
                     .tooltip(move |window, cx| Tooltip::new(description.clone()).build(window, cx))
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.handle(Action::StatsDay(date_to_select.clone()), window, cx);
-                        this.stats_hour = Some(index);
+                        this.stats.hour = Some(index);
                         cx.notify();
                     })),
             );

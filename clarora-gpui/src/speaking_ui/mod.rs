@@ -809,8 +809,8 @@ impl AppView {
             .value()
             .to_string();
         ensure!(!text.trim().is_empty(), "请先填写作答草稿");
-        let voice = self.tts_voice;
-        let speed = self.tts_speed;
+        let voice = self.tts.voice;
+        let speed = self.tts.speed;
         if let Some(path) = tts::cached_preview(&self.lib, &text, voice, speed) {
             self.play_speaking_draft_audio(path)?;
             self.report_status(FeedbackKind::Info, "正在播放草稿读音".into());
@@ -839,7 +839,7 @@ impl AppView {
             .read(cx)
             .value()
             .to_string();
-        let expected = tts::preview_path(&self.lib, &current, self.tts_voice, self.tts_speed);
+        let expected = tts::preview_path(&self.lib, &current, self.tts.voice, self.tts.speed);
         if expected != path {
             self.report_status(
                 FeedbackKind::Info,

@@ -10,8 +10,8 @@ impl AppView {
     pub(super) fn document_view(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let ui = self.ui_lang;
         let busy = self.tasks.foreground.is_running();
-        let reading = self.ebook_reading.as_ref();
-        let selected = reading.is_some() || self.pdf_path.is_some();
+        let reading = self.reading.ebook_reading.as_ref();
+        let selected = reading.is_some() || self.reading.pdf_path.is_some();
         let mut view = div().relative().w_full().flex().flex_col().gap_4();
         if !selected {
             view = view.child(
@@ -40,7 +40,7 @@ impl AppView {
             view = view.child(self.document_link_import_panel(busy, cx));
             view = view.child(self.document_library(busy, cx));
         } else {
-            if reading.is_none() && self.pdf_path.is_none() {
+            if reading.is_none() && self.reading.pdf_path.is_none() {
                 view = view.child(self.document_link_import_panel(busy, cx));
             }
             let content = if let Some(reading) = reading {
@@ -55,8 +55,8 @@ impl AppView {
                 self.pdf_reading_body(busy, window, cx)
             };
             view = view.child(content);
-            if self.reading_library_open || self.reading_toc_open {
-                let panel = if self.reading_toc_open {
+            if self.reading.library_open || self.reading.toc_open {
+                let panel = if self.reading.toc_open {
                     self.reading_toc_panel(reading, busy, cx)
                 } else {
                     self.reading_library_panel(cx)
@@ -124,10 +124,10 @@ impl AppView {
                     .label(ui.text("书库", "Biblioteca de libros"))
                     .small()
                     .outline()
-                    .selected(self.reading_library_open)
+                    .selected(self.reading.library_open)
                     .on_click(cx.listener(|this, _, _, cx| {
-                        this.reading_library_open = !this.reading_library_open;
-                        this.reading_toc_open = false;
+                        this.reading.library_open = !this.reading.library_open;
+                        this.reading.toc_open = false;
                         cx.notify();
                     })),
             )
@@ -136,10 +136,10 @@ impl AppView {
                     .label(ui.text("目录", "Índice"))
                     .small()
                     .outline()
-                    .selected(self.reading_toc_open)
+                    .selected(self.reading.toc_open)
                     .on_click(cx.listener(|this, _, _, cx| {
-                        this.reading_toc_open = !this.reading_toc_open;
-                        this.reading_library_open = false;
+                        this.reading.toc_open = !this.reading.toc_open;
+                        this.reading.library_open = false;
                         cx.notify();
                     })),
             )
@@ -166,8 +166,8 @@ impl AppView {
             .id("reading-panel-backdrop")
             .occlude()
             .on_click(cx.listener(|this, _, _, cx| {
-                this.reading_library_open = false;
-                this.reading_toc_open = false;
+                this.reading.library_open = false;
+                this.reading.toc_open = false;
                 cx.notify();
             }))
             .into_any_element()
@@ -195,16 +195,16 @@ impl AppView {
                         .label(format!("{}  ·  {}", entry.label, entry.page + 1))
                         .disabled(busy)
                         .on_click(cx.listener(move |this, _, window, cx| {
-                            this.reading_toc_open = false;
-                            this.reading_library_open = false;
+                            this.reading.toc_open = false;
+                            this.reading.library_open = false;
                             this.handle(Action::PdfPage(delta), window, cx);
                         })),
                 );
             }
         } else {
-            for (i, (title, page)) in self.pdf_bookmarks.iter().enumerate() {
+            for (i, (title, page)) in self.reading.pdf_bookmarks.iter().enumerate() {
                 count += 1;
-                let delta = i32::from(*page) - i32::from(self.pdf_page);
+                let delta = i32::from(*page) - i32::from(self.reading.pdf_page);
                 list = list.child(
                     Button::new(ElementId::Name(format!("pdf-bookmark-{i}").into()))
                         .small()
@@ -214,8 +214,8 @@ impl AppView {
                         .label(format!("{}  ·  {}", title, *page + 1))
                         .disabled(busy)
                         .on_click(cx.listener(move |this, _, window, cx| {
-                            this.reading_toc_open = false;
-                            this.reading_library_open = false;
+                            this.reading.toc_open = false;
+                            this.reading.library_open = false;
                             this.handle(Action::PdfPage(delta), window, cx);
                         })),
                 );
@@ -265,7 +265,7 @@ impl AppView {
 
     fn reading_library_panel(&self, cx: &Context<Self>) -> AnyElement {
         let ui = self.ui_lang;
-        let selected = self.pdf_path.as_deref();
+        let selected = self.reading.pdf_path.as_deref();
         let mut books = div().flex().flex_col().gap_1();
         for (i, path) in self.data.document_files.iter().enumerate() {
             books = books.child(self.document_button(
@@ -325,7 +325,8 @@ impl AppView {
                     .text_xl()
                     .font_weight(FontWeight::BOLD)
                     .child(
-                        self.pdf_path
+                        self.reading
+                            .pdf_path
                             .as_deref()
                             .map(ebook::ui_label)
                             .unwrap_or_else(|| ui.text("文档", "Documento").into()),
@@ -345,7 +346,7 @@ impl AppView {
                         Action::PdfZoom(-200),
                         cx,
                     )
-                    .disabled(busy || self.pdf_image.is_none()),
+                    .disabled(busy || self.reading.pdf_image.is_none()),
                 )
                 .child(
                     self.button(
@@ -354,28 +355,28 @@ impl AppView {
                         Action::PdfZoom(200),
                         cx,
                     )
-                    .disabled(busy || self.pdf_image.is_none()),
+                    .disabled(busy || self.reading.pdf_image.is_none()),
                 )
                 .child(format!(
                     "{}% · {} / {}",
-                    self.pdf_width / 10,
-                    if self.pdf_pages == 0 {
+                    self.reading.pdf_width / 10,
+                    if self.reading.pdf_pages == 0 {
                         0
                     } else {
-                        self.pdf_page + 1
+                        self.reading.pdf_page + 1
                     },
-                    self.pdf_pages
+                    self.reading.pdf_pages
                 )),
         );
-        if let Some(image) = &self.pdf_image {
+        if let Some(image) = &self.reading.pdf_image {
             body = body.child(
                 img(image.clone())
-                    .w(relative(self.pdf_width as f32 / 1000.))
+                    .w(relative(self.reading.pdf_width as f32 / 1000.))
                     .flex_shrink_0()
                     .object_fit(ObjectFit::Contain),
             );
         }
-        if !self.document_text.trim().is_empty() {
+        if !self.reading.document_text.trim().is_empty() {
             body = body.child(
                 panel(cx)
                     .child(
@@ -392,7 +393,7 @@ impl AppView {
                             "pdf-selectable-text",
                             format!(
                                 "<p>{}</p>",
-                                escaped(&self.document_text).replace('\n', "<br/>")
+                                escaped(&self.reading.document_text).replace('\n', "<br/>")
                             ),
                             window,
                             cx,
@@ -462,19 +463,22 @@ impl AppView {
             .child(div().min_w_0().w_full().truncate().child(label.clone()))
             .tooltip(label)
             .on_click(cx.listener(move |this, _, window, cx| {
-                this.reading_library_open = false;
-                this.reading_toc_open = false;
+                this.reading.library_open = false;
+                this.reading.toc_open = false;
                 this.handle(Action::PdfOpen(path.clone()), window, cx);
             }))
     }
 
     pub(super) fn reading_nav_dock(&self, cx: &Context<Self>) -> AnyElement {
         let busy = self.tasks.foreground.is_running();
-        if self.ebook_reading.is_some() {
+        if self.reading.ebook_reading.is_some() {
             return div().into_any_element();
         }
-        let (page, total) = if self.pdf_path.is_some() && self.pdf_pages > 0 {
-            (usize::from(self.pdf_page) + 1, usize::from(self.pdf_pages))
+        let (page, total) = if self.reading.pdf_path.is_some() && self.reading.pdf_pages > 0 {
+            (
+                usize::from(self.reading.pdf_page) + 1,
+                usize::from(self.reading.pdf_pages),
+            )
         } else {
             return div().into_any_element();
         };

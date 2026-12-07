@@ -46,12 +46,14 @@ impl AppView {
                 .map(|p| p.to_string_lossy().to_string())
                 .unwrap_or_default(),
             "pdf" => self
+                .reading
                 .pdf_path
                 .as_ref()
                 .map(|p| p.to_string_lossy().to_string())
                 .unwrap_or_default(),
             "ocr" => self
-                .ocr_path
+                .ocr
+                .path
                 .as_ref()
                 .map(|p| p.to_string_lossy().to_string())
                 .unwrap_or_default(),

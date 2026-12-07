@@ -1,4 +1,4 @@
-//! Root AppView render tree, separated from startup and helpers.
+//! Top-level window shell layout, global shortcut bindings, and overlay hosting.
 use super::*;
 
 impl Render for AppView {
@@ -10,10 +10,10 @@ impl Render for AppView {
             images.extend(self.media.snapshot.frame.clone());
         }
         if self.page == "pdf" {
-            if let Some(reading) = &self.ebook_reading {
+            if let Some(reading) = &self.reading.ebook_reading {
                 images.extend(reading.images.values().cloned());
             } else {
-                images.extend(self.pdf_image.clone());
+                images.extend(self.reading.pdf_image.clone());
             }
         }
         self.rendered_images.retain(images, window, cx);
@@ -75,61 +75,7 @@ impl Render for AppView {
             0
         };
         if fullscreen {
-            let assistant = if self.assistant_open {
-                Some(self.assistant_view(
-                    window,
-                    cx,
-                    if self.assistant_embedded {
-                        assistant_ui::Mount::Column
-                    } else {
-                        assistant_ui::Mount::Page
-                    },
-                ))
-            } else {
-                None
-            };
-            let selection = self.selection_offer(window, cx);
-            let mut root = div().relative().size_full();
-            if self.assistant_embedded {
-                root = root.flex().child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .h_full()
-                        .child(self.fullscreen_video(window, cx)),
-                );
-                if let Some(assistant) = assistant {
-                    root = root.child(assistant);
-                }
-            } else if self.assistant_open {
-                root = root
-                    .key_context("VideoFullscreen")
-                    .track_focus(&self.focus)
-                    .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
-                        if event.keystroke.key == "escape" {
-                            if this.assistant_open {
-                                this.handle(Action::Assistant, window, cx);
-                            } else {
-                                this.leave_video_fullscreen(window, cx);
-                            }
-                            cx.stop_propagation();
-                        }
-                    }));
-                if let Some(assistant) = assistant {
-                    root = root.child(assistant);
-                }
-            } else {
-                root = root.child(self.fullscreen_video(window, cx));
-            }
-            return root
-                .when(self.focus_note_open, |view| {
-                    view.child(self.focus_note_overlay(window, cx))
-                })
-                .children(selection)
-                .children(self.feedback_view(window, cx))
-                .children(self.video_part_confirmation_view(window, cx))
-                .children(Root::render_dialog_layer(window, cx))
-                .into_any_element();
+            return self.render_fullscreen_video(window, cx);
         }
         let navigation_progress = self.navigation_progress();
         let compact_video_header = self.page == "video"
@@ -175,11 +121,15 @@ impl Render for AppView {
                     v.p_4()
                 })
                 .when(
-                    self.page == "pdf" && (self.pdf_path.is_some() || self.ebook_reading.is_some()),
+                    self.page == "pdf"
+                        && (self.reading.pdf_path.is_some()
+                            || self.reading.ebook_reading.is_some()),
                     |view| view.pb(px(88.)),
                 )
                 .child(content);
-            if self.page == "pdf" && (self.pdf_path.is_some() || self.ebook_reading.is_some()) {
+            if self.page == "pdf"
+                && (self.reading.pdf_path.is_some() || self.reading.ebook_reading.is_some())
+            {
                 div()
                     .relative()
                     .flex_1()
@@ -192,6 +142,126 @@ impl Render for AppView {
                 scroll.into_any_element()
             }
         };
+        let nav = self.render_navigation_sidebar(ui, cx);
+        let root = div()
+            .id("app")
+            .relative()
+            .track_focus(&self.focus)
+            .key_context("Clarora")
+            .child(self.subtitle_copy_anchor(cx));
+        let root = self.attach_shell_handlers(root, cx);
+        root.size_full()
+            .flex()
+            .bg(design::canvas(cx))
+            .text_color(cx.theme().foreground)
+            .text_size(px(14.))
+            .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                this.handle_global_key_down(event, window, cx);
+            }))
+            .when(navigation_progress > 0., |view| {
+                view.child(
+                    div()
+                        .id("navigation-slide")
+                        .relative()
+                        .w(px(224. * navigation_progress))
+                        .flex_shrink_0()
+                        .h_full()
+                        .overflow_hidden()
+                        .child(
+                            nav.absolute()
+                                .top_0()
+                                .left(px(224. * (navigation_progress - 1.))),
+                        ),
+                )
+            })
+            .child(self.render_main_column(
+                ui,
+                title,
+                subtitle,
+                beta,
+                compact_video_header,
+                page_body,
+                window,
+                cx,
+            ))
+            .when_some(assistant, |view, assistant| view.child(assistant))
+            .when(self.page == "listening" && self.audio.note_open, |view| {
+                view.child(self.audio_note_panel(window, cx))
+            })
+            .when(self.focus_note_open, |view| {
+                view.child(self.focus_note_overlay(window, cx))
+            })
+            .children(self.selection_offer(window, cx))
+            .children(self.feedback_view(window, cx))
+            .children(self.video_part_confirmation_view(window, cx))
+            .children(Root::render_dialog_layer(window, cx))
+            .into_any_element()
+    }
+}
+
+impl AppView {
+    fn render_fullscreen_video(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let assistant = if self.assistant_open {
+            Some(self.assistant_view(
+                window,
+                cx,
+                if self.assistant_embedded {
+                    assistant_ui::Mount::Column
+                } else {
+                    assistant_ui::Mount::Page
+                },
+            ))
+        } else {
+            None
+        };
+        let selection = self.selection_offer(window, cx);
+        let mut root = div().relative().size_full();
+        if self.assistant_embedded {
+            root = root.flex().child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .h_full()
+                    .child(self.fullscreen_video(window, cx)),
+            );
+            if let Some(assistant) = assistant {
+                root = root.child(assistant);
+            }
+        } else if self.assistant_open {
+            root = root
+                .key_context("VideoFullscreen")
+                .track_focus(&self.focus)
+                .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                    if event.keystroke.key == "escape" {
+                        if this.assistant_open {
+                            this.handle(Action::Assistant, window, cx);
+                        } else {
+                            this.leave_video_fullscreen(window, cx);
+                        }
+                        cx.stop_propagation();
+                    }
+                }));
+            if let Some(assistant) = assistant {
+                root = root.child(assistant);
+            }
+        } else {
+            root = root.child(self.fullscreen_video(window, cx));
+        }
+        root.when(self.focus_note_open, |view| {
+            view.child(self.focus_note_overlay(window, cx))
+        })
+        .children(selection)
+        .children(self.feedback_view(window, cx))
+        .children(self.video_part_confirmation_view(window, cx))
+        .children(Root::render_dialog_layer(window, cx))
+        .into_any_element()
+    }
+
+    fn render_navigation_sidebar(&mut self, ui: UiLang, cx: &mut Context<Self>) -> Div {
         let mut links = div()
             .id("navigation-scroll")
             .flex_1()
@@ -281,540 +351,535 @@ impl Render for AppView {
                     })),
             );
         }
-        let nav =
-            div()
-                .w(px(224.))
-                .flex_shrink_0()
-                .h_full()
-                .px_4()
-                .py_6()
-                .flex()
-                .flex_col()
-                .bg(design::rail(cx))
-                .child(
-                    div()
-                        .px_2()
-                        .pb_4()
-                        .flex()
-                        .gap_3()
-                        .items_center()
-                        .child(img("branding/clarora-mark.png").size(px(36.)))
-                        .child(
-                            div()
-                                .flex()
-                                .flex_col()
-                                .gap_0p5()
-                                .child(
-                                    div()
-                                        .text_xl()
-                                        .font_weight(FontWeight::BOLD)
-                                        .child("Clarora"),
-                                )
-                                .child(
-                                    div()
-                                        .text_xs()
-                                        .text_color(cx.theme().muted_foreground)
-                                        .child(ui.text(
-                                            "把世界，听得更清楚",
-                                            "Escucha el mundo con más claridad",
-                                        )),
-                                ),
-                        ),
-                )
-                .child(links)
-                .child(
-                    div()
-                        .mt_4()
-                        .p_4()
-                        .rounded_xl()
-                        .bg(cx.theme().background)
-                        .border_1()
-                        .border_color(cx.theme().border)
-                        .child(
-                            div()
-                                .mb_2()
-                                .flex()
-                                .items_center()
-                                .gap_2()
-                                .child(design::icon("meditation", cx.theme().primary))
-                                .child(div().text_sm().font_weight(FontWeight::MEDIUM).child(
-                                    ui.text("留一点时间给自己", "Reserva un momento para ti"),
-                                )),
-                        )
-                        .child(
-                            div()
-                                .text_xs()
-                                .text_color(cx.theme().muted_foreground)
-                                .child(ui.text(
-                                    "每天一点，积累新的表达。",
-                                    "Aprende expresiones nuevas cada día.",
-                                )),
-                        ),
-                )
-                .child(
-                    div()
-                        .pt_4()
-                        .px_2()
-                        .flex()
-                        .justify_between()
-                        .items_center()
-                        .child(
-                            div()
-                                .text_xs()
-                                .text_color(cx.theme().muted_foreground)
-                                .child(self.ui_lang.text("本机学习空间", "Espacio local")),
-                        )
-                        .child(
-                            self.button(
-                                "nav-theme",
-                                ui.text("明 / 暗", "Claro / oscuro"),
-                                Action::Theme,
-                                cx,
-                            )
-                            .ghost(),
-                        ),
-                );
         div()
-            .id("app")
-            .relative()
-            .track_focus(&self.focus)
-            .key_context("Clarora")
-            .child(self.subtitle_copy_anchor(cx))
-            .capture_any_mouse_down(cx.listener(|this, event: &MouseDownEvent, _, _| {
-                if event.button == MouseButton::Left {
-                    this.assistant.press = Some(event.position);
-                    this.assistant.last_press = Some(event.position);
-                    this.assistant.last_source = assistant_ui::SelectionSource::Other;
-                    this.assistant.dragging = false;
-                }
-            }))
-            .capture_any_mouse_up(cx.listener(|this, event: &MouseUpEvent, window, cx| {
-                this.audio.text_edge_drag = None;
-                if event.button == MouseButton::Left && this.assistant.dragging {
-                    this.offer_assistant_selection(event.position, window, cx);
-                } else if event.button == MouseButton::Left {
-                    this.assistant.offer = None;
-                    cx.notify();
-                }
-                this.assistant.press = None;
-                this.assistant.dragging = false;
-            }))
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|this, _, _, _| this.subtitle_text.borrow_mut().block_click = false),
+            .w(px(224.))
+            .flex_shrink_0()
+            .h_full()
+            .px_4()
+            .py_6()
+            .flex()
+            .flex_col()
+            .bg(design::rail(cx))
+            .child(
+                div()
+                    .px_2()
+                    .pb_4()
+                    .flex()
+                    .gap_3()
+                    .items_center()
+                    .child(img("branding/clarora-mark.png").size(px(36.)))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap_0p5()
+                            .child(
+                                div()
+                                    .text_xl()
+                                    .font_weight(FontWeight::BOLD)
+                                    .child("Clarora"),
+                            )
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(cx.theme().muted_foreground)
+                                    .child(ui.text(
+                                        "把世界，听得更清楚",
+                                        "Escucha el mundo con más claridad",
+                                    )),
+                            ),
+                    ),
             )
-            .on_action(cx.listener(|this, _: &ToggleFloatingWindow, window, cx| {
-                this.toggle_floating_window(window, cx);
-            }))
-            .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, window, cx| {
-                if let Some(start) = this.audio.text_edge_drag {
-                    if event.dragging() {
-                        let time = this
-                            .subtitle_text
-                            .borrow()
-                            .audio_time_at(event.position, &this.audio.cues);
-                        if let Some(time) = time {
-                            this.handle(Action::Boundary(time, start), window, cx);
+            .child(links)
+            .child(
+                div()
+                    .mt_4()
+                    .p_4()
+                    .rounded_xl()
+                    .bg(cx.theme().background)
+                    .border_1()
+                    .border_color(cx.theme().border)
+                    .child(
+                        div()
+                            .mb_2()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(design::icon("meditation", cx.theme().primary))
+                            .child(
+                                div().text_sm().font_weight(FontWeight::MEDIUM).child(
+                                    ui.text("留一点时间给自己", "Reserva un momento para ti"),
+                                ),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(cx.theme().muted_foreground)
+                            .child(ui.text(
+                                "每天一点，积累新的表达。",
+                                "Aprende expresiones nuevas cada día.",
+                            )),
+                    ),
+            )
+            .child(
+                div()
+                    .pt_4()
+                    .px_2()
+                    .flex()
+                    .justify_between()
+                    .items_center()
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(cx.theme().muted_foreground)
+                            .child(self.ui_lang.text("本机学习空间", "Espacio local")),
+                    )
+                    .child(
+                        self.button(
+                            "nav-theme",
+                            ui.text("明 / 暗", "Claro / oscuro"),
+                            Action::Theme,
+                            cx,
+                        )
+                        .ghost(),
+                    ),
+            )
+    }
+
+    fn attach_shell_handlers(&self, root: Stateful<Div>, cx: &mut Context<Self>) -> Stateful<Div> {
+        root.capture_any_mouse_down(cx.listener(|this, event: &MouseDownEvent, _, _| {
+            if event.button == MouseButton::Left {
+                this.assistant.press = Some(event.position);
+                this.assistant.last_press = Some(event.position);
+                this.assistant.last_source = assistant_ui::SelectionSource::Other;
+                this.assistant.dragging = false;
+            }
+        }))
+        .capture_any_mouse_up(cx.listener(|this, event: &MouseUpEvent, window, cx| {
+            this.audio.text_edge_drag = None;
+            if event.button == MouseButton::Left && this.assistant.dragging {
+                this.offer_assistant_selection(event.position, window, cx);
+            } else if event.button == MouseButton::Left {
+                this.assistant.offer = None;
+                cx.notify();
+            }
+            this.assistant.press = None;
+            this.assistant.dragging = false;
+        }))
+        .on_mouse_down(
+            MouseButton::Left,
+            cx.listener(|this, _, _, _| this.subtitle_text.borrow_mut().block_click = false),
+        )
+        .on_action(cx.listener(|this, _: &ToggleFloatingWindow, window, cx| {
+            this.toggle_floating_window(window, cx);
+        }))
+        .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, window, cx| {
+            if let Some(start) = this.audio.text_edge_drag {
+                if event.dragging() {
+                    let time = this
+                        .subtitle_text
+                        .borrow()
+                        .audio_time_at(event.position, &this.audio.cues);
+                    if let Some(time) = time {
+                        this.handle(Action::Boundary(time, start), window, cx);
+                    }
+                }
+                return;
+            }
+            this.subtitle_drag_update(event, cx);
+            if event.dragging()
+                && this
+                    .assistant
+                    .press
+                    .is_some_and(|p| (event.position - p).magnitude() >= 4.)
+            {
+                this.assistant.dragging = true;
+            }
+            if let Some((start, width)) = this.video.resize {
+                if event.dragging() {
+                    let available = (f32::from(window.viewport_size().width)
+                        - if this.navigation_open { 224. } else { 0. }
+                        - if this.assistant_embedded {
+                            this.assistant_width
+                        } else {
+                            0.
                         }
-                    }
-                    return;
-                }
-                this.subtitle_drag_update(event, cx);
-                if event.dragging()
-                    && this
-                        .assistant
-                        .press
-                        .is_some_and(|p| (event.position - p).magnitude() >= 4.)
-                {
-                    this.assistant.dragging = true;
-                }
-                if let Some((start, width)) = this.video.resize {
-                    if event.dragging() {
-                        let available = (f32::from(window.viewport_size().width)
-                            - if this.navigation_open { 224. } else { 0. }
-                            - if this.assistant_embedded {
-                                this.assistant_width
-                            } else {
-                                0.
-                            }
-                            - 32.)
-                            .max(300.);
-                        this.video.panel_width = (width - f32::from(event.position.x - start))
-                            .clamp(300., (available * 0.48).max(300.));
-                        cx.notify();
-                    } else {
-                        this.video.resize = None;
-                    }
-                }
-            }))
-            .on_action(cx.listener(|this, _: &OpenFile, window, cx| {
-                if window.has_active_dialog(cx)
-                    || matches!(this.page.as_str(), "writing" | "sentences")
-                {
-                    return;
-                }
-                let kind = match this.page.as_str() {
-                    "pdf" => "pdf",
-                    "video" => "video",
-                    "ocr" => "ocr",
-                    "speaking" => "recording",
-                    "library" | "listening" => "audio",
-                    _ => "words",
-                };
-                this.pick(kind, window, cx);
-            }))
-            .on_action(cx.listener(|this, _: &Quit, _, cx| {
-                cx.stop_propagation();
-                this.prepare_close(cx);
-            }))
-            .on_action(cx.listener(|this, _: &NextVideoPart, window, cx| {
-                if this.page == "video"
-                    && let Some(index) = this
-                        .video
-                        .series
-                        .as_ref()
-                        .and_then(|s| s.current)
-                        .map(|i| i + 1)
-                {
-                    this.handle(Action::SelectPart(index), window, cx);
-                }
-            }))
-            .on_action(cx.listener(|this, _: &PreviousVideoPart, window, cx| {
-                if this.page == "video"
-                    && let Some(index) = this
-                        .video
-                        .series
-                        .as_ref()
-                        .and_then(|s| s.current)
-                        .and_then(|i| i.checked_sub(1))
-                {
-                    this.handle(Action::SelectPart(index), window, cx);
-                }
-            }))
-            .on_action(cx.listener(|this, _: &ReadVideoParts, window, cx| {
-                if this.page == "video" {
-                    this.handle(Action::ReadParts, window, cx);
-                }
-            }))
-            .on_action(cx.listener(|this, _: &ToggleVideoFullscreen, window, cx| {
-                this.handle(Action::VideoFullscreen, window, cx);
-            }))
-            .on_action(cx.listener(|this, _: &ToggleVideoPrecision, window, cx| {
-                if this.page == "video" {
-                    this.handle(Action::VideoPrecision, window, cx);
-                }
-            }))
-            .on_action(cx.listener(|this, _: &MarkVideoA, window, cx| {
-                if this.page == "video" {
-                    this.handle(Action::Mark(true), window, cx);
-                }
-            }))
-            .on_action(cx.listener(|this, _: &MarkVideoB, window, cx| {
-                if this.page == "video" {
-                    this.handle(Action::Mark(false), window, cx);
-                }
-            }))
-            .on_action(cx.listener(|this, _: &ClearVideoLoop, window, cx| {
-                if this.page == "video" {
-                    this.handle(Action::VideoClearLoop, window, cx);
-                }
-            }))
-            .on_action(cx.listener(|this, _: &RepeatVideoCue, window, cx| {
-                if this.page == "video" {
-                    this.handle(Action::VideoRepeatCue, window, cx);
-                }
-            }))
-            .on_action(cx.listener(|this, _: &PreviousVideoSentence, window, cx| {
-                if this.page == "video" {
-                    this.handle(Action::VideoSentence(false), window, cx);
-                }
-            }))
-            .on_action(cx.listener(|this, _: &NextVideoSentence, window, cx| {
-                if this.page == "video" {
-                    this.handle(Action::VideoSentence(true), window, cx);
-                }
-            }))
-            .on_action(cx.listener(|this, _: &AskVideoCurrent, window, cx| {
-                this.handle(Action::VideoAsk(video_qa::Scope::Current), window, cx);
-            }))
-            .on_action(cx.listener(|this, _: &AskVideoAll, window, cx| {
-                this.handle(Action::VideoAskTranscript, window, cx);
-            }))
-            .on_action(cx.listener(|this, _: &Shortcuts, window, cx| {
-                this.handle(Action::Shortcuts, window, cx);
-            }))
-            .on_action(cx.listener(|this, _: &OpenSettings, window, cx| {
-                this.handle(Action::Page("settings".into()), window, cx);
-            }))
-            .on_action(cx.listener(|this, _: &DownloadLocalModel, window, cx| {
-                if this.page == "settings" {
-                    this.handle(Action::Models(this.value("local_model", cx)), window, cx);
-                }
-            }))
-            .on_action(cx.listener(|this, _: &CancelTask, window, cx| {
-                this.handle(
-                    if this.tasks.foreground.is_running() {
-                        Action::Cancel
-                    } else if this.tasks.audio_subtitles.lane.is_running() {
-                        Action::CancelAudioSubtitles
-                    } else {
-                        Action::CancelModel
-                    },
-                    window,
-                    cx,
-                );
-            }))
-            .on_action(cx.listener(|this, _: &TranscribeVideo, window, cx| {
-                this.handle(Action::VideoTranscribe, window, cx);
-            }))
-            .on_action(cx.listener(|this, _: &ComposeSentence, window, cx| {
-                if this.page != "flashcard" {
-                    this.handle(Action::Page("flashcard".into()), window, cx);
-                }
-                if this.editing.is_some() || this.composer_open {
-                    // Reuse the open composer and its draft; never clear typed text.
-                    this.page_scroll.set_offset(Point::default());
-                    this.inputs["front"].update(cx, |state, cx| state.focus(window, cx));
+                        - 32.)
+                        .max(300.);
+                    this.video.panel_width = (width - f32::from(event.position.x - start))
+                        .clamp(300., (available * 0.48).max(300.));
                     cx.notify();
-                    return;
+                } else {
+                    this.video.resize = None;
                 }
-                this.composer_open = true;
-                this.set("front", String::new(), window, cx);
-                this.set("back", String::new(), window, cx);
+            }
+        }))
+        .on_action(cx.listener(|this, _: &OpenFile, window, cx| {
+            if window.has_active_dialog(cx) || matches!(this.page.as_str(), "writing" | "sentences")
+            {
+                return;
+            }
+            let kind = match this.page.as_str() {
+                "pdf" => "pdf",
+                "video" => "video",
+                "ocr" => "ocr",
+                "speaking" => "recording",
+                "library" | "listening" => "audio",
+                _ => "words",
+            };
+            this.pick(kind, window, cx);
+        }))
+        .on_action(cx.listener(|this, _: &Quit, _, cx| {
+            cx.stop_propagation();
+            this.prepare_close(cx);
+        }))
+        .on_action(cx.listener(|this, _: &NextVideoPart, window, cx| {
+            if this.page == "video"
+                && let Some(index) = this
+                    .video
+                    .series
+                    .as_ref()
+                    .and_then(|s| s.current)
+                    .map(|i| i + 1)
+            {
+                this.handle(Action::SelectPart(index), window, cx);
+            }
+        }))
+        .on_action(cx.listener(|this, _: &PreviousVideoPart, window, cx| {
+            if this.page == "video"
+                && let Some(index) = this
+                    .video
+                    .series
+                    .as_ref()
+                    .and_then(|s| s.current)
+                    .and_then(|i| i.checked_sub(1))
+            {
+                this.handle(Action::SelectPart(index), window, cx);
+            }
+        }))
+        .on_action(cx.listener(|this, _: &ReadVideoParts, window, cx| {
+            if this.page == "video" {
+                this.handle(Action::ReadParts, window, cx);
+            }
+        }))
+        .on_action(cx.listener(|this, _: &ToggleVideoFullscreen, window, cx| {
+            this.handle(Action::VideoFullscreen, window, cx);
+        }))
+        .on_action(cx.listener(|this, _: &ToggleVideoPrecision, window, cx| {
+            if this.page == "video" {
+                this.handle(Action::VideoPrecision, window, cx);
+            }
+        }))
+        .on_action(cx.listener(|this, _: &MarkVideoA, window, cx| {
+            if this.page == "video" {
+                this.handle(Action::Mark(true), window, cx);
+            }
+        }))
+        .on_action(cx.listener(|this, _: &MarkVideoB, window, cx| {
+            if this.page == "video" {
+                this.handle(Action::Mark(false), window, cx);
+            }
+        }))
+        .on_action(cx.listener(|this, _: &ClearVideoLoop, window, cx| {
+            if this.page == "video" {
+                this.handle(Action::VideoClearLoop, window, cx);
+            }
+        }))
+        .on_action(cx.listener(|this, _: &RepeatVideoCue, window, cx| {
+            if this.page == "video" {
+                this.handle(Action::VideoRepeatCue, window, cx);
+            }
+        }))
+        .on_action(cx.listener(|this, _: &PreviousVideoSentence, window, cx| {
+            if this.page == "video" {
+                this.handle(Action::VideoSentence(false), window, cx);
+            }
+        }))
+        .on_action(cx.listener(|this, _: &NextVideoSentence, window, cx| {
+            if this.page == "video" {
+                this.handle(Action::VideoSentence(true), window, cx);
+            }
+        }))
+        .on_action(cx.listener(|this, _: &AskVideoCurrent, window, cx| {
+            this.handle(Action::VideoAsk(video_qa::Scope::Current), window, cx);
+        }))
+        .on_action(cx.listener(|this, _: &AskVideoAll, window, cx| {
+            this.handle(Action::VideoAskTranscript, window, cx);
+        }))
+        .on_action(cx.listener(|this, _: &Shortcuts, window, cx| {
+            this.handle(Action::Shortcuts, window, cx);
+        }))
+        .on_action(cx.listener(|this, _: &OpenSettings, window, cx| {
+            this.handle(Action::Page("settings".into()), window, cx);
+        }))
+        .on_action(cx.listener(|this, _: &DownloadLocalModel, window, cx| {
+            if this.page == "settings" {
+                this.handle(Action::Models(this.value("local_model", cx)), window, cx);
+            }
+        }))
+        .on_action(cx.listener(|this, _: &CancelTask, window, cx| {
+            this.handle(
+                if this.tasks.foreground.is_running() {
+                    Action::Cancel
+                } else if this.tasks.audio_subtitles.lane.is_running() {
+                    Action::CancelAudioSubtitles
+                } else {
+                    Action::CancelModel
+                },
+                window,
+                cx,
+            );
+        }))
+        .on_action(cx.listener(|this, _: &TranscribeVideo, window, cx| {
+            this.handle(Action::VideoTranscribe, window, cx);
+        }))
+        .on_action(cx.listener(|this, _: &ComposeSentence, window, cx| {
+            if this.page != "flashcard" {
+                this.handle(Action::Page("flashcard".into()), window, cx);
+            }
+            if this.editing.is_some() || this.composer_open {
+                // Reuse the open composer and its draft; never clear typed text.
                 this.page_scroll.set_offset(Point::default());
                 this.inputs["front"].update(cx, |state, cx| state.focus(window, cx));
                 cx.notify();
-            }))
-            .on_action(cx.listener(|this, _: &ToggleAppearance, window, cx| {
-                this.handle(Action::Theme, window, cx)
-            }))
-            .on_action(cx.listener(|this, _: &ToggleNavigation, window, cx| {
-                this.handle(Action::Navigation, window, cx)
-            }))
-            .on_action(cx.listener(|this, _: &ToggleAssistant, window, cx| {
-                this.handle(Action::Assistant, window, cx)
-            }))
-            .on_action(cx.listener(|this, _: &QuoteSelectedText, window, cx| {
-                this.offer_assistant_selection(point(px(360.), px(180.)), window, cx);
-            }))
-            .on_action(cx.listener(|this, _: &CopyTranscriptSelection, _, cx| {
-                if let Some(text) = this.transcript_selection_text() {
-                    cx.write_to_clipboard(ClipboardItem::new_string(text));
-                    cx.stop_propagation();
-                }
-            }))
-            .on_action(cx.listener(|this, _: &PdfZoomIn, window, cx| {
-                if this.page == "pdf" {
-                    this.handle(Action::PdfZoom(200), window, cx);
-                }
-            }))
-            .on_action(cx.listener(|this, _: &PdfZoomOut, window, cx| {
-                if this.page == "pdf" {
-                    this.handle(Action::PdfZoom(-200), window, cx);
-                }
-            }))
-            .on_action(cx.listener(|this, _: &AskAi, window, cx| {
-                if !this.assistant.enabled {
-                    this.open_assistant(window, cx);
-                }
-                this.handle(Action::Chat, window, cx)
-            }))
-            .on_action(cx.listener(|this, _: &ToggleBlindListening, window, cx| {
-                this.handle(Action::AudioBlind(!this.audio.blind.enabled), window, cx);
-            }))
-            .on_action(cx.listener(|this, _: &RevealBlindSentence, window, cx| {
-                this.handle(Action::AudioBlindReveal, window, cx);
-            }))
-            .on_action(cx.listener(|this, _: &ResumeBlindListening, window, cx| {
-                this.handle(Action::AudioBlindResume(false), window, cx);
-            }))
-            .on_action(cx.listener(|this, _: &RestartBlindListening, window, cx| {
-                this.handle(Action::AudioBlindResume(true), window, cx);
-            }))
-            .on_action(cx.listener(|this, _: &ViewAudioTranscript, window, cx| {
-                this.handle(Action::AudioBlind(false), window, cx);
-            }))
-            .on_action(cx.listener(|this, _: &NewChat, window, cx| {
+                return;
+            }
+            this.composer_open = true;
+            this.set("front", String::new(), window, cx);
+            this.set("back", String::new(), window, cx);
+            this.page_scroll.set_offset(Point::default());
+            this.inputs["front"].update(cx, |state, cx| state.focus(window, cx));
+            cx.notify();
+        }))
+        .on_action(cx.listener(|this, _: &ToggleAppearance, window, cx| {
+            this.handle(Action::Theme, window, cx)
+        }))
+        .on_action(cx.listener(|this, _: &ToggleNavigation, window, cx| {
+            this.handle(Action::Navigation, window, cx)
+        }))
+        .on_action(cx.listener(|this, _: &ToggleAssistant, window, cx| {
+            this.handle(Action::Assistant, window, cx)
+        }))
+        .on_action(cx.listener(|this, _: &QuoteSelectedText, window, cx| {
+            this.offer_assistant_selection(point(px(360.), px(180.)), window, cx);
+        }))
+        .on_action(cx.listener(|this, _: &CopyTranscriptSelection, _, cx| {
+            if let Some(text) = this.transcript_selection_text() {
+                cx.write_to_clipboard(ClipboardItem::new_string(text));
+                cx.stop_propagation();
+            }
+        }))
+        .on_action(cx.listener(|this, _: &PdfZoomIn, window, cx| {
+            if this.page == "pdf" {
+                this.handle(Action::PdfZoom(200), window, cx);
+            }
+        }))
+        .on_action(cx.listener(|this, _: &PdfZoomOut, window, cx| {
+            if this.page == "pdf" {
+                this.handle(Action::PdfZoom(-200), window, cx);
+            }
+        }))
+        .on_action(cx.listener(|this, _: &AskAi, window, cx| {
+            if !this.assistant.enabled {
                 this.open_assistant(window, cx);
-                this.handle(Action::ChatSession(String::new()), window, cx);
-            }))
-            .on_action(cx.listener(|this, _: &Forward, window, cx| {
-                if this.page == "writing" {
+            }
+            this.handle(Action::Chat, window, cx)
+        }))
+        .on_action(cx.listener(|this, _: &ToggleBlindListening, window, cx| {
+            this.handle(Action::AudioBlind(!this.audio.blind.enabled), window, cx);
+        }))
+        .on_action(cx.listener(|this, _: &RevealBlindSentence, window, cx| {
+            this.handle(Action::AudioBlindReveal, window, cx);
+        }))
+        .on_action(cx.listener(|this, _: &ResumeBlindListening, window, cx| {
+            this.handle(Action::AudioBlindResume(false), window, cx);
+        }))
+        .on_action(cx.listener(|this, _: &RestartBlindListening, window, cx| {
+            this.handle(Action::AudioBlindResume(true), window, cx);
+        }))
+        .on_action(cx.listener(|this, _: &ViewAudioTranscript, window, cx| {
+            this.handle(Action::AudioBlind(false), window, cx);
+        }))
+        .on_action(cx.listener(|this, _: &NewChat, window, cx| {
+            this.open_assistant(window, cx);
+            this.handle(Action::ChatSession(String::new()), window, cx);
+        }))
+        .on_action(cx.listener(|this, _: &Forward, window, cx| {
+            if this.page == "writing" {
+                return;
+            }
+            this.handle(
+                if this.page == "pdf" {
+                    Action::PdfPage(1)
+                } else {
+                    Action::Next
+                },
+                window,
+                cx,
+            )
+        }))
+        .on_action(cx.listener(|this, _: &ReadingPageUp, window, cx| {
+            if window.focused(cx) == Some(this.focus.clone())
+                && this.page == "pdf"
+                && (this.reading.pdf_path.is_some() || this.reading.ebook_reading.is_some())
+            {
+                this.handle(Action::PdfPage(-1), window, cx);
+            }
+        }))
+        .on_action(cx.listener(|this, _: &ReadingPageDown, window, cx| {
+            if window.focused(cx) == Some(this.focus.clone())
+                && this.page == "pdf"
+                && (this.reading.pdf_path.is_some() || this.reading.ebook_reading.is_some())
+            {
+                this.handle(Action::PdfPage(1), window, cx);
+            }
+        }))
+        .on_action(cx.listener(|this, _: &Backward, window, cx| {
+            if this.page == "writing" {
+                return;
+            }
+            this.handle(
+                if this.page == "pdf" {
+                    Action::PdfPage(-1)
+                } else {
+                    Action::Previous
+                },
+                window,
+                cx,
+            )
+        }))
+    }
+
+    fn handle_global_key_down(
+        &mut self,
+        event: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.handle_card_study_key(event, window, cx) {
+            cx.stop_propagation();
+            return;
+        }
+        if self.handle_sentence_search_key(event, window, cx) {
+            cx.stop_propagation();
+            return;
+        }
+        if self.handle_audio_arrow_key(event, window, cx) {
+            cx.stop_propagation();
+            return;
+        }
+        if self.handle_video_arrow_key(event, window, cx) {
+            cx.stop_propagation();
+            return;
+        }
+        if self.page == "ocr"
+            && event.keystroke.key == "v"
+            && !event.keystroke.modifiers.alt
+            && !event.keystroke.modifiers.shift
+            && (event.keystroke.modifiers.control
+                || (cfg!(target_os = "macos") && event.keystroke.modifiers.platform))
+            && !window.has_active_dialog(cx)
+            && !window
+                .context_stack()
+                .iter()
+                .any(|context| context.contains("Input") || context.contains("PopupMenu"))
+        {
+            self.handle(Action::PasteOcrImage, window, cx);
+            cx.stop_propagation();
+            return;
+        }
+        if event.keystroke.modifiers.control
+            || (cfg!(target_os = "macos") && event.keystroke.modifiers.platform)
+        {
+            if let Ok(index) = event.keystroke.key.parse::<usize>()
+                && index >= 1
+                && index <= PAGES.len()
+            {
+                self.handle(Action::Page(PAGES[index - 1].0.into()), window, cx);
+                return;
+            }
+            return;
+        }
+        if matches!(self.page.as_str(), "writing" | "sentences") {
+            return;
+        }
+        let subtitle_focus = self.subtitle_text.borrow().focus.clone();
+        if window.focused(cx) == Some(self.focus.clone())
+            || window.focused(cx) == Some(subtitle_focus)
+        {
+            if self.page == "listening"
+                && self.audio.blind.enabled
+                && !event.keystroke.modifiers.alt
+                && !event.keystroke.modifiers.shift
+            {
+                let action = match event.keystroke.key.as_str() {
+                    "r" => Some(Action::AudioBlindSentence(0)),
+                    "up" => Some(Action::AudioBlindSentence(-1)),
+                    "down" => Some(Action::AudioBlindSentence(1)),
+                    "h" => Some(if self.audio.blind.revealed.is_some() {
+                        Action::AudioBlindHide
+                    } else {
+                        Action::AudioBlindReveal
+                    }),
+                    "c" => Some(Action::AudioBlindResume(false)),
+                    _ => None,
+                };
+                if let Some(action) = action {
+                    self.handle(action, window, cx);
+                    cx.stop_propagation();
                     return;
                 }
-                this.handle(
-                    if this.page == "pdf" {
-                        Action::PdfPage(1)
+            }
+            match event.keystroke.key.as_str() {
+                "space" if !matches!(self.page.as_str(), "flashcard" | "discover") => {
+                    self.handle(Action::Play, window, cx)
+                }
+                "right" if self.page != "listening" => self.handle(
+                    if ["video", "listening"].contains(&self.page.as_str()) {
+                        self.video_horizontal_action(true)
                     } else {
                         Action::Next
                     },
                     window,
                     cx,
-                )
-            }))
-            .on_action(cx.listener(|this, _: &ReadingPageUp, window, cx| {
-                if window.focused(cx) == Some(this.focus.clone())
-                    && this.page == "pdf"
-                    && (this.pdf_path.is_some() || this.ebook_reading.is_some())
-                {
-                    this.handle(Action::PdfPage(-1), window, cx);
-                }
-            }))
-            .on_action(cx.listener(|this, _: &ReadingPageDown, window, cx| {
-                if window.focused(cx) == Some(this.focus.clone())
-                    && this.page == "pdf"
-                    && (this.pdf_path.is_some() || this.ebook_reading.is_some())
-                {
-                    this.handle(Action::PdfPage(1), window, cx);
-                }
-            }))
-            .on_action(cx.listener(|this, _: &Backward, window, cx| {
-                if this.page == "writing" {
-                    return;
-                }
-                this.handle(
-                    if this.page == "pdf" {
-                        Action::PdfPage(-1)
+                ),
+                "left" if self.page != "listening" => self.handle(
+                    if ["video", "listening"].contains(&self.page.as_str()) {
+                        self.video_horizontal_action(false)
                     } else {
                         Action::Previous
                     },
                     window,
                     cx,
-                )
-            }))
-            .size_full()
-            .flex()
-            .bg(design::canvas(cx))
-            .text_color(cx.theme().foreground)
-            .text_size(px(14.))
-            .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
-                if this.handle_card_study_key(event, window, cx) {
-                    cx.stop_propagation();
-                    return;
+                ),
+                "1" if !event.keystroke.modifiers.alt => {
+                    self.handle(Action::Grade("again".into()), window, cx)
                 }
-                if this.handle_sentence_search_key(event, window, cx) {
-                    cx.stop_propagation();
-                    return;
+                "2" if !event.keystroke.modifiers.alt => {
+                    self.handle(Action::Grade("hard".into()), window, cx)
                 }
-                if this.handle_audio_arrow_key(event, window, cx) {
-                    cx.stop_propagation();
-                    return;
+                "3" if !event.keystroke.modifiers.alt => {
+                    self.handle(Action::Grade("good".into()), window, cx)
                 }
-                if this.handle_video_arrow_key(event, window, cx) {
-                    cx.stop_propagation();
-                    return;
-                }
-                if this.page == "ocr"
-                    && event.keystroke.key == "v"
-                    && !event.keystroke.modifiers.alt
-                    && !event.keystroke.modifiers.shift
-                    && (event.keystroke.modifiers.control
-                        || (cfg!(target_os = "macos") && event.keystroke.modifiers.platform))
-                    && !window.has_active_dialog(cx)
-                    && !window
-                        .context_stack()
-                        .iter()
-                        .any(|context| context.contains("Input") || context.contains("PopupMenu"))
-                {
-                    this.handle(Action::PasteOcrImage, window, cx);
-                    cx.stop_propagation();
-                    return;
-                }
-                if event.keystroke.modifiers.control
-                    || (cfg!(target_os = "macos") && event.keystroke.modifiers.platform)
-                {
-                    if let Ok(index) = event.keystroke.key.parse::<usize>()
-                        && index >= 1
-                        && index <= PAGES.len()
-                    {
-                        this.handle(Action::Page(PAGES[index - 1].0.into()), window, cx);
-                        return;
-                    }
-                    return;
-                }
-                if matches!(this.page.as_str(), "writing" | "sentences") {
-                    return;
-                }
-                let subtitle_focus = this.subtitle_text.borrow().focus.clone();
-                if window.focused(cx) == Some(this.focus.clone())
-                    || window.focused(cx) == Some(subtitle_focus)
-                {
-                    if this.page == "listening"
-                        && this.audio.blind.enabled
-                        && !event.keystroke.modifiers.alt
-                        && !event.keystroke.modifiers.shift
-                    {
-                        let action = match event.keystroke.key.as_str() {
-                            "r" => Some(Action::AudioBlindSentence(0)),
-                            "up" => Some(Action::AudioBlindSentence(-1)),
-                            "down" => Some(Action::AudioBlindSentence(1)),
-                            "h" => Some(if this.audio.blind.revealed.is_some() {
-                                Action::AudioBlindHide
-                            } else {
-                                Action::AudioBlindReveal
-                            }),
-                            "c" => Some(Action::AudioBlindResume(false)),
-                            _ => None,
-                        };
-                        if let Some(action) = action {
-                            this.handle(action, window, cx);
-                            cx.stop_propagation();
-                            return;
-                        }
-                    }
-                    match event.keystroke.key.as_str() {
-                        "space" if !matches!(this.page.as_str(), "flashcard" | "discover") => {
-                            this.handle(Action::Play, window, cx)
-                        }
-                        "right" if this.page != "listening" => this.handle(
-                            if ["video", "listening"].contains(&this.page.as_str()) {
-                                this.video_horizontal_action(true)
-                            } else {
-                                Action::Next
-                            },
-                            window,
-                            cx,
-                        ),
-                        "left" if this.page != "listening" => this.handle(
-                            if ["video", "listening"].contains(&this.page.as_str()) {
-                                this.video_horizontal_action(false)
-                            } else {
-                                Action::Previous
-                            },
-                            window,
-                            cx,
-                        ),
-                        "1" if !event.keystroke.modifiers.alt => {
-                            this.handle(Action::Grade("again".into()), window, cx)
-                        }
-                        "2" if !event.keystroke.modifiers.alt => {
-                            this.handle(Action::Grade("hard".into()), window, cx)
-                        }
-                        "3" if !event.keystroke.modifiers.alt => {
-                            this.handle(Action::Grade("good".into()), window, cx)
-                        }
-                        _ => {}
-                    }
-                }
-            }))
-            .when(navigation_progress > 0., |view| {
-                view.child(
-                    div()
-                        .id("navigation-slide")
-                        .relative()
-                        .w(px(224. * navigation_progress))
-                        .flex_shrink_0()
-                        .h_full()
-                        .overflow_hidden()
-                        .child(
-                            nav.absolute()
-                                .top_0()
-                                .left(px(224. * (navigation_progress - 1.))),
-                        ),
-                )
-            })
-            .child(
-                div()
+                _ => {}
+            }
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn render_main_column(
+        &mut self,
+        ui: UiLang,
+        title: &'static str,
+        subtitle: &'static str,
+        beta: bool,
+        compact_video_header: bool,
+        page_body: AnyElement,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        div()
                     .flex_1()
                     .min_w_0()
                     .h_full()
@@ -973,8 +1038,8 @@ impl Render for AppView {
                                             })
                                             .when(
                                                 self.page == "pdf"
-                                                    && (self.ebook_reading.is_some()
-                                                        || self.pdf_path.is_some()),
+                                                    && (self.reading.ebook_reading.is_some()
+                                                        || self.reading.pdf_path.is_some()),
                                                 |row| row.child(self.reading_header_actions(cx)),
                                             )
                                             .when(self.page == "speaking", |row| {
@@ -1030,19 +1095,6 @@ impl Render for AppView {
                     )
                     .child(self.focus_timer_bar(window, cx))
                     .children(self.subtitle_task_banner(cx))
-                    .child(page_body),
-            )
-            .when_some(assistant, |view, assistant| view.child(assistant))
-            .when(self.page == "listening" && self.audio.note_open, |view| {
-                view.child(self.audio_note_panel(window, cx))
-            })
-            .when(self.focus_note_open, |view| {
-                view.child(self.focus_note_overlay(window, cx))
-            })
-            .children(self.selection_offer(window, cx))
-            .children(self.feedback_view(window, cx))
-            .children(self.video_part_confirmation_view(window, cx))
-            .children(Root::render_dialog_layer(window, cx))
-            .into_any_element()
+                    .child(page_body)
     }
 }

@@ -75,6 +75,7 @@ mod task_controller;
 mod task_lifecycle_probe;
 mod task_status;
 mod task_ui;
+mod ui;
 #[cfg(debug_assertions)]
 mod ui_controller_probe;
 #[cfg(debug_assertions)]
@@ -245,9 +246,7 @@ struct AppView {
     audio: app_state::AudioState,
     sentences: sentence_search_ui::State,
     writing: Option<Entity<writing_ui::WritingView>>,
-    tts_voice: i32,
-    tts_speed: f32,
-    tts_last: Option<Row>,
+    tts: app_state::TtsState,
     page: String,
     navigation_open: bool,
     navigation_motion: Option<(Instant, f32)>,
@@ -281,25 +280,12 @@ struct AppView {
     timer_seconds: u64,
     timer_retry: Option<Instant>,
     focus_mode: focus_mode_ui::Mode,
-    stats_range: u8,
-    /// Selected study day for the focus-period breakdown; empty means today.
-    stats_day: String,
-    stats_hour: Option<usize>,
+    stats: app_state::StatsState,
     focus_notes: Vec<focus_notes::Note>,
     focus_note_open: bool,
     focus_note_close_saved: Option<String>,
-    pdf_path: Option<PathBuf>,
-    pdf_image: Option<std::sync::Arc<RenderImage>>,
-    pdf_page: u16,
-    pdf_pages: u16,
-    pdf_width: i32,
-    pdf_bookmarks: Vec<(String, u16)>,
-    ebook_reading: Option<ebook::Reading>,
-    reading_toc_open: bool,
-    reading_library_open: bool,
-    document_text: String,
-    ocr_text: String,
-    ocr_path: Option<PathBuf>,
+    reading: app_state::ReadingState,
+    ocr: app_state::OcrState,
     dark: bool,
     focus: FocusHandle,
     assistant_open: bool,
@@ -655,19 +641,7 @@ impl AppView {
             sentences: Default::default(),
             timer_chimes: timer_chimes::Chimes::new(lib.root.join("cache/timer-chimes")),
             rendered_images: Default::default(),
-            tts_voice: lib
-                .setting("tts_voice")
-                .ok()
-                .and_then(|v| v.parse().ok())
-                .filter(|v| (0..54).contains(v))
-                .unwrap_or(0),
-            tts_speed: lib
-                .setting("tts_speed")
-                .ok()
-                .and_then(|v| v.parse::<f32>().ok())
-                .filter(|v| v.is_finite() && (0.5..=2.).contains(v))
-                .unwrap_or(1.),
-            tts_last: None,
+            tts: app_state::TtsState::new(&lib),
             review_loop: lib
                 .setting("review_loop")
                 .map(|value| value != "false")
@@ -707,24 +681,12 @@ impl AppView {
             timer,
             timer_retry: None,
             focus_mode: focus_mode_ui::Mode::default(),
-            stats_range: 0,
-            stats_day: String::new(),
-            stats_hour: None,
+            stats: app_state::StatsState::default(),
             focus_notes,
             focus_note_open: false,
             focus_note_close_saved: None,
-            pdf_path: None,
-            pdf_image: None,
-            pdf_page: 0,
-            pdf_pages: 0,
-            pdf_width: 1000,
-            pdf_bookmarks: vec![],
-            ebook_reading: None,
-            reading_toc_open: false,
-            reading_library_open: false,
-            document_text: String::new(),
-            ocr_text: String::new(),
-            ocr_path: None,
+            reading: app_state::ReadingState::default(),
+            ocr: app_state::OcrState::default(),
             dark: cx.theme().is_dark(),
             focus: cx.focus_handle(),
             assistant_open: false,
@@ -1112,9 +1074,10 @@ impl AppView {
         {
             let path = PathBuf::from(value["path"].as_str().unwrap_or(""));
             if path.is_file() {
-                this.pdf_path = Some(path);
-                this.pdf_page = value["page"].as_u64().unwrap_or(0).min(u16::MAX as u64) as u16;
-                this.pdf_width = value["width"].as_i64().unwrap_or(1000) as i32;
+                this.reading.pdf_path = Some(path);
+                this.reading.pdf_page =
+                    value["page"].as_u64().unwrap_or(0).min(u16::MAX as u64) as u16;
+                this.reading.pdf_width = value["width"].as_i64().unwrap_or(1000) as i32;
                 if this.page == "pdf" {
                     this.render_pdf();
                 }
@@ -1621,7 +1584,7 @@ impl AppView {
                 });
             }
             "ocr" => {
-                self.ocr_path = Some(path.clone());
+                self.ocr.path = Some(path.clone());
                 self.begin("正在识别图片…", move |lib, cancel, _| {
                     Ok(Outcome::Ocr(ai::ocr(&lib, &path, &cancel)?))
                 });
@@ -1641,7 +1604,7 @@ impl AppView {
                 } else if ebook::supported(&path) {
                     match self.lib.copy_media(&path, "pdf") {
                         Ok(p) => {
-                            self.load_pdf(p, 0, self.pdf_width);
+                            self.load_pdf(p, 0, self.reading.pdf_width);
                         }
                         Err(e) => self.report_status(FeedbackKind::Error, e.to_string()),
                     }
@@ -1701,13 +1664,13 @@ impl AppView {
             );
             return;
         }
-        if let Some(path) = self.pdf_path.clone() {
+        if let Some(path) = self.reading.pdf_path.clone() {
             if ebook::is_ebook(&path) {
                 self.begin("正在读取电子书…", move |lib, cancel, _| {
                     Ok(Outcome::Ebook(ebook::open(&lib, &path, false, &cancel)?))
                 });
             } else {
-                self.load_pdf(path, self.pdf_page, self.pdf_width);
+                self.load_pdf(path, self.reading.pdf_page, self.reading.pdf_width);
             }
         }
     }
@@ -1738,8 +1701,8 @@ impl AppView {
                 .map(|c| c.text.clone())
                 .collect::<Vec<_>>()
                 .join("\n"),
-            "pdf" => self.document_text.clone(),
-            "ocr" => self.ocr_text.clone(),
+            "pdf" => self.reading.document_text.clone(),
+            "ocr" => self.ocr.text.clone(),
             "speaking" => self.value("reference", cx),
             "writing" => self
                 .writing

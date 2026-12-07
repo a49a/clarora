@@ -29,7 +29,7 @@ impl Command {
                         Ok(Outcome::Ebook(ebook::open(&lib, &path, false, &cancel)?))
                     });
                 } else {
-                    app.load_pdf(path, 0, app.pdf_width);
+                    app.load_pdf(path, 0, app.reading.pdf_width);
                 }
             }
 
@@ -70,7 +70,7 @@ impl Command {
             }
 
             Command::DocumentCopy => {
-                cx.write_to_clipboard(ClipboardItem::new_string(app.document_text.clone()));
+                cx.write_to_clipboard(ClipboardItem::new_string(app.reading.document_text.clone()));
                 app.report_status(FeedbackKind::Info, "已复制全篇文字".into());
             }
 
@@ -79,7 +79,7 @@ impl Command {
                     !app.tasks.foreground.is_running(),
                     "文档仍在载入，请稍后翻页"
                 );
-                if let Some(reading) = &app.ebook_reading {
+                if let Some(reading) = &app.reading.ebook_reading {
                     let page = (reading.page as i64 + i64::from(delta))
                         .clamp(0, reading.book.pages.len() as i64 - 1)
                         as usize;
@@ -91,13 +91,13 @@ impl Command {
                         Ok(Outcome::Ebook(reading))
                     });
                 } else {
-                    let page = (app.pdf_page as i32 + delta)
-                        .clamp(0, app.pdf_pages.saturating_sub(1) as i32)
+                    let page = (app.reading.pdf_page as i32 + delta)
+                        .clamp(0, app.reading.pdf_pages.saturating_sub(1) as i32)
                         as u16;
                     app.load_pdf(
-                        app.pdf_path.clone().context("请先导入文档")?,
+                        app.reading.pdf_path.clone().context("请先导入文档")?,
                         page,
-                        app.pdf_width,
+                        app.reading.pdf_width,
                     );
                 }
             }
@@ -107,15 +107,15 @@ impl Command {
                     !app.tasks.foreground.is_running(),
                     "文档仍在载入，请稍后缩放"
                 );
-                if let Some(reading) = app.ebook_reading.as_mut() {
+                if let Some(reading) = app.reading.ebook_reading.as_mut() {
                     reading.font_size =
                         (i32::from(reading.font_size) + delta.signum() * 2).clamp(14, 32) as u8;
                     ebook::save_progress(&app.lib, reading)?;
                 } else {
-                    let width = (app.pdf_width + delta).clamp(300, 2400);
+                    let width = (app.reading.pdf_width + delta).clamp(300, 2400);
                     app.load_pdf(
-                        app.pdf_path.clone().context("请先导入文档")?,
-                        app.pdf_page,
+                        app.reading.pdf_path.clone().context("请先导入文档")?,
+                        app.reading.pdf_page,
                         width,
                     );
                 }
@@ -145,10 +145,10 @@ impl Completed {
                     app.report_status(FeedbackKind::Info, "已取消，保留原阅读内容".into());
                 } else {
                     reading.accept_import();
-                    app.document_text = reading.full_text();
-                    app.pdf_path = Some(reading.book.path.clone());
-                    app.pdf_image = None;
-                    app.pdf_bookmarks.clear();
+                    app.reading.document_text = reading.full_text();
+                    app.reading.pdf_path = Some(reading.book.path.clone());
+                    app.reading.pdf_image = None;
+                    app.reading.pdf_bookmarks.clear();
                     if let Err(error) = ebook::save_progress(&app.lib, &reading) {
                         app.report_status(
                             FeedbackKind::Error,
@@ -160,29 +160,29 @@ impl Completed {
                             format!("已载入《{}》", reading.book.title),
                         );
                     }
-                    let _ = app.lib.set_setting("pdf_current", &json!({"path":reading.book.path,"page":reading.page,"width":app.pdf_width}).to_string());
-                    app.ebook_reading = Some(reading);
-                    app.reading_toc_open = false;
-                    app.reading_library_open = false;
+                    let _ = app.lib.set_setting("pdf_current", &json!({"path":reading.book.path,"page":reading.page,"width":app.reading.pdf_width}).to_string());
+                    app.reading.ebook_reading = Some(reading);
+                    app.reading.toc_open = false;
+                    app.reading.library_open = false;
                     app.page_scroll.set_offset(point(px(0.), px(0.)));
                 }
             }
 
             Completed::Pdf(path, width, page) if !context.cancelled => {
-                app.pdf_path = Some(path);
-                app.pdf_width = width;
-                app.ebook_reading = None;
-                app.document_text = page.text;
-                app.pdf_image = Some(page.image);
-                app.pdf_page = page.page;
-                app.pdf_pages = page.count;
-                app.pdf_bookmarks = page.bookmarks;
-                app.reading_toc_open = false;
-                app.reading_library_open = false;
+                app.reading.pdf_path = Some(path);
+                app.reading.pdf_width = width;
+                app.reading.ebook_reading = None;
+                app.reading.document_text = page.text;
+                app.reading.pdf_image = Some(page.image);
+                app.reading.pdf_page = page.page;
+                app.reading.pdf_pages = page.count;
+                app.reading.pdf_bookmarks = page.bookmarks;
+                app.reading.toc_open = false;
+                app.reading.library_open = false;
                 app.page_scroll.set_offset(point(px(0.), px(0.)));
                 let _ = app.lib.set_setting(
                     "pdf_current",
-                    &json!({"path":app.pdf_path,"page":app.pdf_page,"width":app.pdf_width})
+                    &json!({"path":app.reading.pdf_path,"page":app.reading.pdf_page,"width":app.reading.pdf_width})
                         .to_string(),
                 );
                 app.report_status(FeedbackKind::Info, "PDF 已载入".into());
@@ -195,9 +195,9 @@ impl Completed {
 
 pub(super) fn enter(app: &mut AppView) {
     if app.page == "pdf"
-        && app.pdf_image.is_none()
-        && app.ebook_reading.is_none()
-        && app.pdf_path.is_some()
+        && app.reading.pdf_image.is_none()
+        && app.reading.ebook_reading.is_none()
+        && app.reading.pdf_path.is_some()
         && !app.tasks.foreground.is_running()
     {
         app.render_pdf();

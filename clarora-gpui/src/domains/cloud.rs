@@ -320,20 +320,24 @@ impl Completed {
                     app.video.series = video.series.clone();
                 }
                 app.video.collection = videos;
-                if app.pdf_path.as_ref().is_none_or(|path| !path.is_file())
+                if app
+                    .reading
+                    .pdf_path
+                    .as_ref()
+                    .is_none_or(|path| !path.is_file())
                     && let Ok(saved) = app.lib.setting("pdf_current")
                     && let Ok(value) = serde_json::from_str::<Value>(&saved)
                 {
                     let path = PathBuf::from(value["path"].as_str().unwrap_or(""));
                     if path.is_file() && ebook::supported(&path) {
-                        app.pdf_path = Some(path);
-                        app.pdf_page =
+                        app.reading.pdf_path = Some(path);
+                        app.reading.pdf_page =
                             value["page"].as_u64().unwrap_or(0).min(u16::MAX as u64) as u16;
-                        app.pdf_width =
+                        app.reading.pdf_width =
                             value["width"].as_i64().unwrap_or(1000).clamp(300, 3000) as i32;
-                        app.pdf_image = None;
-                        app.ebook_reading = None;
-                        app.document_text.clear();
+                        app.reading.pdf_image = None;
+                        app.reading.ebook_reading = None;
+                        app.reading.document_text.clear();
                     }
                 }
                 app.focus_notes = focus_notes::list(&app.lib, 100).unwrap_or_default();

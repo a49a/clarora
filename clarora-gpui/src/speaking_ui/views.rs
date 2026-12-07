@@ -744,7 +744,7 @@ impl AppView {
             "草稿已保存".into()
         };
         let owner = cx.entity().downgrade();
-        let draft_audio = tts::cached_preview(&self.lib, &draft, self.tts_voice, self.tts_speed);
+        let draft_audio = tts::cached_preview(&self.lib, &draft, self.tts.voice, self.tts.speed);
         let playback = self.media.player.snapshot();
         let draft_audio_loaded = draft_audio
             .as_deref()
