@@ -70,7 +70,7 @@ impl Drop for State {
 }
 impl AppView {
     fn search_sentences(&mut self, cx: &App) -> Result<()> {
-        let phrase = self.value("sentence_query", cx);
+        let phrase = self.value(crate::InputKey::SentenceQuery, cx);
         ensure!(
             !phrase.trim().is_empty(),
             "请输入句型，例如 When is 或 Why did"
@@ -99,18 +99,26 @@ impl AppView {
         match command {
             Command::Search => self.search_sentences(cx)?,
             Command::Preset(phrase) => {
-                self.set("sentence_query", phrase, window, cx);
+                self.set(crate::InputKey::SentenceQuery, phrase, window, cx);
                 self.search_sentences(cx)?;
             }
             Command::Mode(mode) => {
                 self.sentences.mode = mode;
-                if !self.value("sentence_query", cx).trim().is_empty() {
+                if !self
+                    .value(crate::InputKey::SentenceQuery, cx)
+                    .trim()
+                    .is_empty()
+                {
                     self.search_sentences(cx)?;
                 }
             }
             Command::Scope(scope) => {
                 self.sentences.scope = scope;
-                if !self.value("sentence_query", cx).trim().is_empty() {
+                if !self
+                    .value(crate::InputKey::SentenceQuery, cx)
+                    .trim()
+                    .is_empty()
+                {
                     self.search_sentences(cx)?;
                 }
             }
@@ -271,7 +279,7 @@ impl AppView {
         let mut view=div().flex().flex_col().gap_4().w_full().child(panel(cx).gap_3()
             .child(div().text_lg().font_weight(FontWeight::SEMIBOLD).child("找到同一种表达，换着语境听"))
             .child(div().text_sm().text_color(cx.theme().muted_foreground).child("检索所有音频组和视频各 P 的已有英文字幕，不区分大小写，按完整单词匹配。"))
-            .child(div().flex().gap_2().items_end().flex_wrap().child(div().flex_1().min_w(px(200.)).child(self.field("sentence_query","英文单词或短语")))
+            .child(div().flex().gap_2().items_end().flex_wrap().child(div().flex_1().min_w(px(200.)).child(self.field(crate::InputKey::SentenceQuery,"英文单词或短语")))
                 .child(self.button("sentence-submit","搜索全库",action(Command::Search),cx).primary().with_size(gpui_component::Size::Medium))
                 .when(searching,|v|v.child(self.button("sentence-cancel","取消搜索",action(Command::Cancel),cx))))
             .child(filters).child(presets));

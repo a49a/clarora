@@ -14,8 +14,9 @@ impl Probe {
                 if app.chat.is_loading() || app.chat.context != clarora_gpui::assistant::CONTEXT {
                     return Ok(false);
                 }
-                app.set("question", "KeyboardProbe", window, cx);
-                app.inputs["question"].update(cx, |state, cx| state.focus(window, cx));
+                app.set(crate::InputKey::Question, "KeyboardProbe", window, cx);
+                app.inputs[crate::InputKey::Question]
+                    .update(cx, |state, cx| state.focus(window, cx));
                 self.keyboard_position = app.media.player.snapshot().position;
                 Self::dispatch_plain_keys(window, cx, &["right", "left", "space"]);
                 self.advance();
@@ -25,7 +26,7 @@ impl Probe {
                     return Ok(false);
                 }
                 let state = app.media.player.snapshot();
-                let input_focused = app.inputs["question"]
+                let input_focused = app.inputs[crate::InputKey::Question]
                     .read(cx)
                     .focus_handle(cx)
                     .is_focused(window);
@@ -37,14 +38,14 @@ impl Probe {
                     state.paused,
                     input_focused,
                     window.focused(cx) == Some(app.focus.clone()),
-                    app.value("question", cx)
+                    app.value(crate::InputKey::Question, cx)
                 );
                 ensure!(
-                    app.value("question", cx).contains(' '),
+                    app.value(crate::InputKey::Question, cx).contains(' '),
                     "空格没有进入真实输入框"
                 );
                 self.record(app, "真实键盘路由/问题输入框左右与空格不控制视频")?;
-                app.inputs["question"].update(cx, |state, cx| {
+                app.inputs[crate::InputKey::Question].update(cx, |state, cx| {
                     state.replace_and_mark_text_in_range(None, "中文", None, window, cx);
                     ensure!(
                         state.marked_text_range(window, cx).is_some(),
@@ -64,7 +65,8 @@ impl Probe {
                     "IME输入按键穿透到视频"
                 );
                 self.record(app, "真实InputState组合文字期间方向键与空格不控制视频")?;
-                app.inputs["question"].update(cx, |state, cx| state.unmark_text(window, cx));
+                app.inputs[crate::InputKey::Question]
+                    .update(cx, |state, cx| state.unmark_text(window, cx));
                 app.handle(Action::Assistant, window, cx);
                 Self::dispatch_keys(window, cx, &["right"]);
                 self.advance();
@@ -99,7 +101,8 @@ impl Probe {
                 }
                 self.record(app, "助手关闭后真实空格可播放并再次暂停")?;
                 app.open_assistant(window, cx);
-                app.inputs["question"].update(cx, |state, cx| state.focus(window, cx));
+                app.inputs[crate::InputKey::Question]
+                    .update(cx, |state, cx| state.focus(window, cx));
                 app.handle(Action::SeekTo(POSITION), window, cx);
                 self.advance();
             }
@@ -115,7 +118,8 @@ impl Probe {
                     return Ok(false);
                 }
                 self.record(app, "问题框聚焦后点击视频定位动作/真实键盘恢复切句")?;
-                app.inputs["question"].update(cx, |state, cx| state.focus(window, cx));
+                app.inputs[crate::InputKey::Question]
+                    .update(cx, |state, cx| state.focus(window, cx));
                 app.handle(Action::VideoSentenceRepeat(Some(1), Some(3)), window, cx);
                 self.advance();
             }
@@ -144,7 +148,8 @@ impl Probe {
                 }
                 self.record(app, "问题框聚焦后点击逐句三次动作/真实右键切句保留模式")?;
                 app.handle(Action::VideoStopSentenceRepeat, window, cx);
-                app.inputs["question"].update(cx, |state, cx| state.focus(window, cx));
+                app.inputs[crate::InputKey::Question]
+                    .update(cx, |state, cx| state.focus(window, cx));
                 app.handle(Action::VideoPlayCue(1), window, cx);
                 self.advance();
             }
@@ -160,7 +165,8 @@ impl Probe {
                     return Ok(false);
                 }
                 self.record(app, "问题框聚焦后点击字幕播放动作/真实空格可暂停")?;
-                app.inputs["question"].update(cx, |state, cx| state.focus(window, cx));
+                app.inputs[crate::InputKey::Question]
+                    .update(cx, |state, cx| state.focus(window, cx));
                 app.handle(Action::Play, window, cx);
                 self.advance();
             }
@@ -206,7 +212,7 @@ impl Probe {
                         ensure!(app.assistant_open, "fullscreen assistant was not open");
                         app.video.fullscreen = true;
                         app.assistant.offer = None;
-                        app.set("question", "before REMOVE after", window, cx);
+                        app.set(crate::InputKey::Question, "before REMOVE after", window, cx);
                         window.focus(&app.focus);
                         Self::draw(window, cx);
                         self.fullscreen_edit_stage = 1;
@@ -233,11 +239,11 @@ impl Probe {
                         if self.fullscreen_edit_started.elapsed() < Duration::from_millis(400) {
                             return Ok(false);
                         }
-                        let selection = app.inputs["question"]
+                        let selection = app.inputs[crate::InputKey::Question]
                             .update(cx, |state, cx| state.selected_text_range(false, window, cx));
                         ensure!(
                             selection.as_ref().is_some_and(|s| s.range == (7..13))
-                                && app.inputs["question"]
+                                && app.inputs[crate::InputKey::Question]
                                     .read(cx)
                                     .focus_handle(cx)
                                     .is_focused(window),
@@ -253,7 +259,7 @@ impl Probe {
                             return Ok(false);
                         }
                         ensure!(
-                            app.value("question", cx) == "before  after"
+                            app.value(crate::InputKey::Question, cx) == "before  after"
                                 && app.video.fullscreen
                                 && Self::at(app, &path, 0.),
                             "fullscreen assistant deletion changed video or failed to edit the question"
@@ -266,7 +272,8 @@ impl Probe {
                 }
                 self.record(app, "关闭对话框后真实键盘恢复视频导航")?;
                 app.video.fullscreen = true;
-                app.inputs["question"].update(cx, |state, cx| state.focus(window, cx));
+                app.inputs[crate::InputKey::Question]
+                    .update(cx, |state, cx| state.focus(window, cx));
                 app.handle(Action::Assistant, window, cx);
                 Self::dispatch_keys(window, cx, &["right"]);
                 self.advance();
@@ -284,7 +291,7 @@ impl Probe {
                     app.assistant.enabled = enabled;
                     app.assistant_open = open;
                     app.assistant.legacy = legacy;
-                    app.set("question", question, window, cx);
+                    app.set(crate::InputKey::Question, question, window, cx);
                     app.chat_requested_context.clear();
                 }
                 app.handle(Action::Rate(1.), window, cx);

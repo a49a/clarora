@@ -59,7 +59,7 @@ impl Probe {
                     Player::without_audio_device(),
                 ));
                 app.handle(Action::Page("sentences".into()), window, cx);
-                app.inputs["sentence_query"].update(cx, |input, cx| {
+                app.inputs[crate::InputKey::SentenceQuery].update(cx, |input, cx| {
                     input.set_value("When", window, cx);
                     cx.emit(InputEvent::PressEnter { secondary: false });
                 });
@@ -112,7 +112,8 @@ impl Probe {
                     app.sentences.audition.as_ref().unwrap().index == Some(1),
                     "right key did not select next result"
                 );
-                app.inputs["sentence_query"].update(cx, |input, cx| input.focus(window, cx));
+                app.inputs[crate::InputKey::SentenceQuery]
+                    .update(cx, |input, cx| input.focus(window, cx));
                 ensure!(
                     !app.handle_sentence_search_key(&key, window, cx),
                     "query input arrows stolen"

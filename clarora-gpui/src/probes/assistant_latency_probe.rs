@@ -91,7 +91,7 @@ impl Probe {
         let handle = window.window_handle();
         let samples = self.samples.clone();
         let label = label.to_string();
-        let input = app.inputs["question"].clone();
+        let input = app.inputs[crate::InputKey::Question].clone();
         let builds = app.assistant.debug_history_builds.clone();
         self.requested += 1;
         cx.defer(move|cx|{let _=handle.update(cx,|_,window,cx|{
@@ -222,8 +222,9 @@ impl Probe {
                             .is_some_and(|s| s.len() >= 36_000),
                     "long history fixture not loaded"
                 );
-                app.set("question", "", window, cx);
-                app.inputs["question"].update(cx, |input, cx| input.focus(window, cx));
+                app.set(crate::InputKey::Question, "", window, cx);
+                app.inputs[crate::InputKey::Question]
+                    .update(cx, |input, cx| input.focus(window, cx));
                 self.clipboard = cx.read_from_clipboard();
                 self.clipboard_touched = true;
                 cx.write_to_clipboard(ClipboardItem::new_string(PASTE.into()));
@@ -249,7 +250,7 @@ impl Probe {
             }
             3 => {
                 ensure!(
-                    app.value("question", cx) == PASTE,
+                    app.value(crate::InputKey::Question, cx) == PASTE,
                     "Chinese paste changed input text"
                 );
                 self.typing_builds = app.assistant.debug_history_builds.get();
@@ -267,7 +268,7 @@ impl Probe {
                 }
                 let expected = format!("{PASTE}{}", "s".repeat(KEYS));
                 ensure!(
-                    app.value("question", cx) == expected,
+                    app.value(crate::InputKey::Question, cx) == expected,
                     "short keystrokes were lost or reordered"
                 );
                 let delta = app
@@ -303,7 +304,7 @@ impl Probe {
             }
             5 => {
                 ensure!(
-                    app.inputs["question"]
+                    app.inputs[crate::InputKey::Question]
                         .update(cx, |s, cx| s.selected_text_range(false, window, cx))
                         .is_some_and(|r| !r.range.is_empty()),
                     "native select all did not select draft"
@@ -376,8 +377,8 @@ impl Probe {
                 app.chat.history.clear();
                 app.chat.output.clear();
                 app.chat.reasoning.clear();
-                app.set("question", PASTE, window, cx);
-                app.inputs["question"].update(cx, |input, cx| {
+                app.set(crate::InputKey::Question, PASTE, window, cx);
+                app.inputs[crate::InputKey::Question].update(cx, |input, cx| {
                     input.set_cursor_position(
                         gpui_component::input::Position::new(PASTE.lines().count() as u32, 0),
                         window,
@@ -404,11 +405,11 @@ impl Probe {
                 }
                 let expected = format!("{PASTE}{}", "s".repeat(KEYS));
                 ensure!(
-                    app.value("question", cx) == expected,
+                    app.value(crate::InputKey::Question, cx) == expected,
                     "empty-history control changed editor contents"
                 );
                 self.note("empty-history control uses identical editor contents and key sequence",json!({"keys":KEYS,"editor_bytes":expected.len(),"history_build_delta":app.assistant.debug_history_builds.get().saturating_sub(self.empty_builds)}));
-                let editor = app.value("question", cx);
+                let editor = app.value(crate::InputKey::Question, cx);
                 app.chat.observe_draft(&editor);
                 self.flush = Some(app.chat.flush_async());
                 self.stage = 9;

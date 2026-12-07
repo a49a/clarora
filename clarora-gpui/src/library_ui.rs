@@ -52,7 +52,10 @@ impl AppView {
             })
             .count();
         let mut root = div().flex().flex_col().gap_4().w_full().min_w_0();
-        let group_query = self.value("library_groups", cx).trim().to_lowercase();
+        let group_query = self
+            .value(crate::InputKey::LibraryGroups, cx)
+            .trim()
+            .to_lowercase();
         let group_options = self
             .audio
             .practices
@@ -81,7 +84,7 @@ impl AppView {
                 .child(
                     div()
                         .w(px(160.))
-                        .child(Input::new(&self.inputs["library_groups"])),
+                        .child(Input::new(&self.inputs[crate::InputKey::LibraryGroups])),
                 )
                 .child(self.player_menu(
                     "library-group-menu",
@@ -165,7 +168,10 @@ impl AppView {
             .min_w_0()
             .when(!split, |v| v.flex_col());
         if group_rail {
-            let group_query = self.value("library_groups", cx).trim().to_lowercase();
+            let group_query = self
+                .value(crate::InputKey::LibraryGroups, cx)
+                .trim()
+                .to_lowercase();
             let mut groups = div()
                 .id("library-group-list")
                 .overflow_y_scroll()
@@ -232,11 +238,11 @@ impl AppView {
                             .font_weight(FontWeight::SEMIBOLD)
                             .child(format!("练习组 · {}", self.audio.practices.len())),
                     )
-                    .child(Input::new(&self.inputs["library_groups"]))
+                    .child(Input::new(&self.inputs[crate::InputKey::LibraryGroups]))
                     .child(groups),
             );
         }
-        let query = self.value("library_search", cx);
+        let query = self.value(crate::InputKey::LibrarySearch, cx);
         let visible =
             self.audio
                 .library
@@ -271,7 +277,7 @@ impl AppView {
             )
             .child(self.audio_group_subtitle_actions("library", group_total - hidden_sources, cx))
             .when(hidden_sources > 0, |v| v.child(div().text_xs().text_color(cx.theme().muted_foreground).child(format!("学习时使用合并版本；已隐藏 {hidden_sources} 条原音频，原文件和字幕均保留。"))))
-            .child(Input::new(&self.inputs["library_search"]));
+            .child(Input::new(&self.inputs[crate::InputKey::LibrarySearch]));
         let mut filters = div().flex().gap_1().items_center().flex_wrap();
         for (i, label) in [(0, "全部"), (1, "附字幕"), (2, "待配字幕"), (3, "★ 星标")]
         {
@@ -495,15 +501,17 @@ impl AppView {
                     .on_click(|_, _, cx| cx.stop_propagation())
                     .capture_action(cx.listener(
                         |this, _: &gpui_component::input::Escape, window, cx| {
-                            let composing =
-                                this.inputs["library_audio_name"].update(cx, |state, cx| {
+                            let composing = this.inputs[crate::InputKey::LibraryAudioName].update(
+                                cx,
+                                |state, cx| {
                                     let composing = state.marked_text_range(window, cx).is_some();
                                     if composing {
                                         state.unmark_text(window, cx);
                                         cx.notify();
                                     }
                                     composing
-                                });
+                                },
+                            );
                             if !composing {
                                 this.handle(Action::LibraryCancelRename, window, cx);
                             }
@@ -516,9 +524,12 @@ impl AppView {
                             .items_center()
                             .gap_1()
                             .min_w_0()
-                            .child(div().flex_1().min_w_0().child(
-                                Input::new(&self.inputs["library_audio_name"]).disabled(busy),
-                            ))
+                            .child(
+                                div().flex_1().min_w_0().child(
+                                    Input::new(&self.inputs[crate::InputKey::LibraryAudioName])
+                                        .disabled(busy),
+                                ),
+                            )
                             .child(
                                 self.button(
                                     "library-inline-save",
@@ -690,7 +701,7 @@ impl AppView {
                 return detail.child(
                     panel(cx)
                         .child(div().text_lg().child(title))
-                        .child(self.field("library_name", "名称"))
+                        .child(self.field(crate::InputKey::LibraryName, "名称"))
                         .child(
                             div()
                                 .flex()

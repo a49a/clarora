@@ -47,7 +47,7 @@ impl Command {
                     // unrelated material is not attached silently.
                     let material_page = matches!(app.page.as_str(), "listening" | "video");
                     let blank = app.assistant.references.is_empty()
-                        && app.value("question", cx).trim().is_empty()
+                        && app.value(crate::InputKey::Question, cx).trim().is_empty()
                         && (material_page
                             || (!app.assistant.draft_initialized && app.chat.history.is_empty()));
                     if blank {
@@ -68,7 +68,8 @@ impl Command {
                         app.persist_assistant_references()?;
                     }
                     app.open_assistant(window, cx);
-                    app.inputs["question"].update(cx, |state, cx| state.focus(window, cx));
+                    app.inputs[crate::InputKey::Question]
+                        .update(cx, |state, cx| state.focus(window, cx));
                 }
             }
 
@@ -174,8 +175,9 @@ impl Command {
             }
 
             Command::AssistantPrompt(question) => {
-                app.set("question", question, window, cx);
-                app.inputs["question"].update(cx, |state, cx| state.focus(window, cx));
+                app.set(crate::InputKey::Question, question, window, cx);
+                app.inputs[crate::InputKey::Question]
+                    .update(cx, |state, cx| state.focus(window, cx));
             }
 
             Command::ToggleReasoning => app.chat.reasoning_open = !app.chat.reasoning_open,
@@ -189,7 +191,7 @@ impl Command {
                     "请先恢复材料会话读取"
                 );
                 ensure!(!app.chat.is_loading(), "正在读取材料会话，请稍候");
-                let draft = app.value("question", cx);
+                let draft = app.value(crate::InputKey::Question, cx);
                 app.chat.select(&session, &draft)?;
                 app.assistant.pending = None;
                 app.assistant.error.clear();
@@ -203,7 +205,8 @@ impl Command {
                     app.assistant.draft_initialized = true;
                     app.persist_assistant_references()?;
                 }
-                app.inputs["question"].update(cx, |state, cx| state.focus(window, cx));
+                app.inputs[crate::InputKey::Question]
+                    .update(cx, |state, cx| state.focus(window, cx));
             }
 
             Command::Chat => {
@@ -232,7 +235,7 @@ impl Command {
                 if app.page == "video" {
                     app.ensure_video_question_context(window, cx)?;
                 }
-                let question = app.value("question", cx);
+                let question = app.value(crate::InputKey::Question, cx);
                 let references = app.assistant.references.clone();
                 clarora_gpui::assistant::validate(&references)?;
                 let global = app.assistant.enabled;

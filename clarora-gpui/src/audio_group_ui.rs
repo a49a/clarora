@@ -114,7 +114,7 @@ impl AppView {
         self.audio.library.tool.clear();
         self.audio.library.pending_delete.clear();
         self.audio.library.cancel_rename();
-        self.set("library_search", "", window, cx);
+        self.set(crate::InputKey::LibrarySearch, "", window, cx);
         self.refresh_view_data();
         self.report_status(
             FeedbackKind::Info,

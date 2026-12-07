@@ -473,7 +473,7 @@ impl AppView {
                     .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).child(ui.text("自定义 AI 服务", "Servicio de IA personalizado")))
                     .child(div().text_sm().text_color(cx.theme().muted_foreground).child(ui.text("配置服务地址、模型和 API Key。远端转写需使用支持时间轴的模型；图片识字可单独指定视觉模型。", "Configura la dirección, el modelo y la clave de API. El modelo de transcripción debe devolver marcas de tiempo. Puedes elegir un modelo visual para el OCR.")))
                     .child({
-                        let provider = self.value("ai_provider", cx);
+                        let provider = self.value(crate::InputKey::AiProvider, cx);
                         let selected = match provider.as_str() {
                             ai::PROVIDER_OPENCODE_GO => ai::PROVIDER_OPENCODE_GO,
                             ai::PROVIDER_DEEPSEEK => ai::PROVIDER_DEEPSEEK,
@@ -505,7 +505,7 @@ impl AppView {
                             cx,
                         )
                     })
-                    .when(self.value("ai_provider", cx) == ai::PROVIDER_OPENCODE_GO, |panel| {
+                    .when(self.value(crate::InputKey::AiProvider, cx) == ai::PROVIDER_OPENCODE_GO, |panel| {
                         panel
                             .child(div().text_sm().text_color(cx.theme().muted_foreground).child(
                                 "OpenCode Go 固定使用官方 Base URL，自动发送 x-opencode-session 与 Clarora User-Agent；仅支持 Chat Completions 模型，如 deepseek-v4.1-flash、glm-5.3、kimi-k3。远端转写请改用本地模型。",
@@ -516,7 +516,7 @@ impl AppView {
                                 ai::OPENCODE_GO_BASE_URL
                             ) }))
                     })
-                    .when(self.value("ai_provider", cx) == ai::PROVIDER_DEEPSEEK, |panel| {
+                    .when(self.value(crate::InputKey::AiProvider, cx) == ai::PROVIDER_DEEPSEEK, |panel| {
                         panel
                             .child(div().text_sm().text_color(cx.theme().muted_foreground).child(
                                 "DeepSeek 固定使用官方 Base URL，仅支持 Chat Completions；模型可用 deepseek-flash 或 deepseek-v4-pro。远端转写请改用本地模型。",
@@ -555,11 +555,11 @@ impl AppView {
                             cx,
                         ))
                     })
-                    .child(self.field("ai_profile_name", ui.text("配置名称（保存为新配置时使用）", "Nombre de la nueva configuración")))
-                    .child(self.field("base_url", ui.text("共用 API Base URL", "URL base compartida")))
-                    .child(self.field("model", ui.text("聊天／远端转写共用模型 ID", "ID del modelo de chat o transcripción")))
-                    .child(self.field("chat_key", ui.text("共用 API Key · 留空保留已保存密钥", "Clave API compartida (déjala vacía para conservarla)")))
-                    .child(self.field("vision_model", ui.text("视觉模型（可选，留空使用共用模型）", "Modelo visual (opcional)")))
+                    .child(self.field(crate::InputKey::AiProfileName, ui.text("配置名称（保存为新配置时使用）", "Nombre de la nueva configuración")))
+                    .child(self.field(crate::InputKey::BaseUrl, ui.text("共用 API Base URL", "URL base compartida")))
+                    .child(self.field(crate::InputKey::Model, ui.text("聊天／远端转写共用模型 ID", "ID del modelo de chat o transcripción")))
+                    .child(self.field(crate::InputKey::ChatKey, ui.text("共用 API Key · 留空保留已保存密钥", "Clave API compartida (déjala vacía para conservarla)")))
+                    .child(self.field(crate::InputKey::VisionModel, ui.text("视觉模型（可选，留空使用共用模型）", "Modelo visual (opcional)")))
                     .child(div().text_xs().text_color(cx.theme().muted_foreground).child(ui.text("「保存为新配置」会另存一套地址、模型与密钥并立即切换；「保存 AI 服务」更新当前配置。", "Guarda los cambios en el servicio actual o actívalos como una configuración nueva.")))
                     .child(
                         div()

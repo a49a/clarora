@@ -276,7 +276,7 @@ impl Probe {
                     app.handle(Action::Assistant, w, cx);
                 }
                 app.handle(Action::TimerReset, w, cx);
-                app.inputs["question"].update(cx, |state, cx| state.focus(w, cx));
+                app.inputs[crate::InputKey::Question].update(cx, |state, cx| state.focus(w, cx));
                 let ordinary = app.focus_control_primary_action();
                 app.handle(ordinary, w, cx);
                 ensure!(
@@ -288,7 +288,7 @@ impl Probe {
                     "unified ordinary timer action lost video focus or sentence repeat"
                 );
                 self.note("unified ordinary timer action returns keyboard to video and preserves sentence repeats", app)?;
-                app.inputs["question"].update(cx, |state, cx| state.focus(w, cx));
+                app.inputs[crate::InputKey::Question].update(cx, |state, cx| state.focus(w, cx));
                 app.handle(Action::FocusResume, w, cx);
                 ensure!(
                     app.focus_mode.active(),
@@ -324,7 +324,7 @@ impl Probe {
                     "actual space key pauses video after computer focus starts",
                     app,
                 )?;
-                app.inputs["question"].update(cx, |state, cx| state.focus(w, cx));
+                app.inputs[crate::InputKey::Question].update(cx, |state, cx| state.focus(w, cx));
                 Self::keys(w, cx, &["right", "space"]);
                 self.stage = 6;
             }
@@ -332,7 +332,9 @@ impl Probe {
                 if !app.media.player.snapshot().paused {
                     return Ok(false);
                 }
-                let question_focus = app.inputs["question"].read(cx).focus_handle(cx);
+                let question_focus = app.inputs[crate::InputKey::Question]
+                    .read(cx)
+                    .focus_handle(cx);
                 ensure!(
                     w.focused(cx) == Some(question_focus.clone())
                         && app
@@ -376,7 +378,7 @@ impl Probe {
                 app.stop_focus_mode(w, cx);
                 app.handle(Action::VideoStopSentenceRepeat, w, cx);
                 app.handle(Action::Page("writing".into()), w, cx);
-                app.inputs["question"].update(cx, |state, cx| state.focus(w, cx));
+                app.inputs[crate::InputKey::Question].update(cx, |state, cx| state.focus(w, cx));
                 let input = w.focused(cx);
                 app.handle(Action::FocusResume, w, cx);
                 ensure!(

@@ -298,7 +298,7 @@ impl Probe {
         cx: &mut Context<AppView>,
     ) -> Result<Vec<Value>> {
         let original = cx.theme().mode;
-        let question = app.value("question", cx);
+        let question = app.value(crate::InputKey::Question, cx);
         let result = (|| -> Result<Vec<Value>> {
             let mut measurements = vec![];
             for mode in [ThemeMode::Light, ThemeMode::Dark] {
@@ -335,9 +335,10 @@ impl Probe {
                         ("multiline", "English question.\n中文问题。\n".repeat(4)),
                         ("long", long),
                     ] {
-                        app.inputs["question"]
+                        app.inputs[crate::InputKey::Question]
                             .update(cx, |state, cx| state.set_value(value.clone(), window, cx));
-                        let mut input = Input::new(&app.inputs["question"]).into_any_element();
+                        let mut input =
+                            Input::new(&app.inputs[crate::InputKey::Question]).into_any_element();
                         let bounds = input.layout_as_root(
                             size(
                                 AvailableSpace::Definite(px(width)),
@@ -352,7 +353,7 @@ impl Probe {
                             "assistant editor is too small or unbounded: {case}, {mode:?}, width={width}, height={height}"
                         );
                         ensure!(
-                            app.value("question", cx) == value,
+                            app.value(crate::InputKey::Question, cx) == value,
                             "question text was truncated during layout"
                         );
                         heights.push(height);
@@ -368,7 +369,8 @@ impl Probe {
         })();
         Theme::change(original, None, cx);
         design::apply(cx);
-        app.inputs["question"].update(cx, |state, cx| state.set_value(question, window, cx));
+        app.inputs[crate::InputKey::Question]
+            .update(cx, |state, cx| state.set_value(question, window, cx));
         result
     }
     fn draw(window: &Window, cx: &mut Context<AppView>) {
@@ -622,7 +624,7 @@ impl Probe {
                         && app.chat.context == clarora_gpui::assistant::CONTEXT,
                     "composer is not ready for user input"
                 );
-                app.set("question", DRAFT, window, cx);
+                app.set(crate::InputKey::Question, DRAFT, window, cx);
                 app.handle(Action::VideoAsk(video_qa::Scope::Cue(0)), window, cx);
                 let all_cues = cues(false);
                 let transcript = format!("{}\n{}", all_cues[0].text, all_cues[1].text);
@@ -630,7 +632,7 @@ impl Probe {
                     app.assistant.references.len() == 2
                         && app.assistant.references[0].text == all_cues[0].text
                         && app.assistant.references[1].text == transcript
-                        && app.value("question", cx) == DRAFT,
+                        && app.value(crate::InputKey::Question, cx) == DRAFT,
                     "video cue quote did not keep the exact sentence and full background"
                 );
                 app.handle(Action::VideoAsk(video_qa::Scope::Cue(0)), window, cx);
@@ -668,7 +670,7 @@ impl Probe {
                     "quote was not the same complete English as clipboard"
                 );
                 ensure!(
-                    app.value("question", cx) == DRAFT,
+                    app.value(crate::InputKey::Question, cx) == DRAFT,
                     "quote replaced unsent question draft"
                 );
                 self.reference = app.assistant.references.first().cloned();
@@ -713,7 +715,7 @@ impl Probe {
                 }
                 ensure!(
                     app.assistant.references == vec![self.reference.clone().unwrap()]
-                        && app.value("question", cx) == DRAFT,
+                        && app.value(crate::InputKey::Question, cx) == DRAFT,
                     "changing videos replaced pending English reference or draft"
                 );
                 // Reopening must restore the A draft without adding B's full text.
@@ -723,7 +725,7 @@ impl Probe {
                 ensure!(
                     app.assistant_open
                         && app.assistant.references == vec![self.reference.clone().unwrap()]
-                        && app.value("question", cx) == DRAFT
+                        && app.value(crate::InputKey::Question, cx) == DRAFT
                         && app
                             .assistant
                             .references
@@ -742,7 +744,7 @@ impl Probe {
                 app.assistant.references.clear();
                 app.assistant.draft_initialized = true;
                 app.persist_assistant_references()?;
-                app.set("question", "", window, cx);
+                app.set(crate::InputKey::Question, "", window, cx);
                 app.handle(Action::Assistant, window, cx);
                 app.handle(Action::Assistant, window, cx);
                 ensure!(
@@ -761,7 +763,7 @@ impl Probe {
                 app.assistant.references = vec![self.reference.clone().unwrap()];
                 app.assistant.draft_initialized = true;
                 app.persist_assistant_references()?;
-                app.set("question", DRAFT, window, cx);
+                app.set(crate::InputKey::Question, DRAFT, window, cx);
                 self.advance();
             }
             7 => {
@@ -774,7 +776,8 @@ impl Probe {
                 let refs = app.assistant.references.clone();
                 app.handle(Action::VideoAskTranscript, window, cx);
                 ensure!(
-                    app.assistant.references == refs && app.value("question", cx) == DRAFT,
+                    app.assistant.references == refs
+                        && app.value(crate::InputKey::Question, cx) == DRAFT,
                     "empty English changed references or draft"
                 );
                 let clipboard = cx.read_from_clipboard();
@@ -806,7 +809,8 @@ impl Probe {
                 let refs = app.assistant.references.clone();
                 app.handle(Action::VideoAskTranscript, window, cx);
                 ensure!(
-                    app.assistant.references == refs && app.value("question", cx) == DRAFT,
+                    app.assistant.references == refs
+                        && app.value(crate::InputKey::Question, cx) == DRAFT,
                     "oversized quote lost references or draft"
                 );
                 self.no_request(app)?;
@@ -850,7 +854,8 @@ impl Probe {
                 let refs = app.assistant.references.clone();
                 app.handle(Action::VideoAskTranscript, window, cx);
                 ensure!(
-                    app.assistant.references == refs && app.value("question", cx) == DRAFT,
+                    app.assistant.references == refs
+                        && app.value(crate::InputKey::Question, cx) == DRAFT,
                     "fifth quote changed existing references or draft"
                 );
                 self.no_request(app)?;
@@ -871,7 +876,7 @@ impl Probe {
                     app.assistant.references[0].text == ENGLISH,
                     "copying current video replaced fixed older quote"
                 );
-                app.set("question", QUESTION, window, cx);
+                app.set(crate::InputKey::Question, QUESTION, window, cx);
                 app.handle(Action::Chat, window, cx);
                 ensure!(
                     app.tasks.foreground.is_running() && app.chat.running,

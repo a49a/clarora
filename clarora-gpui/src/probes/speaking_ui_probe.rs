@@ -53,7 +53,12 @@ fn click_track(
 }
 
 fn verify_close(app: &mut AppView, window: &mut Window, cx: &mut Context<AppView>) -> Result<bool> {
-    app.set("speaking_answer_draft", "Flush on close.", window, cx);
+    app.set(
+        crate::InputKey::SpeakingAnswerDraft,
+        "Flush on close.",
+        window,
+        cx,
+    );
     app.prepare_close(cx);
     let current = app
         .speaking
@@ -86,7 +91,7 @@ impl diagnostics::Probe for Probe {
                 app.media.player = Player::without_audio_device();
                 app.speaking.layout_probe = Some(SpeakingLayoutBounds::default());
                 app.begin_speaking_group(window, cx);
-                app.set("speaking_group", "原生验收", window, cx);
+                app.set(crate::InputKey::SpeakingGroup, "原生验收", window, cx);
                 app.create_speaking_group(window, cx);
                 let current = app
                     .speaking
@@ -94,9 +99,9 @@ impl diagnostics::Probe for Probe {
                     .as_ref()
                     .context("未选中口语分组")?
                     .clone();
-                app.set("speaking_group_tag", "跟读", window, cx);
+                app.set(crate::InputKey::SpeakingGroupTag, "跟读", window, cx);
                 app.edit_speaking_group_tag(&current.group_id, "跟读", true, window, cx);
-                ensure!(app.value("speaking_group_tag", cx).is_empty());
+                ensure!(app.value(crate::InputKey::SpeakingGroupTag, cx).is_empty());
                 let groups = speaking::list_groups(&app.lib)?;
                 ensure!(
                     groups
@@ -110,13 +115,23 @@ impl diagnostics::Probe for Probe {
                 ensure!(app.speaking.tag_filter.is_none());
 
                 app.speaking.editing_title = true;
-                app.set("speaking_title", "练习题名称", window, cx);
-                app.set("speaking_answer_draft", "Existing draft", window, cx);
+                app.set(crate::InputKey::SpeakingTitle, "练习题名称", window, cx);
+                app.set(
+                    crate::InputKey::SpeakingAnswerDraft,
+                    "Existing draft",
+                    window,
+                    cx,
+                );
                 let imported = speaking::read_answer_draft(&app.lib.root.join("draft.md"))?;
                 app.append_speaking_answer_draft(&imported, window, cx)?;
                 ensure!(app.speaking_dirty(cx) && !app.may_switch_speaking_question(cx));
 
-                app.set("reference", "Listen and explain.", window, cx);
+                app.set(
+                    crate::InputKey::Reference,
+                    "Listen and explain.",
+                    window,
+                    cx,
+                );
                 app.speaking.audio_edit = AudioEdit::Import(app.lib.root.join("prompt.wav"));
                 app.save_speaking_question(cx);
             }
@@ -292,8 +307,18 @@ impl diagnostics::Probe for Probe {
                         },
                         "sqlite-http-fixture",
                     )?;
-                    app.set("reference", "Respond to the recording.", window, cx);
-                    app.set("speaking_answer_draft", "Opening native draft.", window, cx);
+                    app.set(
+                        crate::InputKey::Reference,
+                        "Respond to the recording.",
+                        window,
+                        cx,
+                    );
+                    app.set(
+                        crate::InputKey::SpeakingAnswerDraft,
+                        "Opening native draft.",
+                        window,
+                        cx,
+                    );
                     app.start_speaking_review(ReviewMode::LineEdits, cx);
                     ensure!(app.speaking.saving);
                 }
@@ -311,7 +336,7 @@ impl diagnostics::Probe for Probe {
                             && review.mode() == ReviewMode::LineEdits
                     );
                     ensure!(
-                        app.value("speaking_answer_draft", cx) == review.answer
+                        app.value(crate::InputKey::SpeakingAnswerDraft, cx) == review.answer
                             && app.speaking.show_reviews
                     );
                     ensure!(speaking::list(&app.lib)?.contains(question));
@@ -322,10 +347,10 @@ impl diagnostics::Probe for Probe {
                     app.speaking_review_action(ReviewAction::FollowUp(id), window, cx);
                     ensure!(app.assistant_open);
                 }
-                let reference = app.value("reference", cx);
+                let reference = app.value(crate::InputKey::Reference, cx);
                 app.remove_speaking_prompt(cx);
                 ensure!(
-                    app.value("reference", cx) == reference
+                    app.value(crate::InputKey::Reference, cx) == reference
                         && app.speaking_prompt_audio().is_none()
                 );
                 app.save_speaking_question(cx);
@@ -338,7 +363,7 @@ impl diagnostics::Probe for Probe {
                 ensure!(question.audio.is_none() && !question.text.is_empty());
                 ensure!(speaking::list(&app.lib)?.contains(question));
                 app.set(
-                    "speaking_answer_draft",
+                    crate::InputKey::SpeakingAnswerDraft,
                     "Autosave while editing.",
                     window,
                     cx,
@@ -353,7 +378,7 @@ impl diagnostics::Probe for Probe {
                 ensure!(speaking::list(&app.lib)?.contains(&question));
 
                 app.set(
-                    "speaking_answer_draft",
+                    crate::InputKey::SpeakingAnswerDraft,
                     "Flush before switching question.",
                     window,
                     cx,
@@ -365,7 +390,7 @@ impl diagnostics::Probe for Probe {
                 }));
 
                 app.set(
-                    "speaking_answer_draft",
+                    crate::InputKey::SpeakingAnswerDraft,
                     "Flush before navigating.",
                     window,
                     cx,
@@ -376,10 +401,13 @@ impl diagnostics::Probe for Probe {
                     saved.id == question.id && saved.answer_draft == "Flush before navigating."
                 }));
                 app.handle(Action::Page("speaking".into()), window, cx);
-                ensure!(app.value("speaking_answer_draft", cx) == "Flush before navigating.");
+                ensure!(
+                    app.value(crate::InputKey::SpeakingAnswerDraft, cx)
+                        == "Flush before navigating."
+                );
 
                 app.set(
-                    "speaking_answer_draft",
+                    crate::InputKey::SpeakingAnswerDraft,
                     "Explicitly saved draft.",
                     window,
                     cx,
@@ -434,13 +462,13 @@ impl diagnostics::Probe for Probe {
                         .is_some_and(|next| next.id != previous_id)
                 );
                 ensure!(
-                    app.inputs["reference"]
+                    app.inputs[crate::InputKey::Reference]
                         .read(cx)
                         .focus_handle(cx)
                         .is_focused(window)
                 );
                 app.set(
-                    "reference",
+                    crate::InputKey::Reference,
                     "Describe a place you like.\nGive two reasons.",
                     window,
                     cx,
@@ -480,7 +508,7 @@ impl diagnostics::Probe for Probe {
                     .current
                     .as_ref()
                     .context("missing typed question")?;
-                ensure!(app.value("reference", cx) == current.text);
+                ensure!(app.value(crate::InputKey::Reference, cx) == current.text);
                 let id = current.id.clone();
                 app.start_speaking_image(
                     "other-question".into(),
@@ -498,7 +526,7 @@ impl diagnostics::Probe for Probe {
                     window,
                     cx,
                 );
-                let before = app.value("reference", cx);
+                let before = app.value(crate::InputKey::Reference, cx);
                 ensure!(!before.contains("Cancelled OCR"));
                 app.finish_speaking_text(
                     id.clone(),
@@ -507,7 +535,10 @@ impl diagnostics::Probe for Probe {
                     window,
                     cx,
                 );
-                ensure!(app.value("reference", cx) == before && app.status.contains("30,000"));
+                ensure!(
+                    app.value(crate::InputKey::Reference, cx) == before
+                        && app.status.contains("30,000")
+                );
                 app.start_speaking_image(id, app.lib.root.join("question.png"), cx);
             }
             13 => {
@@ -519,7 +550,7 @@ impl diagnostics::Probe for Probe {
                     .current
                     .as_ref()
                     .context("missing typed question")?;
-                let text = app.value("reference", cx);
+                let text = app.value(crate::InputKey::Reference, cx);
                 ensure!(
                     text == "Describe a place you like.\nGive two reasons.\n\nClarora OCR",
                     "unexpected OCR draft: {text:?}"
@@ -552,7 +583,7 @@ impl diagnostics::Probe for Probe {
                         .all(|q| !q.text.contains("Clarora OCR"))
                 );
                 app.set(
-                    "reference",
+                    crate::InputKey::Reference,
                     text.replace("Clarora OCR", "Name the place."),
                     window,
                     cx,

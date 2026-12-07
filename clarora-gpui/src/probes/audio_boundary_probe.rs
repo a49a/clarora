@@ -431,7 +431,7 @@ impl Probe {
                     cue.start,
                     cue.end
                 );
-                let front = app.value("front", cx);
+                let front = app.value(crate::InputKey::Front, cx);
                 self.observations.push(json!({
                     "event": "clip mode default range",
                     "a": app.media.session.loop_a,
@@ -444,8 +444,8 @@ impl Probe {
                 );
                 // Exercise the save-time fallback as well: clearing the editor
                 // must still derive the excerpt from the default range.
-                app.set("front", String::new(), window, cx);
-                app.set("back", String::new(), window, cx);
+                app.set(crate::InputKey::Front, String::new(), window, cx);
+                app.set(crate::InputKey::Back, String::new(), window, cx);
                 app.handle(Action::Clip, window, cx);
             }
             8 => {
@@ -485,7 +485,7 @@ impl Probe {
                 app.assistant.draft_initialized = true;
                 app.assistant.references.clear();
                 app.chat.history.clear();
-                app.set("question", "", window, cx);
+                app.set(crate::InputKey::Question, "", window, cx);
                 ensure!(
                     app.page == "listening" && !app.audio.cues.is_empty(),
                     "audio learning material is not loaded for the assistant reference check"

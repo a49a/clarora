@@ -167,7 +167,7 @@ fn navigate(
     }
     app.focus.focus(window);
     if app.page == "sentences" {
-        app.inputs["sentence_query"].update(cx, |input, cx| input.focus(window, cx));
+        app.inputs[crate::InputKey::SentenceQuery].update(cx, |input, cx| input.focus(window, cx));
     }
     app.revealed = false;
     app.index = 0;

@@ -372,17 +372,17 @@ impl Probe {
                 if unavailable.exists() {
                     fs::remove_dir_all(&unavailable)?;
                 }
-                app.set("base_url", "unsaved-api-draft", window, cx);
-                app.set("daily_limit", "123", window, cx);
+                app.set(crate::InputKey::BaseUrl, "unsaved-api-draft", window, cx);
+                app.set(crate::InputKey::DailyLimit, "123", window, cx);
                 let limit = app.lib.setting("daily_limit")?;
 
                 app.handle(Action::SelectModel("sense-voice".into()), window, cx);
                 ensure!(
                     serde_json::from_str::<Value>(&app.lib.setting("ai_config")?)? == before
-                        && app.value("engine", cx) == "compatible",
+                        && app.value(crate::InputKey::Engine, cx) == "compatible",
                     "unavailable model changed configuration or draft: config={}, engine={}",
                     app.lib.setting("ai_config")?,
-                    app.value("engine", cx)
+                    app.value(crate::InputKey::Engine, cx)
                 );
                 app.lib.db()?.execute_batch(
                     "CREATE TRIGGER reject_model_selection BEFORE UPDATE ON app_settings
@@ -391,7 +391,7 @@ impl Probe {
                 app.handle(Action::SelectModel("medium.en".into()), window, cx);
                 ensure!(
                     serde_json::from_str::<Value>(&app.lib.setting("ai_config")?)? == before
-                        && app.value("engine", cx) == "compatible"
+                        && app.value(crate::InputKey::Engine, cx) == "compatible"
                         && app
                             .data
                             .saved_ai
@@ -422,24 +422,24 @@ impl Probe {
                         && app.data.saved_ai.as_ref().is_some_and(|c| {
                             c.engine == "local" && c.local_model == "medium.en"
                         })
-                        && app.value("engine", cx) == "local"
-                        && app.value("local_model", cx) == "medium.en"
-                        && app.value("base_url", cx) == "unsaved-api-draft"
-                        && app.value("daily_limit", cx) == "123"
+                        && app.value(crate::InputKey::Engine, cx) == "local"
+                        && app.value(crate::InputKey::LocalModel, cx) == "medium.en"
+                        && app.value(crate::InputKey::BaseUrl, cx) == "unsaved-api-draft"
+                        && app.value(crate::InputKey::DailyLimit, cx) == "123"
                         && reopened.setting("daily_limit")? == limit,
                     "selection did not immediately persist only the model and engine"
                 );
                 let unrelated_before = app.lib.setting("tts_voice")?;
-                let engine_before = app.value("engine", cx);
-                let model_before = app.value("local_model", cx);
-                app.set("daily_limit", "7", window, cx);
+                let engine_before = app.value(crate::InputKey::Engine, cx);
+                let model_before = app.value(crate::InputKey::LocalModel, cx);
+                app.set(crate::InputKey::DailyLimit, "7", window, cx);
                 app.handle(Action::SaveDailyLimit, window, cx);
                 ensure!(
                     app.lib.setting("new_cards_per_day")? == "7"
                         && app.lib.setting("daily_limit")? == "7"
                         && app.lib.setting("tts_voice")? == unrelated_before
-                        && app.value("engine", cx) == engine_before
-                        && app.value("local_model", cx) == model_before,
+                        && app.value(crate::InputKey::Engine, cx) == engine_before
+                        && app.value(crate::InputKey::LocalModel, cx) == model_before,
                     "saving daily limit changed unrelated settings"
                 );
                 let config_before = serde_json::from_str::<Value>(&app.lib.setting("ai_config")?)?;
@@ -447,14 +447,14 @@ impl Probe {
                 if can_save_transcription {
                     // An invalid value in the daily-limit area must not block
                     // saving transcription settings.
-                    app.set("daily_limit", "not-a-number", window, cx);
+                    app.set(crate::InputKey::DailyLimit, "not-a-number", window, cx);
                     app.handle(Action::SaveDailyLimit, window, cx);
                     ensure!(
                         app.lib.setting("new_cards_per_day")? == "7",
                         "invalid daily limit changed the stored value"
                     );
-                    app.set("engine", "local", window, cx);
-                    app.set("local_model", "medium.en", window, cx);
+                    app.set(crate::InputKey::Engine, "local", window, cx);
+                    app.set(crate::InputKey::LocalModel, "medium.en", window, cx);
                     app.handle(Action::SaveTranscription, window, cx);
                     let saved: Value = serde_json::from_str(&app.lib.setting("ai_config")?)?;
                     ensure!(
@@ -474,7 +474,7 @@ impl Probe {
                 legacy_asr.asr_credential_id = legacy_asr.credential_id.clone();
                 app.lib
                     .set_setting("ai_config", &serde_json::to_string(&legacy_asr)?)?;
-                app.set("engine", "compatible", window, cx);
+                app.set(crate::InputKey::Engine, "compatible", window, cx);
                 app.handle(Action::SaveTranscription, window, cx);
                 let shared_asr = ai::load_config(&app.lib)?;
                 ensure!(
@@ -491,8 +491,18 @@ impl Probe {
                 app.lib
                     .set_setting("ai_config", &serde_json::to_string(&prior_config)?)?;
                 app.data.saved_ai = Some(prior_config.clone());
-                app.set("engine", prior_config.engine.clone(), window, cx);
-                app.set("local_model", prior_config.local_model.clone(), window, cx);
+                app.set(
+                    crate::InputKey::Engine,
+                    prior_config.engine.clone(),
+                    window,
+                    cx,
+                );
+                app.set(
+                    crate::InputKey::LocalModel,
+                    prior_config.local_model.clone(),
+                    window,
+                    cx,
+                );
                 self.note(
                     "daily limit and transcription save only their own fields",
                     app,

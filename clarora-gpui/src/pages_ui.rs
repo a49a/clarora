@@ -73,7 +73,10 @@ impl AppView {
                             self.button("score-record", "转写并对齐评分", Action::Score, cx)
                                 .disabled(
                                     self.tasks.foreground.is_running()
-                                        || self.value("reference", cx).trim().is_empty(),
+                                        || self
+                                            .value(crate::InputKey::Reference, cx)
+                                            .trim()
+                                            .is_empty(),
                                 ),
                         ),
                 );

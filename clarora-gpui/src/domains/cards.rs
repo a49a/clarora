@@ -58,10 +58,11 @@ impl Command {
                 } else {
                     app.editing = None;
                     app.composer_open = true;
-                    app.set("front", String::new(), window, cx);
-                    app.set("back", String::new(), window, cx);
+                    app.set(crate::InputKey::Front, String::new(), window, cx);
+                    app.set(crate::InputKey::Back, String::new(), window, cx);
                     app.page_scroll.set_offset(Point::default());
-                    app.inputs["front"].update(cx, |input, cx| input.focus(window, cx));
+                    app.inputs[crate::InputKey::Front]
+                        .update(cx, |input, cx| input.focus(window, cx));
                 }
             }
 
@@ -221,11 +222,11 @@ impl Command {
             Command::EditCard => {
                 let card = app.current_card().context("没有可编辑的卡片")?;
                 app.composer_open = false;
-                app.set("front", card.front.clone(), window, cx);
-                app.set("back", card.back.clone(), window, cx);
+                app.set(crate::InputKey::Front, card.front.clone(), window, cx);
+                app.set(crate::InputKey::Back, card.back.clone(), window, cx);
                 app.editing = Some(card);
                 app.page_scroll.set_offset(Point::default());
-                app.inputs["front"].update(cx, |input, cx| input.focus(window, cx));
+                app.inputs[crate::InputKey::Front].update(cx, |input, cx| input.focus(window, cx));
                 app.report_status(
                     FeedbackKind::Info,
                     "在下方编辑原文与翻译，然后保存修改".into(),
@@ -234,8 +235,11 @@ impl Command {
 
             Command::SaveEditedCard => {
                 let card = app.editing.as_ref().context("请先选择编辑卡片")?;
-                app.lib
-                    .update_card(card, &app.value("front", cx), &app.value("back", cx))?;
+                app.lib.update_card(
+                    card,
+                    &app.value(crate::InputKey::Front, cx),
+                    &app.value(crate::InputKey::Back, cx),
+                )?;
                 app.editing = None;
                 app.refresh();
                 app.report_status(FeedbackKind::Info, "卡片已更新，复习进度保留".into());
@@ -244,8 +248,8 @@ impl Command {
             Command::SaveSentence => {
                 let id = documents::save_sentence(
                     &app.lib,
-                    &app.value("front", cx),
-                    &app.value("back", cx),
+                    &app.value(crate::InputKey::Front, cx),
+                    &app.value(crate::InputKey::Back, cx),
                 )?;
                 app.pending_card_focus = Some(id);
                 let mut preference_error = None;
@@ -257,8 +261,8 @@ impl Command {
                         preference_error = Some(error);
                     }
                 }
-                app.set("front", String::new(), window, cx);
-                app.set("back", String::new(), window, cx);
+                app.set(crate::InputKey::Front, String::new(), window, cx);
+                app.set(crate::InputKey::Back, String::new(), window, cx);
                 app.composer_open = false;
                 app.editing = None;
                 app.media.release();

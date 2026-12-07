@@ -402,7 +402,7 @@ impl Command {
             Command::Delete => app.open_speaking_delete_dialog(window, cx)?,
             Command::Score => {
                 let path = app.recorded.clone().context("请先录音或选择录音文件")?;
-                let reference = app.value("reference", cx);
+                let reference = app.value(crate::InputKey::Reference, cx);
                 ensure!(!reference.trim().is_empty(), "请先转写题目音频");
                 app.begin("正在转写并对齐录音…", move |lib, cancel, _| {
                     let cues = ai::transcribe(&lib, &path, &cancel)?;
@@ -468,13 +468,13 @@ impl Command {
             }
 
             Command::TtsGenerate => {
-                let body = app.value("tts_text", cx);
+                let body = app.value(crate::InputKey::TtsText, cx);
                 app.audio.library.filter = 0;
                 app.audio.library.sort = 0;
-                app.set("library_search", "", window, cx);
+                app.set(crate::InputKey::LibrarySearch, "", window, cx);
                 ensure!(!body.trim().is_empty(), "请先输入要合成的文字");
                 ensure!(!app.audio.practice_id.is_empty(), "请先新建或选择练习组");
-                let mut name = app.value("tts_name", cx);
+                let mut name = app.value(crate::InputKey::TtsName, cx);
                 if name.trim().is_empty() {
                     name = format!("Kokoro · {}", chrono::Local::now().format("%m-%d %H:%M:%S"));
                 }

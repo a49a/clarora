@@ -112,7 +112,7 @@ impl Probe {
         let bottom = f32::from(viewport.height) as usize;
         let underlay = app.subtitle_text.borrow().probe_audio_bounds();
         let list = app.audio.scroll.viewport_bounds();
-        app.inputs["question"].update(cx, |state, cx| {
+        app.inputs[crate::InputKey::Question].update(cx, |state, cx| {
             let mut start = None;
             let mut end = None;
             for y in (0..bottom).step_by(2) {
@@ -172,7 +172,7 @@ impl Probe {
     ) -> Result<(Point<Pixels>, Point<Pixels>, Point<Pixels>)> {
         let viewport = window.viewport_size();
         let edge = viewport.width - px(480.);
-        app.inputs["speaking_answer_draft"].update(cx, |state, cx| {
+        app.inputs[crate::InputKey::SpeakingAnswerDraft].update(cx, |state, cx| {
             for y in (0..f32::from(viewport.height) as usize).step_by(2) {
                 let start = point(edge - px(100.), px(y as f32));
                 let end = point(edge + px(40.), px(y as f32));
@@ -212,7 +212,12 @@ impl Probe {
                 app.refresh_saved_ranges();
             }
             2 => {
-                app.set("question", SCENARIOS[self.scenario].question, window, cx);
+                app.set(
+                    crate::InputKey::Question,
+                    SCENARIOS[self.scenario].question,
+                    window,
+                    cx,
+                );
                 app.assistant.offer = None;
                 window.focus(&app.focus);
                 Self::draw(window, cx);
@@ -268,9 +273,11 @@ impl Probe {
                     return Ok(false);
                 }
                 let scenario = SCENARIOS[self.scenario];
-                let selection = app.inputs["question"]
+                let selection = app.inputs[crate::InputKey::Question]
                     .update(cx, |state, cx| state.selected_text_range(false, window, cx));
-                let focused = app.inputs["question"].read(cx).focus_handle(cx);
+                let focused = app.inputs[crate::InputKey::Question]
+                    .read(cx)
+                    .focus_handle(cx);
                 self.offer_valid = app
                     .assistant
                     .offer
@@ -300,7 +307,7 @@ impl Probe {
                     "offer_after_edit":app.assistant.offer.is_some()
                 }));
                 ensure!(
-                    app.value("question", cx) == scenario.result,
+                    app.value(crate::InputKey::Question, cx) == scenario.result,
                     "{} did not remove selected question text; selection={}, focus={}",
                     scenario.key,
                     self.selection_valid,
@@ -407,8 +414,9 @@ impl Probe {
                 cases.push(json!({"case":"mouse selection in assistant reply can be quoted","passed":true}));
             }
             11 => {
-                app.set("question", "Hello 🌱\n第二行", window, cx);
-                app.inputs["question"].update(cx, |state, cx| state.focus(window, cx));
+                app.set(crate::InputKey::Question, "Hello 🌱\n第二行", window, cx);
+                app.inputs[crate::InputKey::Question]
+                    .update(cx, |state, cx| state.focus(window, cx));
                 Self::draw(window, cx);
             }
             12 => {
@@ -431,11 +439,11 @@ impl Probe {
                     return Ok(false);
                 }
                 ensure!(
-                    app.value("question", cx).is_empty(),
+                    app.value(crate::InputKey::Question, cx).is_empty(),
                     "multiline select-all and backspace failed"
                 );
                 cases.push(json!({"case":"select all and delete multiline multilingual question","passed":true}));
-                app.inputs["question"].update(cx, |state, cx| {
+                app.inputs[crate::InputKey::Question].update(cx, |state, cx| {
                     state.insert("A🌱", window, cx);
                 });
                 Self::draw(window, cx);
@@ -449,13 +457,13 @@ impl Probe {
                     return Ok(false);
                 }
                 ensure!(
-                    app.value("question", cx) == "A",
+                    app.value(crate::InputKey::Question, cx) == "A",
                     "ordinary backspace split or retained emoji"
                 );
                 cases.push(
                     json!({"case":"ordinary backspace removes a complete emoji","passed":true}),
                 );
-                app.set("question", "", window, cx);
+                app.set(crate::InputKey::Question, "", window, cx);
                 app.assistant.offer = None;
                 Self::draw(window, cx);
             }
@@ -568,9 +576,10 @@ impl Probe {
                     );
                     return Ok(false);
                 }
-                app.set("question", SCENARIOS[0].question, window, cx);
+                app.set(crate::InputKey::Question, SCENARIOS[0].question, window, cx);
                 window.focus(&app.focus);
-                app.inputs["question"].update(cx, |input, cx| input.focus(window, cx));
+                app.inputs[crate::InputKey::Question]
+                    .update(cx, |input, cx| input.focus(window, cx));
                 Self::draw(window, cx);
             }
             21 => {
@@ -592,7 +601,7 @@ impl Probe {
                 if self.started.elapsed() < Duration::from_millis(400) {
                     return Ok(false);
                 }
-                let selection = app.inputs["question"]
+                let selection = app.inputs[crate::InputKey::Question]
                     .update(cx, |state, cx| state.selected_text_range(false, window, cx));
                 // Hidden diagnostics are not the key window; selection plus the
                 // backspace result below proves the question input receives keys.
@@ -603,7 +612,8 @@ impl Probe {
                 // The hidden diagnostic window can lose key-window focus after
                 // resize; restore the input focus before exercising backspace.
                 window.focus(&app.focus);
-                app.inputs["question"].update(cx, |input, cx| input.focus(window, cx));
+                app.inputs[crate::InputKey::Question]
+                    .update(cx, |input, cx| input.focus(window, cx));
                 Self::draw(window, cx);
                 Self::dispatch_keys(window, cx, vec!["backspace"]);
                 self.started = Instant::now();
@@ -613,7 +623,7 @@ impl Probe {
                     return Ok(false);
                 }
                 ensure!(
-                    app.value("question", cx) == SCENARIOS[0].result
+                    app.value(crate::InputKey::Question, cx) == SCENARIOS[0].result
                         && !app.subtitle_text.borrow().has_selection(),
                     "narrow assistant deletion failed or affected background subtitles"
                 );
@@ -633,14 +643,14 @@ impl Probe {
                     );
                     return Ok(false);
                 }
-                app.set("question", "", window, cx);
+                app.set(crate::InputKey::Question, "", window, cx);
                 app.assistant.offer = None;
                 if app.assistant_page_mode {
                     app.handle(Action::Assistant, window, cx);
                 }
                 app.handle(Action::Page("speaking".into()), window, cx);
                 app.set(
-                    "speaking_answer_draft",
+                    crate::InputKey::SpeakingAnswerDraft,
                     "background selection words ".repeat(40),
                     window,
                     cx,
@@ -671,7 +681,7 @@ impl Probe {
                 if self.started.elapsed() < Duration::from_millis(400) {
                     return Ok(false);
                 }
-                let selection = app.inputs["speaking_answer_draft"]
+                let selection = app.inputs[crate::InputKey::SpeakingAnswerDraft]
                     .update(cx, |state, cx| state.selected_text_range(false, window, cx));
                 let range = selection
                     .filter(|s| !s.range.is_empty())
@@ -683,7 +693,7 @@ impl Probe {
                     "dragging":app.assistant.dragging
                 }));
                 ensure!(
-                    app.inputs["speaking_answer_draft"]
+                    app.inputs[crate::InputKey::SpeakingAnswerDraft]
                         .read(cx)
                         .focus_handle(cx)
                         .is_focused(window)
@@ -705,7 +715,7 @@ impl Probe {
                 if self.started.elapsed() < Duration::from_millis(250) {
                     return Ok(false);
                 }
-                let selection = app.inputs["speaking_answer_draft"]
+                let selection = app.inputs[crate::InputKey::SpeakingAnswerDraft]
                     .update(cx, |state, cx| state.selected_text_range(false, window, cx));
                 observations.push(json!({
                     "background_selection_after":selection.as_ref().map(|s| [s.range.start, s.range.end])
@@ -736,8 +746,9 @@ impl Probe {
                 app.audio.cues = std::mem::take(&mut self.cues);
                 app.audio.scroll.reset(app.audio.cues.len());
                 app.refresh_saved_ranges();
-                app.set("question", DOUBLE_CLICK_QUESTION, window, cx);
-                app.inputs["question"].update(cx, |state, cx| state.focus(window, cx));
+                app.set(crate::InputKey::Question, DOUBLE_CLICK_QUESTION, window, cx);
+                app.inputs[crate::InputKey::Question]
+                    .update(cx, |state, cx| state.focus(window, cx));
                 Self::draw(window, cx);
             }
             29 => {
@@ -758,7 +769,7 @@ impl Probe {
                 if self.started.elapsed() < Duration::from_millis(250) {
                     return Ok(false);
                 }
-                let selection = app.inputs["question"]
+                let selection = app.inputs[crate::InputKey::Question]
                     .update(cx, |state, cx| state.selected_text_range(false, window, cx))
                     .context("double click did not select the question")?
                     .range;
@@ -768,7 +779,7 @@ impl Probe {
                 );
                 ensure!(
                     selection == (0..DOUBLE_CLICK_QUESTION.encode_utf16().count())
-                        && app.value("question", cx) == DOUBLE_CLICK_QUESTION,
+                        && app.value(crate::InputKey::Question, cx) == DOUBLE_CLICK_QUESTION,
                     "double click did not select the entire multilingual question: {selection:?}"
                 );
                 cases.push(json!({"case":"double click selects the entire multilingual assistant question","passed":true}));
@@ -788,7 +799,7 @@ impl Probe {
                 if self.started.elapsed() < Duration::from_millis(250) {
                     return Ok(false);
                 }
-                let selection = app.inputs["question"]
+                let selection = app.inputs[crate::InputKey::Question]
                     .update(cx, |state, cx| state.selected_text_range(false, window, cx))
                     .context("single click did not place the caret")?
                     .range;
@@ -820,7 +831,7 @@ impl Probe {
                     return Ok(false);
                 }
                 ensure!(
-                    app.value("question", cx) == "x",
+                    app.value(crate::InputKey::Question, cx) == "x",
                     "typing did not replace the double-click selection"
                 );
                 cases.push(json!({"case":"typing replaces the entire double-click selection","passed":true}));

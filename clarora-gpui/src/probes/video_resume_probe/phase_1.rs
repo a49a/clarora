@@ -384,7 +384,8 @@ impl Probe {
                 app.video.series.as_mut().unwrap().base = original;
                 app.handle(Action::VideoCancelPart, window, cx);
                 app.handle_video_arrow_key(&Self::key("right", false), window, cx);
-                app.inputs["question"].update(cx, |state, cx| state.focus(window, cx));
+                app.inputs[crate::InputKey::Question]
+                    .update(cx, |state, cx| state.focus(window, cx));
                 ensure!(
                     !app.handle_video_arrow_key(&Self::key("right", false), window, cx),
                     "编辑输入时触发了切P"

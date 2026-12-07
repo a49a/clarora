@@ -49,7 +49,7 @@ impl Command {
                 app.audio.library.filter = 0;
                 app.audio.library.tool.clear();
                 app.audio.library.pending_delete.clear();
-                app.set("library_search", "", window, cx);
+                app.set(crate::InputKey::LibrarySearch, "", window, cx);
                 app.refresh();
             }
 
@@ -97,7 +97,7 @@ impl Command {
                     app.audio.library.tool.clear();
                 }
                 app.audio.library.pending_delete.clear();
-                let query = app.value("library_search", cx);
+                let query = app.value(crate::InputKey::LibrarySearch, cx);
                 if !app
                     .audio
                     .library
@@ -106,11 +106,12 @@ impl Command {
                     .any(|r| text(r, "id") == key)
                 {
                     app.audio.library.filter = 0;
-                    app.set("library_search", "", window, cx);
+                    app.set(crate::InputKey::LibrarySearch, "", window, cx);
                 }
                 app.refresh();
-                app.set("library_audio_name", name, window, cx);
-                app.inputs["library_audio_name"].update(cx, |state, cx| state.focus(window, cx));
+                app.set(crate::InputKey::LibraryAudioName, name, window, cx);
+                app.inputs[crate::InputKey::LibraryAudioName]
+                    .update(cx, |state, cx| state.focus(window, cx));
                 cx.on_next_frame(window, move |this, window, cx| {
                     if this.page == "library"
                         && this
@@ -120,7 +121,7 @@ impl Command {
                             .as_ref()
                             .is_some_and(|t| t.id == key)
                     {
-                        let query = this.value("library_search", cx);
+                        let query = this.value(crate::InputKey::LibrarySearch, cx);
                         if let Some(index) = this
                             .audio
                             .library
@@ -130,7 +131,7 @@ impl Command {
                         {
                             this.audio.library_scroll.scroll_to_item(index);
                         }
-                        this.inputs["library_audio_name"]
+                        this.inputs[crate::InputKey::LibraryAudioName]
                             .update(cx, |state, cx| state.focus(window, cx));
                         window.dispatch_action(Box::new(gpui_component::input::SelectAll), cx);
                         cx.notify();
@@ -141,7 +142,7 @@ impl Command {
             Command::LibraryCommitRename => {
                 ensure!(app.page == "library", "请先返回音频管理");
                 ensure!(!app.tasks.foreground.is_running(), "请等待当前任务完成");
-                let name = app.value("library_audio_name", cx);
+                let name = app.value(crate::InputKey::LibraryAudioName, cx);
                 app.audio
                     .library
                     .save_rename(&app.lib, &app.audio.practice_id, &name)?;
@@ -172,13 +173,13 @@ impl Command {
                         .unwrap_or_default(),
                     _ => String::new(),
                 };
-                app.set("library_name", name, window, cx);
+                app.set(crate::InputKey::LibraryName, name, window, cx);
                 app.audio.library.tool = tool;
                 app.page_scroll.set_offset(point(px(0.), px(0.)));
                 let field = if app.audio.library.tool == "tts" {
-                    Some("tts_text")
+                    Some(crate::InputKey::TtsText)
                 } else if ["group-new", "group-rename"].contains(&app.audio.library.tool.as_str()) {
-                    Some("library_name")
+                    Some(crate::InputKey::LibraryName)
                 } else {
                     None
                 };
@@ -189,7 +190,7 @@ impl Command {
 
             Command::LibrarySaveName => {
                 ensure!(!app.tasks.foreground.is_running(), "请等待当前任务完成");
-                let name = app.value("library_name", cx);
+                let name = app.value(crate::InputKey::LibraryName, cx);
                 match app.audio.library.tool.as_str() {
                     "group-new" => {
                         ensure!(
@@ -207,7 +208,7 @@ impl Command {
                         app.audio.checked.clear();
                         app.audio.library.selected.clear();
                         app.audio.library.filter = 0;
-                        app.set("library_search", "", window, cx);
+                        app.set(crate::InputKey::LibrarySearch, "", window, cx);
                     }
                     "group-rename" => app.lib.rename_practice(&app.audio.practice_id, &name)?,
                     _ => anyhow::bail!("请重新打开练习组设置"),
@@ -263,7 +264,7 @@ impl Command {
 
             Command::LibraryStudyStarred => {
                 app.audio.library.filter = 3;
-                app.set("library_search", "", window, cx);
+                app.set(crate::InputKey::LibrarySearch, "", window, cx);
                 let first = app
                     .audio
                     .library
@@ -280,7 +281,7 @@ impl Command {
 
             Command::LibraryReset => {
                 app.audio.library.filter = 0;
-                app.set("library_search", "", window, cx);
+                app.set(crate::InputKey::LibrarySearch, "", window, cx);
             }
 
             Command::LibrarySelectAll => {
@@ -290,7 +291,7 @@ impl Command {
                     .visible(
                         &app.audio.audios,
                         &app.audio.practice_id,
-                        &app.value("library_search", cx),
+                        &app.value(crate::InputKey::LibrarySearch, cx),
                     )
                     .into_iter()
                     .map(|r| text(r, "id"))

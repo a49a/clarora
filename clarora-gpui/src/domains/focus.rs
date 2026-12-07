@@ -119,17 +119,18 @@ impl Command {
             Command::FocusNoteToggle => {
                 app.focus_note_open = !app.focus_note_open;
                 if app.focus_note_open {
-                    app.inputs["focus_note"].update(cx, |input, cx| input.focus(window, cx));
+                    app.inputs[crate::InputKey::FocusNote]
+                        .update(cx, |input, cx| input.focus(window, cx));
                 } else {
                     window.focus(&app.focus);
                 }
             }
             Command::FocusNoteSave => {
-                let body = app.value("focus_note", cx);
+                let body = app.value(crate::InputKey::FocusNote, cx);
                 let note = focus_notes::save(&app.lib, &body, now)?;
                 app.focus_notes.insert(0, note);
                 app.focus_notes.truncate(100);
-                app.set("focus_note", "", window, cx);
+                app.set(crate::InputKey::FocusNote, "", window, cx);
                 app.report_status(
                     FeedbackKind::Info,
                     "想法已记录；专注结束后可在「统计」页查看".into(),

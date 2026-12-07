@@ -615,7 +615,11 @@ impl AppView {
         }))
         .on_action(cx.listener(|this, _: &DownloadLocalModel, window, cx| {
             if this.page == "settings" {
-                this.handle(Action::Models(this.value("local_model", cx)), window, cx);
+                this.handle(
+                    Action::Models(this.value(crate::InputKey::LocalModel, cx)),
+                    window,
+                    cx,
+                );
             }
         }))
         .on_action(cx.listener(|this, _: &CancelTask, window, cx| {
@@ -641,15 +645,15 @@ impl AppView {
             if this.editing.is_some() || this.composer_open {
                 // Reuse the open composer and its draft; never clear typed text.
                 this.page_scroll.set_offset(Point::default());
-                this.inputs["front"].update(cx, |state, cx| state.focus(window, cx));
+                this.inputs[crate::InputKey::Front].update(cx, |state, cx| state.focus(window, cx));
                 cx.notify();
                 return;
             }
             this.composer_open = true;
-            this.set("front", String::new(), window, cx);
-            this.set("back", String::new(), window, cx);
+            this.set(crate::InputKey::Front, String::new(), window, cx);
+            this.set(crate::InputKey::Back, String::new(), window, cx);
             this.page_scroll.set_offset(Point::default());
-            this.inputs["front"].update(cx, |state, cx| state.focus(window, cx));
+            this.inputs[crate::InputKey::Front].update(cx, |state, cx| state.focus(window, cx));
             cx.notify();
         }))
         .on_action(cx.listener(|this, _: &ToggleAppearance, window, cx| {

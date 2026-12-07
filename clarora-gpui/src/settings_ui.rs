@@ -156,7 +156,7 @@ impl AppView {
                             .selected(self.ui_lang == clarora_gpui::ui_language::UiLang::Es),
                         ),
                 )
-                .child(self.field("daily_limit", ui.text("每日新卡上限", "Límite diario de tarjetas nuevas")))
+                .child(self.field(crate::InputKey::DailyLimit, ui.text("每日新卡上限", "Límite diario de tarjetas nuevas")))
                 .child(
                     self.button(
                         "save-daily-limit",
@@ -363,8 +363,8 @@ impl AppView {
                     .child(ui.text("已下载的模型，点击「选用」后立即生效。", "Al seleccionar un modelo descargado, se activa de inmediato."))
                     .child(div().font_weight(FontWeight::SEMIBOLD).child(selection_summary))
                     .child(div().text_sm().text_color(cx.theme().muted_foreground).child(ui.text("手动修改转写引擎或模型 ID 时，请在下方保存。", "Guarda los cambios si editas el motor o el ID del modelo.")))
-                    .child(self.field("engine", ui.text("转写引擎：local = 本机；compatible = 远端 API", "Motor de transcripción (local o compatible con una API remota)")))
-                    .child(self.field("local_model", ui.text("本地语音模型 ID", "ID del modelo de voz local")));
+                    .child(self.field(crate::InputKey::Engine, ui.text("转写引擎：local = 本机；compatible = 远端 API", "Motor de transcripción (local o compatible con una API remota)")))
+                    .child(self.field(crate::InputKey::LocalModel, ui.text("本地语音模型 ID", "ID del modelo de voz local")));
         if let Some(progress) = &self.tasks.models.progress {
             models = models.child(
                 div()
@@ -557,16 +557,16 @@ impl AppView {
                         cx,
                     ))
                 })
-                .child(self.field("storage_profile_name", ui.text("配置名称（重命名或另存为时使用）", "Nombre para renombrar o guardar como nueva configuración")))
-                .child(self.field("provider", ui.text("存储类型 s3 / oss", "Tipo de almacenamiento (s3 u oss)")))
-                .child(self.field("endpoint", "Endpoint"))
-                .child(self.field("region", "Region"))
-                .child(self.field("bucket", "Bucket"))
-                .child(self.field("access_key", "Access Key ID"))
-                .child(self.field("secret_key", "Secret Access Key"))
-                .child(self.field("session_token", ui.text("Session Token（可选）", "Token de sesión (opcional)")))
-                .child(self.field("prefix", ui.text("资料库前缀", "Prefijo de la biblioteca")))
-                .child(self.field("path_style", ui.text("S3 路径模式 true / false", "S3 path-style (true o false)")))
+                .child(self.field(crate::InputKey::StorageProfileName, ui.text("配置名称（重命名或另存为时使用）", "Nombre para renombrar o guardar como nueva configuración")))
+                .child(self.field(crate::InputKey::Provider, ui.text("存储类型 s3 / oss", "Tipo de almacenamiento (s3 u oss)")))
+                .child(self.field(crate::InputKey::Endpoint, "Endpoint"))
+                .child(self.field(crate::InputKey::Region, "Region"))
+                .child(self.field(crate::InputKey::Bucket, "Bucket"))
+                .child(self.field(crate::InputKey::AccessKey, "Access Key ID"))
+                .child(self.field(crate::InputKey::SecretKey, "Secret Access Key"))
+                .child(self.field(crate::InputKey::SessionToken, ui.text("Session Token（可选）", "Token de sesión (opcional)")))
+                .child(self.field(crate::InputKey::Prefix, ui.text("资料库前缀", "Prefijo de la biblioteca")))
+                .child(self.field(crate::InputKey::PathStyle, ui.text("S3 路径模式 true / false", "S3 path-style (true o false)")))
                 .child(div().text_xs().text_color(cx.theme().muted_foreground)
                     .child(ui.text("阿里云 OSS：存储类型选 oss，Endpoint 填 https://oss-cn-hangzhou.aliyuncs.com，Region 填 cn-hangzhou（不是 auto 或 oss-cn-hangzhou），Bucket 单独填写。", "Para Alibaba Cloud OSS, elige oss, escribe https://oss-cn-hangzhou.aliyuncs.com como endpoint y cn-hangzhou como región. Indica el bucket por separado.")))
                 .child(div().text_xs().text_color(cx.theme().muted_foreground)

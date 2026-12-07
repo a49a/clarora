@@ -190,7 +190,8 @@ impl AppView {
                             .gap_2()
                             .child(
                                 div().flex_1().min_w_0().child(
-                                    Input::new(&self.inputs["speaking_title"]).disabled(locked),
+                                    Input::new(&self.inputs[crate::InputKey::SpeakingTitle])
+                                        .disabled(locked),
                                 ),
                             )
                             .child(
@@ -200,7 +201,12 @@ impl AppView {
                                     .label("取消改名")
                                     .disabled(locked)
                                     .on_click(cx.listener(move |this, _, window, cx| {
-                                        this.set("speaking_title", saved_title.clone(), window, cx);
+                                        this.set(
+                                            crate::InputKey::SpeakingTitle,
+                                            saved_title.clone(),
+                                            window,
+                                            cx,
+                                        );
                                         this.speaking.editing_title = false;
                                         cx.notify();
                                     })),
@@ -230,7 +236,7 @@ impl AppView {
                                     .disabled(locked)
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         this.speaking.editing_title = true;
-                                        this.inputs["speaking_title"]
+                                        this.inputs[crate::InputKey::SpeakingTitle]
                                             .update(cx, |input, cx| input.focus(window, cx));
                                         cx.notify();
                                     })),
@@ -611,12 +617,9 @@ impl AppView {
                     .flex_wrap()
                     .items_center()
                     .gap_2()
-                    .child(
-                        div()
-                            .w(px(220.))
-                            .max_w_full()
-                            .child(Input::new(&self.inputs["speaking_group"]).disabled(locked)),
-                    )
+                    .child(div().w(px(220.)).max_w_full().child(
+                        Input::new(&self.inputs[crate::InputKey::SpeakingGroup]).disabled(locked),
+                    ))
                     .child(
                         Button::new("speaking-create-group")
                             .small()
@@ -697,13 +700,13 @@ impl AppView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Result<()> {
-        let mut draft = self.value("speaking_answer_draft", cx);
+        let mut draft = self.value(crate::InputKey::SpeakingAnswerDraft, cx);
         if !draft.is_empty() {
             draft.push_str("\n\n");
         }
         draft.push_str(text);
         speaking::validate_answer_draft(&draft)?;
-        self.set("speaking_answer_draft", draft, window, cx);
+        self.set(crate::InputKey::SpeakingAnswerDraft, draft, window, cx);
         Ok(())
     }
 
@@ -715,7 +718,9 @@ impl AppView {
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let editor_height = editor_height.unwrap_or(px(160.));
-        let draft = self.inputs["speaking_answer_draft"].read(cx).value();
+        let draft = self.inputs[crate::InputKey::SpeakingAnswerDraft]
+            .read(cx)
+            .value();
         let words = clarora_gpui::writing::answer_word_count(&draft);
         let chars = draft.chars().count();
         let limit = speaking::MAX_ANSWER_DRAFT_CHARS;
@@ -728,7 +733,11 @@ impl AppView {
             None => format!("{words} 词"),
         };
         let has_draft = !draft.trim().is_empty();
-        let has_prompt = !self.inputs["reference"].read(cx).value().trim().is_empty();
+        let has_prompt = !self.inputs[crate::InputKey::Reference]
+            .read(cx)
+            .value()
+            .trim()
+            .is_empty();
         let draft_dirty =
             draft.as_ref() != question.answer_draft || target_words != question.target_words;
         let save_error = self.speaking.draft_save_error.clone();
@@ -797,7 +806,7 @@ impl AppView {
                             )
                             .child(
                                 div().w(px(88.)).child(
-                                    Input::new(&self.inputs["speaking_target_words"])
+                                    Input::new(&self.inputs[crate::InputKey::SpeakingTargetWords])
                                         .disabled(self.speaking.saving),
                                 ),
                             ),
@@ -815,7 +824,7 @@ impl AppView {
                     ),
             )
             .child(
-                Input::new(&self.inputs["speaking_answer_draft"])
+                Input::new(&self.inputs[crate::InputKey::SpeakingAnswerDraft])
                     .w_full()
                     .h(editor_height)
                     .text_size(writing_ui::BODY_FONT_SIZE)
@@ -1142,7 +1151,7 @@ impl AppView {
         cx: &Context<Self>,
     ) -> impl IntoElement {
         let audio = self.speaking_prompt_audio();
-        let transcript = self.inputs["reference"].read(cx).value();
+        let transcript = self.inputs[crate::InputKey::Reference].read(cx).value();
         let has_text = !transcript.trim().is_empty();
         let translation = self.speaking_translation(cx);
         let playing = audio.as_ref().is_some_and(|(path, _)| {
@@ -1184,7 +1193,7 @@ impl AppView {
                             .on_click(cx.listener(|this, _, _, cx| this.pick_speaking_image(cx))),
                     ),
             )
-            .child(Input::new(&self.inputs["reference"]).disabled(locked))
+            .child(Input::new(&self.inputs[crate::InputKey::Reference]).disabled(locked))
             .when(has_text, |card| {
                 card.child(
                     Button::new("speaking-translate-prompt")
@@ -1289,7 +1298,7 @@ impl AppView {
         cx: &Context<Self>,
     ) -> impl IntoElement {
         let can_save = self.speaking_prompt_audio().is_some()
-            || !self.value("reference", cx).trim().is_empty()
+            || !self.value(crate::InputKey::Reference, cx).trim().is_empty()
             || self
                 .speaking
                 .questions
@@ -1329,9 +1338,9 @@ impl AppView {
                             question.translation.clone(),
                         );
                         this.stop_speaking_prompt();
-                        this.set("reference", text.clone(), window, cx);
-                        this.set("speaking_title", title, window, cx);
-                        this.set("speaking_answer_draft", draft, window, cx);
+                        this.set(crate::InputKey::Reference, text.clone(), window, cx);
+                        this.set(crate::InputKey::SpeakingTitle, title, window, cx);
+                        this.set(crate::InputKey::SpeakingAnswerDraft, draft, window, cx);
                         this.speaking.translation =
                             translation.map(|translation| (text, translation));
                         this.speaking.audio_edit = AudioEdit::Keep;

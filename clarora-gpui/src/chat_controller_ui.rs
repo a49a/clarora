@@ -81,7 +81,7 @@ impl AppView {
         if self.chat.running && self.chat.requested_context() != context {
             self.cancel_chat_task();
         }
-        let draft = self.value("question", cx);
+        let draft = self.value(crate::InputKey::Question, cx);
         match self.chat.switch_context(&context, &draft) {
             Ok(_) if self.chat.requested_context() == context => {
                 self.chat_requested_context = context
@@ -105,11 +105,11 @@ impl AppView {
         self.sync_assistant_history(cx);
     }
     pub(super) fn poll_chat(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        let draft = self.value("question", cx);
+        let draft = self.value(crate::InputKey::Question, cx);
         self.chat.observe_draft(&draft);
         let update = self.chat.poll();
         if let Some(draft) = update.draft {
-            self.set("question", draft, window, cx);
+            self.set(crate::InputKey::Question, draft, window, cx);
         }
         for error in update.errors {
             self.report_status(FeedbackKind::Error, error);
@@ -125,8 +125,8 @@ impl AppView {
                 m["content"].as_str() == Some(question)
                     && clarora_gpui::assistant::references(m) == *references
             }) {
-                if self.value("question", cx) == *question {
-                    self.set("question", String::new(), window, cx);
+                if self.value(crate::InputKey::Question, cx) == *question {
+                    self.set(crate::InputKey::Question, String::new(), window, cx);
                 }
                 if self.assistant.references == *references {
                     self.assistant.references.clear();
@@ -155,7 +155,7 @@ impl AppView {
         if self.chat_closing.is_some() {
             return false;
         }
-        let note = self.value("focus_note", cx);
+        let note = self.value(crate::InputKey::FocusNote, cx);
         let note = note.trim();
         if !note.is_empty() && self.focus_note_close_saved.as_deref() != Some(note) {
             match focus_notes::save(&self.lib, note, focus_timer::now_ms()) {
@@ -190,7 +190,7 @@ impl AppView {
             cx.notify();
             return false;
         }
-        let editor = self.value("question", cx);
+        let editor = self.value(crate::InputKey::Question, cx);
         self.chat.observe_draft(&editor);
         self.chat_closing = Some(Closing {
             reply: self.chat.flush_async(),
@@ -224,7 +224,7 @@ impl AppView {
         let closing = self.chat_closing.take().unwrap();
         match result {
             Ok(())
-                if closing.editor == self.value("question", cx)
+                if closing.editor == self.value(crate::InputKey::Question, cx)
                     && closing.context == self.chat.context
                     && closing.requested_context == self.chat.requested_context()
                     && closing.revision == self.chat.draft_revision() =>

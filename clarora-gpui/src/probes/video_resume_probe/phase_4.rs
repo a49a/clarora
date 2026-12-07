@@ -202,7 +202,8 @@ impl Probe {
                     app.assistant_columns
                 );
                 self.record(app, "全屏窄窗实际挂载单列助手")?;
-                app.inputs["question"].update(cx, |input, cx| input.focus(window, cx));
+                app.inputs[crate::InputKey::Question]
+                    .update(cx, |input, cx| input.focus(window, cx));
                 Self::dispatch_keys(window, cx, &["escape"]);
                 self.advance();
             }
@@ -706,7 +707,7 @@ impl Probe {
                 app.assistant.references.clear();
                 app.assistant.offer = None;
                 app.assistant.offer_transcript = None;
-                app.set("question", "", window, cx);
+                app.set(crate::InputKey::Question, "", window, cx);
                 if app.assistant_open {
                     app.handle(Action::Assistant, window, cx);
                 }
@@ -1012,9 +1013,10 @@ impl Probe {
                 app.assistant.press = None;
                 app.assistant.offer = None;
                 app.assistant.offer_transcript = None;
-                app.set("question", "Input quote fixture", window, cx);
+                app.set(crate::InputKey::Question, "Input quote fixture", window, cx);
                 app.open_assistant(window, cx);
-                app.inputs["question"].update(cx, |state, cx| state.focus(window, cx));
+                app.inputs[crate::InputKey::Question]
+                    .update(cx, |state, cx| state.focus(window, cx));
                 Self::dispatch_keys(
                     window,
                     cx,

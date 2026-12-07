@@ -939,7 +939,7 @@ impl Probe {
                     "resume after paused positioning rearms the same sentence request",
                     app,
                 );
-                app.inputs["question"].update(cx, |s, cx| s.focus(window, cx));
+                app.inputs[crate::InputKey::Question].update(cx, |s, cx| s.focus(window, cx));
                 let key = KeyDownEvent {
                     keystroke: Keystroke::parse("left").expect("left key"),
                     is_held: false,

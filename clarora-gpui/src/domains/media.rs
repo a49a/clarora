@@ -140,12 +140,12 @@ impl Command {
                     app.media.session.mode = PlaybackMode::Ab;
                     let (front, back) = subtitles::excerpt(&app.audio.cues, start, end);
                     app.set(
-                        "front",
+                        crate::InputKey::Front,
                         if front.is_empty() { word } else { front },
                         window,
                         cx,
                     );
-                    app.set("back", back, window, cx);
+                    app.set(crate::InputKey::Back, back, window, cx);
                     app.media.player.command([
                         "seek".into(),
                         start.to_string(),
@@ -177,8 +177,8 @@ impl Command {
                     app.media.session.mode = PlaybackMode::Ab;
                     if app.page == "listening" {
                         let (front, back) = subtitles::excerpt(&app.audio.cues, a, b);
-                        app.set("front", front, window, cx);
-                        app.set("back", back, window, cx);
+                        app.set(crate::InputKey::Front, front, window, cx);
+                        app.set(crate::InputKey::Back, back, window, cx);
                     }
                 }
             }
@@ -282,8 +282,8 @@ impl Command {
                     app.media.session.mode = PlaybackMode::Ab;
                     if app.page == "listening" {
                         let (front, back) = subtitles::excerpt(&app.audio.cues, a, b);
-                        app.set("front", front, window, cx);
-                        app.set("back", back, window, cx);
+                        app.set(crate::InputKey::Front, front, window, cx);
+                        app.set(crate::InputKey::Back, back, window, cx);
                     }
                 }
             }
@@ -363,7 +363,10 @@ impl Command {
                     app.media.session.mode = PlaybackMode::Ab;
                 }
                 let (mut front, mut back) = if is_audio {
-                    (app.value("front", cx), app.value("back", cx))
+                    (
+                        app.value(crate::InputKey::Front, cx),
+                        app.value(crate::InputKey::Back, cx),
+                    )
                 } else {
                     subtitles::excerpt(&app.video.cues, a, b)
                 };
@@ -372,8 +375,8 @@ impl Command {
                     if !excerpt.trim().is_empty() {
                         front = excerpt;
                         back = translation;
-                        app.set("front", front.clone(), window, cx);
-                        app.set("back", back.clone(), window, cx);
+                        app.set(crate::InputKey::Front, front.clone(), window, cx);
+                        app.set(crate::InputKey::Back, back.clone(), window, cx);
                     }
                 }
                 ensure!(!front.trim().is_empty(), "所选范围没有可保存的字幕原文");

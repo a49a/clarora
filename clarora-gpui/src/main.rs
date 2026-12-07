@@ -29,7 +29,9 @@ mod feedback_ui;
 mod floating_ui;
 mod focus_mode_ui;
 mod focus_ui;
+mod input_keys;
 mod library_ui;
+use input_keys::{AppInputs, InputKey};
 mod local_media_ui;
 mod model_controller;
 mod orphan_cache_ui;
@@ -216,7 +218,7 @@ struct AppView {
     page: String,
     navigation_open: bool,
     navigation_motion: Option<(Instant, f32)>,
-    inputs: BTreeMap<String, Entity<InputState>>,
+    inputs: AppInputs,
     status: String,
     feedback: feedback_ui::FeedbackState,
     cards: Vec<Card>,
@@ -261,232 +263,6 @@ struct AppView {
     assistant_width: f32,
     floating_window: Option<AnyWindowHandle>,
 }
-fn input_fields(ui: UiLang) -> impl IntoIterator<Item = (&'static str, &'static str, bool, bool)> {
-    [
-        (
-            "search",
-            ui.text("搜索内容", "Buscar contenido"),
-            false,
-            false,
-        ),
-        (
-            "library_search",
-            ui.text("搜索当前组的音频", "Buscar audio en el grupo"),
-            false,
-            false,
-        ),
-        (
-            "library_groups",
-            ui.text("搜索练习组", "Buscar grupos"),
-            false,
-            false,
-        ),
-        (
-            "library_name",
-            ui.text("输入名称", "Introduce un nombre"),
-            false,
-            false,
-        ),
-        (
-            "audio_note",
-            ui.text(
-                "这条音频的笔记、目标、生词…",
-                "Notas, objetivos o vocabulario…",
-            ),
-            true,
-            false,
-        ),
-        (
-            "library_audio_name",
-            ui.text("音频名称", "Nombre del audio"),
-            false,
-            false,
-        ),
-        (
-            "group",
-            ui.text("练习组名称", "Nombre del grupo"),
-            false,
-            false,
-        ),
-        (
-            "video_group_name",
-            ui.text("视频分组名称", "Nombre del grupo de vídeos"),
-            false,
-            false,
-        ),
-        (
-            "front",
-            ui.text("原文 / 单词", "Texto original o palabra"),
-            true,
-            false,
-        ),
-        (
-            "back",
-            ui.text("翻译 / 释义", "Traducción o definición"),
-            true,
-            false,
-        ),
-        (
-            "question",
-            ui.text(
-                "输入问题或粘贴内容，Enter 换行…",
-                "Escribe una pregunta o pega texto. Intro para otra línea…",
-            ),
-            true,
-            false,
-        ),
-        (
-            "sentence_query",
-            ui.text(
-                "例如 When、when is、Why did",
-                "Por ejemplo, When, when is, Why did",
-            ),
-            false,
-            false,
-        ),
-        (
-            "reference",
-            ui.text(
-                "输入或粘贴题目文字",
-                "Escribe o pega el texto del ejercicio",
-            ),
-            true,
-            false,
-        ),
-        (
-            "speaking_group",
-            ui.text("分组名称", "Nombre del grupo"),
-            false,
-            false,
-        ),
-        (
-            "speaking_group_tag",
-            ui.text("例如：托福、校园", "Por ejemplo, TOEFL o campus"),
-            false,
-            false,
-        ),
-        (
-            "speaking_title",
-            ui.text("可选，方便查找题目", "Opcional, para localizar el tema"),
-            false,
-            false,
-        ),
-        (
-            "speaking_answer_draft",
-            ui.text(
-                "写下或粘贴你的口语作答草稿",
-                "Escribe o pega el borrador de tu respuesta oral",
-            ),
-            true,
-            false,
-        ),
-        (
-            "speaking_target_words",
-            ui.text("不设目标", "Sin objetivo"),
-            false,
-            false,
-        ),
-        (
-            "focus_note",
-            ui.text(
-                "记下此刻的想法、疑问或待办…",
-                "Anota ideas, preguntas o tareas…",
-            ),
-            true,
-            false,
-        ),
-        (
-            "tts_text",
-            ui.text(
-                "输入要合成的中文或英文（最多 10,000 字）",
-                "Introduce el texto en chino o inglés (hasta 10.000 caracteres)",
-            ),
-            true,
-            false,
-        ),
-        (
-            "tts_name",
-            ui.text("生成音频的名称", "Nombre del audio generado"),
-            false,
-            false,
-        ),
-        ("base_url", "https://api.example.com/v1", false, false),
-        (
-            "model",
-            ui.text(
-                "聊天／转写共用模型 ID",
-                "ID compartido para chat y transcripción",
-            ),
-            false,
-            false,
-        ),
-        (
-            "vision_model",
-            ui.text("视觉模型", "Modelo visual"),
-            false,
-            false,
-        ),
-        (
-            "chat_key",
-            ui.text("共用 API Key", "Clave API compartida"),
-            false,
-            true,
-        ),
-        ("ai_provider", "custom / opencode_go", false, false),
-        (
-            "ai_profile_name",
-            ui.text(
-                "例如：DeepSeek、公司代理",
-                "Por ejemplo, DeepSeek o proxy de empresa",
-            ),
-            false,
-            false,
-        ),
-        (
-            "storage_profile_name",
-            ui.text(
-                "例如：主存储、备用桶",
-                "Por ejemplo, almacén principal o bucket de respaldo",
-            ),
-            false,
-            false,
-        ),
-        ("local_model", "base.en", false, false),
-        ("engine", "local / compatible", false, false),
-        ("provider", "s3 / oss", false, false),
-        ("endpoint", "https://s3.example.com", false, false),
-        ("region", "Region", false, false),
-        ("bucket", "Bucket", false, false),
-        ("access_key", "Access Key ID", false, false),
-        ("secret_key", "Secret Access Key", false, true),
-        (
-            "session_token",
-            ui.text("Session Token（可选）", "Token de sesión (opcional)"),
-            false,
-            true,
-        ),
-        ("prefix", "clarora", false, false),
-        ("path_style", "true / false", false, false),
-        (
-            "daily_limit",
-            ui.text(
-                "每日新卡上限，例如 20",
-                "Límite de tarjetas nuevas por día (p. ej., 20)",
-            ),
-            false,
-            false,
-        ),
-        (
-            "document_url",
-            ui.text(
-                "X / Twitter 链接，例如 https://x.com/user/status/…",
-                "Enlace de X / Twitter, p. ej. https://x.com/user/status/…",
-            ),
-            false,
-            false,
-        ),
-    ]
-}
 
 fn subtitle_import(kind: &str, lib: &Library) -> subtitles::Import {
     let lang = clarora_gpui::language::TargetLang::from_library(lib);
@@ -513,11 +289,7 @@ fn read_timed_subtitle(path: &std::path::Path, ui: UiLang) -> Result<Vec<Cue>> {
 impl AppView {
     fn set_ui_language(&mut self, ui: UiLang, window: &mut Window, cx: &mut Context<Self>) {
         self.ui_lang = ui;
-        for (key, placeholder, _, _) in input_fields(ui) {
-            self.inputs[key].update(cx, |input, cx| {
-                input.set_placeholder(placeholder, window, cx)
-            });
-        }
+        self.inputs.update_placeholders(ui, window, cx);
         cx.notify();
     }
 
@@ -528,39 +300,8 @@ impl AppView {
             this.rendered_images.clear(cx);
         })
         .detach();
-        let mut inputs = BTreeMap::new();
         let ui_lang = UiLang::from_library(&lib);
-        for (key, placeholder, multi, masked) in input_fields(ui_lang) {
-            inputs.insert(
-                key.into(),
-                cx.new(|cx| {
-                    let mut input = InputState::new(window, cx).placeholder(placeholder);
-                    if key == "question" {
-                        input = input.auto_grow(4, 10).soft_wrap(true);
-                    } else if key == "reference" {
-                        input = input.multi_line(true).rows(3).soft_wrap(true);
-                    } else if key == "audio_note" {
-                        input = input.multi_line(true).rows(5);
-                    } else if multi {
-                        input = input.multi_line(true).rows(3);
-                    }
-                    if key == "speaking_target_words" {
-                        input = input.validate(|value, _| {
-                            value.is_empty()
-                                || (value.bytes().all(|byte| byte.is_ascii_digit())
-                                    && value.parse::<usize>().is_ok_and(|count| {
-                                        (1..=clarora_gpui::speaking::MAX_TARGET_WORDS)
-                                            .contains(&count)
-                                    }))
-                        });
-                    }
-                    if masked {
-                        input = input.masked(true);
-                    }
-                    input
-                }),
-            );
-        }
+        let inputs = AppInputs::new(ui_lang, window, cx);
         let (timer, timer_warning, timer_completed) =
             match focus_timer::Timer::load(&lib, focus_timer::now_ms()) {
                 Ok(loaded) => (loaded.timer, loaded.warning, loaded.completed),
@@ -706,7 +447,7 @@ impl AppView {
             .detach();
         }
         this.audio.rename_subscription = Some(cx.subscribe_in(
-            &this.inputs["library_audio_name"],
+            &this.inputs[crate::InputKey::LibraryAudioName],
             window,
             |this, input, event, window, cx| {
                 if matches!(event, InputEvent::PressEnter { secondary: false })
@@ -721,7 +462,7 @@ impl AppView {
             },
         ));
         this.sentences.subscription = Some(cx.subscribe_in(
-            &this.inputs["sentence_query"],
+            &this.inputs[crate::InputKey::SentenceQuery],
             window,
             |this, input, event, window, cx| {
                 if this.page == "sentences"
@@ -835,7 +576,7 @@ impl AppView {
             this.card_filter = "all".into();
         }
         this.navigation_open = this.lib.setting("navigation_open").ok().as_deref() != Some("false");
-        for key in ["reference", "speaking_title"] {
+        for key in [InputKey::Reference, InputKey::SpeakingTitle] {
             cx.subscribe(&this.inputs[key], |_, _, event, cx| {
                 if matches!(event, InputEvent::Change) {
                     cx.notify();
@@ -843,13 +584,16 @@ impl AppView {
             })
             .detach();
         }
-        cx.subscribe(&this.inputs["focus_note"], |this, _, event, _| {
-            if matches!(event, InputEvent::Change) {
-                this.focus_note_close_saved = None;
-            }
-        })
+        cx.subscribe(
+            &this.inputs[crate::InputKey::FocusNote],
+            |this, _, event, _| {
+                if matches!(event, InputEvent::Change) {
+                    this.focus_note_close_saved = None;
+                }
+            },
+        )
         .detach();
-        for key in ["speaking_answer_draft", "speaking_target_words"] {
+        for key in [InputKey::SpeakingAnswerDraft, InputKey::SpeakingTargetWords] {
             cx.subscribe(&this.inputs[key], |this, _, event, cx| {
                 if matches!(event, InputEvent::Change) {
                     this.schedule_speaking_draft_save(cx);
@@ -924,7 +668,12 @@ impl AppView {
         if let Ok((profiles, active)) = backup::profiles(&this.lib)
             && let Some(profile) = profiles.iter().find(|profile| profile.id == active)
         {
-            this.set("storage_profile_name", profile.name.clone(), window, cx);
+            this.set(
+                crate::InputKey::StorageProfileName,
+                profile.name.clone(),
+                window,
+                cx,
+            );
         }
         let daily_limit = this
             .lib
@@ -933,20 +682,20 @@ impl AppView {
             .filter(|value| !value.trim().is_empty())
             .or_else(|| this.lib.setting("new_cards_per_day").ok())
             .unwrap_or_else(|| "20".into());
-        for (k, default) in [
-            ("provider", "s3"),
-            ("prefix", "clarora"),
-            ("path_style", "false"),
-            ("daily_limit", daily_limit.as_str()),
+        for (setting_key, input_key, default) in [
+            ("provider", InputKey::Provider, "s3"),
+            ("prefix", InputKey::Prefix, "clarora"),
+            ("path_style", InputKey::PathStyle, "false"),
+            ("daily_limit", InputKey::DailyLimit, daily_limit.as_str()),
         ] {
             let value = this
                 .lib
-                .setting(k)
+                .setting(setting_key)
                 .ok()
                 .filter(|s| !s.is_empty())
                 .unwrap_or(default.into());
-            if this.value(k, cx).is_empty() {
-                this.set(k, value, window, cx);
+            if this.value(input_key, cx).is_empty() {
+                this.set(input_key, value, window, cx);
             }
         }
         let view = cx.entity().downgrade();
@@ -963,7 +712,7 @@ impl AppView {
             if let Err(error) = this.flush_writing(cx) {
                 eprintln!("退出前写作草稿保存失败：{error:#}");
             }
-            let editor = this.value("question", cx);
+            let editor = this.value(crate::InputKey::Question, cx);
             this.chat.observe_draft(&editor);
             let draft_saved = this.chat.flush_async();
             let done = this.tasks.video_job.as_ref().map(|j| {
@@ -1057,39 +806,34 @@ impl AppView {
         }
         Ok(())
     }
-    fn value(&self, key: &str, cx: &App) -> String {
-        self.inputs
-            .get(key)
-            .map(|input| input.read(cx).value().to_string())
-            .unwrap_or_default()
+    fn value(&self, key: InputKey, cx: &App) -> String {
+        self.inputs[key].read(cx).value().to_string()
     }
     fn set(
         &self,
-        key: &str,
+        key: InputKey,
         value: impl Into<SharedString>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if let Some(input) = self.inputs.get(key) {
-            input.update(cx, |input, cx| input.set_value(value, window, cx));
-        }
+        self.inputs[key].update(cx, |input, cx| input.set_value(value, window, cx));
     }
     fn apply_ai_config(&self, config: &ai::Config, window: &mut Window, cx: &mut Context<Self>) {
         let (config, _) = ai::shared_settings(config.clone(), String::new(), String::new());
         for (k, v) in [
             (
-                "ai_provider",
+                InputKey::AiProvider,
                 if config.provider.is_empty() {
                     ai::PROVIDER_CUSTOM.to_string()
                 } else {
                     config.provider
                 },
             ),
-            ("base_url", config.base_url),
-            ("model", config.model),
-            ("vision_model", config.vision_model),
-            ("local_model", config.local_model),
-            ("engine", config.engine),
+            (InputKey::BaseUrl, config.base_url),
+            (InputKey::Model, config.model),
+            (InputKey::VisionModel, config.vision_model),
+            (InputKey::LocalModel, config.local_model),
+            (InputKey::Engine, config.engine),
         ] {
             self.set(k, v, window, cx);
         }
@@ -1104,26 +848,31 @@ impl AppView {
     ) {
         for (k, v) in [
             (
-                "provider",
+                InputKey::Provider,
                 if config.provider.is_empty() {
                     "s3".to_string()
                 } else {
                     config.provider.clone()
                 },
             ),
-            ("endpoint", config.endpoint.clone()),
-            ("region", config.region.clone()),
-            ("bucket", config.bucket.clone()),
-            ("access_key", config.access_key_id.clone()),
-            ("prefix", config.prefix.clone()),
-            ("path_style", config.path_style.to_string()),
-            ("secret_key", String::new()),
-            ("session_token", String::new()),
+            (InputKey::Endpoint, config.endpoint.clone()),
+            (InputKey::Region, config.region.clone()),
+            (InputKey::Bucket, config.bucket.clone()),
+            (InputKey::AccessKey, config.access_key_id.clone()),
+            (InputKey::Prefix, config.prefix.clone()),
+            (InputKey::PathStyle, config.path_style.to_string()),
+            (InputKey::SecretKey, String::new()),
+            (InputKey::SessionToken, String::new()),
         ] {
             self.set(k, v, window, cx);
         }
         if let Some(name) = profile_name {
-            self.set("storage_profile_name", name.to_string(), window, cx);
+            self.set(
+                crate::InputKey::StorageProfileName,
+                name.to_string(),
+                window,
+                cx,
+            );
         }
     }
     fn focus_phase_completed(&mut self, event: focus_timer::Event) {
@@ -1669,7 +1418,7 @@ impl AppView {
                 .join("\n"),
             "pdf" => self.reading.document_text.clone(),
             "ocr" => self.ocr.text.clone(),
-            "speaking" => self.value("reference", cx),
+            "speaking" => self.value(crate::InputKey::Reference, cx),
             "writing" => self
                 .writing
                 .as_ref()
@@ -1721,13 +1470,13 @@ impl AppView {
                 this.handle(action.clone(), window, cx)
             }))
     }
-    fn field(&self, key: &str, label: &str) -> impl IntoElement {
+    fn field(&self, key: InputKey, label: &str) -> impl IntoElement {
         div()
             .flex()
             .flex_col()
             .gap_2()
             .child(div().text_sm().child(label.to_string()))
-            .child(Input::new(self.inputs.get(key).unwrap()))
+            .child(Input::new(&self.inputs[key]))
     }
     fn transport_button(
         &self,

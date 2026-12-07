@@ -375,8 +375,8 @@ impl AppView {
 ",
                 ),
             "speaking" => {
-                let question = self.value("reference", cx);
-                let draft = self.value("speaking_answer_draft", cx);
+                let question = self.value(crate::InputKey::Reference, cx);
+                let draft = self.value(crate::InputKey::SpeakingAnswerDraft, cx);
                 if question.trim().is_empty() && draft.trim().is_empty() {
                     String::new()
                 } else {
@@ -533,7 +533,7 @@ impl AppView {
         self.assistant.error.clear();
         self.assistant.offer = None;
         self.open_assistant(window, cx);
-        self.inputs["question"].update(cx, |state, cx| state.focus(window, cx));
+        self.inputs[crate::InputKey::Question].update(cx, |state, cx| state.focus(window, cx));
         if let Some(notice) = notice {
             self.report_status(FeedbackKind::Info, notice);
         }
@@ -555,10 +555,10 @@ impl AppView {
             return;
         }
         let press = self.assistant.press.or(self.assistant.last_press);
-        let assistant_input_focused = self
-            .inputs
-            .get("question")
-            .is_some_and(|input| input.read(cx).focus_handle(cx).is_focused(window));
+        let assistant_input_focused = self.inputs[crate::InputKey::Question]
+            .read(cx)
+            .focus_handle(cx)
+            .is_focused(window);
         let source = if self.assistant.press.is_none() && assistant_input_focused {
             // Keyboard focus moved to the composer; stale video selections must
             // not be used for a shortcut quote.
@@ -985,7 +985,7 @@ impl AppView {
                     .id("assistant-question-click-target")
                     .flex_shrink_0()
                     .child(
-                        Input::new(&self.inputs["question"])
+                        Input::new(&self.inputs[crate::InputKey::Question])
                             .disabled(self.chat.running || self.chat.is_loading()),
                     )
                     .on_click(cx.listener(|this, event: &ClickEvent, window, cx| {
@@ -1001,13 +1001,14 @@ impl AppView {
                         {
                             return;
                         }
-                        let selectable = this.inputs["question"].update(cx, |state, cx| {
-                            if state.marked_text_range(window, cx).is_some() {
-                                return false;
-                            }
-                            state.focus(window, cx);
-                            true
-                        });
+                        let selectable =
+                            this.inputs[crate::InputKey::Question].update(cx, |state, cx| {
+                                if state.marked_text_range(window, cx).is_some() {
+                                    return false;
+                                }
+                                state.focus(window, cx);
+                                true
+                            });
                         if selectable {
                             window.dispatch_action(Box::new(gpui_component::input::SelectAll), cx);
                         }

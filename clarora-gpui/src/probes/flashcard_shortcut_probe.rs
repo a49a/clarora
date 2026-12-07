@@ -138,7 +138,7 @@ impl Flow {
         app.handle(Action::Page("flashcard".into()), window, cx);
         app.handle(Action::ReviewMode(self.due), window, cx);
         app.handle(Action::Filter(self.filter.clone()), window, cx);
-        app.set("question", self.question.clone(), window, cx);
+        app.set(crate::InputKey::Question, self.question.clone(), window, cx);
         if app.assistant_open != self.assistant_open {
             app.handle(Action::Assistant, window, cx);
         }
@@ -222,7 +222,7 @@ impl Flow {
             0 => {
                 app.media.player = Player::without_audio_device();
                 app.media.preloader = Player::without_audio_device();
-                self.question = app.value("question", cx);
+                self.question = app.value(crate::InputKey::Question, cx);
                 self.assistant_open = app.assistant_open;
                 self.assistant_enabled = app.assistant.enabled;
                 self.assistant_legacy = app.assistant.legacy;
@@ -336,8 +336,9 @@ impl Flow {
                 if !app.assistant_open {
                     app.handle(Action::Assistant, window, cx);
                 }
-                app.set("question", "", window, cx);
-                app.inputs["question"].update(cx, |input, cx| input.focus(window, cx));
+                app.set(crate::InputKey::Question, "", window, cx);
+                app.inputs[crate::InputKey::Question]
+                    .update(cx, |input, cx| input.focus(window, cx));
                 Self::draw(window, cx);
             }
             7 => Self::keys(window, cx, &["space"]),
@@ -346,9 +347,9 @@ impl Flow {
                     return Ok(false);
                 }
                 ensure!(
-                    app.value("question", cx) == " "
+                    app.value(crate::InputKey::Question, cx) == " "
                         && app.revealed
-                        && app.inputs["question"]
+                        && app.inputs[crate::InputKey::Question]
                             .read(cx)
                             .focus_handle(cx)
                             .is_focused(window),
@@ -373,7 +374,8 @@ impl Flow {
                 }
                 ensure!(app.revealed, "Space failed after review mode control");
                 self.note("review-mode selection returns keyboard to the flashcard");
-                app.inputs["question"].update(cx, |input, cx| input.focus(window, cx));
+                app.inputs[crate::InputKey::Question]
+                    .update(cx, |input, cx| input.focus(window, cx));
                 app.handle(Action::Flip, window, cx);
                 ensure!(
                     !app.revealed && window.focused(cx) == Some(app.focus.clone()),
@@ -387,7 +389,8 @@ impl Flow {
                 }
                 ensure!(app.revealed, "Space failed after explicit flip control");
                 self.note("explicit flip control returns keyboard to the flashcard");
-                app.inputs["question"].update(cx, |input, cx| input.focus(window, cx));
+                app.inputs[crate::InputKey::Question]
+                    .update(cx, |input, cx| input.focus(window, cx));
                 app.handle(Action::Filter("sentence".into()), window, cx);
                 ensure!(
                     window.focused(cx) == Some(app.focus.clone()),
@@ -568,8 +571,9 @@ impl Flow {
                 if !app.assistant_open {
                     app.handle(Action::Assistant, window, cx);
                 }
-                app.set("question", "", window, cx);
-                app.inputs["question"].update(cx, |input, cx| input.focus(window, cx));
+                app.set(crate::InputKey::Question, "", window, cx);
+                app.inputs[crate::InputKey::Question]
+                    .update(cx, |input, cx| input.focus(window, cx));
                 Self::draw(window, cx);
             }
             25 => Self::keys(window, cx, &["r"]),
@@ -579,7 +583,7 @@ impl Flow {
                 }
                 let state = app.media.player.snapshot();
                 ensure!(
-                    app.value("question", cx) == "r"
+                    app.value(crate::InputKey::Question, cx) == "r"
                         && state.load_revision == self.replay_revision
                         && state.paused
                         && (state.position - self.paused_position).abs() < 0.1,

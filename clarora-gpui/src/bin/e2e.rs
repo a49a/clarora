@@ -108,7 +108,7 @@ mod video_batch_translation;
 mod video_jobs;
 #[path = "support/video_library.rs"]
 mod video_library;
-#[path = "support/video_light_backup.rs"]
+#[path = "support/video_light_backup/mod.rs"]
 mod video_light_backup;
 #[path = "support/video_qa.rs"]
 mod video_qa;

@@ -455,8 +455,8 @@ impl Command {
                             app.media.session.loop_b = Some(b);
                             app.media.session.mode = PlaybackMode::Ab;
                             let (front, back) = subtitles::excerpt(&app.audio.cues, a, b);
-                            app.set("front", front, window, cx);
-                            app.set("back", back, window, cx);
+                            app.set(crate::InputKey::Front, front, window, cx);
+                            app.set(crate::InputKey::Back, back, window, cx);
                             app.media.player.command([
                                 "seek".into(),
                                 a.to_string(),
@@ -509,14 +509,14 @@ impl Command {
                         .find(|row| text(row, "id") == app.audio.current_id)
                         .map(|row| text(row, "note"))
                         .unwrap_or_default();
-                    app.set("audio_note", note, window, cx);
+                    app.set(crate::InputKey::AudioNote, note, window, cx);
                     app.audio.note_open = true;
                 }
             }
 
             Command::AudioNoteSave => {
                 ensure!(!app.audio.current_id.is_empty(), "请先选择音频");
-                let note = app.value("audio_note", cx);
+                let note = app.value(crate::InputKey::AudioNote, cx);
                 app.lib.set_audio_note(&app.audio.current_id, &note)?;
                 app.audio.note_open = false;
                 app.refresh();
@@ -738,7 +738,7 @@ impl Completed {
                 app.audio.library.filter = 0;
                 app.audio.library.tool.clear();
                 app.audio.library.pending_delete.clear();
-                app.set("library_search", "", window, cx);
+                app.set(crate::InputKey::LibrarySearch, "", window, cx);
                 app.refresh_view_data();
                 let mut message = format!(
                     "已从文件夹导入 {} 条音频到「{}」",
@@ -786,7 +786,7 @@ impl Completed {
                     app.audio.library.batch = false;
                     app.audio.library.filter = 0;
                     app.audio.library.show_sources = false;
-                    app.set("library_search", "", window, cx);
+                    app.set(crate::InputKey::LibrarySearch, "", window, cx);
                     if app.page == "listening" {
                         app.open_audio(&merged.row);
                         app.media.player.set("pause", "yes");

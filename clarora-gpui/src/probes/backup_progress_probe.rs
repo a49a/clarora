@@ -324,7 +324,7 @@ impl Probe {
         });
     }
     fn material_state(app: &AppView, cx: &App) -> Value {
-        json!({"page":app.page,"audio":app.audio.current_id,"video":app.video.path,"chat_context":app.chat.context,"chat_session":app.chat.id,"draft":app.value("question",cx),"data_revision":app.data.revision})
+        json!({"page":app.page,"audio":app.audio.current_id,"video":app.video.path,"chat_context":app.chat.context,"chat_session":app.chat.id,"draft":app.value(crate::InputKey::Question,cx),"data_revision":app.data.revision})
     }
     fn running(&mut self, app: &AppView, cx: &Context<AppView>) -> Result<()> {
         let cancel = app.tasks.cloud.cancel_token().with_context(|| {
@@ -482,7 +482,12 @@ impl Probe {
                     app,
                     cx,
                 )?;
-                app.set("question", "备份期间仍可独立提问", window, cx);
+                app.set(
+                    crate::InputKey::Question,
+                    "备份期间仍可独立提问",
+                    window,
+                    cx,
+                );
                 app.handle(Action::Chat, window, cx);
                 ensure!(
                     app.tasks.foreground.is_running(),
@@ -551,7 +556,12 @@ impl Probe {
                 if !app.cards_ready() || app.chat.is_loading() {
                     return Ok(false);
                 }
-                app.set("question", "后台备份完成时保留的当前问题草稿", window, cx);
+                app.set(
+                    crate::InputKey::Question,
+                    "后台备份完成时保留的当前问题草稿",
+                    window,
+                    cx,
+                );
                 self.material_guard = Some(Self::material_state(app, cx));
                 self.note(
                     "pending manifest acknowledgement remains running below 100",
@@ -762,7 +772,12 @@ impl Probe {
                 if app.chat.is_loading() {
                     return Ok(false);
                 }
-                app.set("question", "同步跨页后仍保留的问题草稿", window, cx);
+                app.set(
+                    crate::InputKey::Question,
+                    "同步跨页后仍保留的问题草稿",
+                    window,
+                    cx,
+                );
                 app.chat.observe_draft("同步跨页后仍保留的问题草稿");
                 self.running(app, cx)?;
                 self.note(
@@ -800,7 +815,7 @@ impl Probe {
                     "sync result or completed progress missing"
                 );
                 ensure!(
-                    app.value("question", cx) == "同步跨页后仍保留的问题草稿",
+                    app.value(crate::InputKey::Question, cx) == "同步跨页后仍保留的问题草稿",
                     "sync refreshed away active question draft"
                 );
                 self.note(

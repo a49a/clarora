@@ -78,7 +78,7 @@ impl AppView {
 
     fn sentence_composer(&self, cx: &mut Context<Self>) -> AnyElement {
         let editing = self.editing.is_some();
-        let front = self.value("front", cx);
+        let front = self.value(crate::InputKey::Front, cx);
         panel(cx)
             .child(
                 div()
@@ -111,8 +111,8 @@ impl AppView {
                             .ghost(),
                     ),
             )
-            .child(self.field("front", "原文 *"))
-            .child(self.field("back", "翻译（选填）"))
+            .child(self.field(crate::InputKey::Front, "原文 *"))
+            .child(self.field(crate::InputKey::Back, "翻译（选填）"))
             .child(
                 div()
                     .flex()

@@ -77,7 +77,8 @@ impl AppView {
                     .unwrap_or(1.),
             );
         }
-        let initial = self.speaking.current.is_none() && self.value("reference", cx).is_empty();
+        let initial = self.speaking.current.is_none()
+            && self.value(crate::InputKey::Reference, cx).is_empty();
         self.speaking.groups = groups;
         self.speaking.questions = questions;
         if initial && let Some(group) = self.speaking.groups.first() {
@@ -97,8 +98,8 @@ impl AppView {
 
     fn speaking_question_dirty(&self, cx: &App) -> bool {
         self.speaking.current.as_ref().is_some_and(|question| {
-            self.value("speaking_title", cx).trim() != question.title
-                || self.value("reference", cx) != question.text
+            self.value(crate::InputKey::SpeakingTitle, cx).trim() != question.title
+                || self.value(crate::InputKey::Reference, cx) != question.text
                 || self.speaking_translation(cx) != question.translation.as_deref()
                 || !matches!(self.speaking.audio_edit, AudioEdit::Keep)
         })
@@ -106,7 +107,7 @@ impl AppView {
 
     fn speaking_draft_dirty(&self, cx: &App) -> bool {
         self.speaking.current.as_ref().is_some_and(|question| {
-            self.inputs["speaking_answer_draft"]
+            self.inputs[crate::InputKey::SpeakingAnswerDraft]
                 .read(cx)
                 .value()
                 .as_ref()
@@ -116,7 +117,7 @@ impl AppView {
     }
 
     fn speaking_target_words(&self, cx: &App) -> Option<usize> {
-        self.inputs["speaking_target_words"]
+        self.inputs[crate::InputKey::SpeakingTargetWords]
             .read(cx)
             .value()
             .as_ref()
@@ -147,7 +148,7 @@ impl AppView {
             return Ok(());
         }
         ensure!(!self.speaking.saving, "口语题目正在保存，请稍候");
-        let answer = self.value("speaking_answer_draft", cx);
+        let answer = self.value(crate::InputKey::SpeakingAnswerDraft, cx);
         let target_words = self.speaking_target_words(cx);
         speaking::validate_target_words(target_words)?;
         let question = self.speaking.current.as_mut().unwrap();
@@ -212,16 +213,26 @@ impl AppView {
             .review_scroll
             .set_offset(point(px(0.), px(0.)));
         self.speaking.editing_title = false;
-        self.set("speaking_title", question.title.clone(), window, cx);
-        self.set("reference", question.text.clone(), window, cx);
         self.set(
-            "speaking_answer_draft",
+            crate::InputKey::SpeakingTitle,
+            question.title.clone(),
+            window,
+            cx,
+        );
+        self.set(
+            crate::InputKey::Reference,
+            question.text.clone(),
+            window,
+            cx,
+        );
+        self.set(
+            crate::InputKey::SpeakingAnswerDraft,
             question.answer_draft.clone(),
             window,
             cx,
         );
         self.set(
-            "speaking_target_words",
+            crate::InputKey::SpeakingTargetWords,
             question
                 .target_words
                 .map_or_else(String::new, |count| count.to_string()),
@@ -338,7 +349,7 @@ impl AppView {
             .find(|question| question.group_id == id)
             .cloned();
         self.speaking.editing_group_tags = false;
-        self.set("speaking_group_tag", "", window, cx);
+        self.set(crate::InputKey::SpeakingGroupTag, "", window, cx);
         self.set_speaking_question(
             saved.unwrap_or_else(|| Question::draft(id.to_owned())),
             window,
@@ -356,8 +367,8 @@ impl AppView {
             name = format!("{date} ({index})");
         }
         self.speaking.creating_group = true;
-        self.set("speaking_group", name, window, cx);
-        self.inputs["speaking_group"].update(cx, |input, cx| input.focus(window, cx));
+        self.set(crate::InputKey::SpeakingGroup, name, window, cx);
+        self.inputs[crate::InputKey::SpeakingGroup].update(cx, |input, cx| input.focus(window, cx));
         cx.notify();
     }
 
@@ -366,7 +377,7 @@ impl AppView {
             cx.notify();
             return;
         }
-        match speaking::create_group(&self.lib, &self.value("speaking_group", cx)) {
+        match speaking::create_group(&self.lib, &self.value(crate::InputKey::SpeakingGroup, cx)) {
             Ok(group) => {
                 let id = group.id.clone();
                 self.speaking.groups.insert(0, group);
@@ -428,7 +439,7 @@ impl AppView {
                 .map(|question| question.group_id.clone())
         {
             self.set_speaking_question(Question::draft(group_id), window, cx);
-            self.inputs["reference"].update(cx, |input, cx| input.focus(window, cx));
+            self.inputs[crate::InputKey::Reference].update(cx, |input, cx| input.focus(window, cx));
         }
         cx.notify();
     }
@@ -494,10 +505,10 @@ impl AppView {
         let Some(mut question) = self.speaking.current.clone() else {
             return;
         };
-        question.title = self.value("speaking_title", cx);
-        question.answer_draft = self.value("speaking_answer_draft", cx);
+        question.title = self.value(crate::InputKey::SpeakingTitle, cx);
+        question.answer_draft = self.value(crate::InputKey::SpeakingAnswerDraft, cx);
         question.target_words = self.speaking_target_words(cx);
-        question.text = self.value("reference", cx);
+        question.text = self.value(crate::InputKey::Reference, cx);
         question.translation = self.speaking_translation(cx).map(str::to_owned);
         let lib = self.lib.clone();
         let audio = self.speaking.audio_edit.clone();
@@ -559,8 +570,8 @@ impl AppView {
         if self.speaking_locked() || self.speaking.current.is_none() {
             return;
         }
-        let draft = self.value("speaking_answer_draft", cx);
-        let validation = if self.value("reference", cx).trim().is_empty() {
+        let draft = self.value(crate::InputKey::SpeakingAnswerDraft, cx);
+        let validation = if self.value(crate::InputKey::Reference, cx).trim().is_empty() {
             Err(anyhow::anyhow!("请先输入或提取题目文字"))
         } else if draft.trim().is_empty() {
             Err(anyhow::anyhow!("请先填写作答草稿"))
@@ -804,7 +815,7 @@ impl AppView {
             !self.tasks.foreground.is_running(),
             "请先完成或取消当前任务再生成读音"
         );
-        let text = self.inputs["speaking_answer_draft"]
+        let text = self.inputs[crate::InputKey::SpeakingAnswerDraft]
             .read(cx)
             .value()
             .to_string();
@@ -835,7 +846,7 @@ impl AppView {
     }
 
     pub(super) fn finish_speaking_draft_audio(&mut self, path: PathBuf, cx: &mut Context<Self>) {
-        let current = self.inputs["speaking_answer_draft"]
+        let current = self.inputs[crate::InputKey::SpeakingAnswerDraft]
             .read(cx)
             .value()
             .to_string();
@@ -926,7 +937,12 @@ impl AppView {
 
     fn speaking_translation(&self, cx: &App) -> Option<&str> {
         let (source, text) = self.speaking.translation.as_ref()?;
-        (self.inputs["reference"].read(cx).value().as_ref() == source).then_some(text.as_str())
+        (self.inputs[crate::InputKey::Reference]
+            .read(cx)
+            .value()
+            .as_ref()
+            == source)
+            .then_some(text.as_str())
     }
 
     fn start_speaking_text_task(&mut self, translate: bool, cx: &mut Context<Self>) {
@@ -943,7 +959,7 @@ impl AppView {
         };
         let title;
         if translate {
-            let source = self.value("reference", cx);
+            let source = self.value(crate::InputKey::Reference, cx);
             if source.trim().is_empty() {
                 return;
             }
@@ -1007,16 +1023,16 @@ impl AppView {
         }
         match result {
             PromptText::Transcript(text) => {
-                if self.value("reference", cx) != text {
+                if self.value(crate::InputKey::Reference, cx) != text {
                     self.speaking.translation = None;
-                    self.set("reference", text, window, cx);
+                    self.set(crate::InputKey::Reference, text, window, cx);
                 }
             }
             PromptText::ImageText(text) => {
                 if self.page != "speaking" {
                     return;
                 }
-                let existing = self.value("reference", cx);
+                let existing = self.value(crate::InputKey::Reference, cx);
                 let draft = if existing.trim().is_empty() {
                     text.trim().to_owned()
                 } else {
@@ -1029,8 +1045,9 @@ impl AppView {
                     );
                     return;
                 }
-                self.set("reference", draft, window, cx);
-                self.inputs["reference"].update(cx, |input, cx| input.focus(window, cx));
+                self.set(crate::InputKey::Reference, draft, window, cx);
+                self.inputs[crate::InputKey::Reference]
+                    .update(cx, |input, cx| input.focus(window, cx));
                 self.report_status(
                     FeedbackKind::Info,
                     "图片文字已填入题面，可修改后保存".into(),
@@ -1039,7 +1056,7 @@ impl AppView {
                 return;
             }
             PromptText::Translation { source, text } => {
-                if self.value("reference", cx) != source {
+                if self.value(crate::InputKey::Reference, cx) != source {
                     return;
                 }
                 let saved_text = self
@@ -1088,8 +1105,13 @@ impl AppView {
             window,
             cx,
         )?;
-        self.set("question", speaking::GROUP_REVIEW_PROMPT, window, cx);
-        self.inputs["question"].update(cx, |state, cx| state.focus(window, cx));
+        self.set(
+            crate::InputKey::Question,
+            speaking::GROUP_REVIEW_PROMPT,
+            window,
+            cx,
+        );
+        self.inputs[crate::InputKey::Question].update(cx, |state, cx| state.focus(window, cx));
         self.report_status(
             FeedbackKind::Info,
             "已加入整组作答引用并填好批改要求，确认后可发送".into(),
@@ -1177,7 +1199,7 @@ impl AppView {
             Ok(group) => {
                 self.update_speaking_group(group);
                 if add {
-                    self.set("speaking_group_tag", "", window, cx);
+                    self.set(crate::InputKey::SpeakingGroupTag, "", window, cx);
                 }
                 if self.speaking_tag_filter().is_none() {
                     self.speaking.tag_filter = None;
@@ -1239,10 +1261,9 @@ impl AppView {
             );
         }
         tags.child(
-            div()
-                .w(px(164.))
-                .max_w_full()
-                .child(Input::new(&self.inputs["speaking_group_tag"]).disabled(locked)),
+            div().w(px(164.)).max_w_full().child(
+                Input::new(&self.inputs[crate::InputKey::SpeakingGroupTag]).disabled(locked),
+            ),
         )
         .child(
             Button::new("speaking-add-group-tag")
@@ -1251,7 +1272,7 @@ impl AppView {
                 .label("添加标签")
                 .disabled(locked)
                 .on_click(cx.listener(move |this, _, window, cx| {
-                    let tag = this.value("speaking_group_tag", cx);
+                    let tag = this.value(crate::InputKey::SpeakingGroupTag, cx);
                     if !tag.trim().is_empty() {
                         this.edit_speaking_group_tag(&group_id, &tag, true, window, cx);
                     }

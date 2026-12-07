@@ -115,18 +115,23 @@ impl Command {
             }
 
             Command::SelectAiProvider(provider) => {
-                let previous = app.value("ai_provider", cx);
+                let previous = app.value(crate::InputKey::AiProvider, cx);
                 let provider = match provider.as_str() {
                     ai::PROVIDER_OPENCODE_GO => ai::PROVIDER_OPENCODE_GO,
                     ai::PROVIDER_DEEPSEEK => ai::PROVIDER_DEEPSEEK,
                     _ => ai::PROVIDER_CUSTOM,
                 };
-                app.set("ai_provider", provider, window, cx);
+                app.set(crate::InputKey::AiProvider, provider, window, cx);
                 match provider {
                     ai::PROVIDER_OPENCODE_GO => {
-                        app.set("base_url", ai::OPENCODE_GO_BASE_URL, window, cx);
+                        app.set(
+                            crate::InputKey::BaseUrl,
+                            ai::OPENCODE_GO_BASE_URL,
+                            window,
+                            cx,
+                        );
                         if previous != provider {
-                            app.set("model", "deepseek-v4.1-flash", window, cx);
+                            app.set(crate::InputKey::Model, "deepseek-v4.1-flash", window, cx);
                         }
                         app.report_status(
                             FeedbackKind::Info,
@@ -134,9 +139,9 @@ impl Command {
                         );
                     }
                     ai::PROVIDER_DEEPSEEK => {
-                        app.set("base_url", ai::DEEPSEEK_BASE_URL, window, cx);
+                        app.set(crate::InputKey::BaseUrl, ai::DEEPSEEK_BASE_URL, window, cx);
                         if previous != provider {
-                            app.set("model", "deepseek-flash", window, cx);
+                            app.set(crate::InputKey::Model, "deepseek-flash", window, cx);
                         }
                         app.report_status(
                             FeedbackKind::Info,
@@ -190,9 +195,9 @@ impl Command {
             }
 
             Command::SaveAi => {
-                let provider = app.value("ai_provider", cx);
+                let provider = app.value(crate::InputKey::AiProvider, cx);
                 let old = ai::load_config(&app.lib).unwrap_or_default();
-                let base_url = app.value("base_url", cx);
+                let base_url = app.value(crate::InputKey::BaseUrl, cx);
                 let old_provider = if old.provider.trim().is_empty() {
                     ai::PROVIDER_CUSTOM
                 } else {
@@ -207,15 +212,15 @@ impl Command {
                 let config = ai::Config {
                     provider: provider.clone(),
                     base_url,
-                    model: app.value("model", cx),
-                    vision_model: app.value("vision_model", cx),
+                    model: app.value(crate::InputKey::Model, cx),
+                    vision_model: app.value(crate::InputKey::VisionModel, cx),
                     local_model: old.local_model,
                     engine: old.engine,
                     asr_base_url: old.asr_base_url,
                     asr_model: old.asr_model,
                     ..Default::default()
                 };
-                let key = app.value("chat_key", cx);
+                let key = app.value(crate::InputKey::ChatKey, cx);
                 require_preset_key(app, &provider, &key)?;
                 ensure!(
                     !key.trim().is_empty() || same_service,
@@ -235,14 +240,14 @@ impl Command {
             }
 
             Command::SaveTranscription => {
-                let engine = app.value("engine", cx);
+                let engine = app.value(crate::InputKey::Engine, cx);
                 ensure!(
                     matches!(engine.as_str(), "local" | "compatible"),
                     "请选择本机或远端转写"
                 );
                 let mut config = ai::load_config(&app.lib).unwrap_or_default();
                 config.engine = engine.clone();
-                config.local_model = app.value("local_model", cx);
+                config.local_model = app.value(crate::InputKey::LocalModel, cx);
                 if engine == "local" {
                     ensure!(!config.local_model.trim().is_empty(), "请选择本地转写模型");
                 } else {
@@ -308,7 +313,7 @@ impl Command {
             }
 
             Command::SaveDailyLimit => {
-                let limit = app.value("daily_limit", cx);
+                let limit = app.value(crate::InputKey::DailyLimit, cx);
                 let limit: usize = limit.parse().context("每日新卡上限无效")?;
                 ensure!((1..=1000).contains(&limit), "每日新卡上限需为 1 至 1000");
                 let mut db = app.lib.db()?;
@@ -326,22 +331,22 @@ impl Command {
 
             Command::SaveAiProfile => {
                 ensure_ai_idle(app)?;
-                let name = app.value("ai_profile_name", cx);
+                let name = app.value(crate::InputKey::AiProfileName, cx);
                 ensure!(!name.trim().is_empty(), "请先填写配置名称");
-                let provider = app.value("ai_provider", cx);
+                let provider = app.value(crate::InputKey::AiProvider, cx);
                 let old = ai::load_config(&app.lib).unwrap_or_default();
                 let config = ai::Config {
                     provider: provider.clone(),
-                    base_url: app.value("base_url", cx),
-                    model: app.value("model", cx),
-                    vision_model: app.value("vision_model", cx),
+                    base_url: app.value(crate::InputKey::BaseUrl, cx),
+                    model: app.value(crate::InputKey::Model, cx),
+                    vision_model: app.value(crate::InputKey::VisionModel, cx),
                     local_model: old.local_model,
                     engine: old.engine,
                     asr_base_url: old.asr_base_url,
                     asr_model: old.asr_model,
                     ..Default::default()
                 };
-                let key = app.value("chat_key", cx);
+                let key = app.value(crate::InputKey::ChatKey, cx);
                 require_preset_key(app, &provider, &key)?;
                 app.begin("正在保存并切换 AI 配置…", move |lib, _, _| {
                     let profile = ai::save_profile(&lib, &name, config, &key)?;
@@ -366,7 +371,7 @@ impl Command {
                     .unwrap_or_default();
                 let config = ai::select_profile(&app.lib, &id)?;
                 app.apply_ai_config(&config, window, cx);
-                app.set("ai_profile_name", name.clone(), window, cx);
+                app.set(crate::InputKey::AiProfileName, name.clone(), window, cx);
                 app.report_status(
                     FeedbackKind::Info,
                     if name.is_empty() {
@@ -471,17 +476,17 @@ impl Command {
                 app.cloud.versions.clear();
                 app.cloud.status.clear();
                 let config = backup::StorageConfig {
-                    provider: app.value("provider", cx),
-                    endpoint: app.value("endpoint", cx),
-                    region: app.value("region", cx),
-                    bucket: app.value("bucket", cx),
-                    access_key_id: app.value("access_key", cx),
-                    prefix: app.value("prefix", cx),
-                    path_style: app.value("path_style", cx) == "true",
+                    provider: app.value(crate::InputKey::Provider, cx),
+                    endpoint: app.value(crate::InputKey::Endpoint, cx),
+                    region: app.value(crate::InputKey::Region, cx),
+                    bucket: app.value(crate::InputKey::Bucket, cx),
+                    access_key_id: app.value(crate::InputKey::AccessKey, cx),
+                    prefix: app.value(crate::InputKey::Prefix, cx),
+                    path_style: app.value(crate::InputKey::PathStyle, cx) == "true",
                     credential_id: String::new(),
                 };
-                let key = app.value("secret_key", cx);
-                let token = app.value("session_token", cx);
+                let key = app.value(crate::InputKey::SecretKey, cx);
+                let token = app.value(crate::InputKey::SessionToken, cx);
                 app.begin("正在保存存储凭证…", move |lib, _, _| {
                     backup::Storage::save(&lib, config, &key, &token)?;
                     Ok(Outcome::Message(format!(
@@ -504,19 +509,19 @@ impl Command {
                     !app.tasks.foreground.is_running(),
                     "请先完成当前任务再保存存储配置"
                 );
-                let name = app.value("storage_profile_name", cx);
+                let name = app.value(crate::InputKey::StorageProfileName, cx);
                 let config = backup::StorageConfig {
-                    provider: app.value("provider", cx),
-                    endpoint: app.value("endpoint", cx),
-                    region: app.value("region", cx),
-                    bucket: app.value("bucket", cx),
-                    access_key_id: app.value("access_key", cx),
-                    prefix: app.value("prefix", cx),
-                    path_style: app.value("path_style", cx) == "true",
+                    provider: app.value(crate::InputKey::Provider, cx),
+                    endpoint: app.value(crate::InputKey::Endpoint, cx),
+                    region: app.value(crate::InputKey::Region, cx),
+                    bucket: app.value(crate::InputKey::Bucket, cx),
+                    access_key_id: app.value(crate::InputKey::AccessKey, cx),
+                    prefix: app.value(crate::InputKey::Prefix, cx),
+                    path_style: app.value(crate::InputKey::PathStyle, cx) == "true",
                     credential_id: String::new(),
                 };
-                let key = app.value("secret_key", cx);
-                let token = app.value("session_token", cx);
+                let key = app.value(crate::InputKey::SecretKey, cx);
+                let token = app.value(crate::InputKey::SessionToken, cx);
                 app.cloud.plan = None;
                 app.cloud.versions.clear();
                 app.cloud.status.clear();
@@ -570,7 +575,7 @@ impl Command {
                 );
                 let id = app.data.active_storage_profile.clone();
                 ensure!(!id.is_empty(), "请先选择一个存储配置");
-                let name = app.value("storage_profile_name", cx);
+                let name = app.value(crate::InputKey::StorageProfileName, cx);
                 let profile = backup::Storage::rename_profile(&app.lib, &id, &name)?;
                 app.report_status(
                     FeedbackKind::Info,
@@ -661,8 +666,8 @@ impl Command {
                 );
                 let config =
                     ai::select_local_model(&app.lib, &model).context("无法保存模型选择")?;
-                app.set("local_model", model, window, cx);
-                app.set("engine", "local", window, cx);
+                app.set(crate::InputKey::LocalModel, model, window, cx);
+                app.set(crate::InputKey::Engine, "local", window, cx);
                 app.data.saved_ai = Some(config);
                 app.refresh_view_data();
             }

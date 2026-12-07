@@ -600,7 +600,7 @@ impl AppView {
                     .overflow_y_scroll()
                     .p_5()
                     .child(self.field(
-                        "audio_note",
+                        crate::InputKey::AudioNote,
                         ui.text("这条音频的笔记内容", "Notas para este audio"),
                     )),
             )
@@ -1640,15 +1640,14 @@ impl AppView {
                     div()
                         .flex()
                         .gap_3()
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .child(self.field("front", ui.text("片段原文", "Texto original"))),
-                        )
-                        .child(div().flex_1().min_w_0().child(
-                            self.field("back", ui.text("片段翻译", "Traducción del fragmento")),
-                        )),
+                        .child(div().flex_1().min_w_0().child(self.field(
+                            crate::InputKey::Front,
+                            ui.text("片段原文", "Texto original"),
+                        )))
+                        .child(div().flex_1().min_w_0().child(self.field(
+                            crate::InputKey::Back,
+                            ui.text("片段翻译", "Traducción del fragmento"),
+                        ))),
                 );
             }
         }
@@ -1812,8 +1811,8 @@ impl AppView {
             } else {
                 ui.text("首次下载约 334 MiB，下载后可离线生成；需安装 clarora-tts 运行程序", "Descarga inicial de unos 334 MiB. Se requiere el motor clarora-tts.")
             }))
-            .child(self.field("tts_name", ui.text("音频名称（留空自动命名）", "Nombre del audio (opcional)")))
-            .child(self.field("tts_text", ui.text("要合成的文字", "Texto para sintetizar")))
+            .child(self.field(crate::InputKey::TtsName, ui.text("音频名称（留空自动命名）", "Nombre del audio (opcional)")))
+            .child(self.field(crate::InputKey::TtsText, ui.text("要合成的文字", "Texto para sintetizar")))
             .child(
                 div()
                     .flex()

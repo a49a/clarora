@@ -321,7 +321,7 @@ impl AppView {
                     ),
             );
         }
-        let body = self.value("focus_note", cx);
+        let body = self.value(crate::InputKey::FocusNote, cx);
         let length = body.chars().count();
         let over_limit = length > focus_notes::MAX_CHARS;
         div()
@@ -338,7 +338,7 @@ impl AppView {
             .flex()
             .flex_col()
             .gap_2()
-            .child(Input::new(&self.inputs["focus_note"]).h(px(84.)))
+            .child(Input::new(&self.inputs[crate::InputKey::FocusNote]).h(px(84.)))
             .child(
                 div()
                     .flex()

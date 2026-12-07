@@ -81,7 +81,7 @@ impl AppView {
                     .text_color(cx.theme().muted_foreground)
                     .child(ui.text("粘贴公开推文链接，把正文保存为本机书籍；长文或带图推文会生成图文 EPUB 并下载插图，视频不会下载。", "Pega el enlace de una publicación pública para guardarla como libro. Los textos largos o con imágenes se guardan en EPUB con ilustraciones.")),
             )
-            .child(self.field("document_url", "https://x.com/user/status/…"))
+            .child(self.field(crate::InputKey::DocumentUrl, "https://x.com/user/status/…"))
             .child(
                 div()
                     .flex()
@@ -91,7 +91,7 @@ impl AppView {
                         self.button(
                             "document-url-import",
                             ui.text("导入链接", "Importar enlace"),
-                            Action::ImportDocumentUrl(self.value("document_url", cx)),
+                            Action::ImportDocumentUrl(self.value(crate::InputKey::DocumentUrl, cx)),
                             cx,
                         )
                         .primary()

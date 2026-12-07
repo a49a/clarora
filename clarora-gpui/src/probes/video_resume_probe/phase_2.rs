@@ -791,7 +791,7 @@ impl Probe {
                     app.assistant.enabled,
                     app.assistant_open,
                     app.assistant.legacy,
-                    app.value("question", cx),
+                    app.value(crate::InputKey::Question, cx),
                 ));
                 app.open_assistant(window, cx);
                 self.advance();

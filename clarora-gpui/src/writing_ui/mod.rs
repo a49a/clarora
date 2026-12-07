@@ -91,7 +91,12 @@ pub(super) mod paste_probe {
                         .text
                         .contains("The current draft remains editable.")
                 );
-                ensure!(app.inputs["question"].read(cx).value().is_empty());
+                ensure!(
+                    app.inputs[crate::InputKey::Question]
+                        .read(cx)
+                        .value()
+                        .is_empty()
+                );
                 let persisted: Vec<clarora_gpui::assistant::Reference> =
                     serde_json::from_str(&app.lib.setting("assistant_reference_draft")?)?;
                 ensure!(persisted == app.assistant.references);

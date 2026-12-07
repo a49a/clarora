@@ -270,7 +270,7 @@ impl Probe {
                 self.note("原生Page/Practice/LibrarySelect与后台预览", app)?;
                 app.handle(Action::AudioNote, window, cx);
                 ensure!(app.audio.note_open, "音频笔记未打开");
-                app.set("audio_note", "原生音频笔记", window, cx);
+                app.set(crate::InputKey::AudioNote, "原生音频笔记", window, cx);
                 app.handle(Action::AudioNoteSave, window, cx);
                 ensure!(
                     !app.audio.note_open
@@ -282,14 +282,14 @@ impl Probe {
                 self.note("原生音频笔记打开/保存/收起", app)?;
                 app.handle(Action::Audio(AUDIO_A.into()), window, cx);
                 ensure!(app.chat.is_loading(), "材料切换未提交异步会话请求");
-                app.set("question", "读取中不应发送", window, cx);
+                app.set(crate::InputKey::Question, "读取中不应发送", window, cx);
                 app.handle(Action::Chat, window, cx);
                 ensure!(
                     !app.chat.running && !app.tasks.foreground.is_running(),
                     "读取中发送handler启动了旧材料请求"
                 );
                 self.note("会话读取中发送handler保护", app)?;
-                app.set("question", "", window, cx);
+                app.set(crate::InputKey::Question, "", window, cx);
                 self.advance();
             }
             3 => {
@@ -394,7 +394,7 @@ impl Probe {
                 if !Self::chat_ready(app, cx) || app.chat.context != context(AUDIO_B) {
                     return Ok(());
                 }
-                app.set("question", DRAFT_B, window, cx);
+                app.set(crate::InputKey::Question, DRAFT_B, window, cx);
                 app.handle(Action::Audio(AUDIO_A.into()), window, cx);
                 self.advance();
             }
@@ -402,7 +402,7 @@ impl Probe {
                 if !Self::chat_ready(app, cx) || app.chat.context != context(AUDIO_A) {
                     return Ok(());
                 }
-                app.set("question", DRAFT_A, window, cx);
+                app.set(crate::InputKey::Question, DRAFT_A, window, cx);
                 app.handle(Action::ChatSession(String::new()), window, cx);
                 app.handle(Action::SaveAnswer, window, cx);
                 ensure!(
@@ -415,7 +415,7 @@ impl Probe {
             9 => {
                 if !Self::chat_ready(app, cx)
                     || !app.chat.id.is_empty()
-                    || !app.value("question", cx).is_empty()
+                    || !app.value(crate::InputKey::Question, cx).is_empty()
                 {
                     return Ok(());
                 }
@@ -432,7 +432,7 @@ impl Probe {
                     "选择已有会话未恢复原材料回答"
                 );
                 self.note("选择已有材料会话异步恢复", app)?;
-                app.set("question", DRAFT_A, window, cx);
+                app.set(crate::InputKey::Question, DRAFT_A, window, cx);
                 app.handle(Action::Audio(AUDIO_B.into()), window, cx);
                 self.advance();
             }
@@ -441,9 +441,9 @@ impl Probe {
                     return Ok(());
                 }
                 ensure!(
-                    app.value("question", cx) == DRAFT_B,
+                    app.value(crate::InputKey::Question, cx) == DRAFT_B,
                     "InputState B草稿切回未恢复/串材料：{}",
-                    app.value("question", cx)
+                    app.value(crate::InputKey::Question, cx)
                 );
                 self.note("真实InputState材料B草稿恢复", app)?;
                 app.lib.db()?.execute_batch(
@@ -476,9 +476,9 @@ impl Probe {
                     return Ok(());
                 }
                 ensure!(
-                    app.value("question", cx) == DRAFT_A,
+                    app.value(crate::InputKey::Question, cx) == DRAFT_A,
                     "InputState A草稿切回未恢复/串材料：{}",
-                    app.value("question", cx)
+                    app.value(crate::InputKey::Question, cx)
                 );
                 ensure!(self.fault_observed.is_some(), "未触发故障/backoff验证");
                 self.note(
@@ -516,7 +516,7 @@ impl Probe {
                     window,
                     cx,
                 )?;
-                app.set("question", "解释 fresh 的用法", window, cx);
+                app.set(crate::InputKey::Question, "解释 fresh 的用法", window, cx);
                 app.handle(Action::Chat, window, cx);
                 ensure!(app.chat.running, "全局问答没有启动");
                 app.handle(Action::Page("pdf".into()), window, cx);
@@ -537,7 +537,7 @@ impl Probe {
                 }
                 ensure!(
                     app.chat.context == clarora_gpui::assistant::CONTEXT
-                        && app.value("question", cx) == "解释 fresh 的用法",
+                        && app.value(crate::InputKey::Question, cx) == "解释 fresh 的用法",
                     "切页丢失全局草稿"
                 );
                 ensure!(
@@ -574,7 +574,7 @@ impl Probe {
                 }
                 ensure!(
                     app.assistant.references.is_empty()
-                        && app.value("question", cx).is_empty()
+                        && app.value(crate::InputKey::Question, cx).is_empty()
                         && app.assistant.pending.is_none(),
                     "新对话未清理旧问题或引用"
                 );
@@ -583,8 +583,14 @@ impl Probe {
                     app.handle(Action::Assistant, window, cx);
                 }
                 app.handle(Action::Page("speaking".into()), window, cx);
-                app.set("speaking_answer_draft", SELECTED_TEXT, window, cx);
-                app.inputs["speaking_answer_draft"].update(cx, |state, cx| state.focus(window, cx));
+                app.set(
+                    crate::InputKey::SpeakingAnswerDraft,
+                    SELECTED_TEXT,
+                    window,
+                    cx,
+                );
+                app.inputs[crate::InputKey::SpeakingAnswerDraft]
+                    .update(cx, |state, cx| state.focus(window, cx));
                 Self::draw_after_update(window, cx);
                 self.advance();
             }
@@ -600,7 +606,7 @@ impl Probe {
                 if self.stage_started.elapsed() < Duration::from_millis(100) {
                     return Ok(());
                 }
-                let selection = app.inputs["speaking_answer_draft"]
+                let selection = app.inputs[crate::InputKey::SpeakingAnswerDraft]
                     .update(cx, |state, cx| state.selected_text_range(false, window, cx));
                 ensure!(
                     selection.as_ref().is_some_and(|s| !s.range.is_empty()),
@@ -640,9 +646,10 @@ impl Probe {
                     "非绘制回调选区交接/UTF-8实际InputState复制/固定引用/剪贴板还原",
                     app,
                 )?;
-                app.set("question", "No selection here.", window, cx);
+                app.set(crate::InputKey::Question, "No selection here.", window, cx);
                 app.assistant.offer = None;
-                app.inputs["question"].update(cx, |state, cx| state.focus(window, cx));
+                app.inputs[crate::InputKey::Question]
+                    .update(cx, |state, cx| state.focus(window, cx));
                 self.advance();
             }
             23 => {
@@ -727,7 +734,7 @@ impl Probe {
                 if !Self::chat_ready(app, cx) || app.chat.context != context(AUDIO_A) {
                     return Ok(());
                 }
-                app.set("question", LAST_DRAFT, window, cx);
+                app.set(crate::InputKey::Question, LAST_DRAFT, window, cx);
                 self.closing = true;
                 self.advance();
                 if self.global_quit {
