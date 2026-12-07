@@ -282,6 +282,9 @@ backup_progress_native::run(output, results)
 let lib = Library::open(output.join(format!("reliability-{}", data::id())))?;
         reliability(&lib, results)
     },
+    "--history-properties-only",0,0 => {
+history_properties::run(output, results)
+    },
 }
 scenarios! {WORKERS; output,args,_results;
     "--asr-models-worker",0,0 => {asr_models::worker(output)},

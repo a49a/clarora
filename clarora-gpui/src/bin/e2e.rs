@@ -58,6 +58,8 @@ mod focus_mode_native;
 mod focus_timer;
 #[path = "support/gpu_memory.rs"]
 mod gpu_memory;
+#[path = "support/history_properties.rs"]
+mod history_properties;
 #[path = "support/kokoro.rs"]
 mod kokoro;
 #[path = "support/media_release.rs"]
@@ -405,6 +407,7 @@ fn run(output: &Path, results: &mut Vec<Value>) -> Result<()> {
     playback_session_native::run(&root, results)?;
     ui_controller::chatgpt(&root, results)?;
     gpu_memory::run(&root, results)?;
+    history_properties::run(&root, results)?;
     runtime_stability::run(&root, results, 32)?;
     ui_controller::run(&root, results)?;
     subtitle_workbench_native::run(&root, results)?;

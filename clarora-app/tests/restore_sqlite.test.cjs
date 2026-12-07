@@ -36,7 +36,7 @@ const BACKUP_FILES = {
 };
 const FILE_CONTENTS = { 'snapshots/bk1/a/0.bin': 'AUDIO-BYTES', 'snapshots/bk1/b/0.bin': 'SUBTITLE-BYTES' };
 
-function setup() {
+function setup(options = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'clarora-sqlite-'));
   const documents = path.join(dir, 'Documents') + path.sep;
   fs.mkdirSync(documents, { recursive: true });
@@ -65,18 +65,18 @@ function setup() {
       },
     }),
   };
+  let manifest = options.manifest ?? { version: 2, id: 'bk1', createdAt: 't0', data: BACKUP_DATA, files: BACKUP_FILES };
+  let contents = options.contents ?? FILE_CONTENTS;
   const fakeStorage = {
     request: async (method, key) => {
-      if (method === 'GET' && key.endsWith('bk1.json')) {
-        return JSON.stringify({ version: 2, id: 'bk1', createdAt: 't0', data: BACKUP_DATA, files: BACKUP_FILES });
-      }
+      if (method === 'GET' && key.endsWith(`${manifest.id}.json`)) return JSON.stringify(manifest);
       throw new Error('意外的对象存储请求:' + key);
     },
     getFile: async (key, target) => {
-      if (!FILE_CONTENTS[key]) throw new Error('未知附件:' + key);
-      fs.writeFileSync(target, FILE_CONTENTS[key]);
+      if (!Object.hasOwn(contents, key)) throw new Error('未知附件:' + key);
+      fs.writeFileSync(target, contents[key]);
     },
-    key: suffix => `rhetor/${suffix}`,
+    key: suffix => `${options.prefix ?? 'clarora'}/${suffix}`,
   };
   const mocks = {
     'react-native': { Platform: { OS: 'macos', select: options => options.macos } },
@@ -101,6 +101,12 @@ function setup() {
   const attachmentsDirs = () => fs.readdirSync(path.join(documents, 'Clarora', 'Restore'));
   return {
     api, database, db, rows, documents, attachmentsDirs, dir,
+    backupKey: `${options.prefix ?? 'clarora'}/snapshots/bk1.json`,
+    cleanup: () => {
+      try { native.close(); } catch { /* already closed */ }
+      fs.rmSync(dir, { recursive: true, force: true });
+    },
+    setManifest: (next, nextContents) => { manifest = next; if (nextContents) contents = nextContents; },
     setFailOnSql: sql => { failOnSql = sql; },
     async seed() {
       await database.getSetting('bootstrap'); // 触发惰性建表
@@ -116,8 +122,8 @@ function setup() {
 test('merge into real SQLite remaps ids, pairs same-basename attachments and clears the marker', async () => {
   const s = setup();
   await s.seed();
-  const preview = await s.api.inspectBackup('rhetor/snapshots/bk1.json');
-  await s.api.runRestore('rhetor/snapshots/bk1.json', preview);
+  const preview = await s.api.inspectBackup(s.backupKey);
+  await s.api.runRestore(s.backupKey, preview);
   const words = await s.rows('SELECT id, word, meaning FROM words ORDER BY word');
   const alpha = words.find(w => w.word === 'alpha');
   const beta = words.find(w => w.word === 'beta');
@@ -143,8 +149,8 @@ test('a mid-import failure rolls the transaction back, keeps the marker at stage
   const s = setup();
   await s.seed();
   s.setFailOnSql('INSERT INTO ai_cards');
-  const preview = await s.api.inspectBackup('rhetor/snapshots/bk1.json');
-  await assert.rejects(s.api.runRestore('rhetor/snapshots/bk1.json', preview), /注入失败/);
+  const preview = await s.api.inspectBackup(s.backupKey);
+  await assert.rejects(s.api.runRestore(s.backupKey, preview), /注入失败/);
   const words = await s.rows('SELECT word FROM words');
   assert.deepEqual(words, [{ word: 'alpha' }], '事务应整体回滚,备份词条不残留');
   assert.equal((await s.rows('SELECT COUNT(*) AS n FROM review_schedule'))[0].n, 1, '复习计划保持合并前状态');
@@ -158,7 +164,7 @@ test('a mid-import failure rolls the transaction back, keeps the marker at stage
   // 重试(撤除注入)成功
   s.setFailOnSql(null);
   try {
-    await s.api.runRestore('rhetor/snapshots/bk1.json', preview);
+    await s.api.runRestore(s.backupKey, preview);
   } catch (e) { console.log('RETRY ERROR:', e.message); }
   assert.equal((await s.rows('SELECT COUNT(*) AS n FROM words WHERE word = ?', ['beta']))[0].n, 1, 'beta');
 });
@@ -166,8 +172,8 @@ test('a mid-import failure rolls the transaction back, keeps the marker at stage
 test('rollback restores the snapshot exactly; a failed rollback keeps state and the retry matches', async () => {
   const s = setup();
   await s.seed();
-  const preview = await s.api.inspectBackup('rhetor/snapshots/bk1.json');
-  await s.api.runRestore('rhetor/snapshots/bk1.json', preview);
+  const preview = await s.api.inspectBackup(s.backupKey);
+  await s.api.runRestore(s.backupKey, preview);
   // 合并后修改本机数据:改释义、加词条
   await s.db.executeSql("UPDATE words SET meaning = 'changed' WHERE word = 'alpha'");
   await s.db.executeSql("INSERT INTO words (word, meaning, source, created_at) VALUES ('gamma', 'g', 'manual', 't3')");
@@ -196,4 +202,163 @@ test('audio practice groups list in case-insensitive alphabetical order', async 
   }
   const names = (await s.database.listListeningPractices()).map(practice => practice.name);
   assert.equal(names.join(','), 'Alpha,beta,zebra');
+});
+
+// ── Deterministic property coverage over the same real SQLite pipeline ──
+// Each case uses production database.ts/restoreCoordinator.ts with only the
+// object-storage and filesystem adapters faked at the dependency boundary.
+
+const SEED = 0x5eed1234;
+function seededRandom(seed) {
+  let state = seed >>> 0;
+  return () => {
+    state = (Math.imul(state, 1664525) + 1013904223) >>> 0;
+    return state / 0x100000000;
+  };
+}
+function shuffled(value, random) {
+  if (value === null || typeof value !== 'object') return value;
+  if (Array.isArray(value)) return value.map(item => shuffled(item, random));
+  const entries = Object.entries(value);
+  for (let index = entries.length - 1; index > 0; index -= 1) {
+    const swap = Math.floor(random() * (index + 1));
+    [entries[index], entries[swap]] = [entries[swap], entries[index]];
+  }
+  return Object.fromEntries(entries.map(([key, item]) => [key, shuffled(item, random)]));
+}
+function restoreManifest(files = BACKUP_FILES) {
+  return {
+    version: 2, id: 'bk1', createdAt: 't0',
+    data: JSON.parse(JSON.stringify(BACKUP_DATA)), files: { ...files },
+  };
+}
+
+test('seeded reordered manifests keep one fingerprint while any real value changes it', async t => {
+  const cleanups = [];
+  const make = options => {
+    const s = setup(options);
+    cleanups.push(s.cleanup);
+    return s;
+  };
+  t.after(() => cleanups.forEach(cleanup => cleanup()));
+
+  const random = seededRandom(SEED);
+  const base = restoreManifest();
+  const fingerprints = [];
+  for (let round = 0; round < 16; round += 1) {
+    const s = make({ manifest: base });
+    s.setManifest(shuffled(base, random));
+    fingerprints.push((await s.api.inspectBackup(s.backupKey)).backup_fingerprint);
+  }
+  assert.equal(new Set(fingerprints).size, 1, `seed ${SEED}: ${JSON.stringify(fingerprints)}`);
+
+  const mutations = [
+    manifest => { manifest.data.words[0].meaning = 'changed'; },
+    manifest => { manifest.data.listening_audios[0].name = 'renamed'; },
+    manifest => { manifest.files['media:0'] = 'attachments/bk1/a/renamed.bin'; },
+    manifest => { manifest.data.study_stats.push({ day: '2026-09-25', listen_seconds: 1, review_count: 0, pomodoro_count: 0 }); },
+  ];
+  for (const mutate of mutations) {
+    const s = make({ manifest: base });
+    const changed = restoreManifest();
+    mutate(changed);
+    s.setManifest(changed);
+    assert.notEqual((await s.api.inspectBackup(s.backupKey)).backup_fingerprint, fingerprints[0],
+      `seed ${SEED}: mutation not detected`);
+  }
+});
+
+test('real DB restore accepts reordered data but rejects a changed backup or local edit', async t => {
+  const cleanups = [];
+  const make = async options => {
+    const s = setup(options);
+    cleanups.push(s.cleanup);
+    await s.seed();
+    return s;
+  };
+  t.after(() => cleanups.forEach(cleanup => cleanup()));
+
+  const original = restoreManifest();
+
+  const accepted = await make({ manifest: original });
+  const acceptedPreview = await accepted.api.inspectBackup(accepted.backupKey);
+  accepted.setManifest(shuffled(original, seededRandom(SEED + 1)));
+  await accepted.api.runRestore(accepted.backupKey, acceptedPreview);
+  const merged = await accepted.rows('SELECT word FROM words ORDER BY word');
+  assert.deepEqual(merged.map(row => row.word), ['alpha', 'beta']);
+
+  const changed = await make({ manifest: original });
+  const changedPreview = await changed.api.inspectBackup(changed.backupKey);
+  const different = restoreManifest();
+  different.data.words[0].meaning = 'different';
+  changed.setManifest(different);
+  await assert.rejects(changed.api.runRestore(changed.backupKey, changedPreview));
+  const unchanged = await changed.rows('SELECT word FROM words ORDER BY word');
+  assert.deepEqual(unchanged.map(row => row.word), ['alpha'], 'changed backup must not merge');
+
+  const edited = await make({ manifest: original });
+  const editedPreview = await edited.api.inspectBackup(edited.backupKey);
+  await edited.db.executeSql("INSERT INTO words (word, meaning, source, created_at) VALUES ('gamma', 'g', 'manual', 't3')");
+  await assert.rejects(edited.api.runRestore(edited.backupKey, editedPreview));
+  const afterEdit = await edited.rows('SELECT word FROM words ORDER BY word');
+  assert.deepEqual(afterEdit.map(row => row.word), ['alpha', 'gamma'], 'local edit must survive rejection');
+});
+
+test('same-basename attachments keep distinct observable bytes and shared references stay shared', async t => {
+  const data = emptyVault();
+  data.listening_practices.push({ id: 'p1', name: 'Practice', created_at: 't0' });
+  data.listening_audios.push({ id: 'a1', practice_id: 'p1', name: 'sample', audio_uri: 'media:0', subtitle_uri: 'media:1', created_at: 't0' });
+  data.clip_cards.push(
+    { id: 'c0', en_text: 'shared', zh_text: '', audio_uri: 'media:0', start_ms: 0, end_ms: 1, created_at: 't0' },
+    { id: 'c2', en_text: 'two', zh_text: '', audio_uri: 'media:2', start_ms: 1, end_ms: 2, created_at: 't0' },
+    { id: 'c3', en_text: 'three', zh_text: '', audio_uri: 'media:3', start_ms: 2, end_ms: 3, created_at: 't0' },
+  );
+  const files = {
+    'media:0': 'attachments/bk1/a/0.bin',
+    'media:1': 'attachments/bk1/b/0.bin',
+    'media:2': 'attachments/bk1/c/0.bin',
+    'media:3': 'attachments/bk1/d/0.bin',
+  };
+  const contents = {
+    'attachments/bk1/a/0.bin': 'BYTES-ZERO',
+    'attachments/bk1/b/0.bin': 'BYTES-ONE',
+    'attachments/bk1/c/0.bin': 'BYTES-TWO',
+    'attachments/bk1/d/0.bin': 'BYTES-THREE',
+  };
+  const s = setup({ manifest: { version: 2, id: 'bk1', createdAt: 't0', data, files }, contents });
+  t.after(s.cleanup);
+  await s.api.runRestore(s.backupKey, await s.api.inspectBackup(s.backupKey));
+
+  const [audio] = await s.rows('SELECT audio_uri, subtitle_uri FROM listening_audios');
+  const clips = await s.rows('SELECT id, audio_uri FROM clip_cards ORDER BY id');
+  assert.equal(fs.readFileSync(audio.audio_uri, 'utf8'), 'BYTES-ZERO');
+  assert.equal(fs.readFileSync(audio.subtitle_uri, 'utf8'), 'BYTES-ONE');
+  assert.notEqual(audio.audio_uri, audio.subtitle_uri, 'different references need different files');
+
+  const byId = Object.fromEntries(clips.map(row => [row.id, row.audio_uri]));
+  assert.equal(byId.c0, audio.audio_uri, 'the same reference must stay one file');
+  assert.equal(fs.readFileSync(byId.c2, 'utf8'), 'BYTES-TWO');
+  assert.equal(fs.readFileSync(byId.c3, 'utf8'), 'BYTES-THREE');
+  assert.equal(new Set([audio.audio_uri, audio.subtitle_uri, byId.c2, byId.c3]).size, 4, 'four references, four files');
+});
+
+test('startup resume covers every persisted phase against the real settings store', async t => {
+  const cleanups = [];
+  t.after(() => cleanups.forEach(cleanup => cleanup()));
+  for (const phase of ['inspect', 'checkpoint', 'stage', 'commit', 'finalize']) {
+    const s = setup();
+    cleanups.push(s.cleanup);
+    const attachments = path.join(s.documents, 'Clarora', 'Restore', `op-${phase}`, 'attachments');
+    fs.mkdirSync(attachments, { recursive: true });
+    fs.writeFileSync(path.join(attachments, 'attachment.bin'), 'staged');
+    await s.database.setSetting('restore_operation', JSON.stringify({
+      operation_id: `op-${phase}`, backup_key: s.backupKey, backup_id: 'bk1', phase,
+      attachments_dir: attachments, fingerprint: 'f', backup_fingerprint: 'f', created_at: 't',
+    }));
+    const cleaned = await s.api.resumePendingRestore();
+    const committed = phase === 'commit' || phase === 'finalize';
+    assert.equal(cleaned.includes(`op-${phase}`), !committed, `phase ${phase}`);
+    assert.equal(fs.existsSync(attachments), committed, `phase ${phase} attachment lifetime`);
+    assert.equal(await s.database.getSetting('restore_operation'), '', `phase ${phase} marker`);
+  }
 });
