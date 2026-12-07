@@ -1,6 +1,5 @@
 import { uiText as t, useUiLang } from '../data/uiLanguage';
 import {
-  mergeLibraryAudio,
   removeLibraryAudio,
   removeLibraryPractice,
 } from '../services/listeningLibrary';
@@ -8,7 +7,7 @@ import { formatMediaBytes, previewMediaRelease, releaseLocalMedia, restoreReleas
 import { LibraryActionMenu } from '../ui/LibraryActionMenu';
 import { AudioLibraryManager } from '../ui/AudioLibraryManager';
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Alert, AppState, Platform, Pressable, ScrollView, StatusBar, Text, TextInput, View } from 'react-native';
+import { Alert, AppState, Pressable, ScrollView, StatusBar, Text, TextInput, View } from 'react-native';
 import { copyToClipboard, DocumentPicker, FileSystem } from '../services/platform';
 
 import {
@@ -84,7 +83,6 @@ export default function AudioManagerScreen({ onStartStudy, onOpenBackup, ...sele
   // Batch audio management
   const [batchAudioMode, setBatchAudioMode] = useState(false);
   const [batchAudioSelected, setBatchAudioSelected] = useState<string[]>([]);
-  const [mergingAudios, setMergingAudios] = useState(false);
 
   // Prompt dialog state (cross-platform replacement for Alert.prompt)
   const [promptVisible, setPromptVisible] = useState(false);
@@ -442,60 +440,6 @@ export default function AudioManagerScreen({ onStartStudy, onOpenBackup, ...sele
     ]);
   }, [batchAudioSelected, selectedAudioId, refreshPractices, showToast]);
 
-  // Concatenate the selected audios (in practice order) into one new audio so
-  // short recordings can be studied as a single continuous item. Subtitles are
-  // re-based on each segment's real duration and stored as one SRT file.
-  const mergeSelectedAudios = useCallback(
-    async (chosen: ListeningAudio[], name: string) => {
-      if (!selectedPractice) return;
-      setMergingAudios(true);
-      setError(null);
-      try {
-        const created = await mergeLibraryAudio(selectedPractice.id, chosen, name);
-        await refreshPractices();
-        setBatchAudioSelected([]);
-        setBatchAudioMode(false);
-        setSelectedAudioId(created.id);
-        showToast(`已合并为「${name}」`);
-      } catch (e: any) {
-        setError(`合并失败：${e?.message ?? e}`);
-      } finally {
-        setMergingAudios(false);
-      }
-    },
-    [selectedPractice, refreshPractices, showToast],
-  );
-
-  const handleBatchAudioMerge = useCallback(() => {
-    if (Platform.OS !== 'macos' && Platform.OS !== 'windows') {
-      showToast('合并音频请在桌面端操作');
-      return;
-    }
-    if (!selectedPractice || mergingAudios) return;
-    // Practice order (导入顺序) — the order shown in the list is the order
-    // that will play in the merged audio.
-    const chosen = selectedPractice.audios.filter((audio) => audio.audio_uri && batchAudioSelected.includes(audio.id));
-    if (chosen.length < 2) {
-      showToast('请至少选择两个音频');
-      return;
-    }
-    const defaultName = `合并 · ${chosen[0].name} 等${chosen.length}篇`;
-    void (async () => {
-      const name = await showPrompt('请输入合并后的音频名称', defaultName);
-      if (!name?.trim()) return;
-      Alert.alert(
-        '合并音频',
-        `将按以下顺序拼接成一个音频（原音频保留）：\n${chosen
-          .map((audio, index) => `${index + 1}. ${audio.name}`)
-          .join('\n')}`,
-        [
-          { text: '取消', style: 'cancel' },
-          { text: '开始合并', onPress: () => void mergeSelectedAudios(chosen, name.trim()) },
-        ],
-      );
-    })();
-  }, [selectedPractice, batchAudioSelected, mergingAudios, mergeSelectedAudios, showPrompt, showToast]);
-
   const showPracticeMenu = useCallback(() => {
     if (selectedPractice) setLibraryMenu('practice');
   }, [selectedPractice]);
@@ -726,17 +670,6 @@ export default function AudioManagerScreen({ onStartStudy, onOpenBackup, ...sele
                   <Pressable style={styles.batchBtnGhost} onPress={toggleBatchAudioAll}>
                     <Text style={styles.batchBtnGhostText}>{allBatchAudioSelected ? '全不选' : '全选'}</Text>
                   </Pressable>
-                  {Platform.OS === 'macos' && (
-                    <Pressable
-                      style={[
-                        styles.batchBtnPrimary,
-                        (batchAudioSelected.length < 2 || mergingAudios) && styles.batchBtnDisabled,
-                      ]}
-                      onPress={handleBatchAudioMerge}
-                      disabled={batchAudioSelected.length < 2 || mergingAudios}>
-                      <Text style={styles.batchBtnPrimaryText}>{mergingAudios ? '合并中…' : '合并所选'}</Text>
-                    </Pressable>
-                  )}
                   <Pressable
                     style={[styles.batchBtnDanger, batchAudioSelected.length === 0 && styles.batchBtnDisabled]}
                     onPress={handleBatchAudioDelete}

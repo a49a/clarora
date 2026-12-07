@@ -24,7 +24,6 @@ import {
   ActivityIndicator,
   AppState,
   BackHandler,
-  NativeModules,
   PanResponder,
   PermissionsAndroid,
   Platform,
@@ -785,15 +784,6 @@ export default function ListeningScreen({
     })();
   }, [initialCueAudioId, initialPositionMs, isPlayingRef, readyAudioId, selectedAudioId, seekTo, togglePlayback]);
 
-  const seekBy = useCallback(
-    async (deltaMs: number) => {
-      const limit = durationMs > 0 ? durationMs : Number.POSITIVE_INFINITY;
-      const next = Math.max(0, Math.min(limit, positionMsRef.current + deltaMs));
-      await seekTo(next);
-    },
-    [durationMs, seekTo]
-  );
-
   // ── 盲听:回退与揭晓可用性 ──────────────────────────────────────────────
   const handleBlindBackFive = useCallback(async () => {
     // §4.3:回退保持播放/暂停状态;有完整 A/B 选段时限制在该范围内。
@@ -802,52 +792,6 @@ export default function ListeningScreen({
     const target = Math.max(floor, positionMsRef.current - 5000);
     await seekTo(target);
   }, [loopStartMs, loopEndMs, seekTo]);
-
-  // In the focused macOS listening view: Space plays/pauses, and ←/→ move
-  // through the passage in five-second steps without changing playback state.
-  useEffect(() => {
-    if ((Platform.OS !== "macos" && Platform.OS !== "windows") || !selectedAudio || chatOpen || activeSettings) return;
-    const keyboard = NativeModules.RNKeyboard as
-      | {
-          startPlaybackListening?: () => void;
-          startListening?: () => void;
-          getNextKey?: () => Promise<string | null>;
-          stopListening?: () => void;
-        }
-      | undefined;
-    if (
-      (!keyboard?.startPlaybackListening && !keyboard?.startListening) ||
-      !keyboard?.getNextKey ||
-      !keyboard.stopListening
-    ) {
-      return;
-    }
-
-    let cancelled = false;
-    if (keyboard.startPlaybackListening) {
-      keyboard.startPlaybackListening();
-    } else {
-      keyboard.startListening?.();
-    }
-    const pump = async () => {
-      while (!cancelled) {
-        const key = await keyboard.getNextKey!();
-        if (cancelled || key == null) break;
-        if (key === " " || key === "Space" || key === "Spacebar") {
-          await togglePlayback();
-        } else if (key === "ArrowLeft" || key === "Left") {
-          await seekBy(-5000);
-        } else if (key === "ArrowRight" || key === "Right") {
-          await seekBy(5000);
-        }
-      }
-    };
-    void pump();
-    return () => {
-      cancelled = true;
-      keyboard.stopListening?.();
-    };
-  }, [activeSettings, chatOpen, seekBy, selectedAudio, togglePlayback]);
 
   const seekToCue = useCallback(
     async (cueIndex: number) => {

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ActivityIndicator, AppState, NativeModules, PanResponder, Platform, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { ActivityIndicator, AppState, PanResponder, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { getReviewCards, getDueReviewCards, listListeningPractices, getDiscoverFavorites, setDiscoverFavorite, getSetting, setSetting } from '../data/database';
 import { audioSegments, discoverSubtitles, fromCard, pickNext, type DiscoverItem } from '../data/discover';
 import { parseSubtitleCues, type SubtitleCue } from '../data/subtitles';
@@ -8,7 +8,7 @@ import { DiscoverAudio } from '../services/discoverAudio';
 import { useAppTheme } from '../ui/ThemeContext';
 import { MarkdownView } from '../ui/markdown';
 import { DiscoverSubtitles } from '../ui/DiscoverSubtitles';
-import { useAIChat, useAIChatEntry } from '../ui/AIChatProvider';
+import { useAIChatEntry } from '../ui/AIChatProvider';
 
 export default function DiscoverScreen({ onManageAudio }: {
   onManageAudio?: (practiceId: string, audioId: string) => void;
@@ -28,7 +28,6 @@ export default function DiscoverScreen({ onManageAudio }: {
   const [saving, setSaving] = useState(false);
   const [reload, setReload] = useState(0);
   const [more, setMore] = useState(false);
-  const { visible: asking } = useAIChat();
   const [openingAudio, setOpeningAudio] = useState(false);
   const [audioTrackWidth, setAudioTrackWidth] = useState(0);
   const [subtitleLibrary, setSubtitleLibrary] = useState<Record<string, SubtitleCue[]>>({});
@@ -171,50 +170,18 @@ export default function DiscoverScreen({ onManageAudio }: {
     });
   }, [available, savedKeys]);
 
-  // The native key monitor is also used by flashcards. It returns keys through
-  // a promise, which avoids AppKit-to-JS thread callbacks on macOS.
-  useEffect(() => {
-    if (asking) return;
-    if (Platform.OS !== 'macos' && Platform.OS !== 'windows') return;
-    const keyboard = NativeModules.RNKeyboard as {
-      startListening?: () => void;
-      stopListening?: () => void;
-      getNextKey?: () => Promise<string | null>;
-    } | undefined;
-    if (!keyboard?.getNextKey) return;
-    let cancelled = false;
-    keyboard.startListening?.();
-    void (async () => {
-      while (!cancelled) {
-        const key = await keyboard.getNextKey!();
-        if (cancelled || key == null) return;
-        if (key === 'ArrowRight' || key === 'Right' || key.toLowerCase() === 'd') move(1);
-        if (key === 'ArrowLeft' || key === 'Left' || key.toLowerCase() === 'a') move(-1);
-        if (key === ' ' || key === 'Space' || key === 'Spacebar') {
-          if (playback.current.current?.audio) togglePlayback();
-          else setRevealed(value => !value);
-        }
-        if (key === 'Enter' || key === 'Return') setRevealed(value => !value);
-        if (key.toLowerCase() === 'p') togglePlayback();
-      }
-    })();
-    return () => { cancelled = true; keyboard.stopListening?.(); };
-  }, [move, togglePlayback, asking]);
-
-  const horizontal = Platform.OS === 'macos' || Platform.OS === 'windows';
   const gesture = useMemo(() => PanResponder.create({
     onMoveShouldSetPanResponder: (_, g) => {
-      const primary = horizontal ? g.dx : g.dy;
-      const cross = horizontal ? g.dy : g.dx;
+      const primary = g.dy;
+      const cross = g.dx;
       // Expanded answers and timed subtitles own vertical gestures so long
       // transcripts can be read without accidentally changing the card.
       return !(revealed || subtitles.length) && Math.abs(primary) > 24 && Math.abs(primary) > Math.abs(cross) * 1.5;
     },
     onPanResponderRelease: (_, g) => {
-      const delta = horizontal ? g.dx : g.dy;
-      if (Math.abs(delta) > 60) move(delta < 0 ? 1 : -1);
+      if (Math.abs(g.dy) > 60) move(g.dy < 0 ? 1 : -1);
     },
-  }), [horizontal, move, revealed, subtitles.length]);
+  }), [move, revealed, subtitles.length]);
 
   const switchCollection = (saved: boolean, onlyAudio = listeningOnly) => {
     setSavedOnly(saved);
@@ -274,11 +241,11 @@ export default function DiscoverScreen({ onManageAudio }: {
       {subtitles.length ? <DiscoverSubtitles key={`${current.key}:${session.index}`} cues={subtitles}
         position={position} revealed={revealed} theme={theme} onSeek={playFrom}>
         {revealed && !subtitles.some(cue => cue.translation) && <MarkdownView text={current.back || '这段音频暂时没有中文翻译。'} theme={theme} baseFontSize={18} />}
-      </DiscoverSubtitles> : <ScrollView scrollEnabled={revealed || horizontal} style={{ flex: 1 }} contentContainerStyle={{ flexGrow: 1, justifyContent: 'center', paddingVertical: 16 }}>
+      </DiscoverSubtitles> : <ScrollView scrollEnabled={revealed} style={{ flex: 1 }} contentContainerStyle={{ flexGrow: 1, justifyContent: 'center', paddingVertical: 16 }}>
         <Text accessibilityRole={current.audio ? 'button' : undefined}
           accessibilityHint={current.audio ? '从音频片段开头播放' : undefined}
           onPress={current.audio ? () => playFrom(current.audio!.startMs) : undefined}
-          style={{ color: theme.text, fontSize: current.kind === 'word' ? 38 : 23, lineHeight: current.kind === 'word' ? 48 : 35 }} numberOfLines={!revealed && !horizontal ? 8 : undefined}>{current.front}</Text>
+          style={{ color: theme.text, fontSize: current.kind === 'word' ? 38 : 23, lineHeight: current.kind === 'word' ? 48 : 35 }} numberOfLines={!revealed ? 8 : undefined}>{current.front}</Text>
         {revealed && <View style={{ marginTop: 24 }}>
           {!!current.context && <Text style={{ color: theme.textSecondary, marginBottom: 16, fontSize: 16 }}>{current.context}</Text>}
           {!subtitles.some(cue => cue.translation) && <MarkdownView text={current.back || '这段音频暂时没有中文翻译。'} theme={theme} baseFontSize={18} />}
@@ -312,7 +279,7 @@ export default function DiscoverScreen({ onManageAudio }: {
           </>}
         </View>
         {!!current.audio && <Pressable accessibilityRole="button" accessibilityLabel={playing ? '暂停音频' : '播放音频'}
-          accessibilityHint={horizontal ? '快捷键：空格' : undefined} onPress={togglePlayback}
+          onPress={togglePlayback}
           style={[styles.playButton, { backgroundColor: theme.sidebarAccent }]}>
           <Text style={{ color: theme.onSidebarAccent, fontSize: 25 }}>{playing ? 'Ⅱ' : '▶'}</Text>
         </Pressable>}
@@ -332,7 +299,7 @@ export default function DiscoverScreen({ onManageAudio }: {
     </View>}
     <View style={styles.footer}>
       {button('上一条', () => move(-1), session.index === 0)}
-      <Text style={{ color: theme.textMuted, flex: 1, textAlign: 'center', fontSize: 12 }}>{horizontal ? current?.audio ? 'A / D 切换 · 空格播放/暂停 · Enter 答案' : 'A / D 切换 · 空格 / Enter 答案' : subtitles.length ? '字幕可上下滚动 · 点下一条继续' : revealed ? '收起后上下滑动，也可点下一条' : '上滑下一条 · 下滑返回'}</Text>
+      <Text style={{ color: theme.textMuted, flex: 1, textAlign: 'center', fontSize: 12 }}>{subtitles.length ? '字幕可上下滚动 · 点下一条继续' : revealed ? '收起后上下滑动，也可点下一条' : '上滑下一条 · 下滑返回'}</Text>
       {button('下一条', () => move(1), !current)}
     </View>
   </View>;

@@ -9,7 +9,6 @@ const PANEL_WIDTH = 380;
 const SCREEN_MARGIN = 12;
 const MIN_PANEL_HEIGHT = 130;
 const TOUCH_HEIGHT_TOUCH = 44;
-const TOUCH_HEIGHT_POINTER = 34;
 
 type Rect = { x: number; y: number; width: number; height: number };
 type PanelLayout =
@@ -146,7 +145,6 @@ export function StudyOptions({ label, title, children, open, onVisibilityChange,
       panel: { position: 'absolute' as const, ...position, left, width: panelWidth, maxHeight: maxPanelHeight },
     };
   }, [geometry, direction, align]);
-  const inlineDesktop = (Platform.OS === 'macos' || Platform.OS === 'windows') && Dimensions.get('window').width >= NARROW_BREAKPOINT;
 
   const renderPanel = (panelStyle: object, mode: 'sheet' | 'anchored') => (
     <View
@@ -158,7 +156,6 @@ export function StudyOptions({ label, title, children, open, onVisibilityChange,
       style={[styles.panel, panelStyle, mode === 'sheet' ? styles.sheet : styles.anchored, {
         backgroundColor: theme.surface, borderColor: theme.border,
       }]}
-      {...(Platform.OS === 'macos' || Platform.OS === 'windows' ? ({ tabIndex: -1, onKeyDown: (event: { nativeEvent: { key: string } }) => { if (event.nativeEvent.key === 'Escape') close(); } } as Record<string, unknown>) : {})}
     >
       <View style={[styles.panelHead, { borderBottomColor: theme.border }]}>
         <Text ref={titleRef} accessibilityRole="header" style={[styles.panelTitle, { color: theme.text }]}>{title}</Text>
@@ -173,21 +170,21 @@ export function StudyOptions({ label, title, children, open, onVisibilityChange,
   );
 
   useEffect(() => {
-    if (!open || (!inlineDesktop && (!layout || !portal))) return;
+    if (!open || !layout || !portal) return;
     const frame = requestAnimationFrame(() => {
       panelRef.current?.focus?.();
       const tag = findNodeHandle(titleRef.current);
       if (tag != null) AccessibilityInfo.setAccessibilityFocus(tag);
     });
     return () => cancelAnimationFrame(frame);
-  }, [open, layout, portal, inlineDesktop]);
+  }, [open, layout, portal]);
 
   useEffect(() => () => portal?.unmount(portalId), [portal, portalId]);
 
   // 面板挂载到页面层;布局就绪才渲染,避免首帧闪现到错误位置。
   useEffect(() => {
     if (!portal) return;
-    if (!open || !layout || inlineDesktop) {
+    if (!open || !layout) {
       portal.unmount(portalId);
       return;
     }
@@ -201,45 +198,22 @@ export function StudyOptions({ label, title, children, open, onVisibilityChange,
         {renderPanel(layout.panel, layout.mode)}
       </>
     ));
-  }, [open, portal, portalId, layout, inlineDesktop, renderPanel, handleBackdropPress]);
+  }, [open, portal, portalId, layout, renderPanel, handleBackdropPress]);
 
   const entryLabel = badge ? `${label}（${badge}）` : label;
-  const inlinePanelWidth = geometry ? Math.min(PANEL_WIDTH, Math.max(0, geometry.layer.width - SCREEN_MARGIN * 2)) : PANEL_WIDTH;
-  const inlineAnchorLeft = geometry ? geometry.anchor.x - geometry.layer.x : 0;
-  const inlinePreferredLeft = align === 'right' && geometry
-    ? inlineAnchorLeft + geometry.anchor.width - inlinePanelWidth
-    : inlineAnchorLeft;
-  const inlinePanelLeft = geometry
-    ? Math.min(Math.max(inlinePreferredLeft, SCREEN_MARGIN), geometry.layer.width - SCREEN_MARGIN - inlinePanelWidth) - inlineAnchorLeft
-    : 0;
   return (
-    <View style={{ position: 'relative', zIndex: open && inlineDesktop ? 50 : undefined }}>
+    <View style={{ position: 'relative' }}>
     <Pressable
       ref={node => { anchorRef.current = node; if (triggerRef) triggerRef.current = node; }}
       accessibilityRole="button"
       accessibilityLabel={entryLabel}
       accessibilityState={{ expanded: open }}
       onPress={() => { if (open) close(); else onVisibilityChange(true); }}
-      style={({ pressed }) => ({ minHeight: Platform.OS === 'android' ? 48 : Platform.OS === 'ios' ? TOUCH_HEIGHT_TOUCH : TOUCH_HEIGHT_POINTER,
+      style={({ pressed }) => ({ minHeight: Platform.OS === 'android' ? 48 : TOUCH_HEIGHT_TOUCH,
         paddingHorizontal: 12, justifyContent: 'center', borderRadius: 8, backgroundColor: theme.surfaceHover, opacity: pressed ? .7 : 1 })}
     >
       <Text style={{ color: theme.textSecondary, fontSize: 13, fontWeight: '600' }}>{entryLabel} {direction === 'down' ? '▾' : '▴'}</Text>
     </Pressable>
-    {open && inlineDesktop && geometry && <Pressable
-      accessibilityRole="button" accessibilityLabel={t("关闭设置面板", "Cerrar ajustes")}
-      style={{ position: 'absolute', left: -geometry.anchor.x, top: -geometry.anchor.y,
-        width: Dimensions.get('window').width, height: Dimensions.get('window').height, zIndex: 0 }}
-      onPress={event => handleBackdropPress(event.nativeEvent.pageX, event.nativeEvent.pageY)}
-    />}
-    {open && inlineDesktop && geometry && renderPanel({
-      position: 'absolute', left: inlinePanelLeft, width: inlinePanelWidth,
-      maxHeight: Math.max(200, Math.min(480,
-        direction === 'down'
-          ? Dimensions.get('window').height - geometry.anchor.y - geometry.anchor.height - SCREEN_MARGIN * 3
-          : geometry.anchor.y - SCREEN_MARGIN * 3,
-      )),
-      ...(direction === 'down' ? { top: TOUCH_HEIGHT_POINTER + 6 } : { bottom: TOUCH_HEIGHT_POINTER + 6 }),
-    }, 'anchored')}
     </View>
   );
 }

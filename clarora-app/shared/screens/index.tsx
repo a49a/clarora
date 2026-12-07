@@ -28,15 +28,13 @@ import {
   getSetting,
   setSetting,
   upsertWords,
-  replaceWords,
   deleteReviewCard,
   gradeReviewCard,
   type ReviewCard,
   type ReviewGrade,
 } from "../data/database";
 import { Audio, type AVPlaybackStatus, type SoundLike } from "../services/platform";
-import { importFromTextFile, importFromDirectory } from "../data/importer";
-import { importAnkiDeck } from "../data/anki";
+import { importFromTextFile } from "../data/importer";
 import { MarkdownView } from "../ui/markdown";
 import { useAIChat, useAIChatEntry } from "../ui/AIChatProvider";
 import { useAppTheme } from "../ui/ThemeContext";
@@ -234,51 +232,6 @@ export default function HomeScreen() {
       const parsed = await importFromTextFile(fileUri);
       const count = await upsertWords(parsed);
       showToast(`成功导入 ${count} 条单词`);
-      await refreshCards();
-    } catch (e: any) {
-      setError(String(e?.message ?? e));
-    } finally {
-      setImporting(false);
-    }
-  }, [refreshCards, showToast]);
-
-  // Import a directory tree: filename = word, file content = meaning.
-  // The directory is the source of truth — replaces the whole deck so words
-  // deleted from the directory (e.g. already-learned) disappear here too.
-  const importDirectory = useCallback(async () => {
-    setImporting(true);
-    setError(null);
-    try {
-      const picked = await DocumentPicker.getDirectoryAsync();
-      if (picked.canceled || !picked.path) return;
-      const parsed = await importFromDirectory(picked.path);
-      if (parsed.length === 0) {
-        showToast("目录中没有可导入的单词文件");
-        return;
-      }
-      const { imported, replaced } = await replaceWords(parsed);
-      showToast(`已导入 ${imported} 条单词，替换原有 ${replaced} 条`);
-      await refreshCards();
-    } catch (e: any) {
-      setError(String(e?.message ?? e));
-    } finally {
-      setImporting(false);
-    }
-  }, [refreshCards, showToast]);
-
-  // Import an Anki package or UTF-8 text file: merge its notes into the deck.
-  const importAnki = useCallback(async () => {
-    setImporting(true);
-    setError(null);
-    try {
-      const result = await DocumentPicker.getDocumentAsync({
-        type: "anki",
-        copyToCacheDirectory: true,
-      });
-      if (result.canceled || !result.assets?.length) return;
-      const fileUri = result.assets[0].uri;
-      const { imported, notice } = await importAnkiDeck(fileUri);
-      showToast(imported > 0 ? `成功导入 ${imported} 张 Anki 卡片${notice ? `；${notice}` : ""}` : "没有可导入的文字卡片，请确认笔记包含正面和背面文字");
       await refreshCards();
     } catch (e: any) {
       setError(String(e?.message ?? e));
@@ -767,8 +720,7 @@ export default function HomeScreen() {
     setVideoClipPlaying(false);
   });
 
-  // react-native-macos keyboard props (typing not fully covered upstream)
-  const keyboardProps: any = Platform.OS === 'windows' ? { tabIndex: 0 } : { tabIndex: 0, onKeyDown: handleKeyDown };
+  const keyboardProps: any = { tabIndex: 0, onKeyDown: handleKeyDown };
 
   const styles = makeStyles(theme);
   // A selectable macOS Text must be the actual mouse hit target. Keeping the
@@ -859,30 +811,6 @@ export default function HomeScreen() {
               {importing ? "导入中..." : "导入文本"}
             </Text>
           </Pressable>
-          {(Platform.OS === "macos" || Platform.OS === "windows") && <Pressable
-            style={({ pressed }) => [
-              styles.btn,
-              styles.btnSecondary,
-              pressed && styles.btnPressed,
-              importing && styles.btnDisabled,
-            ]}
-            onPress={importDirectory}
-            disabled={importing}
-          >
-            <Text style={styles.btnSecondaryText}>导入目录</Text>
-          </Pressable>}
-          {(Platform.OS === "macos" || Platform.OS === "windows") && <Pressable
-            style={({ pressed }) => [
-              styles.btn,
-              styles.btnSecondary,
-              pressed && styles.btnPressed,
-              importing && styles.btnDisabled,
-            ]}
-            onPress={importAnki}
-            disabled={importing}
-          >
-            <Text style={styles.btnSecondaryText}>Anki 导入</Text>
-          </Pressable>}
             </>
           )}
           <Pressable

@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { Platform, Pressable, ScrollView, StyleSheet, Switch, Text, TextInput, View } from 'react-native';
+import { Pressable, ScrollView, StyleSheet, Switch, Text, TextInput, View } from 'react-native';
 import { Details } from '../ui/Details';
 import { SecretInput } from '../ui/SecretInput';
 import { useAppTheme } from '../ui/ThemeContext';
@@ -10,7 +10,7 @@ import { useUiLang, setUiLanguage, uiText as t } from '../data/uiLanguage';
 import { loadStorageConfig, saveStorageConfig, DEFAULT_STORAGE, type StorageConfig } from '../services/objectStorage';
 import { listBackups, uploadLibrary, type BackupInfo } from '../services/librarySync';
 import { hasRestorePoint, inspectBackup, runRestore, resumePendingRestore, restoreFromCheckpoint, type RestorePreview } from '../services/restoreCoordinator';
-import { loadAiConfig, saveAiConfig, DEFAULT_AI, LOCAL_ASR_MODELS, AI_PROVIDERS, downloadLocalModel, deleteLocalModel, localModelDownloaded, type AiConfig, type AiProvider } from '../services/ai';
+import { loadAiConfig, saveAiConfig, DEFAULT_AI, AI_PROVIDERS, type AiConfig, type AiProvider } from '../services/ai';
 import { loadClipboardMode, saveClipboardMode, type ClipboardImportMode } from '../services/videoImportSettings';
 
 export default function SettingsScreen() {
@@ -40,27 +40,12 @@ export default function SettingsScreen() {
   const uiLang = useUiLang();
   const [fontSize, setFontSize] = useState(24);
   const [scrollSpeed, setScrollSpeed] = useState('normal');
-  const [localReady, setLocalReady] = useState<Record<string, boolean>>({});
   const [clipboardMode, setClipboardMode] = useState<ClipboardImportMode>('hint');
-  useEffect(() => {
-    let mounted = true;
-    if (Platform.OS === 'macos' || Platform.OS === 'windows') {
-      (async () => {
-        const entries = await Promise.all(LOCAL_ASR_MODELS.map(async model => [model.id, await localModelDownloaded(model.id)] as const));
-        if (mounted) setLocalReady(Object.fromEntries(entries));
-      })().catch(() => {});
-    }
-    return () => { mounted = false; };
-  }, []);
   useEffect(() => {
     let mounted = true;
     hasRestorePoint().then(value => { if (mounted) setCanRollback(value); }).catch(() => {});
     return () => { mounted = false; };
   }, []);
-  const refreshLocalModels = async () => {
-    const entries = await Promise.all(LOCAL_ASR_MODELS.map(async model => [model.id, await localModelDownloaded(model.id)] as const));
-    setLocalReady(Object.fromEntries(entries));
-  };
   useEffect(() => {
     let mounted = true;
     Promise.all([loadStorageConfig(), loadAiConfig().catch((error: Error) => { if (mounted) setAiStatus(error.message); return loadAiConfig({ includeSecrets: false }); }), getSetting('flashcard_font_size'), getSetting('scroll_speed'), getTranslationTargetLang(), loadClipboardMode()]).then(([s, a, f, speed, lang, clipboard]) => {
@@ -204,26 +189,6 @@ export default function SettingsScreen() {
       </>}
       {canRollback && button(t("从恢复点回退到合并前", "Volver al punto de restauración"), () => { void run(async () => { await restoreFromCheckpoint(); setCanRollback(false); return t("已回退到合并前的学习资料。", "Se restauraron los datos anteriores a la combinación."); }); })}
     </View></Details>
-    {(Platform.OS === 'macos' || Platform.OS === 'windows') && <Details title={t("字幕转写引擎", "Motor de transcripción")}><View style={styles.section}>
-      <Text style={styles.hint}>{t("「端侧模型」在本机离线生成字幕，音频不上传、不消耗转写 API；英文字幕的翻译仍使用「AI 服务」中的聊天模型。macOS 依赖 whisper.cpp 与 sherpa-onnx 本机库，Windows 依赖 clarora_asr.dll（安装与构建见平台文档），模型首次使用前需在本区块下载。", "El modelo local transcribe sin conexión. La traducción usa el modelo de chat de los ajustes de IA. Descarga el modelo antes de usarlo. macOS requiere whisper.cpp y sherpa-onnx, y Windows requiere clarora_asr.dll.")}</Text>
-      <View style={styles.row}>
-        {button(t("端侧模型（离线）", "Modelo local (sin conexión)"), () => { void run(async () => { await saveAiConfig({ ...ai, asrEngine: 'local' }); setAi(s => ({ ...s, asrEngine: 'local' })); return t("已选择端侧模型转写", "Transcripción local seleccionada"); }); }, ai.asrEngine === 'local')}
-        {button(t("自定义转写 API", "API de transcripción personalizada"), () => { void run(async () => { await saveAiConfig({ ...ai, asrEngine: 'compatible' }); setAi(s => ({ ...s, asrEngine: 'compatible' })); return t("已选择自定义转写 API", "API de transcripción personalizada seleccionada"); }); }, ai.asrEngine === 'compatible')}
-      </View>
-      {ai.asrEngine === 'local' && <>
-        <Text style={styles.label}>{t("端侧模型", "Modelo en el dispositivo")}</Text>
-        <View style={{ gap: 8 }}>
-          {LOCAL_ASR_MODELS.map(model => <View key={model.id} style={styles.row}>
-            {button(`${model.label} · ${model.size}`, () => { void run(async () => { await saveAiConfig({ ...ai, localModel: model.id, asrEngine: 'local' }); setAi(s => ({ ...s, localModel: model.id, asrEngine: 'local' })); return localReady[model.id] ? `已选择 ${model.label}` : `已选择 ${model.label}，请先下载`; }); }, ai.localModel === model.id)}
-            {localReady[model.id]
-              ? <Text style={styles.hint}>{t("已下载", "Descargado")}</Text>
-              : button(t("下载", "Descargar"), () => { void run(async () => { const message = await downloadLocalModel(model.id); await refreshLocalModels(); return message; }); })}
-            {localReady[model.id] && ai.localModel !== model.id && button(t("删除", "Eliminar"), () => { void run(async () => { const message = await deleteLocalModel(model.id); await refreshLocalModels(); return message; }); })}
-          </View>)}
-        </View>
-        <Text style={styles.hint}>{t("中文内容选 SenseVoice（支持中英日韩粤，自动检测语言）；纯英文内容选 Whisper .en 模型（更小更准）。英文字幕的中文翻译都由「AI 服务」的聊天模型完成。", "Usa SenseVoice para chino, inglés, japonés, coreano o cantonés. Para audio en inglés también puedes elegir un modelo Whisper .en. Las traducciones usan el modelo de chat configurado.")}</Text>
-      </>}
-    </View></Details>}
     <Details title={t("AI 服务", "Servicio de IA")}><View style={styles.section}>
       <Text style={styles.hint}>{t("选择服务类型后填写模型和密钥。OpenAI 兼容可直接使用 OpenAI、其他兼容服务或本机服务；OpenCode Go 与 DeepSeek 使用固定官方地址。聊天、翻译、OCR 和转写按需发送当前材料；未配置时仍可使用本地学习。", "Selecciona un proveedor y configura el modelo y la clave. OpenAI compatible admite OpenAI y servidores compatibles o locales. OpenCode Go y DeepSeek usan su URL oficial. La IA envía el material necesario para cada solicitud.")}</Text>
       <Text style={styles.label}>{t("服务类型", "Tipo de servicio")}</Text>
