@@ -1,4 +1,9 @@
 //! Manage the library record and the on-disk file in a single confirmation.
+//!
+//! IA note (AGENTS UI Rules 5 & 8): replaces separate per-row "移除记录/收藏"
+//! actions with a single contextual "管理文件…" confirmation dialog that merges
+//! record removal, local-file deletion, and combined removal, defaulting to the
+//! non-destructive "只移除记录/收藏" option to avoid button accumulation.
 use super::*;
 use clarora_gpui::local_cache::{DeletePlan, DeleteTarget, format_bytes, plan_delete};
 use gpui_component::radio::Radio;
@@ -82,11 +87,25 @@ impl AppView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Result<()> {
-        self.ensure_local_media_idle()?;
+        self.ensure_media_management_allowed(&target, false)?;
         let (name, file) = target.resolve(&self.lib)?;
-        let (plan, unavailable) = match plan_delete(&self.lib, file) {
-            Ok(plan) => (Some(plan), None),
-            Err(error) => (None, Some(error.to_string())),
+        let (plan, unavailable) = if self.tasks.video_job.is_some() {
+            (
+                None,
+                Some(
+                    self.ui_lang
+                        .text(
+                            "当前视频任务进行中，只能先移除收藏",
+                            "Hay una tarea de vídeo en curso; solo puedes quitar de la biblioteca",
+                        )
+                        .to_string(),
+                ),
+            )
+        } else {
+            match plan_delete(&self.lib, file) {
+                Ok(plan) => (Some(plan), None),
+                Err(error) => (None, Some(error.to_string())),
+            }
         };
         let plan_state = Rc::new(RefCell::new(plan));
         let ui = self.ui_lang;
@@ -218,7 +237,7 @@ impl AppView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Result<()> {
-        self.ensure_local_media_idle()?;
+        self.ensure_media_management_allowed(target, choice.deletes_file())?;
         let (_, current_file) = target.resolve(&self.lib)?;
         let mut affected_path = None;
         if choice.deletes_file() {
@@ -279,6 +298,36 @@ impl AppView {
         };
         self.report_status(FeedbackKind::Info, message.into());
         cx.notify();
+        Ok(())
+    }
+
+    pub(super) fn ensure_media_management_allowed(
+        &self,
+        target: &ManageTarget,
+        deletes_file: bool,
+    ) -> Result<()> {
+        if deletes_file {
+            return self.ensure_local_media_idle();
+        }
+        let target_video_job_only = matches!(target, ManageTarget::Video(id) if self
+            .tasks
+            .video_job
+            .as_ref()
+            .is_some_and(|job| job.source_id == *id));
+        let allowed = !self.tasks.foreground.is_running()
+            && !self.tasks.cloud.is_running()
+            && !self.tasks.audio_subtitles.lane.is_running()
+            && self.audio.waveform_rx.is_none()
+            && self.recording.is_none()
+            && (self.tasks.video_job.is_none() || target_video_job_only);
+        ensure!(
+            allowed,
+            "{}",
+            self.ui_lang.text(
+                "请先完成当前媒体或备份任务",
+                "Espera a que termine la tarea multimedia o de copia de seguridad",
+            )
+        );
         Ok(())
     }
 

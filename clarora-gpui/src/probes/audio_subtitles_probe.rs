@@ -1,5 +1,5 @@
 //! Held loopback ASR/chat responses through actual hidden AppView actions.
-use super::*;
+use crate::*;
 use clarora_gpui::audio_batch::Mode;
 use std::{
     io::{Read, Write},
@@ -131,7 +131,7 @@ impl Drop for Fixture {
     }
 }
 
-pub(super) struct Flow {
+pub(crate) struct Flow {
     stage: usize,
     key: String,
     group: String,
@@ -143,7 +143,7 @@ pub(super) struct Flow {
     entered: Instant,
 }
 impl Flow {
-    pub(super) fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self {
             stage: 0,
             key: String::new(),
@@ -207,7 +207,7 @@ impl Flow {
             },
         );
     }
-    pub(super) fn step(
+    pub(crate) fn step(
         &mut self,
         app: &mut AppView,
         window: &mut Window,

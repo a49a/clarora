@@ -1,6 +1,6 @@
 //! Hidden native input/layout benchmark with synthetic history and isolated SQLite.
 //! Timing is diagnostic, not a physical-keyboard/visible-frame SLA.
-use super::*;
+use crate::*;
 use clarora_gpui::chat_store;
 use std::{cell::RefCell, rc::Rc};
 const SESSION: &str = "assistant-latency-session";
@@ -16,7 +16,7 @@ fn fixture() -> String {
     }
     text
 }
-pub(super) fn prepare(out: &Path) -> Result<Library> {
+pub(crate) fn prepare(out: &Path) -> Result<Library> {
     let lib = ui_controller_probe::prepare(out)?;
     let body = fixture();
     fs::write(out.join("history-fixture.md"), &body)?;
@@ -39,7 +39,7 @@ enum Edit {
     Key(String),
     Frame,
 }
-pub(super) struct Probe {
+pub(crate) struct Probe {
     out: PathBuf,
     start: Instant,
     stage: u8,
@@ -59,7 +59,7 @@ pub(super) struct Probe {
     view_clicked: Option<Instant>,
 }
 impl Probe {
-    pub(super) fn new(out: &Path) -> Self {
+    pub(crate) fn new(out: &Path) -> Self {
         Self {
             out: out.into(),
             start: Instant::now(),

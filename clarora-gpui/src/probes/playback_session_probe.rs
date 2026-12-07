@@ -1,7 +1,7 @@
 //! Isolated AppView handoff acceptance for the shared native player.
 //! PS-01..PS-14 failure scenarios were recorded before this probe was written.
 //! Uses real actions, SQLite, WAV/SRT and libmpv; no physical input or sound device.
-use super::*;
+use crate::*;
 
 const AUDIO: &str = "session-audio";
 const GROUP: &str = "session-group";
@@ -18,7 +18,7 @@ fn source(lib: &Library) -> PathBuf {
     lib.root.join("media/shared-session.wav")
 }
 
-pub(super) fn prepare(out: &Path) -> Result<Library> {
+pub(crate) fn prepare(out: &Path) -> Result<Library> {
     fs::create_dir_all(out)?;
     let lib = Library::open(out.join("library"))?;
     let path = source(&lib);
@@ -77,7 +77,7 @@ pub(super) fn prepare(out: &Path) -> Result<Library> {
     Ok(lib)
 }
 
-pub(super) struct Probe {
+pub(crate) struct Probe {
     out: PathBuf,
     stage: usize,
     started: Instant,
@@ -92,7 +92,7 @@ pub(super) struct Probe {
 }
 
 impl Probe {
-    pub(super) fn new(out: &Path) -> Self {
+    pub(crate) fn new(out: &Path) -> Self {
         Self {
             out: out.into(),
             stage: 0,

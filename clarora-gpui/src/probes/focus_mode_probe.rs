@@ -5,7 +5,7 @@
 // - A reopened strict timer silently enables native restrictions instead of offering resume.
 // - Removing the duplicate status-bar controls loses the only start/pause/resume path.
 // - The single header loses contrast or overflows in dark/fullscreen/narrow layouts.
-use super::*;
+use crate::*;
 use focus_mode_ui::native;
 use std::sync::{Arc, Mutex};
 static LABEL_COLORS: std::sync::OnceLock<Mutex<Vec<Value>>> = std::sync::OnceLock::new();
@@ -16,10 +16,10 @@ fn label_colors() -> Vec<Value> {
         .unwrap()
         .clone()
 }
-pub(super) fn label_color_probe(background: Hsla) -> Option<AnyElement> {
+pub(crate) fn label_color_probe(background: Hsla) -> Option<AnyElement> {
     button_color_probe(background, "computer-focus")
 }
-pub(super) fn button_color_probe(background: Hsla, control: &'static str) -> Option<AnyElement> {
+pub(crate) fn button_color_probe(background: Hsla, control: &'static str) -> Option<AnyElement> {
     if !std::env::args().any(|arg| arg == "--focus-mode-check")
         || std::env::var("CLARORA_FOCUS_DIAGNOSTIC_INACTIVE").as_deref() != Ok("1")
     {
@@ -55,7 +55,7 @@ impl Render for FocusLayoutView {
         div().size_full().child(self.app.clone())
     }
 }
-pub(super) struct Probe {
+pub(crate) struct Probe {
     out: PathBuf,
     stage: usize,
     started: Instant,

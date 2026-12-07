@@ -3,32 +3,16 @@ mod action_router;
 mod app_render;
 mod app_state;
 mod assistant_history_ui;
-#[cfg(debug_assertions)]
-mod assistant_latency_probe;
-#[cfg(debug_assertions)]
-mod assistant_selection_probe;
 mod assistant_ui;
-#[cfg(debug_assertions)]
-mod audio_boundary_probe;
 mod audio_controller;
 mod audio_current_ui;
 mod audio_directory_ui;
 mod audio_group_ui;
 mod audio_player_ui;
-#[cfg(debug_assertions)]
-mod audio_remove_probe;
 mod audio_remove_ui;
 mod audio_repeat_controller;
-#[cfg(debug_assertions)]
-mod audio_repeat_probe;
-#[cfg(debug_assertions)]
-mod audio_selection_probe;
 mod audio_subtitle_ui;
 mod audio_subtitles_controller;
-#[cfg(debug_assertions)]
-mod audio_subtitles_probe;
-#[cfg(debug_assertions)]
-mod backup_progress_probe;
 mod chat_controller_ui;
 mod chatgpt_ui;
 mod clip_selection_ui;
@@ -36,31 +20,23 @@ mod cloud_ui;
 mod data_controller;
 mod design;
 mod diagnostics;
+#[cfg(debug_assertions)]
+mod probes;
+#[cfg(debug_assertions)]
+use probes::*;
 mod domains;
 mod feedback_ui;
-#[cfg(debug_assertions)]
-mod flashcard_shortcut_probe;
 mod floating_ui;
-#[cfg(debug_assertions)]
-mod focus_mode_probe;
 mod focus_mode_ui;
 mod focus_ui;
 mod library_ui;
 mod local_media_ui;
 mod model_controller;
-#[cfg(debug_assertions)]
-mod model_navigation_probe;
-#[cfg(debug_assertions)]
-mod native_probe_input;
 mod orphan_cache_ui;
 mod pages_ui;
 mod playback_controller;
-#[cfg(debug_assertions)]
-mod playback_session_probe;
 mod reading_ui;
 mod saved_clip_ui;
-#[cfg(debug_assertions)]
-mod sentence_search_probe;
 mod sentence_search_ui;
 mod settings_ui;
 mod shortcuts_ui;
@@ -68,26 +44,16 @@ mod speaking_ui;
 mod stats_ui;
 mod subtitle_follow_ui;
 mod subtitle_text_ui;
-#[cfg(debug_assertions)]
-mod subtitle_workbench_probe;
 mod task_controller;
-#[cfg(debug_assertions)]
-mod task_lifecycle_probe;
 mod task_status;
 mod task_ui;
 mod ui;
-#[cfg(debug_assertions)]
-mod ui_controller_probe;
-#[cfg(debug_assertions)]
-mod ui_smoke_probe;
 mod video_controller;
 mod video_import_ui;
 mod video_job_ui;
 mod video_library_ui;
 mod video_player_ui;
 mod video_progress_controller;
-#[cfg(debug_assertions)]
-mod video_resume_probe;
 mod video_transcript_ui;
 mod writing_clipboard;
 mod writing_ui;

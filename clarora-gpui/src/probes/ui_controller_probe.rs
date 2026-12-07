@@ -1,6 +1,6 @@
 //! Hidden-window author self-check of the actual AppView handlers and InputState.
 //! This is not mouse/keyboard, visual, sound-device, or independent review evidence.
-use super::*;
+use crate::*;
 use clarora_gpui::chat_store;
 use sha2::{Digest, Sha256};
 
@@ -16,7 +16,7 @@ fn context(audio: &str) -> String {
     hex::encode(Sha256::digest(format!("listening:{audio}").as_bytes()))
 }
 
-pub(super) fn prepare(out: &Path) -> Result<Library> {
+pub(crate) fn prepare(out: &Path) -> Result<Library> {
     assistant_history_ui::check_table_parser()?;
     fs::create_dir_all(out)?;
     let lib = Library::open(out.join("library"))?;
@@ -76,7 +76,7 @@ pub(super) fn prepare(out: &Path) -> Result<Library> {
     Ok(lib)
 }
 
-pub(super) struct Probe {
+pub(crate) struct Probe {
     out: PathBuf,
     started: Instant,
     stage: usize,
@@ -119,7 +119,7 @@ impl Probe {
             });
         });
     }
-    pub(super) fn new(out: &Path) -> Self {
+    pub(crate) fn new(out: &Path) -> Self {
         let chatgpt_only = std::env::var("CLARORA_CHATGPT_SETTINGS_CHECK").as_deref() == Ok("1");
         Self {
             out: out.to_path_buf(),
@@ -141,7 +141,7 @@ impl Probe {
             finished: false,
         }
     }
-    pub(super) fn with_global_quit(mut self, enabled: bool) -> Self {
+    pub(crate) fn with_global_quit(mut self, enabled: bool) -> Self {
         self.global_quit = enabled;
         self
     }
@@ -845,7 +845,7 @@ impl Probe {
 
 impl AppView {
     /// Layout APIs must run inside Render, never from a timer/worker callback.
-    pub(super) fn capture_chatgpt_settings_layouts(
+    pub(crate) fn capture_chatgpt_settings_layouts(
         &mut self,
         window: &mut Window,
         cx: &mut Context<Self>,

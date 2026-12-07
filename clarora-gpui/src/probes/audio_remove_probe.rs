@@ -1,12 +1,12 @@
 //! Actual modal actions and SQLite deletion; not physical pointer input evidence.
-use super::*;
+use crate::*;
 use local_media_ui::{FileChoice, ManageTarget};
 use std::{cell::Cell, rc::Rc};
 const A: &str = "probe-audio-a";
 const B: &str = "probe-audio-b";
 const EXTRA: &str = "remove-extra";
 const GROUP: &str = "probe-group-a";
-pub(super) fn prepare(out: &Path) -> Result<Library> {
+pub(crate) fn prepare(out: &Path) -> Result<Library> {
     let lib = ui_controller_probe::prepare(out)?;
     let mut extra = lib
         .list("listening_audios")?
@@ -18,12 +18,13 @@ pub(super) fn prepare(out: &Path) -> Result<Library> {
     lib.put("listening_audios", Value::Object(extra))?;
     Ok(lib)
 }
-pub(super) struct Probe {
+pub(crate) struct Probe {
     out: PathBuf,
     start: Instant,
     stage: u8,
     originals: Vec<Row>,
     cases: Vec<Value>,
+    video_job_tx: Option<std::sync::mpsc::Sender<video_jobs::Event>>,
 }
 impl Probe {
     pub fn new(out: &Path) -> Self {
@@ -33,6 +34,7 @@ impl Probe {
             stage: 0,
             originals: vec![],
             cases: vec![],
+            video_job_tx: None,
         }
     }
     fn file_target(&self) -> Result<ManageTarget> {
@@ -439,6 +441,100 @@ impl Probe {
                 self.note(
                     "one native confirmation removes the selected video favorite and local file",
                 );
+                // R-002: Removing a video favorite while its own video_job is running
+                // cancels the job and removes the favorite (while keeping file deletion blocked).
+                let busy_path = app.lib.root.join("media/busy-video.mp4");
+                fs::write(&busy_path, b"busy video fixture")?;
+                let mut collection = video_library::Collection::load(&app.lib)?;
+                let busy_ids = collection.add(std::slice::from_ref(&busy_path), None)?;
+                collection.save(&app.lib)?;
+                app.video.collection = collection;
+                let cancel_flag = clarora_gpui::process::cancel_token();
+                let (tx, events) = std::sync::mpsc::channel();
+                self.video_job_tx = Some(tx);
+                app.tasks.video_job = Some(video_jobs::Job {
+                    mode: video_jobs::Mode::English,
+                    translation_target: clarora_gpui::language::TargetLang::Zh,
+                    done: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+                    source_id: busy_ids[0].clone(),
+                    cancel: cancel_flag.clone(),
+                    events,
+                });
+                ensure!(
+                    app.ensure_media_management_allowed(
+                        &ManageTarget::Video(busy_ids[0].clone()),
+                        true,
+                    )
+                    .is_err(),
+                    "file deletion was allowed while target video_job is running"
+                );
+                app.open_local_media_choices(
+                    ManageTarget::Video(busy_ids[0].clone()),
+                    Rc::new(Cell::new(FileChoice::Remove)),
+                    window,
+                    cx,
+                )?;
+                ensure!(
+                    window.has_active_dialog(cx),
+                    "video remove dialog did not open while target video_job is running"
+                );
+            }
+            31 => {
+                ensure!(
+                    app.tasks.video_job.is_some(),
+                    "target video_job disappeared before confirmation"
+                );
+                Self::key("enter", window, cx);
+            }
+            32 => {
+                if window.has_active_dialog(cx) {
+                    return Ok(false);
+                }
+                let busy_path = app.lib.root.join("media/busy-video.mp4");
+                let cancelled = app
+                    .tasks
+                    .video_job
+                    .as_ref()
+                    .is_some_and(|job| job.cancel.load(Ordering::SeqCst));
+                app.tasks.video_job = None;
+                self.video_job_tx = None;
+                let collection = video_library::Collection::load_read_only(&app.lib)?;
+                ensure!(
+                    cancelled
+                        && busy_path.is_file()
+                        && !collection.items.iter().any(|v| v.contains(&busy_path)),
+                    "removing video during its own video_job did not cancel job or keep file"
+                );
+                self.note("removing a video favorite during its own video_job cancels the job and preserves the file");
+
+                // R-004: Removing a video favorite while an audio session is active
+                // clears video state without interrupting audio playback or shared loop state.
+                let audio_session_video = app.lib.root.join("media/audio-session-video.mp4");
+                fs::write(&audio_session_video, b"video removed during audio session")?;
+                let mut collection = video_library::Collection::load(&app.lib)?;
+                let v_ids = collection.add(std::slice::from_ref(&audio_session_video), None)?;
+                collection.save(&app.lib)?;
+                app.video.collection = collection;
+                app.video.path = Some(audio_session_video.clone());
+                app.media.session.claim(
+                    PlaybackOwner::Audio(A.to_string()),
+                    app.lib.root.join("media/active-audio.wav"),
+                    PlaybackMode::Ab,
+                );
+                app.media.session.loop_a = Some(0.5);
+                app.media.session.loop_b = Some(1.5);
+                app.media.session.end_handled = false;
+                app.remove_video_favorite(&v_ids[0], window, cx)?;
+                ensure!(
+                    app.video.path.is_none()
+                        && app.media.session.is_audio(A)
+                        && app.media.session.loop_a == Some(0.5)
+                        && app.media.session.loop_b == Some(1.5)
+                        && app.media.session.mode == PlaybackMode::Ab
+                        && !app.media.session.end_handled,
+                    "removing a video favorite disrupted an active audio playback session"
+                );
+                self.note("removing a video favorite preserves active audio playback session and loop state");
                 self.report(true, None)?;
                 return Ok(true);
             }

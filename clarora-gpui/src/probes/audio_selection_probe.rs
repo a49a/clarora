@@ -1,9 +1,9 @@
 //! Real audio screen → native pointer selection → OS clipboard / explicit AI quote.
-use super::*;
+use crate::*;
 use std::ops::Range;
 use subtitle_text_ui::Surface;
 
-pub(super) struct Flow {
+pub(crate) struct Flow {
     stage: u8,
     started: Instant,
     clipboard: Option<Option<ClipboardItem>>,
@@ -28,7 +28,7 @@ impl Flow {
             word_request: 0,
         }
     }
-    pub(super) fn cleanup(&mut self, cx: &mut App) {
+    pub(crate) fn cleanup(&mut self, cx: &mut App) {
         if let Some(previous) = self.clipboard.take() {
             cx.write_to_clipboard(
                 previous.unwrap_or_else(|| ClipboardItem::new_string(String::new())),

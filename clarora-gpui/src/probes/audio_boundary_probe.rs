@@ -1,11 +1,11 @@
 //! Hidden-window E2E: drag the A/B vertical markers inside real audio subtitle text.
-use super::*;
+use crate::*;
 use subtitle_text_ui::Surface;
 
 const AUDIO: &str = "boundary-audio";
 const GROUP: &str = "probe-group-a";
 
-pub(super) fn prepare(out: &Path) -> Result<Library> {
+pub(crate) fn prepare(out: &Path) -> Result<Library> {
     let lib = ui_controller_probe::prepare(out)?;
     let wav = lib.root.join("media/boundary.wav");
     let mut writer = hound::WavWriter::create(
@@ -48,7 +48,7 @@ pub(super) fn prepare(out: &Path) -> Result<Library> {
     Ok(lib)
 }
 
-pub(super) struct Probe {
+pub(crate) struct Probe {
     out: PathBuf,
     started: Instant,
     stage_started: Instant,

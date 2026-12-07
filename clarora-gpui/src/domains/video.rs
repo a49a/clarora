@@ -1334,6 +1334,9 @@ impl AppView {
         cx: &mut Context<Self>,
     ) -> Result<()> {
         let mut videos = video_library::Collection::load(&self.lib)?;
+        if let Some(job) = self.tasks.video_job.as_ref().filter(|j| j.source_id == key) {
+            job.cancel.store(true, Ordering::SeqCst);
+        }
         let video = videos.remove(key)?;
         if self
             .video

@@ -1,8 +1,8 @@
 //! Actual AppView task delivery and navigation with an isolated SQLite library.
 //! Failure cases A-01..T-10 were recorded before implementation.
-use super::*;
+use crate::*;
 
-pub(super) fn prepare(out: &Path) -> Result<Library> {
+pub(crate) fn prepare(out: &Path) -> Result<Library> {
     let lib = Library::open(out.join("library"))?;
     lib.set_setting("last_page", "settings")?;
     lib.set_setting("assistant_enabled", "true")?;
@@ -13,7 +13,7 @@ pub(super) fn prepare(out: &Path) -> Result<Library> {
     )?;
     Ok(lib)
 }
-pub(super) struct Probe {
+pub(crate) struct Probe {
     out: PathBuf,
     stage: u8,
     started: Instant,
@@ -22,7 +22,7 @@ pub(super) struct Probe {
     token: Option<Cancel>,
 }
 impl Probe {
-    pub(super) fn new(out: &Path) -> Self {
+    pub(crate) fn new(out: &Path) -> Self {
         Self {
             out: out.into(),
             stage: 0,
@@ -243,7 +243,7 @@ impl Probe {
                 let downloaded = app.lib.root.join("downloads/youtube-fixture.mp4");
                 fs::write(&downloaded, b"fixture")?;
                 let task = app.tasks.foreground.begin(TaskScope::Application)?;
-                let report = super::task_controller::video_download_reporter(&task.reporter());
+                let report = crate::task_controller::video_download_reporter(&task.reporter());
                 use process::VideoDownloadProgress::{Downloading, Finalizing};
                 let progress = Downloading {
                     audio: false,

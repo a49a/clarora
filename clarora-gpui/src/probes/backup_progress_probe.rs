@@ -1,6 +1,6 @@
 //! Hidden-window author self-check of cloud backup across real AppView page actions.
 //! Uses isolated files and loopback HTTP; this is not a physical-input or visual review.
-use super::*;
+use crate::*;
 use std::{
     io::{Read, Write},
     net::{SocketAddr, TcpListener, TcpStream},
@@ -11,7 +11,7 @@ use std::{
     thread,
 };
 
-pub(super) fn prepare(out: &Path) -> Result<Library> {
+pub(crate) fn prepare(out: &Path) -> Result<Library> {
     fs::create_dir_all(out)?;
     let lib = Library::open(out.join("library"))?;
     let path = lib.root.join("media/native-backup-fixture.bin");
@@ -266,7 +266,7 @@ impl Drop for Fixture {
     }
 }
 
-pub(super) struct Probe {
+pub(crate) struct Probe {
     out: PathBuf,
     started: Instant,
     entered: Instant,
@@ -279,7 +279,7 @@ pub(super) struct Probe {
     material_guard: Option<Value>,
 }
 impl Probe {
-    pub(super) fn new(out: &Path) -> Self {
+    pub(crate) fn new(out: &Path) -> Self {
         Self {
             out: out.to_path_buf(),
             started: Instant::now(),

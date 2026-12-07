@@ -1,7 +1,7 @@
 //! Actual hidden AppView/InputState/background scan/player flow; not physical input evidence.
-use super::*;
+use crate::*;
 use sentence_search_ui::Command;
-pub(super) fn prepare(out: &Path) -> Result<Library> {
+pub(crate) fn prepare(out: &Path) -> Result<Library> {
     let lib = ui_controller_probe::prepare(out)?;
     for row in lib.list("listening_audios")? {
         fs::write(
@@ -12,7 +12,7 @@ pub(super) fn prepare(out: &Path) -> Result<Library> {
     lib.set_setting("audio_repeat_mode", "6")?;
     Ok(lib)
 }
-pub(super) struct Probe {
+pub(crate) struct Probe {
     out: PathBuf,
     start: Instant,
     stage: u8,

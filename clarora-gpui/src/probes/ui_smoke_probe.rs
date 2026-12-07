@@ -1,7 +1,7 @@
 //! Hidden-window Windows UI smoke: real GPUI window, AppView navigation and assistant.
 //! This intentionally avoids macOS-only native pointer events; it is a startup and
 //! handler smoke, not mouse/keyboard/visual acceptance.
-use super::*;
+use crate::*;
 
 const PAGES: &[&str] = &[
     "flashcard",
@@ -12,7 +12,7 @@ const PAGES: &[&str] = &[
     "stats",
 ];
 
-pub(super) fn prepare(out: &Path) -> Result<Library> {
+pub(crate) fn prepare(out: &Path) -> Result<Library> {
     fs::create_dir_all(out)?;
     let lib = Library::open(out.join("library"))?;
     lib.put(
@@ -48,7 +48,7 @@ pub(super) fn prepare(out: &Path) -> Result<Library> {
     Ok(lib)
 }
 
-pub(super) struct Probe {
+pub(crate) struct Probe {
     out: PathBuf,
     started: Instant,
     stage: usize,
@@ -58,7 +58,7 @@ pub(super) struct Probe {
     finished: bool,
 }
 impl Probe {
-    pub(super) fn new(out: &Path) -> Self {
+    pub(crate) fn new(out: &Path) -> Self {
         Self {
             out: out.to_path_buf(),
             started: Instant::now(),

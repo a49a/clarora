@@ -1,9 +1,9 @@
 //! Native pointer events for isolated hidden-window diagnostics.
-use super::*;
+use crate::*;
 
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 #[derive(Clone, Copy)]
-pub(super) enum MouseEvent {
+pub(crate) enum MouseEvent {
     Down(Point<Pixels>),
     DownCount(Point<Pixels>, usize),
     Drag(Point<Pixels>),
@@ -27,7 +27,7 @@ unsafe impl objc2::encode::Encode for AppKitPoint {
 }
 
 #[cfg(target_os = "macos")]
-pub(super) fn send(
+pub(crate) fn send(
     window: &Window,
     cx: &mut Context<AppView>,
     events: Vec<MouseEvent>,
@@ -86,6 +86,6 @@ pub(super) fn send(
 }
 
 #[cfg(not(target_os = "macos"))]
-pub(super) fn send(_: &Window, _: &mut Context<AppView>, _: Vec<MouseEvent>) -> Result<()> {
+pub(crate) fn send(_: &Window, _: &mut Context<AppView>, _: Vec<MouseEvent>) -> Result<()> {
     anyhow::bail!("native pointer diagnostic requires macOS");
 }

@@ -1,5 +1,5 @@
 //! Native pointer and keyboard coverage for the assistant question editor.
-use super::*;
+use crate::*;
 
 #[derive(Clone, Copy)]
 struct Scenario {
@@ -54,7 +54,7 @@ const REPLY: &str =
     "A selectable assistant response should remain available for follow-up questions.";
 const DOUBLE_CLICK_QUESTION: &str = "Double click 这里\nselect 全部 🌱";
 
-pub(super) struct Probe {
+pub(crate) struct Probe {
     stage: u8,
     started: Instant,
     clipboard: Option<ClipboardItem>,
@@ -69,7 +69,7 @@ pub(super) struct Probe {
 }
 
 impl Probe {
-    pub(super) fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self {
             stage: 0,
             started: Instant::now(),
@@ -94,7 +94,7 @@ impl Probe {
         });
     }
 
-    pub(super) fn positions(
+    pub(crate) fn positions(
         app: &AppView,
         window: &mut Window,
         cx: &mut Context<AppView>,
@@ -187,7 +187,7 @@ impl Probe {
         })
     }
 
-    pub(super) fn step(
+    pub(crate) fn step(
         &mut self,
         app: &mut AppView,
         window: &mut Window,

@@ -1,6 +1,6 @@
 //! Actual hidden AppView / clipboard / loopback-AI workflow for subtitle tools.
 //! Uses isolated data and fake credentials; not a physical-input or visual review.
-use super::*;
+use crate::*;
 use std::{
     io::{Read, Write},
     net::{SocketAddr, TcpListener, TcpStream},
@@ -47,7 +47,7 @@ fn cues(other: bool) -> Vec<Cue> {
         ]
     }
 }
-pub(super) fn prepare(out: &Path) -> Result<Library> {
+pub(crate) fn prepare(out: &Path) -> Result<Library> {
     fs::create_dir_all(out)?;
     let lib = Library::open(out.join("library"))?;
     process::run(
@@ -243,7 +243,7 @@ impl Render for LayoutView {
     }
 }
 
-pub(super) struct Probe {
+pub(crate) struct Probe {
     out: PathBuf,
     started: Instant,
     stage: usize,
@@ -256,7 +256,7 @@ pub(super) struct Probe {
     layout_evidence: Arc<Mutex<LayoutEvidence>>,
 }
 impl Probe {
-    pub(super) fn new(out: &Path) -> Self {
+    pub(crate) fn new(out: &Path) -> Self {
         Self {
             out: out.into(),
             started: Instant::now(),

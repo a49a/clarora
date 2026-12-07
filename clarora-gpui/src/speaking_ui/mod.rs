@@ -1288,5 +1288,5 @@ fn speaking_result_body(id: &'static str, text: &str) -> impl IntoElement {
 }
 
 #[cfg(debug_assertions)]
-#[path = "../speaking_ui_probe.rs"]
+#[path = "../probes/speaking_ui_probe.rs"]
 pub(super) mod probe;

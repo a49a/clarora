@@ -1,6 +1,6 @@
 //! Actual hidden AppView actions with isolated media and a held loopback model response.
 //! Author self-check only; not physical-input, external-download or independent review evidence.
-use super::*;
+use crate::*;
 use std::{
     io::{Read, Write},
     net::TcpListener,
@@ -8,7 +8,7 @@ use std::{
     thread,
 };
 
-pub(super) fn prepare(out: &Path) -> Result<Library> {
+pub(crate) fn prepare(out: &Path) -> Result<Library> {
     let lib = ui_controller_probe::prepare(out)?;
     let mut third = lib
         .list("listening_audios")?
@@ -88,7 +88,7 @@ impl Drop for Fixture {
     }
 }
 
-pub(super) struct Probe {
+pub(crate) struct Probe {
     out: PathBuf,
     started: Instant,
     stage: usize,
@@ -100,7 +100,7 @@ pub(super) struct Probe {
     cases: Vec<Value>,
 }
 impl Probe {
-    pub(super) fn new(out: &Path) -> Self {
+    pub(crate) fn new(out: &Path) -> Self {
         Self {
             out: out.into(),
             started: Instant::now(),

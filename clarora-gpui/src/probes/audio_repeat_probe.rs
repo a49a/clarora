@@ -1,7 +1,7 @@
 //! Hidden-window E2E of actual audio actions and libmpv sentence requests.
-use super::*;
+use crate::*;
 
-pub(super) fn prepare(out: &Path) -> Result<Library> {
+pub(crate) fn prepare(out: &Path) -> Result<Library> {
     let lib = ui_controller_probe::prepare(out)?;
     let wav = lib.root.join("media/repeat.wav");
     let mut writer = hound::WavWriter::create(
@@ -34,7 +34,7 @@ pub(super) fn prepare(out: &Path) -> Result<Library> {
     Ok(lib)
 }
 
-pub(super) struct Probe {
+pub(crate) struct Probe {
     out: PathBuf,
     started: Instant,
     stage: usize,
@@ -61,7 +61,7 @@ pub(super) struct Probe {
     normal_seek_before: f64,
 }
 impl Probe {
-    pub(super) fn new(out: &Path) -> Self {
+    pub(crate) fn new(out: &Path) -> Self {
         Self {
             out: out.into(),
             started: Instant::now(),

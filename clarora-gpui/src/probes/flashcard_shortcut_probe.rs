@@ -9,11 +9,11 @@
 // - Replay starts at zero, overruns the clip end, changes the card, or flips its answer.
 // - A paused/ended clip cannot restart; input/modified/held R unexpectedly restarts it.
 // - A card without media restarts the old player; temporary fixture survives restoration.
-use super::*;
+use crate::*;
 use std::sync::{Mutex, OnceLock};
 
 static FRONT: OnceLock<Mutex<Option<Bounds<Pixels>>>> = OnceLock::new();
-pub(super) fn front_probe() -> Option<AnyElement> {
+pub(crate) fn front_probe() -> Option<AnyElement> {
     if !std::env::args()
         .any(|arg| arg == "--ui-controller-check" || arg == "--ui-controller-quit-check")
     {
@@ -34,7 +34,7 @@ pub(super) fn front_probe() -> Option<AnyElement> {
     )
 }
 
-pub(super) struct Flow {
+pub(crate) struct Flow {
     out: PathBuf,
     started: Instant,
     stage_started: Instant,
@@ -58,7 +58,7 @@ pub(super) struct Flow {
     original_repeat: PlaybackMode,
 }
 impl Flow {
-    pub(super) fn new(out: &Path) -> Self {
+    pub(crate) fn new(out: &Path) -> Self {
         Self {
             out: out.into(),
             started: Instant::now(),
@@ -83,7 +83,7 @@ impl Flow {
             original_repeat: PlaybackMode::Normal,
         }
     }
-    pub(super) fn cases(&self) -> Vec<Value> {
+    pub(crate) fn cases(&self) -> Vec<Value> {
         self.cases.clone()
     }
     fn advance(&mut self) {
@@ -189,7 +189,7 @@ impl Flow {
             });
         });
     }
-    pub(super) fn step(
+    pub(crate) fn step(
         &mut self,
         app: &mut AppView,
         window: &mut Window,
