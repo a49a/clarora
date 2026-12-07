@@ -1317,17 +1317,6 @@ impl AppView {
 
     fn audio_study_footer(&self, ui: UiLang, available: bool, cx: &mut Context<Self>) -> Div {
         let valid = self.clip_range().is_some();
-        let rates = [0.6, 0.7, 0.8, 0.9, 1., 1.2, 1.25, 1.5, 2.]
-            .into_iter()
-            .map(|r| {
-                (
-                    format!("{r}×"),
-                    Action::Rate(r),
-                    (self.media.rate - r).abs() < 0.001,
-                    false,
-                )
-            })
-            .collect();
         let repeat = audio_repeat_controller::MODES
             .into_iter()
             .enumerate()
@@ -1422,10 +1411,9 @@ impl AppView {
                     } else {
                         "00:00 / 00:00".into()
                     }))
-                    .child(self.player_menu(
+                    .child(self.study_speed_menu(
                         "audio-speed",
-                        format!("{}× ▾", self.media.rate),
-                        rates,
+                        &[0.6, 0.7, 0.8, 0.9, 1., 1.2, 1.25, 1.5, 2.],
                         cx,
                     ))
                     .child(div().flex_1())
@@ -1556,18 +1544,12 @@ impl AppView {
                                 || self.audio.blind.enabled,
                         ),
                     )
-                    .child(self.player_icon(
+                    .child(self.study_volume_control(
                         "audio-mute",
-                        if self.media.volume == 0. {
-                            "muted"
-                        } else {
-                            "volume"
-                        },
                         ui.text("静音 / 恢复音量", "Silenciar o activar sonido"),
-                        Action::Mute,
+                        false,
                         cx,
-                    ))
-                    .child(self.player_volume(cx)),
+                    )),
             );
         if self.audio.clip_mode && !self.audio.blind.enabled {
             footer = footer.child(
@@ -1579,13 +1561,11 @@ impl AppView {
                     .child(
                         self.button(
                             "audio-mark-a",
-                            format!(
-                                "A ▶ {}",
-                                self.media
-                                    .session
-                                    .loop_a
-                                    .map(clip_clock)
-                                    .unwrap_or_else(|| ui.text("起点", "Inicio").into())
+                            self.study_loop_mark_label(
+                                true,
+                                "A ▶ ",
+                                ui.text("起点", "Inicio"),
+                                clip_clock,
                             ),
                             Action::Mark(true),
                             cx,
@@ -1595,13 +1575,11 @@ impl AppView {
                     .child(
                         self.button(
                             "audio-mark-b",
-                            format!(
-                                "◀ B {}",
-                                self.media
-                                    .session
-                                    .loop_b
-                                    .map(clip_clock)
-                                    .unwrap_or_else(|| ui.text("终点", "Fin").into())
+                            self.study_loop_mark_label(
+                                false,
+                                "◀ B ",
+                                ui.text("终点", "Fin"),
+                                clip_clock,
                             ),
                             Action::Mark(false),
                             cx,
@@ -1636,19 +1614,7 @@ impl AppView {
                     ),
             );
             if self.audio.tools_open {
-                footer = footer.child(
-                    div()
-                        .flex()
-                        .gap_3()
-                        .child(div().flex_1().min_w_0().child(self.field(
-                            crate::InputKey::Front,
-                            ui.text("片段原文", "Texto original"),
-                        )))
-                        .child(div().flex_1().min_w_0().child(self.field(
-                            crate::InputKey::Back,
-                            ui.text("片段翻译", "Traducción del fragmento"),
-                        ))),
-                );
+                footer = footer.child(self.study_clip_editor_fields(true, "Texto original"));
             }
         }
         footer
@@ -1667,14 +1633,8 @@ impl AppView {
             .flex_col()
             .gap_3()
             .p_4()
-            .when(self.page != "video", |v| v.rounded_lg())
-            .bg(if self.page == "video" {
-                rgb(0x14241e).into()
-            } else {
-                cx.theme().muted
-            })
-            .when(self.page == "video", |v| v.text_color(rgb(0xe8f0eb)))
-            .when(self.page == "video", |v| v.child(self.video_timeline(cx)))
+            .rounded_lg()
+            .bg(cx.theme().muted)
             .child(
                 div()
                     .flex()

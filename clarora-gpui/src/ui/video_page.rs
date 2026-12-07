@@ -769,14 +769,7 @@ impl AppView {
             }
             content = content
                 .child(tracks)
-                .child(self.field(
-                    crate::InputKey::Front,
-                    ui.text("片段原文", "Texto del fragmento"),
-                ))
-                .child(self.field(
-                    crate::InputKey::Back,
-                    ui.text("片段翻译", "Traducción del fragmento"),
-                ));
+                .child(self.study_clip_editor_fields(false, "Texto del fragmento"));
         }
         content
     }

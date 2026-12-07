@@ -541,12 +541,7 @@ impl AppView {
     }
     pub(super) fn video_controls(&self, cx: &Context<Self>) -> AnyElement {
         let ui = self.ui_lang;
-        let valid_loop = self
-            .media
-            .session
-            .loop_a
-            .zip(self.media.session.loop_b)
-            .is_some_and(|(a, b)| b > a);
+        let valid_loop = self.study_loop_valid();
         let current_cue = self.video_repeat_cue();
         let repeat_label = if let Some(session) = self.media.session.video_sentence() {
             if let Some(total) = session.total {
@@ -688,17 +683,6 @@ impl AppView {
                     && self.video.pending_start.is_none(),
             ),
         ];
-        let rates = [0.6, 0.7, 0.8, 0.9, 1., 1.25, 1.5, 2.]
-            .into_iter()
-            .map(|r| {
-                (
-                    format!("{r}×"),
-                    Action::Rate(r),
-                    (self.media.rate - r).abs() < 0.001,
-                    false,
-                )
-            })
-            .collect();
         let mut options = [14, 16, 20, 24, 28, 32]
             .into_iter()
             .map(|size| {
@@ -827,30 +811,24 @@ impl AppView {
                             )
                         },
                     )
-                    .child(self.player_menu(
+                    .child(self.study_speed_menu(
                         "video-speed",
-                        format!("{}× ▾", self.media.rate),
-                        rates,
+                        &[0.6, 0.7, 0.8, 0.9, 1., 1.25, 1.5, 2.],
                         cx,
                     ))
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap_1()
-                            .child(self.player_icon(
-                                "video-mute",
-                                if self.media.volume == 0. {
-                                    "muted"
-                                } else {
-                                    "volume"
-                                },
-                                match ui { UiLang::Zh => format!("音量 {:.0}% · 点击静音 / 恢复", self.media.volume), UiLang::Es => format!("Volumen {:.0}% · Alternar silencio", self.media.volume) },
-                                Action::Mute,
-                                cx,
-                            ))
-                            .child(self.player_volume(cx)),
-                    )
+                    .child(self.study_volume_control(
+                        "video-mute",
+                        match ui {
+                            UiLang::Zh => {
+                                format!("音量 {:.0}% · 点击静音 / 恢复", self.media.volume)
+                            }
+                            UiLang::Es => {
+                                format!("Volumen {:.0}% · Alternar silencio", self.media.volume)
+                            }
+                        },
+                        true,
+                        cx,
+                    ))
                     .child(
                         self.transport_button(
                             "video-captions-toggle",
@@ -899,13 +877,11 @@ impl AppView {
                                 .child(
                                     self.transport_button(
                                         "video-set-a",
-                                        format!(
-                                            "A  {}",
-                                            self.media
-                                                .session
-                                                .loop_a
-                                                .map(clip_clock)
-                                                .unwrap_or(ui.text("设起点", "Fijar inicio").into())
+                                        self.study_loop_mark_label(
+                                            true,
+                                            "A  ",
+                                            ui.text("设起点", "Fijar inicio"),
+                                            clip_clock,
                                         ),
                                         Action::Mark(true),
                                         cx,
@@ -915,13 +891,11 @@ impl AppView {
                                 .child(
                                     self.transport_button(
                                         "video-set-b",
-                                        format!(
-                                            "B  {}",
-                                            self.media
-                                                .session
-                                                .loop_b
-                                                .map(clip_clock)
-                                                .unwrap_or(ui.text("设终点", "Fijar fin").into())
+                                        self.study_loop_mark_label(
+                                            false,
+                                            "B  ",
+                                            ui.text("设终点", "Fijar fin"),
+                                            clip_clock,
                                         ),
                                         Action::Mark(false),
                                         cx,
