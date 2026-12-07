@@ -3,19 +3,19 @@ use anyhow::{Result, ensure};
 use clarora_gpui::{chat_controller::Controller, chat_store, data::Library};
 use serde_json::{Value, json};
 use std::{
-    fs,
     path::Path,
     thread,
     time::{Duration, Instant},
 };
 
 fn record(root: &Path, evidence: &mut Vec<Value>, name: &str, details: Value) -> Result<()> {
-    evidence.push(json!({"case":name,"passed":true,"details":details}));
-    fs::write(
-        root.join("chat-controller-evidence.json"),
-        serde_json::to_vec_pretty(evidence)?,
-    )?;
-    Ok(())
+    super::fixtures::record_evidence(
+        root,
+        "chat-controller-evidence.json",
+        evidence,
+        name,
+        details,
+    )
 }
 
 fn wait(

@@ -215,12 +215,13 @@ fn run_plan(lib: &Library, series: Series) -> Result<(Report, Vec<String>, usize
     ))
 }
 fn record(root: &Path, evidence: &mut Vec<Value>, case: &str, details: Value) -> Result<()> {
-    evidence.push(json!({"case":case,"passed":true,"details":details}));
-    fs::write(
-        root.join("video-batch-translation-evidence.json"),
-        serde_json::to_vec_pretty(evidence)?,
-    )?;
-    Ok(())
+    super::fixtures::record_evidence(
+        root,
+        "video-batch-translation-evidence.json",
+        evidence,
+        case,
+        details,
+    )
 }
 pub fn run(parent: &Library, results: &mut Vec<Value>) -> Result<()> {
     let root = parent.root.join("video-batch-translation");

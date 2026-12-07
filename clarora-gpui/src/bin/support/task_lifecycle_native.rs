@@ -1,29 +1,22 @@
 //! Repeatable native task acceptance, exercising the real AppView and action router.
+use super::fixtures;
 use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};
-use std::{fs, path::Path, process::Command, time::Duration};
+use std::{path::Path, time::Duration};
 pub fn run(root: &Path, results: &mut Vec<Value>) -> Result<()> {
     let workflow = "原生任务边界：聊天关联/忙碌保护/切页取消/全局进度/异常恢复/迟到回答";
-    if !cfg!(debug_assertions)
-        || !cfg!(target_os = "macos")
-        || std::env::var("CLARORA_GUI_MEMORY_CHECK").as_deref() != Ok("1")
-    {
-        results.push(json!({"workflow":workflow,"passed":true,"skipped":true,"reason":"Requires macOS graphical session and CLARORA_GUI_MEMORY_CHECK=1"}));
+    if !fixtures::require_macos_gui(workflow, results) {
         return Ok(());
     }
-    let out = root.join(format!(
-        "native-task-lifecycle-{}",
-        clarora_gpui::data::id()
-    ));
-    let exe = std::env::current_exe()?
-        .parent()
-        .context("binary directory")?
-        .join("clarora-gpui");
-    let mut command = Command::new(exe);
-    command.arg("--task-lifecycle-check").arg(&out);
-    let status = super::native_diagnostic::run(command, &out, Duration::from_secs(35))?;
-    let path = out.join("task-lifecycle-report.json");
-    let report: Value = serde_json::from_slice(&fs::read(&path)?)?;
+    let run = fixtures::run_native_probe(
+        root,
+        "native-task-lifecycle",
+        "--task-lifecycle-check",
+        "task-lifecycle-report.json",
+        Duration::from_secs(35),
+        |_, _, _| Ok(()),
+    )?;
+    let (status, path, report) = (run.status, run.report_path, run.report);
     let cases = report["cases"].as_array().context("task cases missing")?;
     let required = [
         "ordinary task explicitly has no chat correlation",

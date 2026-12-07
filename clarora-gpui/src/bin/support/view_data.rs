@@ -9,12 +9,7 @@ use serde_json::{Value, json};
 use std::{fs, path::Path};
 
 fn record(root: &Path, evidence: &mut Vec<Value>, case: &str, details: Value) -> Result<()> {
-    evidence.push(json!({"case":case,"passed":true,"details":details}));
-    fs::write(
-        root.join("view-data-evidence.json"),
-        serde_json::to_vec_pretty(evidence)?,
-    )?;
-    Ok(())
+    super::fixtures::record_evidence(root, "view-data-evidence.json", evidence, case, details)
 }
 
 fn visible(state: &view_data::State) -> Value {

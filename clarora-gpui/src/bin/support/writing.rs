@@ -228,12 +228,7 @@ fn stored(lib: &Library, id: &str) -> Result<Value> {
     )?)
 }
 fn record(root: &Path, evidence: &mut Vec<Value>, case: &str, details: Value) -> Result<()> {
-    evidence.push(json!({"case":case,"passed":true,"details":details}));
-    fs::write(
-        root.join("writing-evidence.json"),
-        serde_json::to_vec_pretty(evidence)?,
-    )?;
-    Ok(())
+    super::fixtures::record_evidence(root, "writing-evidence.json", evidence, case, details)
 }
 fn request_contains(fixture: &Fixture, index: usize, prompt: &str, answer: &str) -> Result<()> {
     let requests = fixture.requests.lock().unwrap();
@@ -1120,13 +1115,10 @@ pub fn run(lib: &Library, results: &mut Vec<Value>) -> Result<()> {
 
 fn run_native_paste(root: &Path, results: &mut Vec<Value>) -> Result<()> {
     let workflow = "原生写作题目：带格式粘贴、标签自动保存和筛选";
-    if !cfg!(all(debug_assertions, target_os = "macos"))
-        || std::env::var("CLARORA_GUI_MEMORY_CHECK").as_deref() != Ok("1")
-    {
-        results.push(json!({"workflow":workflow,"passed":true,"skipped":true,"reason":"需要启用CLARORA_GUI_MEMORY_CHECK=1的macOS原生图形会话"}));
+    if !super::fixtures::require_macos_gui(workflow, results) {
         return Ok(());
     }
-    let app = std::env::current_exe()?.with_file_name("clarora-gpui");
+    let app = super::fixtures::clarora_binary()?;
     let out = root.join("native-paste");
     fs::create_dir_all(&out)?;
     let mut command = Command::new(app);

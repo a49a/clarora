@@ -52,6 +52,8 @@ mod credential_mode;
 mod data_loader;
 #[path = "support/ebook.rs"]
 mod ebook;
+#[path = "support/fixtures.rs"]
+mod fixtures;
 #[path = "support/focus_mode_native.rs"]
 mod focus_mode_native;
 #[path = "support/focus_timer.rs"]

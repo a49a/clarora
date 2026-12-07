@@ -290,19 +290,11 @@ pub fn run(root: &Path, results: &mut Vec<Value>) -> Result<()> {
 /// An actual failed AppView must close cleanly before another isolated scenario starts.
 pub fn native(root: &Path, results: &mut Vec<Value>) -> Result<()> {
     let workflow = "诊断生命周期：失败清理后运行独立场景";
-    if !cfg!(debug_assertions)
-        || !cfg!(target_os = "macos")
-        || std::env::var("CLARORA_GUI_MEMORY_CHECK").as_deref() != Ok("1")
-    {
-        results.push(json!({"workflow":workflow,"passed":true,"skipped":true,"reason":"Requires macOS graphical session and CLARORA_GUI_MEMORY_CHECK=1"}));
+    if !super::fixtures::require_macos_gui(workflow, results) {
         return Ok(());
     }
-    let out = root.join(format!("diagnostic-lifecycle-{}", clarora_gpui::data::id()));
-    fs::create_dir_all(&out)?;
-    let app = std::env::current_exe()?
-        .parent()
-        .context("binary directory")?
-        .join("clarora-gpui");
+    let out = super::fixtures::make_run_dir(root, "diagnostic-lifecycle")?;
+    let app = super::fixtures::clarora_binary()?;
     let failed = out.join("failed");
     let mut command = Command::new(&app);
     command

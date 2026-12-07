@@ -1,4 +1,5 @@
 //! Launch the actual debug application against isolated SQLite fixtures.
+use super::fixtures;
 use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};
 use std::{
@@ -11,75 +12,63 @@ use std::{
 /// Flashcard keys run independently from video timing and external services.
 pub fn flashcard(root: &Path, results: &mut Vec<Value>) -> Result<()> {
     let workflow = "闪卡空格翻面/R 重播范围/文字焦点/输入隔离与随便学学";
-    if !cfg!(debug_assertions)
-        || !cfg!(target_os = "macos")
-        || std::env::var("CLARORA_GUI_MEMORY_CHECK").as_deref() != Ok("1")
-    {
-        results.push(json!({"workflow":workflow,"passed":true,"skipped":true,"reason":"Requires macOS graphical session and CLARORA_GUI_MEMORY_CHECK=1"}));
+    if !fixtures::require_macos_gui(workflow, results) {
         return Ok(());
     }
-    let out = root.join(format!(
-        "native-flashcard-keys-{}",
-        clarora_gpui::data::id()
-    ));
-    fs::create_dir_all(&out)?;
-    let exe = std::env::current_exe()?
+    let run = fixtures::run_native_probe(
+        root,
+        "native-flashcard-keys",
+        "--ui-controller-check",
+        "flashcard-shortcut-report.json",
+        Duration::from_secs(45),
+        |command, _, _| {
+            command.env("CLARORA_FLASHCARD_KEYS_CHECK", "1");
+            Ok(())
+        },
+    )?;
+    let out = run
+        .report_path
         .parent()
-        .context("executable directory")?
-        .join("clarora-gpui");
-    let mut command = Command::new(exe);
-    command
-        .arg("--ui-controller-check")
-        .arg(&out)
-        .env("CLARORA_FLASHCARD_KEYS_CHECK", "1");
-    let status = super::native_diagnostic::run(command, &out, Duration::from_secs(45))?;
-    let report: Value =
-        serde_json::from_slice(&fs::read(out.join("flashcard-shortcut-report.json"))?)?;
+        .context("flashcard report parent")?;
     let controller: Value =
         serde_json::from_slice(&fs::read(out.join("ui-controller-report.json"))?)?;
     ensure!(
-        status.success()
+        run.status.success()
             && controller["passed"] == true
-            && report["passed"] == true
-            && report["cases"].as_array().is_some_and(|c| c.len() >= 15),
+            && run.report["passed"] == true
+            && run.report["cases"]
+                .as_array()
+                .is_some_and(|c| c.len() >= 15),
         "flashcard key diagnostic failed: {}",
         out.display()
     );
-    results.push(json!({"workflow":workflow,"passed":true,"report":out.join("flashcard-shortcut-report.json"),"controller":out.join("ui-controller-report.json")}));
+    results.push(json!({"workflow":workflow,"passed":true,"report":run.report_path,"controller":out.join("ui-controller-report.json")}));
     Ok(())
 }
 
 /// Dedicated settings acceptance avoids depending on unrelated video seek timing.
 pub fn chatgpt(root: &Path, results: &mut Vec<Value>) -> Result<()> {
     let workflow = "ChatGPT会员设置原生布局/登录取消/切页";
-    if !cfg!(debug_assertions)
-        || !cfg!(target_os = "macos")
-        || std::env::var("CLARORA_GUI_MEMORY_CHECK").as_deref() != Ok("1")
-    {
-        results.push(json!({"workflow":workflow,"passed":true,"skipped":true,"reason":"Requires macOS graphical session and CLARORA_GUI_MEMORY_CHECK=1"}));
+    if !fixtures::require_macos_gui(workflow, results) {
         return Ok(());
     }
-    let out = root.join(format!(
-        "native-chatgpt-settings-{}",
-        clarora_gpui::data::id()
-    ));
-    fs::create_dir_all(&out)?;
-    let exe = std::env::current_exe()?
-        .parent()
-        .context("executable directory")?
-        .join("clarora-gpui");
-    let mut command = Command::new(exe);
-    command
-        .arg("--ui-controller-check")
-        .arg(&out)
-        .env("CLARORA_CHATGPT_SETTINGS_CHECK", "1");
-    let status = super::native_diagnostic::run(command, &out, Duration::from_secs(30))?;
-    let report: Value = serde_json::from_slice(&fs::read(out.join("ui-controller-report.json"))?)?;
+    let run = fixtures::run_native_probe(
+        root,
+        "native-chatgpt-settings",
+        "--ui-controller-check",
+        "ui-controller-report.json",
+        Duration::from_secs(30),
+        |command, _, _| {
+            command.env("CLARORA_CHATGPT_SETTINGS_CHECK", "1");
+            Ok(())
+        },
+    )?;
+    let out = run.report_path.parent().context("chatgpt report parent")?;
     let layouts: Value =
         serde_json::from_slice(&fs::read(out.join("chatgpt-settings-layouts.json"))?)?;
     ensure!(
-        status.success()
-            && report["passed"] == true
+        run.status.success()
+            && run.report["passed"] == true
             && layouts["passed"] == true
             && layouts["layouts"].as_array().is_some_and(|v| v.len() == 42
                 && [
@@ -92,28 +81,16 @@ pub fn chatgpt(root: &Path, results: &mut Vec<Value>) -> Result<()> {
         "ChatGPT settings diagnostic failed: {}",
         out.display()
     );
-    results.push(json!({"workflow":workflow,"passed":true,"report":out.join("ui-controller-report.json"),"layouts":out.join("chatgpt-settings-layouts.json")}));
+    results.push(json!({"workflow":workflow,"passed":true,"report":run.report_path,"layouts":out.join("chatgpt-settings-layouts.json")}));
     Ok(())
 }
 
 pub fn run(root: &Path, results: &mut Vec<Value>) -> Result<()> {
     let workflow = "原生AppView资料/聊天/视频进度 → 快速切材料与栏目 → 关闭与全局退出保存";
-    if !cfg!(debug_assertions)
-        || !cfg!(target_os = "macos")
-        || std::env::var("CLARORA_GUI_MEMORY_CHECK").as_deref() != Ok("1")
-    {
-        results.push(json!({"workflow":workflow,"passed":true,"skipped":true,"reason":"需要启用CLARORA_GUI_MEMORY_CHECK=1的macOS原生图形会话"}));
+    if !fixtures::require_macos_gui(workflow, results) {
         return Ok(());
     }
-    let executable = std::env::current_exe()?
-        .parent()
-        .context("缺少可执行文件目录")?
-        .join("clarora-gpui");
-    ensure!(
-        executable.is_file(),
-        "原生协调验收需要先cargo build --bin clarora-gpui：{}",
-        executable.display()
-    );
+    let executable = fixtures::clarora_binary()?;
     let mut checks = vec![];
     for (name, flag) in [
         ("window-close", "--ui-controller-check"),

@@ -5,12 +5,7 @@ use serde_json::{Value, json};
 use std::{fs, path::Path};
 
 fn record(root: &Path, evidence: &mut Vec<Value>, case: &str, details: Value) -> Result<()> {
-    evidence.push(json!({"case":case,"passed":true,"details":details}));
-    fs::write(
-        root.join("chat-store-evidence.json"),
-        serde_json::to_vec_pretty(evidence)?,
-    )?;
-    Ok(())
+    super::fixtures::record_evidence(root, "chat-store-evidence.json", evidence, case, details)
 }
 
 fn visible(state: &chat_store::State) -> Value {
