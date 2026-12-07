@@ -1,5 +1,7 @@
 //! Actual modal actions and SQLite deletion; not physical pointer input evidence.
 use super::*;
+use local_media_ui::{FileChoice, ManageTarget};
+use std::{cell::Cell, rc::Rc};
 const A: &str = "probe-audio-a";
 const B: &str = "probe-audio-b";
 const EXTRA: &str = "remove-extra";
@@ -32,6 +34,17 @@ impl Probe {
             originals: vec![],
             cases: vec![],
         }
+    }
+    fn file_target(&self) -> Result<ManageTarget> {
+        let row = self
+            .originals
+            .iter()
+            .find(|row| text(row, "id") == B)
+            .context("audio fixture B")?;
+        Ok(ManageTarget::Audio {
+            group: text(row, "practice_id"),
+            id: B.into(),
+        })
     }
     fn key(key: &str, window: &mut Window, cx: &mut Context<AppView>) {
         let stroke = Keystroke::parse(key).expect("diagnostic keystroke");
@@ -276,6 +289,156 @@ impl Probe {
                     );
                 }
                 self.note("confirmed group delete removes records and keeps files");
+                app.handle(Action::ManageLocalMedia(self.file_target()?), window, cx);
+                ensure!(
+                    window.has_active_dialog(cx),
+                    "file deletion did not open its dialog"
+                );
+            }
+            20 => Self::key("escape", window, cx),
+            21 => {
+                if window.has_active_dialog(cx) {
+                    return Ok(false);
+                }
+                let audio = self
+                    .originals
+                    .iter()
+                    .find(|row| text(row, "id") == B)
+                    .context("audio fixture B")?;
+                ensure!(
+                    Path::new(&text(audio, "audio_uri")).is_file(),
+                    "cancel deleted the file"
+                );
+                self.note("cancelling local file deletion keeps the audio");
+                app.open_local_media_choices(
+                    self.file_target()?,
+                    Rc::new(Cell::new(FileChoice::DeleteFile)),
+                    window,
+                    cx,
+                )?;
+            }
+            22 => Self::key("enter", window, cx),
+            23 => {
+                if window.has_active_dialog(cx) {
+                    return Ok(false);
+                }
+                let original = self
+                    .originals
+                    .iter()
+                    .find(|row| text(row, "id") == B)
+                    .context("audio fixture B")?;
+                let rows = app.lib.list("listening_audios")?;
+                let kept = rows
+                    .iter()
+                    .find(|row| text(row, "id") == B)
+                    .context("confirmed deletion removed the audio record")?;
+                ensure!(
+                    original == kept,
+                    "confirmed deletion changed the audio record"
+                );
+                ensure!(
+                    !Path::new(&text(kept, "audio_uri")).exists()
+                        && Path::new(&text(kept, "subtitle_uri")).is_file(),
+                    "confirm did not delete only the selected audio file"
+                );
+                self.note("native file deletion confirmation removes one audio file and keeps its record and subtitle");
+                let audio = PathBuf::from(text(kept, "audio_uri"));
+                fs::write(&audio, b"initial file")?;
+                app.open_local_media_choices(
+                    self.file_target()?,
+                    Rc::new(Cell::new(FileChoice::RemoveAndDelete)),
+                    window,
+                    cx,
+                )?;
+                fs::write(&audio, b"replacement after opening the confirmation")?;
+            }
+            24 => Self::key("enter", window, cx),
+            25 => {
+                ensure!(
+                    window.has_active_dialog(cx),
+                    "changed file closed combined confirmation"
+                );
+                let original = self
+                    .originals
+                    .iter()
+                    .find(|row| text(row, "id") == B)
+                    .context("audio fixture B")?;
+                ensure!(
+                    app.lib
+                        .list("listening_audios")?
+                        .iter()
+                        .any(|row| text(row, "id") == B)
+                        && Path::new(&text(original, "audio_uri")).is_file(),
+                    "failed file deletion did not preserve record"
+                );
+                self.note(
+                    "combined deletion keeps the record if the file changed after the preview",
+                );
+                Self::key("escape", window, cx);
+            }
+            26 => {
+                if window.has_active_dialog(cx) {
+                    return Ok(false);
+                }
+                app.open_local_media_choices(
+                    self.file_target()?,
+                    Rc::new(Cell::new(FileChoice::RemoveAndDelete)),
+                    window,
+                    cx,
+                )?;
+            }
+            27 => Self::key("enter", window, cx),
+            28 => {
+                if window.has_active_dialog(cx) {
+                    return Ok(false);
+                }
+                let original = self
+                    .originals
+                    .iter()
+                    .find(|row| text(row, "id") == B)
+                    .context("audio fixture B")?;
+                ensure!(
+                    !app.lib
+                        .list("listening_audios")?
+                        .iter()
+                        .any(|row| text(row, "id") == B)
+                        && !Path::new(&text(original, "audio_uri")).exists()
+                        && Path::new(&text(original, "subtitle_uri")).is_file(),
+                    "combined confirmation did not delete exactly the target file and record"
+                );
+                self.note("one native confirmation removes the selected record and file and keeps its subtitle");
+                let path = app.lib.root.join("media/combined-video.mp4");
+                fs::write(&path, b"local video fixture")?;
+                let mut collection = video_library::Collection::load(&app.lib)?;
+                let ids = collection.add(std::slice::from_ref(&path), None)?;
+                collection.save(&app.lib)?;
+                app.video.collection = collection;
+                app.video.path = Some(path.clone());
+                app.lib.set_setting(
+                    "last_video_position",
+                    &json!({"path": path, "position": 2.0}).to_string(),
+                )?;
+                app.open_local_media_choices(
+                    ManageTarget::Video(ids[0].clone()),
+                    Rc::new(Cell::new(FileChoice::RemoveAndDelete)),
+                    window,
+                    cx,
+                )?;
+            }
+            29 => Self::key("enter", window, cx),
+            30 => {
+                if window.has_active_dialog(cx) {
+                    return Ok(false);
+                }
+                let path = app.lib.root.join("media/combined-video.mp4");
+                let collection = video_library::Collection::load_read_only(&app.lib)?;
+                ensure!(
+                    !path.exists() && !collection.items.iter().any(|video| video.contains(&path)),
+                    "combined video confirmation left the file or favorite"
+                );
+                self.note(
+                    "one native confirmation removes the selected video favorite and local file",
+                );
                 self.report(true, None)?;
                 return Ok(true);
             }

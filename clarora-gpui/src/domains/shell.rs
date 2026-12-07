@@ -6,6 +6,7 @@ pub(super) enum Command {
     Navigation,
     FloatingWindow,
     Refresh,
+    ManageLocalMedia(local_media_ui::ManageTarget),
     StatsRange(u8),
     StatsDay(String),
     Shortcuts,
@@ -37,6 +38,10 @@ impl Command {
 
             Command::Refresh => {
                 app.refresh();
+            }
+
+            Command::ManageLocalMedia(target) => {
+                app.open_local_media_manager(target, window, cx)?
             }
 
             Command::Shortcuts => app.show_shortcuts(window, cx),

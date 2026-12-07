@@ -15,6 +15,158 @@ use std::{
 };
 
 pub(crate) const RELEASED_KEY: &str = "released_local_media_v1";
+pub(crate) const DELETED_KEY: &str = "deleted_local_media_v1";
+
+#[derive(Clone)]
+pub enum DeleteTarget {
+    Audio(String),
+    Video(String, PathBuf),
+}
+
+#[derive(Clone)]
+pub struct DeletePlan {
+    target: DeleteTarget,
+    pub path: PathBuf,
+    pub name: String,
+    pub bytes: u64,
+    pub external: bool,
+    stamp: Stamp,
+}
+
+pub(crate) fn deleted_records(value: &str) -> Result<BTreeSet<String>> {
+    if value.is_empty() {
+        return Ok(BTreeSet::new());
+    }
+    Ok(serde_json::from_str(value)?)
+}
+
+fn deleted_id(path: &Path) -> String {
+    use sha2::{Digest, Sha256};
+
+    // Canonicalize the parent so the key still matches after unlinking the file.
+    let normalized = path
+        .parent()
+        .zip(path.file_name())
+        .map(|(parent, name)| canonical(parent).join(name))
+        .unwrap_or_else(|| path.to_owned());
+    #[cfg(windows)]
+    let normalized = windows_path(&normalized)
+        .unwrap_or_else(|| normalized.to_string_lossy().into_owned())
+        .to_ascii_lowercase();
+    #[cfg(not(windows))]
+    let normalized = normalized.to_string_lossy();
+    hex::encode(Sha256::digest(normalized.as_bytes()))
+}
+
+// The marker is device-local. Never serialize it as a shared attachment reference.
+pub(crate) fn is_manually_missing(path: &Path, deleted: &BTreeSet<String>) -> bool {
+    path.symlink_metadata()
+        .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound)
+        && deleted.contains(&deleted_id(path))
+}
+
+pub fn clear_manual_deletion(lib: &Library, path: &Path) -> Result<()> {
+    let mut deleted = deleted_records(&lib.setting(DELETED_KEY)?)?;
+    if deleted.remove(&deleted_id(path)) {
+        lib.set_setting(DELETED_KEY, &serde_json::to_string(&deleted)?)?;
+    }
+    Ok(())
+}
+
+pub fn plan_delete(lib: &Library, target: DeleteTarget) -> Result<DeletePlan> {
+    let (path, name) = delete_target(lib, &target)?;
+    let stamp = file_stamp(&path)?;
+    Ok(DeletePlan {
+        target,
+        name,
+        bytes: stamp.bytes,
+        external: managed(lib, &path).is_err(),
+        path,
+        stamp,
+    })
+}
+
+fn delete_target(lib: &Library, target: &DeleteTarget) -> Result<(PathBuf, String)> {
+    if let DeleteTarget::Video(id, _) = target {
+        let videos = crate::video_library::Collection::load_read_only(lib)?;
+        ensure!(
+            !videos.items.iter().any(|v| v.id == *id && v.keep_local),
+            "此视频已开启「保留本机」，请先关闭后再删除本机文件"
+        );
+    }
+    let (_, path, name, protected) = inventory(lib, false)?
+        .into_iter()
+        .find(|(owner, path, _, _)| match (target, owner) {
+            (DeleteTarget::Audio(id), Owner::Audio(owner)) => id == owner,
+            (DeleteTarget::Video(id, selected), Owner::Video(owner, _)) => {
+                id == owner && same_path(selected, path)
+            }
+            _ => false,
+        })
+        .context("找不到对应的本机媒体文件，请重新选择")?;
+    ensure!(!protected, "此文件被其他记录或闪卡引用，无法单独删除");
+    Ok((path, name))
+}
+
+impl DeletePlan {
+    pub fn matches_path(&self, path: &Path) -> bool {
+        same_path(path, &self.path) || canonical(path) == canonical(&self.path)
+    }
+
+    pub fn matches_target(&self, target: &DeleteTarget) -> bool {
+        match (&self.target, target) {
+            (DeleteTarget::Audio(left), DeleteTarget::Audio(right)) => left == right,
+            (DeleteTarget::Video(left, _), DeleteTarget::Video(right, path)) => {
+                left == right && self.matches_path(path)
+            }
+            _ => false,
+        }
+    }
+
+    pub fn delete(&self, lib: &Library) -> Result<()> {
+        let (path, _) = delete_target(lib, &self.target)?;
+        ensure!(
+            same_path(&path, &self.path) && file_stamp(&path)? == self.stamp,
+            "文件已变化，请重新确认删除"
+        );
+        let normalized = canonical(&path);
+        let previous = lib.setting(DELETED_KEY)?;
+        let mut deleted = deleted_records(&previous)?;
+        deleted.insert(deleted_id(&path));
+        lib.set_setting(DELETED_KEY, &serde_json::to_string(&deleted)?)?;
+        let attempt = (|| -> Result<()> {
+            // Windows can hold the file briefly while mpv finishes stopping.
+            let retry_until = std::time::Instant::now() + std::time::Duration::from_millis(250);
+            loop {
+                ensure!(
+                    file_stamp(&path)? == self.stamp,
+                    "文件已变化，请重新确认删除"
+                );
+                match fs::remove_file(&path) {
+                    Ok(()) => return Ok(()),
+                    Err(error)
+                        if cfg!(windows)
+                            && matches!(error.raw_os_error(), Some(5 | 32 | 33))
+                            && std::time::Instant::now() < retry_until =>
+                    {
+                        std::thread::sleep(std::time::Duration::from_millis(25));
+                    }
+                    Err(error) => {
+                        return Err(error).context("无法删除文件，请检查是否被其他程序占用");
+                    }
+                }
+            }
+        })();
+        if let Err(error) = attempt {
+            lib.set_setting(DELETED_KEY, &previous)?;
+            return Err(error);
+        }
+        if matches!(self.target, DeleteTarget::Video(..)) {
+            crate::video_model::mark_location_missing(lib, &path, &normalized)?;
+        }
+        Ok(())
+    }
+}
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 enum Owner {
@@ -245,6 +397,7 @@ fn media_extension(path: &Path) -> bool {
                     | "caf"
                     | "wma"
                     | "m4b"
+                    | "amr"
             )
         })
 }
@@ -279,8 +432,15 @@ fn report_unowned(
 }
 
 fn stamp(lib: &Library, path: &Path) -> Result<Stamp> {
-    ensure!(media_extension(path), "媒体扩展名不受支持");
     managed(lib, path)?;
+    file_stamp(path)
+}
+
+fn file_stamp(path: &Path) -> Result<Stamp> {
+    ensure!(
+        path.is_absolute() && media_extension(path),
+        "媒体路径或格式不受支持"
+    );
     let meta = fs::symlink_metadata(path)?;
     ensure!(
         meta.is_file() && !is_link(&meta) && meta.len() > 0,
@@ -330,12 +490,23 @@ fn current_owners(lib: &Library) -> Result<Vec<(Owner, PathBuf, String, bool)>> 
     Ok(owners(&lib.list("listening_audios")?, Some(&videos)))
 }
 
-fn inventory(lib: &Library) -> Result<Vec<(Owner, PathBuf, String, bool)>> {
+fn inventory(lib: &Library, protect_linked: bool) -> Result<Vec<(Owner, PathBuf, String, bool)>> {
     let data = lib.vault()?;
     let videos = crate::video_library::Collection::load_read_only(lib)?;
     let mut items = owners(&data["listening_audios"], Some(&videos));
+    let (uses, complete) = media_uses(&data, &items);
+    for (_, path, _, protected) in &mut items {
+        *protected = (protect_linked && *protected) || !complete || uses[&canonical(path)] != 1;
+    }
+    Ok(items)
+}
+
+fn media_uses(
+    data: &BTreeMap<String, Vec<Row>>,
+    items: &[(Owner, PathBuf, String, bool)],
+) -> (BTreeMap<PathBuf, usize>, bool) {
     let mut uses = BTreeMap::<PathBuf, usize>::new();
-    for (_, path, _, _) in &items {
+    for (_, path, _, _) in items {
         *uses.entry(canonical(path)).or_default() += 1;
     }
     let mut count = |uri: &str| {
@@ -368,10 +539,251 @@ fn inventory(lib: &Library) -> Result<Vec<(Owner, PathBuf, String, bool)>> {
             }
         }
     }
-    for (_, path, _, protected) in &mut items {
-        *protected |= !complete || uses[&canonical(path)] != 1;
+    (uses, complete)
+}
+
+#[derive(Clone)]
+pub struct UnreferencedVideo {
+    pub path: PathBuf,
+    pub name: String,
+    pub bytes: u64,
+    stamp: Stamp,
+}
+
+fn protected_cache_paths(lib: &Library, active: &[PathBuf]) -> Result<BTreeSet<PathBuf>> {
+    let data = lib.vault()?;
+    let videos = crate::video_library::Collection::load_read_only(lib)?;
+    let items = owners(&data["listening_audios"], Some(&videos));
+    let (uses, complete) = media_uses(&data, &items);
+    ensure!(complete, "学习记录中含有无法验证的文件引用，无法清理缓存");
+    let mut paths: BTreeSet<_> = uses.into_keys().collect();
+    paths.extend(active.iter().map(|path| canonical(path)));
+    paths.extend(
+        crate::video_model::referenced_locations(lib)?
+            .iter()
+            .map(|path| canonical(path)),
+    );
+    for row in &data["ai_records"] {
+        if text(row, "kind") == "clip_origin" {
+            let payload: serde_json::Value =
+                serde_json::from_str(&text(row, "payload")).context("无法验证闪卡的视频来源")?;
+            if payload["source"]["page"] == "video"
+                && let Some(path) = payload["source"]["key"]
+                    .as_str()
+                    .filter(|path| Path::new(path).is_absolute())
+            {
+                paths.insert(canonical(Path::new(path)));
+            }
+        }
     }
-    Ok(items)
+    if let Some(series) = crate::bilibili::Series::load(lib)? {
+        paths.extend(
+            series
+                .parts
+                .into_iter()
+                .filter_map(|part| part.path)
+                .map(|path| canonical(&path)),
+        );
+    }
+
+    let position = lib.setting("last_video_position")?;
+    if !position.is_empty() {
+        let position: serde_json::Value =
+            serde_json::from_str(&position).context("无法验证最近播放的视频")?;
+        if let Some(path) = position["path"].as_str() {
+            paths.insert(canonical(Path::new(path)));
+        }
+    }
+    let progress = lib.setting(crate::video_progress::KEY)?;
+    if !progress.is_empty() {
+        let progress: serde_json::Value =
+            serde_json::from_str(&progress).context("无法验证视频进度引用")?;
+        if let Some(path) = progress["recent"]
+            .as_str()
+            .and_then(|key| key.strip_prefix("f:"))
+        {
+            paths.insert(canonical(Path::new(path)));
+        }
+        if let Some(items) = progress["items"].as_object() {
+            paths.extend(
+                items
+                    .keys()
+                    .filter_map(|key| key.strip_prefix("f:"))
+                    .map(|path| canonical(Path::new(path))),
+            );
+        }
+    }
+    Ok(paths)
+}
+
+fn download_cache_stamp(lib: &Library, path: &Path) -> Result<Stamp> {
+    use crate::{process::VideoSource, video_source::Origin};
+    let directory = path.parent().context("下载缓存目录无效")?;
+    let provider = directory.parent().context("下载缓存目录无效")?;
+    ensure!(
+        provider
+            .parent()
+            .is_some_and(|parent| same_path(parent, &lib.root.join("downloads"))),
+        "不是 Clarora 下载缓存"
+    );
+    let provider_name = provider
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or_default();
+    let entry = directory
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or_default();
+    let key = entry.strip_prefix("v2-").unwrap_or(entry);
+    ensure!(
+        key.len() == 64
+            && key.bytes().all(|byte| byte.is_ascii_hexdigit())
+            && (matches!(provider_name, "remote-bilibili" | "remote-source")
+                || VideoSource::from_cache_folder(provider_name).is_some()),
+        "不是已发布的下载缓存"
+    );
+    let stamp = stamp(lib, path)?;
+    ensure!(
+        path.extension()
+            .and_then(|ext| ext.to_str())
+            .is_some_and(|ext| {
+                [
+                    "mp4", "mkv", "webm", "mov", "m4v", "flv", "avi", "wmv", "ts",
+                ]
+                .iter()
+                .any(|known| ext.eq_ignore_ascii_case(known))
+            }),
+        "不是视频缓存"
+    );
+    let bounded_file = |marker: &Path, max: u64| {
+        fs::symlink_metadata(marker)
+            .is_ok_and(|meta| meta.is_file() && !is_link(&meta) && meta.len() <= max)
+    };
+    let completed_marker = directory.join("completed");
+    let completed = bounded_file(&completed_marker, 4096)
+        && fs::read_to_string(&completed_marker)
+            .ok()
+            .is_some_and(|name| {
+                path.file_name().and_then(|name| name.to_str()) == Some(name.as_str())
+            });
+    let sidecar = Origin::sidecar_path(path).context("视频文件名不受支持")?;
+    let verified_sidecar = (bounded_file(&sidecar, 65536)
+        || (sidecar
+            .symlink_metadata()
+            .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound)
+            && bounded_file(&directory.join(".clarora-video-source.json"), 65536)))
+        && Origin::read_sidecar(path)
+            .is_some_and(|origin| crate::video_source::media_matches_origin(path, &origin));
+    ensure!(completed || verified_sidecar, "缺少可验证的下载缓存来源");
+    Ok(stamp)
+}
+
+pub fn preview_unreferenced_video(
+    lib: &Library,
+    active: &[PathBuf],
+    cancel: &Cancel,
+) -> Result<Vec<UnreferencedVideo>> {
+    let protected = protected_cache_paths(lib, active)?;
+    let root = lib.root.join("downloads");
+    let Ok(metadata) = fs::symlink_metadata(&root) else {
+        return Ok(Vec::new());
+    };
+    ensure!(
+        metadata.is_dir() && !is_link(&metadata),
+        "下载缓存目录不可用"
+    );
+    let mut candidates = Vec::new();
+    for provider in fs::read_dir(root)?.flatten() {
+        check_cancel(cancel)?;
+        if !fs::symlink_metadata(provider.path()).is_ok_and(|meta| meta.is_dir() && !is_link(&meta))
+        {
+            continue;
+        }
+        let Ok(entries) = fs::read_dir(provider.path()) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            check_cancel(cancel)?;
+            if !fs::symlink_metadata(entry.path())
+                .is_ok_and(|meta| meta.is_dir() && !is_link(&meta))
+            {
+                continue;
+            }
+            let Ok(files) = fs::read_dir(entry.path()) else {
+                continue;
+            };
+            for file in files.flatten() {
+                check_cancel(cancel)?;
+                let path = file.path();
+                if protected.contains(&canonical(&path)) {
+                    continue;
+                }
+                if let Ok(stamp) = download_cache_stamp(lib, &path) {
+                    candidates.push(UnreferencedVideo {
+                        path,
+                        name: file.file_name().to_string_lossy().into_owned(),
+                        bytes: stamp.bytes,
+                        stamp,
+                    });
+                }
+            }
+        }
+    }
+    candidates.sort_by(|left, right| {
+        right
+            .bytes
+            .cmp(&left.bytes)
+            .then_with(|| left.path.cmp(&right.path))
+    });
+    Ok(candidates)
+}
+
+fn cache_publish_lock(lib: &Library, path: &Path) -> Result<Option<fs::File>> {
+    managed(lib, path)?;
+    let provider = path.ancestors().nth(2).context("下载缓存目录无效")?;
+    let lock_path = provider.join(".publish.lock");
+    let metadata = match fs::symlink_metadata(&lock_path) {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error.into()),
+    };
+    ensure!(metadata.is_file() && !is_link(&metadata), "下载缓存锁无效");
+    let lock = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(lock_path)?;
+    fs2::FileExt::try_lock_exclusive(&lock).context("下载缓存正在更新")?;
+    Ok(Some(lock))
+}
+
+pub fn clean_unreferenced_video(
+    lib: &Library,
+    candidates: &[UnreferencedVideo],
+    active: &[PathBuf],
+    cancel: &Cancel,
+) -> Result<ResultSummary> {
+    check_cancel(cancel)?;
+    let protected = protected_cache_paths(lib, active)?;
+    let mut summary = ResultSummary::default();
+    for entry in candidates {
+        check_cancel(cancel)?;
+        // Match the downloader lock where present, and revalidate the path and
+        // the file stamp while holding it through the unlink.
+        let Ok(_lock) = cache_publish_lock(lib, &entry.path) else {
+            summary.skipped += 1;
+            continue;
+        };
+        if protected.contains(&canonical(&entry.path))
+            || download_cache_stamp(lib, &entry.path).ok().as_ref() != Some(&entry.stamp)
+            || fs::remove_file(&entry.path).is_err()
+        {
+            summary.skipped += 1;
+        } else {
+            summary.files += 1;
+            summary.bytes += entry.bytes;
+        }
+    }
+    Ok(summary)
 }
 
 pub(crate) fn records(value: &str) -> Result<Vec<Released>> {
@@ -433,7 +845,7 @@ pub fn preview(
     let mut plan = Preview::default();
     let mut pending = Vec::new();
     let mut seen = BTreeSet::new();
-    for (owner, path, name, protected) in inventory(lib)? {
+    for (owner, path, name, protected) in inventory(lib, true)? {
         check_cancel(cancel)?;
         if !seen.insert(canonical(&path)) || !path.exists() {
             continue;
@@ -667,7 +1079,7 @@ pub fn release(
     verified: VerifiedRelease,
     active: &[PathBuf],
 ) -> Result<ResultSummary> {
-    let items: BTreeMap<_, _> = inventory(lib)?
+    let items: BTreeMap<_, _> = inventory(lib, true)?
         .into_iter()
         .map(|(owner, path, _, protected)| (owner, (path, protected)))
         .collect();

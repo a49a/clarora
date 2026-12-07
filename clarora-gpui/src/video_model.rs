@@ -1525,6 +1525,40 @@ pub fn projection(lib: &Library) -> Result<Option<Collection>> {
     Ok(Some(collection))
 }
 
+pub(crate) fn referenced_locations(lib: &Library) -> Result<Vec<PathBuf>> {
+    let db = lib.db()?;
+    let mut statement = db.prepare(
+        "SELECT device_path FROM video_locations
+         WHERE instance_id IN (
+             SELECT instance_id FROM video_favorite_parts
+             UNION SELECT active_instance_id FROM video_device_state WHERE singleton=1
+         )",
+    )?;
+    Ok(statement
+        .query_map([], |row| row.get::<_, String>(0).map(PathBuf::from))?
+        .collect::<rusqlite::Result<_>>()?)
+}
+
+pub(crate) fn mark_location_missing(lib: &Library, path: &Path, normalized: &Path) -> Result<()> {
+    let db = lib.db()?;
+    let match_path = if cfg!(windows) {
+        "device_path COLLATE NOCASE IN (?1, ?2)"
+    } else {
+        "device_path IN (?1, ?2)"
+    };
+    db.execute(
+        &format!(
+            "UPDATE video_locations SET available=0,verified=0,updated_ms=?3 WHERE {match_path}"
+        ),
+        params![
+            path.to_string_lossy(),
+            normalized.to_string_lossy(),
+            chrono::Utc::now().timestamp_millis()
+        ],
+    )?;
+    Ok(())
+}
+
 fn location_for_binding(
     db: &rusqlite::Connection,
     favorite: &str,

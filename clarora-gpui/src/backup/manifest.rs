@@ -517,6 +517,15 @@ pub(super) fn collect_cancellable(
             .map_or("", String::as_str),
     )?;
     let sync = policy == MediaPolicy::SyncLegacy;
+    let manually_deleted = if sync {
+        crate::local_cache::deleted_records(
+            settings
+                .get(crate::local_cache::DELETED_KEY)
+                .map_or("", String::as_str),
+        )?
+    } else {
+        Default::default()
+    };
     let mut library = library_state(lib, &data, &settings, cancel, sync)?;
     if let Some(videos) = loaded_videos {
         library.videos = Some(videos);
@@ -569,6 +578,10 @@ pub(super) fn collect_cancellable(
     map_manifest(&mut manifest, |uri| {
         check_cancel(cancel)?;
         let original = local_path(uri)?;
+        ensure!(
+            !sync || !crate::local_cache::is_manually_missing(&original, &manually_deleted),
+            "本机文件已删除。请恢复文件或移除对应记录后再同步，以保留其他设备的媒体引用"
+        );
         let released_missing =
             !original.is_file() && released.iter().any(|entry| entry.is_path(&original));
         let origin = source_origins.get(&original).or_else(|| {

@@ -10,6 +10,7 @@ mod media;
 mod reading;
 mod sentences;
 mod settings;
+pub(super) use settings::{cache_in_use, media_idle};
 mod shell;
 mod speech;
 mod tasks;
@@ -172,8 +173,6 @@ pub(super) enum Action {
     VideoSelectFromStart(String),
     VideoRelink(String),
     VideoEpisodes(String),
-    VideoRemove(String),
-    VideoConfirmRemove,
     VideoSubtitleExport,
     VideoGroupFilter(String),
     VideoStar(String),
@@ -226,6 +225,7 @@ pub(super) enum Action {
     BackupScope(bool),
     BackupEstimate,
     PreviewMediaRelease,
+    PreviewUnreferencedVideoCache,
     ConfirmMediaRelease,
     CancelMediaRelease,
     MediaReleaseDetails,
@@ -255,6 +255,7 @@ pub(super) enum Action {
     AudioGroupSubtitles(clarora_gpui::audio_batch::Mode),
     FloatingWindow,
     Refresh,
+    ManageLocalMedia(local_media_ui::ManageTarget),
 }
 
 enum Routed {
@@ -468,8 +469,6 @@ impl From<Action> for Command {
                 Routed::Video(video::Command::VideoSelectFromStart(v0))
             }
             Action::VideoEpisodes(v0) => Routed::Video(video::Command::VideoEpisodes(v0)),
-            Action::VideoRemove(v0) => Routed::Video(video::Command::VideoRemove(v0)),
-            Action::VideoConfirmRemove => Routed::Video(video::Command::VideoConfirmRemove),
             Action::VideoSubtitleExport => Routed::Video(video::Command::VideoSubtitleExport),
             Action::VideoGroupFilter(v0) => Routed::Video(video::Command::VideoGroupFilter(v0)),
             Action::VideoStar(v0) => Routed::Video(video::Command::VideoStar(v0)),
@@ -534,6 +533,9 @@ impl From<Action> for Command {
             Action::BackupScope(v0) => Routed::Settings(settings::Command::BackupScope(v0)),
             Action::BackupEstimate => Routed::Settings(settings::Command::EstimateBackup),
             Action::PreviewMediaRelease => Routed::Settings(settings::Command::PreviewMediaRelease),
+            Action::PreviewUnreferencedVideoCache => {
+                Routed::Settings(settings::Command::PreviewUnreferencedVideoCache)
+            }
             Action::ConfirmMediaRelease => Routed::Settings(settings::Command::ConfirmMediaRelease),
             Action::CancelMediaRelease => Routed::Settings(settings::Command::CancelMediaRelease),
             Action::MediaReleaseDetails => Routed::Settings(settings::Command::MediaReleaseDetails),
@@ -567,6 +569,9 @@ impl From<Action> for Command {
             }
             Action::FloatingWindow => Routed::Shell(shell::Command::FloatingWindow),
             Action::Refresh => Routed::Shell(shell::Command::Refresh),
+            Action::ManageLocalMedia(target) => {
+                Routed::Shell(shell::Command::ManageLocalMedia(target))
+            }
         })
     }
 }
@@ -781,6 +786,31 @@ pub(super) fn complete(
         }
         Outcome::BackupEstimateFailed(v0) => {
             settings::Completed::BackupEstimateFailed(v0).apply(app, context, window, cx)
+        }
+        Outcome::UnreferencedVideoCache(entries) => {
+            if !context.cancelled {
+                app.show_unreferenced_video_cache(entries, window, cx);
+            }
+        }
+        Outcome::UnreferencedVideoCacheCleaned(summary) => {
+            app.settings.media_release_preview = None;
+            let bytes = clarora_gpui::local_cache::format_bytes(summary.bytes);
+            let message = match app.ui_lang {
+                UiLang::Zh => format!(
+                    "已清理 {} 个缓存，释放 {bytes}，跳过 {} 个已变化、正在使用或无法删除的文件",
+                    summary.files, summary.skipped
+                ),
+                UiLang::Es => format!(
+                    "{} archivos eliminados, {bytes} liberados, {} omitidos por cambio, uso o error",
+                    summary.files, summary.skipped
+                ),
+            };
+            let kind = if summary.files == 0 {
+                FeedbackKind::Error
+            } else {
+                FeedbackKind::Info
+            };
+            app.report_status(kind, message);
         }
         Outcome::MediaReleasePreview(plan, released) => {
             if !context.cancelled {

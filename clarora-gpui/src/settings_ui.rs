@@ -281,6 +281,19 @@ impl AppView {
                 .disabled(cloud_busy),
             );
         }
+        media = media.child(
+            self.button(
+                "preview-unreferenced-video-cache",
+                ui.text(
+                    "清理未引用的视频缓存",
+                    "Limpiar caché de vídeo sin referencias",
+                ),
+                Action::PreviewUnreferencedVideoCache,
+                cx,
+            )
+            .outline()
+            .disabled(cloud_busy || !domains::media_idle(self)),
+        );
         for (index, item) in self.settings.released_media.iter().enumerate() {
             media = media.child(
                 div()

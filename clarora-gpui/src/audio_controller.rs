@@ -50,6 +50,9 @@ impl AppView {
         self.invalidate_blind();
         self.audio.blind_settle_until = Some(Instant::now() + Duration::from_millis(250));
         let path = PathBuf::from(text(row, "audio_uri"));
+        if path.is_file() {
+            let _ = clarora_gpui::local_cache::clear_manual_deletion(&self.lib, &path);
+        }
         self.audio.current_id = text(row, "id");
         // A note panel is bound to the audio it was opened for. Do not leave
         // the previous audio's draft writable under the new audio ID.

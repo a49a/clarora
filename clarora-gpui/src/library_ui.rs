@@ -884,9 +884,12 @@ impl AppView {
                     )
                     .child(
                         self.button(
-                            "library-remove-audio",
-                            "移除记录",
-                            Action::LibraryDelete(vec![key]),
+                            "library-audio-management",
+                            self.ui_lang.text("管理文件…", "Gestionar archivo…"),
+                            Action::ManageLocalMedia(local_media_ui::ManageTarget::Audio {
+                                group: self.audio.practice_id.clone(),
+                                id: key,
+                            }),
                             cx,
                         )
                         .disabled(busy),

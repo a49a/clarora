@@ -43,8 +43,6 @@ pub(super) enum Command {
     VideoSelectFromStart(String),
     VideoRelink(String),
     VideoEpisodes(String),
-    VideoRemove(String),
-    VideoConfirmRemove,
     VideoSubtitleExport,
     VideoGroupFilter(String),
     VideoStar(String),
@@ -74,7 +72,7 @@ impl Command {
                 )),
             leave_video_sentence: match self {
                 Command::VideoTranscribe | Command::VideoTranscribeStronger => false,
-                Command::VideoClearLoop | Command::VideoRemove(..) => true,
+                Command::VideoClearLoop => true,
                 _ => false,
             },
             ..Effects::default()
@@ -649,79 +647,7 @@ impl Command {
                 app.video.tools_open = false;
             }
 
-            Command::VideoRemove(key) => {
-                ensure!(!app.tasks.foreground.is_running(), "请等待当前任务完成");
-                let title = app
-                    .video
-                    .collection
-                    .items
-                    .iter()
-                    .find(|v| v.id == key)
-                    .context("该视频已移出收藏")?
-                    .title
-                    .clone();
-                app.video.remove = Some(key);
-                let ui = app.ui_lang;
-                let view = cx.entity().downgrade();
-                window.open_dialog(cx, move |dialog, window, cx| {
-                    let confirm_view = view.clone();
-                    let close_view = view.clone();
-                    dialog
-                        .title(ui.text("移除视频收藏？", "¿Quitar el vídeo de la biblioteca?"))
-                        .confirm()
-                        .w((window.viewport_size().width - px(32.)).min(px(480.)))
-                        .margin_top(((window.viewport_size().height - px(280.)) / 2.).max(px(16.)))
-                        .button_props(
-                            DialogButtonProps::default()
-                                .cancel_text(ui.text("取消", "Cancelar"))
-                                .ok_text(ui.text("确认移除", "Confirmar eliminación"))
-                                .ok_variant(ButtonVariant::Danger),
-                        )
-                        .child(div().text_sm().child(title.clone()))
-                        .child(
-                            div()
-                                .text_sm()
-                                .text_color(cx.theme().muted_foreground)
-                                .child(ui.text("视频文件和字幕缓存会保留。移除当前视频会停止播放。", "Se conservan el archivo de vídeo y los subtítulos. Quitar el vídeo actual detendrá la reproducción.")),
-                        )
-                        .on_ok(move |_, window, cx| {
-                            confirm_view
-                                .update(cx, |this, cx| {
-                                    this.handle(Action::VideoConfirmRemove, window, cx);
-                                    this.video.remove.is_none()
-                                })
-                                .unwrap_or(true)
-                        })
-                        .on_close(move |_, _, cx| {
-                            let _ = close_view.update(cx, |this, cx| {
-                                this.video.remove = None;
-                                cx.notify();
-                            });
-                        })
-                });
-            }
-
-            Command::VideoConfirmRemove => {
-                ensure!(!app.tasks.foreground.is_running(), "请等待当前任务完成");
-                let key = app.video.remove.clone().context("请重新选择要移除的视频")?;
-                let mut videos = video_library::Collection::load(&app.lib)?;
-                if let Some(job) = app.tasks.video_job.as_ref().filter(|j| j.source_id == key) {
-                    job.cancel.store(true, Ordering::SeqCst);
-                }
-                let video = videos.remove(&key)?;
-                videos.save(&app.lib)?;
-                app.video.collection = videos;
-                app.video.remove = None;
-                app.clear_removed_video_playback(std::slice::from_ref(&video), window, cx)?;
-                app.video.tab = 3;
-                app.report_status(
-                    FeedbackKind::Info,
-                    format!("已移除「{}」收藏，视频和字幕文件保留", video.title),
-                );
-            }
-
             Command::VideoPanel(tab) => {
-                app.video.remove = None;
                 ensure!(tab < 4, "无效学习面板");
                 app.video.tab = tab;
                 if tab == 2 {
@@ -1401,6 +1327,29 @@ impl AppView {
         Ok((moved, removed))
     }
 
+    pub(crate) fn remove_video_favorite(
+        &mut self,
+        key: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<()> {
+        let mut videos = video_library::Collection::load(&self.lib)?;
+        let video = videos.remove(key)?;
+        if self
+            .video
+            .path
+            .as_deref()
+            .is_some_and(|path| video.contains(path))
+        {
+            self.save_video_progress();
+        }
+        videos.save(&self.lib)?;
+        self.video.collection = videos;
+        self.clear_removed_video_playback(std::slice::from_ref(&video), window, cx)?;
+        self.video.tab = 3;
+        Ok(())
+    }
+
     fn clear_removed_video_playback(
         &mut self,
         removed: &[video_library::Video],
@@ -1414,9 +1363,16 @@ impl AppView {
             return Ok(());
         }
         self.leave_video_fullscreen(window, cx);
-        self.media.player.command(["stop"]);
-        self.media.snapshot = Playback::default();
-        self.media.release();
+        if self.media.session.is_video() || self.media.session.path.is_none() {
+            self.clear_video_sentence_repeat();
+            self.media.player.command(["stop"]);
+            self.media.snapshot = Playback::default();
+            self.media.release();
+            self.media.session.loop_a = None;
+            self.media.session.loop_b = None;
+            self.media.session.mode = PlaybackMode::Normal;
+            self.media.session.end_handled = true;
+        }
         self.video.path = None;
         self.video.series = None;
         self.video.set_cues(vec![]);
@@ -1424,10 +1380,6 @@ impl AppView {
         self.video.active = None;
         self.video.material = None;
         self.video.material_error.clear();
-        self.media.session.loop_a = None;
-        self.media.session.loop_b = None;
-        self.media.session.mode = PlaybackMode::Normal;
-        self.media.session.end_handled = true;
         self.output.clear();
         self.chat.reasoning.clear();
         self.lib.set_setting("bilibili_series", "")?;
@@ -2139,7 +2091,6 @@ impl Completed {
 }
 
 pub(super) fn leave(app: &mut AppView, next: &str) {
-    app.video.remove = None;
     if app.page == "video" && next != "video" {
         // Suspend the file-bound request; preserve the page's repeat preference.
         app.reset_video_sentence_request();

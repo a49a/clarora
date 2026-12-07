@@ -46,11 +46,13 @@ mod focus_mode_probe;
 mod focus_mode_ui;
 mod focus_ui;
 mod library_ui;
+mod local_media_ui;
 mod model_controller;
 #[cfg(debug_assertions)]
 mod model_navigation_probe;
 #[cfg(debug_assertions)]
 mod native_probe_input;
+mod orphan_cache_ui;
 mod pages_ui;
 mod playback_controller;
 #[cfg(debug_assertions)]
@@ -1774,7 +1776,7 @@ impl AppView {
             .on_click(cx.listener(move |this, _, window, cx| {
                 if matches!(
                     action,
-                    Action::VideoRemove(_)
+                    Action::ManageLocalMedia(_)
                         | Action::VideoSelect(_)
                         | Action::VideoEpisodes(_)
                         | Action::CheckAudio(_)

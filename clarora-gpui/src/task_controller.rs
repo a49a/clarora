@@ -57,6 +57,8 @@ pub(super) enum Outcome {
         clarora_gpui::backup::BackupEstimate,
     ),
     BackupEstimateFailed(String),
+    UnreferencedVideoCache(Vec<clarora_gpui::local_cache::UnreferencedVideo>),
+    UnreferencedVideoCacheCleaned(clarora_gpui::local_cache::ResultSummary),
     MediaReleasePreview(
         clarora_gpui::local_cache::Preview,
         Vec<clarora_gpui::local_cache::Released>,

@@ -266,7 +266,6 @@ impl AppView {
         self.reset_audio_sentence_request();
         self.reset_video_sentence_request();
         self.video.series = video.series;
-        self.video.remove = None;
         if let Some(cancel) = self.audio.waveform_cancel.take() {
             cancel.store(true, Ordering::SeqCst);
         }
@@ -302,6 +301,7 @@ impl AppView {
         } else {
             PlaybackMode::Normal
         };
+        let _ = clarora_gpui::local_cache::clear_manual_deletion(&self.lib, &path);
         self.video.path = Some(path.clone());
         self.attach_downloaded_subtitles(&path);
         if fresh_download

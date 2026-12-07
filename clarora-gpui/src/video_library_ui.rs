@@ -657,9 +657,11 @@ impl AppView {
                             ))
                             .child(
                                 self.button(
-                                    SharedString::from(format!("video-remove-{key}")),
-                                    ui.text("移除收藏", "Quitar de la biblioteca"),
-                                    Action::VideoRemove(key),
+                                    SharedString::from(format!("video-file-actions-{key}")),
+                                    ui.text("管理文件…", "Gestionar archivo…"),
+                                    Action::ManageLocalMedia(local_media_ui::ManageTarget::Video(
+                                        key,
+                                    )),
                                     cx,
                                 )
                                 .disabled(busy),

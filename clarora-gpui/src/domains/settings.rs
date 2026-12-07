@@ -22,6 +22,7 @@ pub(super) enum Command {
     BackupScope(bool),
     EstimateBackup,
     PreviewMediaRelease,
+    PreviewUnreferencedVideoCache,
     ConfirmMediaRelease,
     CancelMediaRelease,
     MediaReleaseDetails,
@@ -376,6 +377,24 @@ impl Command {
                 );
             }
 
+            Command::PreviewUnreferencedVideoCache => {
+                app.ensure_local_media_idle()?;
+                let active = cache_in_use(app);
+                let ui = app.ui_lang;
+                app.begin_scoped(
+                    TaskScope::Application,
+                    ui.text(
+                        "正在查找未引用的视频缓存…",
+                        "Buscando caché de vídeo sin referencias…",
+                    ),
+                    move |lib, cancel, _| {
+                        let entries = clarora_gpui::local_cache::preview_unreferenced_video(
+                            &lib, &active, &cancel,
+                        )?;
+                        Ok(Outcome::UnreferencedVideoCache(entries))
+                    },
+                );
+            }
             Command::PreviewMediaRelease => {
                 let active = active_media(app);
                 let storage = match media_storage(app) {
@@ -764,7 +783,20 @@ fn active_media(app: &AppView) -> Vec<PathBuf> {
     paths
 }
 
-fn media_idle(app: &AppView) -> bool {
+pub(crate) fn cache_in_use(app: &AppView) -> Vec<PathBuf> {
+    let mut paths = active_media(app);
+    paths.extend(app.video.path.iter().cloned());
+    if let Some(series) = &app.video.series {
+        paths.extend(series.parts.iter().filter_map(|part| part.path.clone()));
+    }
+    let playing = app.media.player.snapshot().path;
+    if !playing.is_empty() {
+        paths.push(PathBuf::from(playing));
+    }
+    paths
+}
+
+pub(crate) fn media_idle(app: &AppView) -> bool {
     !app.tasks.foreground.is_running()
         && app.tasks.video_job.is_none()
         && !app.tasks.audio_subtitles.lane.is_running()

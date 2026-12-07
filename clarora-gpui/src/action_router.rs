@@ -32,12 +32,7 @@ impl AppView {
         }
         self.video.picture_click = None;
         // Modal confirmation owns interaction until it is confirmed or dismissed.
-        if window.has_active_dialog(cx)
-            && !matches!(
-                action,
-                Action::VideoConfirmRemove | Action::LibraryConfirmDelete(_)
-            )
-        {
+        if window.has_active_dialog(cx) && !matches!(action, Action::LibraryConfirmDelete(_)) {
             return;
         }
         if !matches!(action, Action::VideoArrow(..)) {
