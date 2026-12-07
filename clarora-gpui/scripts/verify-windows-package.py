@@ -50,12 +50,7 @@ def require(condition, message):
         raise ValueError(message)
 
 
-def sha256(path):
-    digest = hashlib.sha256()
-    with path.open("rb") as stream:
-        for block in iter(lambda: stream.read(1024 * 1024), b""):
-            digest.update(block)
-    return digest.hexdigest()
+from packaging_common import sha256_file as sha256
 
 
 def relative_path(text):

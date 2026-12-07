@@ -18,12 +18,7 @@ import subprocess
 NOTICE = re.compile(r"^(licen[cs]e|copying|copyright|notice|authors|[al]?gpl|mit|bsd|isc|apache|unlicense)([._-].*)?$", re.I)
 
 
-def sha256(file):
-    digest = hashlib.sha256()
-    with file.open("rb") as stream:
-        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
-            digest.update(chunk)
-    return digest.hexdigest()
+from packaging_common import sha256_file as sha256
 
 
 def load_sources(file, key):
