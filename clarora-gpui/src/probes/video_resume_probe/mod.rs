@@ -147,7 +147,7 @@ impl Probe {
         count: usize,
         prefix: &str,
     ) -> bilibili::Series {
-        bilibili::Series {
+        let series = bilibili::Series {
             title: title.into(),
             base: base.into(),
             requested: 0,
@@ -160,13 +160,25 @@ impl Probe {
                     path: (index == 0).then(|| path.to_path_buf()),
                 })
                 .collect(),
+        };
+        if path.is_file()
+            && let Ok(origin) = clarora_gpui::video_source::Origin::from_bilibili_series(&series, 0)
+        {
+            let _ = origin.write_sidecar(path);
         }
+        series
+    }
+    fn parts_key(app: &AppView, series: &bilibili::Series) -> String {
+        clarora_gpui::video_model::parts_key_for_series_lib(&app.lib, &app.video.collection, series)
+            .ok()
+            .flatten()
+            .unwrap_or_else(|| video_progress::series_key(series))
     }
     fn saved_parts_anchor(
         app: &AppView,
         series: &bilibili::Series,
     ) -> Option<video_progress::PartsAnchor> {
-        video_progress::Progress::load(&app.lib).parts_anchor(&video_progress::series_key(series))
+        video_progress::Progress::load(&app.lib).parts_anchor(&Self::parts_key(app, series))
     }
     fn parts_ready(app: &mut AppView, window: &Window, cx: &mut Context<AppView>) -> bool {
         if app.video.tab != 1 {
@@ -236,12 +248,18 @@ impl Probe {
         cx: &mut Context<AppView>,
     ) -> Result<bool> {
         let stage_timeout = if self.stage == 98 { 25 } else { 8 };
+        let snap = app.media.player.snapshot();
         ensure!(
             self.stage == 0 || self.entered.elapsed() < Duration::from_secs(stage_timeout),
-            "视频恢复阶段{}超时，实际位置={}，错误={}",
+            "视频恢复阶段{}超时，实际位置={}，错误={}，path={}，paused={}，dur={}，frame={}，cues={}",
             self.stage,
-            app.media.player.snapshot().position,
-            app.media.player.snapshot().error
+            snap.position,
+            snap.error,
+            snap.path,
+            snap.paused,
+            snap.duration,
+            snap.frame.is_some(),
+            app.video.cues.len()
         );
         let path = video(&app.lib);
         if app.page == "video" {

@@ -551,7 +551,7 @@ impl Probe {
                 app.lib.set_setting("video_progress_v1", "")?;
                 app.lib.set_setting("last_video_position", "")?;
                 app.video_progress = video_progress::Progress::load(&app.lib);
-                app.video.series = Some(bilibili::Series {
+                let series = bilibili::Series {
                     title: "Progress fixture".into(),
                     base: "https://www.bilibili.com/video/BV1xx411c7mD".into(),
                     requested: 0,
@@ -570,7 +570,14 @@ impl Probe {
                             path: Some(other_video(&app.lib)),
                         },
                     ],
-                });
+                };
+                for (index, part) in series.parts.iter().enumerate() {
+                    if let Some(part_path) = &part.path {
+                        clarora_gpui::video_source::Origin::from_bilibili_series(&series, index)?
+                            .write_sidecar(part_path)?;
+                    }
+                }
+                app.video.series = Some(series);
                 app.handle(Action::SelectPart(0), window, cx);
                 self.advance();
             }

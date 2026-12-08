@@ -304,7 +304,7 @@ impl Probe {
                 ensure!(
                     b.base.ends_with("BV1xx411c7mE")
                         && app.video.parts_series_key.as_deref()
-                            == Some(video_progress::series_key(&b).as_str())
+                            == Some(Self::parts_key(app, &b).as_str())
                         && app.parts_top() == Some((0, 0.)),
                     "切换到 B 选集后没有从顶部开始：key={:?} top={:?}",
                     app.video.parts_series_key,
@@ -346,7 +346,8 @@ impl Probe {
                 app.video_progress = video_progress::Progress::load(&app.lib);
                 app.video.parts_series_key = None;
                 app.reset_parts_scroll();
-                app.restore_parts_anchor(Some(&video_progress::series_key(&a)));
+                let a_key = Self::parts_key(app, &a);
+                app.restore_parts_anchor(Some(&a_key));
                 ensure!(app.open(series_b_video(&app.lib)), "重启后无法打开 B");
                 self.advance();
             }
@@ -369,7 +370,7 @@ impl Probe {
                     40,
                     "A-P",
                 );
-                let key = video_progress::series_key(&a);
+                let key = Self::parts_key(app, &a);
                 let mut saved: Value =
                     serde_json::from_str(&app.lib.setting(video_progress::KEY)?)?;
                 saved["parts"][&key] = json!({"index":999,"offset":0.5});

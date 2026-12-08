@@ -126,6 +126,7 @@ impl Probe {
                 }
                 self.record(app, "音频4.25秒→视频→冥想→视频仍为6.4秒")?;
                 app.lib.put("clip_cards",json!({"id":"resume-same-video-clip","audio_uri":path.to_string_lossy(),"start_ms":1000,"end_ms":2000,"en_text":"Same video clip.","zh_text":"同源片段"}))?;
+                app.lib.set_setting("flashcard_filter", "clip")?;
                 app.card_filter = "clip".into();
                 app.handle(Action::Page("flashcard".into()), window, cx);
                 self.advance();
@@ -191,7 +192,7 @@ impl Probe {
                 }
                 self.record(app, "第二个视频不套用第一视频的进度")?;
                 app.video.auto_next_part = false;
-                app.video.series = Some(bilibili::Series {
+                let series = bilibili::Series {
                     title: "Keyboard confirmation fixture".into(),
                     base: "https://www.bilibili.com/video/BV1xx411c7mD".into(),
                     requested: 0,
@@ -210,8 +211,40 @@ impl Probe {
                             path: Some(other_video(&app.lib)),
                         },
                     ],
-                });
-                ensure!(app.open(path.clone()), "无法打开键盘确认夹具");
+                };
+                let existing_cues = video_subtitles::load(&app.lib, &path)?;
+                let other_cues = video_subtitles::load(&app.lib, &other_video(&app.lib))?;
+                for (index, part) in series.parts.iter().enumerate() {
+                    if let Some(part_path) = &part.path {
+                        clarora_gpui::video_source::Origin::from_bilibili_series(&series, index)?
+                            .write_sidecar(part_path)?;
+                    }
+                }
+                app.video.series = Some(series);
+                ensure!(
+                    app.open_at(path.clone(), 0., true),
+                    "无法打开键盘确认夹具：{}",
+                    app.status
+                );
+                if !existing_cues.is_empty() {
+                    video_subtitles::save(
+                        &app.lib,
+                        &path,
+                        &existing_cues,
+                        &process::cancel_token(),
+                    )?;
+                    app.load_video_subtitles(&path);
+                }
+                if !other_cues.is_empty() {
+                    let second_srt = video_subtitles::save(
+                        &app.lib,
+                        &other_video(&app.lib),
+                        &other_cues,
+                        &process::cancel_token(),
+                    )?;
+                    app.lib
+                        .set_setting("inherit_fixture_subtitle", &second_srt)?;
+                }
                 let part_two = other_video(&app.lib);
                 let part_two_key = video_progress::item_key(&app.video.collection, &part_two);
                 app.video_progress.record(
@@ -247,6 +280,7 @@ impl Probe {
                     "视频 AI 自由提问缺少字幕背景"
                 );
                 app.assistant.references.clear();
+                window.focus(&app.focus);
                 ensure!(
                     app.handle_video_arrow_key(&Self::key("right", false), window, cx),
                     "方向键未路由"
