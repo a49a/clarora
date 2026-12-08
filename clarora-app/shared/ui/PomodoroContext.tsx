@@ -1,5 +1,4 @@
 import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from "react";
-import { NativeModules, Platform } from "react-native";
 import { getSetting, setSetting, recordPomodoroRound } from "../data/database";
 import { nativeLearningAudio, nativeRecordingAudio } from "../services/platform";
 
@@ -24,24 +23,19 @@ function stopSharedPlayer() {
   } catch {}
 }
 
-// 休息音乐独立播放器:Android 复用 RNAndroidAudio(方法名带 Break 后缀避免和学习音频撞名),
-// macOS 是专用的 RNBreakAudio 模块(方法名没有后缀)。这里统一成一套接口,调用侧不用关心平台差异。
+// 休息音乐独立播放器：复用移动端原生音频模块的 Break 方法避免和学习音频撞名。
 const breakPlayer = {
   play(uri: string) {
-    if (Platform.OS !== "macos") nativeLearningAudio()?.playBreak?.(uri);
-    else NativeModules.RNBreakAudio?.play?.(uri);
+    nativeLearningAudio()?.playBreak?.(uri);
   },
   pause() {
-    if (Platform.OS !== "macos") nativeLearningAudio()?.pauseBreak?.();
-    else NativeModules.RNBreakAudio?.pause?.();
+    nativeLearningAudio()?.pauseBreak?.();
   },
   resume() {
-    if (Platform.OS !== "macos") nativeLearningAudio()?.resumeBreak?.();
-    else NativeModules.RNBreakAudio?.resume?.();
+    nativeLearningAudio()?.resumeBreak?.();
   },
   stop() {
-    if (Platform.OS !== "macos") nativeLearningAudio()?.stopBreak?.();
-    else NativeModules.RNBreakAudio?.stop?.();
+    nativeLearningAudio()?.stopBreak?.();
   },
 };
 

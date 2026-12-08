@@ -2,7 +2,6 @@ import { learningDesign } from "../ui/learningDesign";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   FlatList,
-  NativeModules,
   Platform,
   Pressable,
   ScrollView,
@@ -222,27 +221,6 @@ export default function GraphScreen() {
     if (key === "ArrowRight") moveSelection(1);
     if (key === "ArrowLeft") moveSelection(-1);
   }, [moveSelection]);
-
-  useEffect(() => {
-    const keyboard = NativeModules.RNKeyboard as
-      | { startListening: () => void; getNextKey: () => Promise<string | null>; stopListening: () => void }
-      | undefined;
-    if (!keyboard?.getNextKey) return;
-    let cancelled = false;
-    keyboard.startListening();
-    const pump = async () => {
-      while (!cancelled) {
-        const key = await keyboard.getNextKey();
-        if (cancelled || key == null) break;
-        handleKey(key);
-      }
-    };
-    void pump();
-    return () => {
-      cancelled = true;
-      keyboard.stopListening();
-    };
-  }, [handleKey]);
 
   const keyboardProps: any = {
     tabIndex: 0,

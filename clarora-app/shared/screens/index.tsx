@@ -5,7 +5,6 @@ import {
   Alert,
   Animated,
   Easing,
-  NativeModules,
   KeyboardAvoidingView,
   TextInput,
   Platform,
@@ -59,12 +58,7 @@ const REVIEW_KINDS = [
 ] as const;
 type ReviewKindId = (typeof REVIEW_KINDS)[number]["id"] | "video";
 
-// Video flashcards play through the macOS-only libmpv view, so the kind only
-// exists on Mac builds.
-const REVIEW_KINDS_ALL: ReadonlyArray<{ id: ReviewKindId; label: string }> =
-  Platform.OS === "macos"
-    ? [...REVIEW_KINDS, { id: "video", label: "视频片段" }]
-    : REVIEW_KINDS;
+const REVIEW_KINDS_ALL: ReadonlyArray<{ id: ReviewKindId; label: string }> = REVIEW_KINDS;
 
 export default function HomeScreen() {
   const { theme, scheme } = useAppTheme();
@@ -671,36 +665,6 @@ export default function HomeScreen() {
     },
     [chatOpen, sentenceEditorOpen, currentCard, toggleClipPlayback, toggleMeaning, nextCard, prevCard, scrollMeaning, showMeaning, reviewMode, gradeCurrentCard]
   );
-
-  // Native NSEvent monitor: keys are queued natively and pulled via promise
-  // (promise resolvers are main-thread safe; direct callbacks are not).
-  useEffect(() => {
-    if (chatOpen || sentenceEditorOpen) return;
-    const keyboard = NativeModules.RNKeyboard as
-      | {
-          startListening: () => void;
-          getNextKey: () => Promise<string | null>;
-          stopListening: () => void;
-        }
-      | undefined;
-    if (!keyboard?.getNextKey) return;
-
-    let cancelled = false;
-    keyboard.startListening();
-    const pump = async () => {
-      while (!cancelled) {
-        // Promise methods auto-inject resolve/reject — call with business args only.
-        const key = await keyboard.getNextKey();
-        if (cancelled || key == null) break;
-        handleKey(key);
-      }
-    };
-    pump();
-    return () => {
-      cancelled = true;
-      keyboard.stopListening();
-    };
-  }, [handleKey, chatOpen, sentenceEditorOpen]);
 
   const handleKeyDown = useCallback(
     (e: any) => {

@@ -1,11 +1,8 @@
 import {
-  addAudioToPractice,
   deleteListeningAudio,
   deleteListeningPractice,
-  type ListeningAudio,
 } from '../data/database';
-import { parseSubtitleCues, serializeSubtitleCues, type SubtitleCue } from '../data/subtitles';
-import { FileSystem, mergeAudios, nativePath } from './platform';
+import { FileSystem, nativePath } from './platform';
 import { withLibraryOperation } from './libraryOperation';
 
 async function managedRoots(): Promise<string[]> {
@@ -48,47 +45,4 @@ export async function removeLibraryAudio(id: string) {
 
 export async function removeLibraryPractice(id: string) {
   await withLibraryOperation(async () => cleanupFiles(await deleteListeningPractice(id)));
-}
-
-// Merge in the practice's playback order and shift cues by each actual duration.
-export async function mergeLibraryAudio(practiceId: string, chosen: ListeningAudio[], name: string) {
-  return withLibraryOperation(async () => {
-    const documentDir = await FileSystem.getDocumentDirectoryAsync();
-    const directory = `${documentDir}Clarora/Merged`;
-    await FileSystem.makeDirectoryAsync(directory);
-    const base = `${directory}/merged_${Date.now()}`;
-    const audioUri = `${base}.m4a`;
-    const merged = await mergeAudios(
-      chosen.map((audio) => audio.audio_uri),
-      audioUri,
-    );
-
-    let subtitleUri = '';
-    const cues: SubtitleCue[] = [];
-    let offsetMs = 0;
-    for (let index = 0; index < chosen.length; index++) {
-      const audio = chosen[index];
-      if (audio.subtitle_uri) {
-        try {
-          const content = await FileSystem.readAsStringAsync(audio.subtitle_uri);
-          for (const cue of parseSubtitleCues(content)) {
-            cues.push({
-              ...cue,
-              start: (cue.start * 1000 + offsetMs) / 1000,
-              end: (cue.end * 1000 + offsetMs) / 1000,
-            });
-          }
-        } catch {
-          // One unreadable subtitle should not fail the whole merge.
-        }
-      }
-      offsetMs += merged.segmentDurationMs[index] ?? 0;
-    }
-    if (cues.length > 0) {
-      subtitleUri = `${base}.srt`;
-      await FileSystem.writeFileAsync(subtitleUri, serializeSubtitleCues(cues));
-    }
-
-    return await addAudioToPractice(practiceId, name, audioUri, subtitleUri);
-  });
 }

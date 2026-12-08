@@ -1,4 +1,5 @@
-import { Platform, requireNativeComponent, type NativeSyntheticEvent, type ViewProps, type processColor } from 'react-native';
+import { type ComponentType } from 'react';
+import { type NativeSyntheticEvent, type ViewProps, type processColor } from 'react-native';
 
 type NativeColor = ReturnType<typeof processColor>;
 export type NativeSelectableSubtitleProps = ViewProps & {
@@ -23,7 +24,5 @@ export type NativeSelectableSubtitleProps = ViewProps & {
   onTapAtCharacter?: (event: NativeSyntheticEvent<{ index: number }>) => void;
 };
 
-// Register once per JS runtime; every screen must import this shared binding.
-export const NativeSelectableSubtitleView = Platform.OS === 'macos'
-  ? requireNativeComponent<NativeSelectableSubtitleProps>('RNSelectableSubtitleView')
-  : null;
+// Mobile clients render interactive subtitles in JS; native view is unused here.
+export const NativeSelectableSubtitleView: ComponentType<NativeSelectableSubtitleProps> | null = null;

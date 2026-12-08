@@ -100,14 +100,6 @@ export const DocumentPicker = {
     return file ? { canceled: false, assets: [file] } : { canceled: true };
   },
 
-  async getDirectoryAsync(): Promise<{ canceled: boolean; path?: string }> {
-    if (Platform.OS === "ios") throw new Error("iOS 请逐个导入文件，或在设置中同步桌面端资料");
-    const path = Platform.OS === "android"
-      ? await getAndroidFilePicker().pickDirectory()
-      : await getNativeFilePicker().pickDirectory();
-    return path ? { canceled: false, path } : { canceled: true };
-  },
-
   /** Android only: launch the camera app and save a full-size page photo. */
   async captureImageAsync(): Promise<PickedFile | null> {
     if (Platform.OS !== "android") {
