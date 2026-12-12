@@ -47,6 +47,9 @@ ui_smoke::run(output, results)
     "--flashcard-keys-only",0,0 => {
 ui_controller::flashcard(output, results)
     },
+    "--flashcard-resume-only",0,0 => {
+flashcard_resume::run(output, results)
+    },
     "--subtitle-workbench-only",0,0 => {
 Library::open(output.join("subtitle-workbench-source")).and_then(|lib| {
             transcript::run(&lib, results)?;

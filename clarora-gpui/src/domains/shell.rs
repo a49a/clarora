@@ -107,6 +107,11 @@ fn navigate(
     window: &mut Window,
     cx: &mut Context<AppView>,
 ) -> Result<()> {
+    // Remember the current card before leaving or re-entering the flashcard
+    // stage. The helper ignores stale card lists from other pages.
+    if app.page == "flashcard" {
+        app.save_flashcard_position()?;
+    }
     sentences::leave(app, &page);
     app.subtitle_text.borrow_mut().clear();
     if app.page == "writing" {
@@ -127,6 +132,7 @@ fn navigate(
     app.page = page;
     if app.page != "flashcard" {
         app.pending_card_focus = None;
+        app.restore_flashcard_position = false;
     }
     if app.page == "speaking" {
         app.reload_speaking_questions(window, cx)?;
@@ -170,11 +176,20 @@ fn navigate(
         app.inputs[crate::InputKey::SentenceQuery].update(cx, |input, cx| input.focus(window, cx));
     }
     app.revealed = false;
-    app.index = 0;
     app.history.clear();
+    if app.page == "flashcard" {
+        // Wait for the matching snapshot, then restore the saved card and play
+        // it; never play card zero from a half-updated scope.
+        app.restore_flashcard_position = true;
+        app.loads.play_pending = true;
+    } else {
+        app.index = 0;
+    }
     app.lib.set_setting("last_page", &app.page)?;
     app.refresh();
-    cards::enter(app);
+    if app.page != "flashcard" {
+        cards::enter(app);
+    }
     if app.page != previous {
         audio::enter(app);
         video::enter(app);

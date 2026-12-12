@@ -65,7 +65,7 @@ use clarora_gpui::task_runtime::{self, Scope as TaskScope};
 use clarora_gpui::{
     ai, audio_library, backup, bilibili, blind_listening, clip_marks, credentials,
     data::{Card, Library, Row, id, now, text},
-    documents, ebook, focus_notes, focus_timer,
+    documents, ebook, flashcard_resume, focus_notes, focus_timer,
     media::{Playback, Player},
     model_download::Progress as ModelProgress,
     process::{self, Cancel},
@@ -231,6 +231,9 @@ struct AppView {
     editing: Option<Card>,
     composer_open: bool,
     pending_card_focus: Option<String>,
+    /// Set while entering the flashcard page so the accepted snapshot can
+    /// restore the saved card before playback starts.
+    restore_flashcard_position: bool,
     page_scroll: ScrollHandle,
     due: bool,
     card_filter: String,
@@ -297,6 +300,8 @@ impl AppView {
         cx.on_release(|this: &mut Self, cx| {
             this.save_media_position();
             this.save_video_progress();
+            // Leaving the app while a flashcard is open must keep the place.
+            let _ = this.save_flashcard_position();
             this.rendered_images.clear(cx);
         })
         .detach();
@@ -374,6 +379,7 @@ impl AppView {
             editing: None,
             composer_open: false,
             pending_card_focus: None,
+            restore_flashcard_position: false,
             page_scroll: ScrollHandle::new(),
             due,
             card_filter,
@@ -575,6 +581,9 @@ impl AppView {
             // flashcard category filter into a cold-start discover load.
             this.card_filter = "all".into();
         }
+        // Cold start on the flashcard page resumes the last studied card after
+        // the first matching snapshot arrives instead of playing card zero.
+        this.restore_flashcard_position = this.page == "flashcard";
         this.navigation_open = this.lib.setting("navigation_open").ok().as_deref() != Some("false");
         for key in [InputKey::Reference, InputKey::SpeakingTitle] {
             cx.subscribe(&this.inputs[key], |_, _, event, cx| {

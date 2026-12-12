@@ -936,23 +936,57 @@ impl AppView {
                     .flex()
                     .flex_wrap()
                     .items_center()
-                    .gap_2()
+                    .gap_3()
+                    .px_3()
+                    .py_2()
+                    .rounded_lg()
+                    .bg(cx.theme().muted)
+                    .border_1()
+                    .border_color(cx.theme().border)
                     .text_xs()
                     .text_color(cx.theme().muted_foreground)
                     .when_some(draft_audio.clone(), |row, path| {
+                        let play_path = path.clone();
+                        let replay_path = path.clone();
+                        let seek_path = path.clone();
+                        let bounds_cell = self.speaking.draft_audio_bounds.clone();
+                        let primary = cx.theme().primary;
+                        let rail_color = cx.theme().border;
+                        let duration = playback.duration;
+                        let can_seek =
+                            draft_audio_loaded && duration > 0. && self.recording.is_none();
+                        let show_replay =
+                            draft_audio_loaded && (draft_audio_eof || playback.position > 0.5);
+                        let voice_label = tts::VOICES
+                            .iter()
+                            .find(|(id, _)| *id == self.tts.voice)
+                            .map(|(_, name)| *name)
+                            .unwrap_or("Kokoro");
                         row.child(
                             Button::new("speaking-draft-audio-play")
                                 .small()
-                                .outline()
+                                .when(draft_audio_playing, |b| b.primary())
+                                .when(!draft_audio_playing, |b| b.outline())
+                                .icon(
+                                    Icon::default()
+                                        .path(if draft_audio_playing {
+                                            "ui/pause.svg"
+                                        } else {
+                                            "ui/play.svg"
+                                        })
+                                        .size(px(13.)),
+                                )
                                 .label(if draft_audio_playing {
-                                    "暂停读音"
+                                    "暂停"
                                 } else if draft_audio_eof {
-                                    "重新播放"
+                                    "重播读音"
                                 } else {
                                     "播放读音"
                                 })
+                                .tooltip(format!("本机 Kokoro 读音（{voice_label}）"))
                                 .on_click(cx.listener(move |this, _, _, cx| {
-                                    if let Err(error) = this.play_speaking_draft_audio(path.clone())
+                                    if let Err(error) =
+                                        this.play_speaking_draft_audio(play_path.clone())
                                     {
                                         this.report_status(
                                             FeedbackKind::Error,
@@ -962,15 +996,126 @@ impl AppView {
                                     cx.notify();
                                 })),
                         )
+                        .when(show_replay, |row| {
+                            row.child(
+                                Button::new("speaking-draft-audio-replay")
+                                    .small()
+                                    .ghost()
+                                    .icon(Icon::default().path("ui/rewind.svg").size(px(13.)))
+                                    .tooltip("从头重播草稿读音")
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        if let Err(error) =
+                                            this.replay_speaking_draft_audio(replay_path.clone())
+                                        {
+                                            this.report_status(
+                                                FeedbackKind::Error,
+                                                format!("重播草稿读音失败：{error:#}"),
+                                            );
+                                        }
+                                        cx.notify();
+                                    })),
+                            )
+                        })
                         .when(draft_audio_loaded, |row| {
                             row.child(
-                                div().flex_1().min_w(px(120.)).child(
-                                    Progress::new()
-                                        .value(draft_audio_fraction)
-                                        .bg(cx.theme().primary),
-                                ),
+                                div()
+                                    .id("speaking-draft-audio-progress")
+                                    .relative()
+                                    .flex_1()
+                                    .min_w(px(140.))
+                                    .h(px(22.))
+                                    .when(can_seek, |track| track.cursor_pointer())
+                                    .child(
+                                        canvas(
+                                            move |bounds, _, _| bounds_cell.set(bounds),
+                                            move |bounds, _, window, _| {
+                                                let rail_h = px(5.);
+                                                let rail_y = bounds.top()
+                                                    + (bounds.size.height - rail_h) / 2.;
+                                                let rail = Bounds::new(
+                                                    point(bounds.left(), rail_y),
+                                                    size(bounds.size.width, rail_h),
+                                                );
+                                                window.paint_quad(
+                                                    fill(rail, rail_color).corner_radii(px(3.)),
+                                                );
+                                                if duration > 0. {
+                                                    let fill_w = (rail.size.width
+                                                        * draft_audio_fraction)
+                                                        .clamp(px(0.), rail.size.width);
+                                                    if fill_w > px(0.) {
+                                                        window.paint_quad(
+                                                            fill(
+                                                                Bounds::new(
+                                                                    rail.origin,
+                                                                    size(fill_w, rail_h),
+                                                                ),
+                                                                primary,
+                                                            )
+                                                            .corner_radii(px(3.)),
+                                                        );
+                                                    }
+                                                    let thumb = px(11.);
+                                                    let thumb_x = (fill_w - thumb / 2.).clamp(
+                                                        px(0.),
+                                                        (rail.size.width - thumb).max(px(0.)),
+                                                    );
+                                                    let thumb_y = bounds.top()
+                                                        + (bounds.size.height - thumb) / 2.;
+                                                    window.paint_quad(
+                                                        fill(
+                                                            Bounds::new(
+                                                                point(
+                                                                    rail.left() + thumb_x,
+                                                                    thumb_y,
+                                                                ),
+                                                                size(thumb, thumb),
+                                                            ),
+                                                            primary,
+                                                        )
+                                                        .corner_radii(thumb / 2.),
+                                                    );
+                                                }
+                                            },
+                                        )
+                                        .absolute()
+                                        .inset_0(),
+                                    )
+                                    .on_mouse_down(
+                                        MouseButton::Left,
+                                        cx.listener(move |this, event: &MouseDownEvent, _, cx| {
+                                            let bounds = this.speaking.draft_audio_bounds.get();
+                                            if can_seek && bounds.size.width > px(0.) {
+                                                let fraction = ((event.position.x - bounds.left())
+                                                    / bounds.size.width)
+                                                    .clamp(0., 1.);
+                                                let time = (f64::from(fraction) * duration)
+                                                    .min((duration - 0.05).max(0.));
+                                                if let Err(error) =
+                                                    this.seek_speaking_draft_audio(&seek_path, time)
+                                                {
+                                                    this.report_status(
+                                                        FeedbackKind::Error,
+                                                        format!("定位草稿读音失败：{error:#}"),
+                                                    );
+                                                }
+                                                cx.notify();
+                                            }
+                                        }),
+                                    ),
                             )
-                            .child(div().flex_shrink_0().child(draft_audio_time.clone()))
+                            .child(
+                                div()
+                                    .flex_shrink_0()
+                                    .font_family("ui-monospace")
+                                    .text_color(cx.theme().foreground)
+                                    .child(draft_audio_time.clone()),
+                            )
+                        })
+                        .when(!draft_audio_loaded, |row| {
+                            row.child(div().child(format!(
+                                "已生成本机读音（{voice_label} · 点击播放，支持进度条点击定位）"
+                            )))
                         })
                     })
                     .when(draft_audio.is_none(), |row| {
@@ -978,6 +1123,7 @@ impl AppView {
                             Button::new("speaking-draft-audio-generate")
                                 .small()
                                 .outline()
+                                .icon(Icon::default().path("ui/plus.svg").size(px(13.)))
                                 .label("生成读音")
                                 .tooltip(if tts_ready {
                                     "使用音频页选择的 Kokoro 音色和语速，生成本稿读音并播放"

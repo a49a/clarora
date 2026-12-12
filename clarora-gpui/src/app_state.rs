@@ -395,6 +395,7 @@ pub(super) struct PlaybackState {
     pub(super) stats: clarora_gpui::media_stats::MediaStats,
     /// Audio owner for pending [MediaStats] seconds; empty for video/cards.
     pub(super) stats_owner: String,
+    pub(super) card_bar_bounds: std::rc::Rc<std::cell::Cell<Bounds<Pixels>>>,
 }
 impl PlaybackState {
     pub(super) fn poll(&mut self) -> bool {
@@ -487,6 +488,7 @@ impl PlaybackState {
             volume_before_mute: 100.,
             stats: Default::default(),
             stats_owner: String::new(),
+            card_bar_bounds: Default::default(),
         }
     }
 }

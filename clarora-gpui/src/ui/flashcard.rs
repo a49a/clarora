@@ -730,18 +730,52 @@ impl AppView {
                                     }),
                             )
                             .child(
-                                self.button(
-                                    "flip",
-                                    if self.revealed {
-                                        "收起答案"
-                                    } else {
-                                        "查看答案  →"
-                                    },
-                                    Action::Flip,
-                                    cx,
-                                )
-                                .primary()
-                                .tooltip("空格键：查看或收起答案"),
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap_2()
+                                    .child({
+                                        let quote_text = if self.revealed
+                                            && !card.back.trim().is_empty()
+                                        {
+                                            format!("{}\n{}", card.front.trim(), card.back.trim())
+                                        } else {
+                                            card.front.trim().to_string()
+                                        };
+                                        self.button(
+                                            "card-ask-ai",
+                                            "✦ 问 AI",
+                                            Action::AssistantQuote(
+                                                clarora_gpui::assistant::Reference {
+                                                    text: quote_text,
+                                                    kind: clarora_gpui::assistant::ReferenceKind::Plain,
+                                                    source: Some(format!(
+                                                        "card:{}:{}",
+                                                        card.kind, card.id
+                                                    )),
+                                                    revision: None,
+                                                },
+                                            ),
+                                            cx,
+                                        )
+                                        .outline()
+                                        .disabled(card.front.trim().is_empty())
+                                        .tooltip("引用本张闪卡原文并打开学习助手提问")
+                                    })
+                                    .child(
+                                        self.button(
+                                            "flip",
+                                            if self.revealed {
+                                                "收起答案"
+                                            } else {
+                                                "查看答案  →"
+                                            },
+                                            Action::Flip,
+                                            cx,
+                                        )
+                                        .primary()
+                                        .tooltip("空格键：查看或收起答案"),
+                                    ),
                             ),
                     ),
             );

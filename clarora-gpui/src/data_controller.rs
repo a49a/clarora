@@ -79,6 +79,37 @@ impl AppView {
         false
     }
 
+    /// Remember the visible card for the current flashcard scope. Only an
+    /// accepted snapshot of the same page may be saved: while a new scope is
+    /// still loading `self.cards` can belong to the previous page.
+    pub(super) fn save_flashcard_position(&self) -> Result<()> {
+        // A refresh of the same scope still holds the visible list, so loading
+        // alone must not drop the position. A different accepted scope means
+        // `self.cards` belongs to the previous page or filter.
+        let accepted = self.loads.accepted.as_ref().is_some_and(|key| {
+            key.page == "flashcard" && key.card_filter == self.card_filter && key.due == self.due
+        });
+        if self.page != "flashcard" || !accepted {
+            return Ok(());
+        }
+        let Some(card) = self.cards.get(self.index) else {
+            return Ok(());
+        };
+        flashcard_resume::save(&self.lib, self.due, &self.card_filter, card, self.index)
+    }
+
+    /// Save the position chosen while accepting this snapshot. `cards_ready`
+    /// cannot be used here because the accepted key still names the old scope.
+    fn persist_flashcard_position(&self) {
+        if self.page != "flashcard" {
+            return;
+        }
+        if let Some(card) = self.cards.get(self.index) {
+            let _ =
+                flashcard_resume::save(&self.lib, self.due, &self.card_filter, card, self.index);
+        }
+    }
+
     pub(super) fn poll_data(&mut self, cx: &App) -> bool {
         let key = self.data_key();
         if self.loads.requested.as_ref() != Some(&key) {
@@ -127,6 +158,7 @@ impl AppView {
         self.audio.library.subtitle_count = snapshot.audio_library.subtitle_count;
         self.audio.library.merges = snapshot.audio_library.merges;
         let mut refocus_due = false;
+        let mut restored_position = false;
         if let Some(cards) = snapshot.cards {
             self.cards = cards;
             if self.index >= self.cards.len() {
@@ -134,17 +166,22 @@ impl AppView {
             }
             if self.page != "flashcard" {
                 self.pending_card_focus = None;
+                self.restore_flashcard_position = false;
             } else if snapshot_key.page == "flashcard"
                 && snapshot_key.card_filter == self.card_filter
                 && snapshot_key.due == self.due
                 && let Some(id) = self.pending_card_focus.clone()
             {
+                // Locating a freshly saved sentence card wins over resuming an
+                // older position.
+                self.restore_flashcard_position = false;
                 if let Some(index) = self.cards.iter().position(|card| card.id == id) {
                     self.pending_card_focus = None;
                     self.index = index;
                     self.revealed = false;
                     self.history.clear();
                     self.page_scroll.set_offset(Point::default());
+                    self.persist_flashcard_position();
                 } else if self.due {
                     // The new card may be hidden by today's new-card limit;
                     // switch to free browsing once so the user can see it. Do
@@ -154,6 +191,29 @@ impl AppView {
                 } else {
                     self.pending_card_focus = None;
                 }
+            } else if self.restore_flashcard_position
+                && snapshot_key.page == "flashcard"
+                && snapshot_key.card_filter == self.card_filter
+                && snapshot_key.due == self.due
+            {
+                self.restore_flashcard_position = false;
+                self.revealed = false;
+                self.history.clear();
+                self.page_scroll.set_offset(Point::default());
+                if self.cards.is_empty() {
+                    self.index = 0;
+                } else if let Some(saved) =
+                    flashcard_resume::load(&self.lib, self.due, &self.card_filter)
+                {
+                    self.index = flashcard_resume::resolve_index(&self.cards, &saved);
+                    // The saved card may have moved (or left the queue): rewrite
+                    // the normalized card/index so the next restore is stable.
+                    self.persist_flashcard_position();
+                } else {
+                    self.index = 0;
+                }
+                // Start playback only after the restored index is in place.
+                restored_position = true;
             }
         }
         if let Some(cues) = snapshot.cues
@@ -231,6 +291,9 @@ impl AppView {
             if self.page == "listening" {
                 self.restore_listening_cached();
             }
+        }
+        if restored_position {
+            self.loads.play_pending = true;
         }
         if self.loads.play_pending {
             self.loads.play_pending = false;

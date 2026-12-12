@@ -17,6 +17,7 @@ enum Kind {
     WritingPaste,
     SpeakingGroups,
     Focus,
+    FlashcardResume,
     Controller,
     UiSmoke,
     Quit,
@@ -92,6 +93,11 @@ const ENTRIES: &[Entry] = &[
         flag: "--writing-paste-check",
         name: "writing-paste",
         kind: Kind::WritingPaste,
+    },
+    Entry {
+        flag: "--flashcard-resume-check",
+        name: "flashcard-resume",
+        kind: Kind::FlashcardResume,
     },
     Entry {
         flag: "--ui-controller-check",
@@ -265,6 +271,7 @@ mod running {
                 Kind::WritingPaste => writing_ui::paste_probe::prepare(&self.out),
                 Kind::SpeakingGroups => speaking_ui::probe::prepare(&self.out),
                 Kind::Focus => Library::open(self.out.join("library")),
+                Kind::FlashcardResume => flashcard_resume_probe::prepare(&self.out),
                 Kind::Controller | Kind::Quit => ui_controller_probe::prepare(&self.out),
                 Kind::UiSmoke => ui_smoke_probe::prepare(&self.out),
             }
@@ -285,6 +292,7 @@ mod running {
                 Kind::WritingPaste => Box::new(writing_ui::paste_probe::PasteProbe::default()),
                 Kind::SpeakingGroups => Box::new(speaking_ui::probe::Probe::default()),
                 Kind::Focus => Box::new(focus_mode_probe::Probe::new(&self.out)),
+                Kind::FlashcardResume => Box::new(flashcard_resume_probe::Probe::new(&self.out)),
                 Kind::Controller | Kind::Quit => Box::new(
                     ui_controller_probe::Probe::new(&self.out)
                         .with_global_quit(matches!(self.entry.kind, Kind::Quit)),

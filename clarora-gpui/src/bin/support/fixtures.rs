@@ -36,11 +36,15 @@ pub fn make_run_dir(root: &Path, prefix: &str) -> Result<PathBuf> {
 
 /// Gate macOS-only GUI probes behind `debug_assertions` and `CLARORA_GUI_MEMORY_CHECK=1`.
 /// Returns `true` when the probe should execute, or pushes a skipped result and returns `false`.
-pub fn require_macos_gui(workflow: &str, results: &mut Vec<Value>) -> bool {
-    if cfg!(debug_assertions)
+/// Whether a hidden native window can run in this process environment.
+pub fn gui_available() -> bool {
+    cfg!(debug_assertions)
         && cfg!(target_os = "macos")
         && std::env::var("CLARORA_GUI_MEMORY_CHECK").as_deref() == Ok("1")
-    {
+}
+
+pub fn require_macos_gui(workflow: &str, results: &mut Vec<Value>) -> bool {
+    if gui_available() {
         return true;
     }
     results.push(json!({

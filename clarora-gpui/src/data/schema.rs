@@ -256,6 +256,7 @@ pub(crate) const PREFERENCES: &[&str] = &[
     "video_auto_next",
     "navigation_open",
     "last_page",
+    "flashcard_last_positions",
     "new_cards_per_day",
     "daily_limit",
     "review_new_card_next_kind",

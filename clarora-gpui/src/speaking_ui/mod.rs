@@ -42,6 +42,7 @@ pub(super) struct SpeakingLibrary {
     audio_edit: AudioEdit,
     rate: Option<f64>,
     waveform: PromptWaveform,
+    draft_audio_bounds: std::rc::Rc<std::cell::Cell<Bounds<Pixels>>>,
     translation: Option<(String, String)>,
     creating_group: bool,
     editing_group_tags: bool,
@@ -869,7 +870,9 @@ impl AppView {
         ensure!(path.is_file(), "草稿读音文件不存在，请重新生成");
         let playback = self.media.player.snapshot();
         if self.speaking_playback_matches(&path, &playback) {
-            if playback.eof {
+            let at_end = playback.eof
+                || (playback.duration > 0. && playback.position >= playback.duration - 0.15);
+            if at_end {
                 self.media.open(
                     PlaybackOwner::Speaking,
                     path,
@@ -894,6 +897,45 @@ impl AppView {
             );
         }
         self.media.player.set("speed", 1.);
+        Ok(())
+    }
+
+    fn replay_speaking_draft_audio(&mut self, path: PathBuf) -> Result<()> {
+        ensure!(self.recording.is_none(), "请先停止作答录音");
+        ensure!(path.is_file(), "草稿读音文件不存在，请重新生成");
+        self.media.open(
+            PlaybackOwner::Speaking,
+            path,
+            0.,
+            0.,
+            false,
+            PlaybackMode::Normal,
+        );
+        self.media.player.set("speed", 1.);
+        Ok(())
+    }
+
+    fn seek_speaking_draft_audio(&mut self, path: &Path, time: f64) -> Result<()> {
+        ensure!(self.recording.is_none(), "请先停止作答录音");
+        ensure!(path.is_file(), "草稿读音文件不存在，请重新生成");
+        let playback = self.media.player.snapshot();
+        if self.speaking_playback_matches(path, &playback) && !playback.eof {
+            self.media.player.command([
+                "seek".into(),
+                time.max(0.).to_string(),
+                "absolute+exact".into(),
+            ]);
+        } else {
+            self.media.open(
+                PlaybackOwner::Speaking,
+                path.to_path_buf(),
+                time.max(0.),
+                0.,
+                false,
+                PlaybackMode::Normal,
+            );
+            self.media.player.set("speed", 1.);
+        }
         Ok(())
     }
 

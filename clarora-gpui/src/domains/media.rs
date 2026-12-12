@@ -78,6 +78,26 @@ impl Command {
     ) -> Result<()> {
         match self {
             Command::Play => {
+                if matches!(app.page.as_str(), "flashcard" | "discover")
+                    && let Some(card) = app.current_card().filter(|c| !c.media.is_empty())
+                {
+                    let card_active = matches!(
+                        app.media.session.owner(),
+                        Some(PlaybackOwner::Card { kind, id })
+                            if card.kind == kind.as_str() && card.id == id.as_str()
+                    ) && app.media.session.path.as_deref()
+                        == Some(Path::new(&card.media));
+                    let snapshot = app.media.player.snapshot();
+                    let at_end = snapshot.eof
+                        || (card.end > 0. && snapshot.position >= card.end - 0.15)
+                        || (snapshot.duration > 0.
+                            && snapshot.position >= snapshot.duration - 0.15);
+                    if !card_active || (snapshot.paused && at_end) {
+                        app.media.preloaded_index = None;
+                        app.play_card();
+                        return Ok(());
+                    }
+                }
                 ensure!(app.media.session.owner().is_some(), "请先选择要播放的材料");
                 if app.restart_finished_audio_sentence()? {
                     return Ok(());

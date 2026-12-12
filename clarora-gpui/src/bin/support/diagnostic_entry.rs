@@ -86,6 +86,7 @@ pub fn run(root: &Path, results: &mut Vec<Value>) -> Result<()> {
             #[cfg(target_os = "macos")]
             "--writing-paste-check",
             "--focus-mode-check",
+            "--flashcard-resume-check",
             "--ui-controller-check",
             "--ui-controller-quit-check",
             "--ui-smoke-check",

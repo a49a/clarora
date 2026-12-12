@@ -77,6 +77,7 @@ impl Command {
                     // Re-selecting the current mode must not discard a draft.
                     return Ok(());
                 }
+                app.save_flashcard_position()?;
                 app.pending_card_focus = None;
                 app.due = due;
                 app.lib
@@ -86,8 +87,11 @@ impl Command {
                 app.revealed = false;
                 app.editing = None;
                 app.page_scroll.set_offset(Point::default());
+                // The new scope's cards are not loaded yet. Resume its saved
+                // place after the matching snapshot arrives.
+                app.restore_flashcard_position = app.page == "flashcard";
+                app.loads.play_pending = true;
                 app.refresh();
-                app.play_card();
                 window.focus(&app.focus);
             }
 
@@ -107,6 +111,9 @@ impl Command {
             }
 
             Command::ReviewAll => {
+                // Explicit "review everything" starts browsing from the top;
+                // keep the old scope's place, then ignore it for this action.
+                app.save_flashcard_position()?;
                 app.due = false;
                 app.card_filter = "all".into();
                 app.lib.set_setting("flashcard_due", "false")?;
@@ -117,6 +124,8 @@ impl Command {
                 app.editing = None;
                 app.page_scroll.set_offset(Point::default());
                 app.handle(Action::Page("flashcard".into()), window, cx);
+                app.restore_flashcard_position = false;
+                app.loads.play_pending = true;
                 app.refresh();
                 app.play_card();
             }
@@ -125,6 +134,7 @@ impl Command {
                 if app.card_filter == filter {
                     return Ok(());
                 }
+                app.save_flashcard_position()?;
                 app.pending_card_focus = None;
                 app.card_filter = filter.clone();
                 if app.page == "flashcard" || app.page == "saved" {
@@ -135,8 +145,16 @@ impl Command {
                 app.revealed = false;
                 app.editing = None;
                 app.page_scroll.set_offset(Point::default());
-                app.refresh();
-                app.play_card();
+                if app.page == "flashcard" {
+                    // Restore this category's own place once its cards load.
+                    app.restore_flashcard_position = true;
+                    app.loads.play_pending = true;
+                    app.refresh();
+                } else {
+                    app.restore_flashcard_position = false;
+                    app.refresh();
+                    app.play_card();
+                }
             }
 
             Command::Flip => app.revealed = !app.revealed,
@@ -187,6 +205,7 @@ impl Command {
                         return Ok(());
                     }
                     app.revealed = false;
+                    app.save_flashcard_position()?;
                     app.play_card();
                 }
             }
@@ -200,6 +219,7 @@ impl Command {
                     }
                 });
                 app.revealed = false;
+                app.save_flashcard_position()?;
                 app.play_card();
             }
 
@@ -216,6 +236,7 @@ impl Command {
                     app.index = 0;
                 }
                 app.revealed = false;
+                app.save_flashcard_position()?;
                 app.play_card();
             }
 
@@ -308,6 +329,7 @@ impl Command {
 
             Command::Suspend(suspend) => {
                 let card = app.current_card().context("当前没有卡片")?;
+                app.save_flashcard_position()?;
                 app.lib.db()?.execute("INSERT INTO review_schedule(card_kind,card_id,suspended) VALUES(?,?,?) ON CONFLICT(card_kind,card_id) DO UPDATE SET suspended=excluded.suspended",rusqlite::params![card.kind,card.id,i32::from(suspend)])?;
                 app.refresh();
                 app.report_status(
