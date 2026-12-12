@@ -180,5 +180,10 @@ fn navigate(
         video::enter(app);
     }
     reading::enter(app);
+    // Cross-page navigation must not carry the previous page's automatic
+    // full-text background into the new learning material.
+    if app.page != previous {
+        app.refresh_auto_background_after_navigation(cx)?;
+    }
     Ok(())
 }

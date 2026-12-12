@@ -130,6 +130,8 @@ impl AppView {
                 }
                 if self.assistant.references == *references {
                     self.assistant.references.clear();
+                    self.assistant.auto_background = false;
+                    self.assistant.pending_auto_background = false;
                     self.assistant.draft_initialized = true;
                     if let Err(error) = self.persist_assistant_references() {
                         self.report_status(

@@ -588,6 +588,7 @@ impl Command {
                     "请完成或取消当前任务后再切换视频"
                 );
                 if app.select_source_only(&key, true, false)? {
+                    app.refresh_auto_background(cx)?;
                     return Ok(());
                 }
                 let mut videos = video_library::Collection::load(&app.lib)?;
@@ -601,6 +602,7 @@ impl Command {
                     return Ok(());
                 }
                 app.video.tools_open = false;
+                app.refresh_auto_background(cx)?;
                 app.report_status(FeedbackKind::Info, format!("已选择：{}", video.title));
             }
 
@@ -610,6 +612,7 @@ impl Command {
                     "请完成或取消当前任务后再切换视频"
                 );
                 if app.select_source_only(&key, true, true)? {
+                    app.refresh_auto_background(cx)?;
                     return Ok(());
                 }
                 let mut videos = video_library::Collection::load(&app.lib)?;
@@ -623,6 +626,7 @@ impl Command {
                     return Ok(());
                 }
                 app.video.tools_open = false;
+                app.refresh_auto_background(cx)?;
                 app.report_status(FeedbackKind::Info, format!("从头播放：{}", video.title));
             }
 
@@ -648,6 +652,7 @@ impl Command {
                     "请完成或取消当前任务后再切换视频"
                 );
                 if app.select_source_only(&key, false, false)? {
+                    app.refresh_auto_background(cx)?;
                     return Ok(());
                 }
                 if app.video.collection.selected.as_ref() != Some(&key) || app.video.path.is_none()
@@ -663,6 +668,7 @@ impl Command {
                         return Ok(());
                     }
                     app.media.player.command(["set", "pause", "yes"]);
+                    app.refresh_auto_background(cx)?;
                 }
                 app.video.tab = 1;
                 app.video.tools_open = false;

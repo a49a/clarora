@@ -7,6 +7,7 @@ pub(super) enum Command {
     AssistantQuote(clarora_gpui::assistant::Reference),
     AssistantCurrent,
     AssistantRemove(usize),
+    AssistantClearReferences,
     AssistantReferenceDetails,
     AssistantTurnReference(usize),
     AssistantSessions,
@@ -40,26 +41,44 @@ impl Command {
                     app.lib.set_setting("assistant_open", "false")?;
                 } else {
                     // Audio and video learning have a current material that
-                    // should be available to the assistant on open. Attach the
-                    // full transcript whenever the reference list is empty;
-                    // this also restores it after a sent turn or an explicit
-                    // clear. Other pages keep the first-conversation rule so
-                    // unrelated material is not attached silently.
+                    // should be available to the assistant on open. Refresh an
+                    // automatic background that no longer matches this
+                    // material, and attach the full transcript whenever the
+                    // reference list is empty; this also restores it after a
+                    // sent turn or an explicit clear. Other pages keep the
+                    // first-conversation rule so unrelated material is not
+                    // attached silently.
                     let material_page = matches!(app.page.as_str(), "listening" | "video");
+                    let question_empty = app.value(crate::InputKey::Question, cx).trim().is_empty();
+                    if material_page && question_empty && app.auto_background_is_stale() {
+                        app.assistant.references.clear();
+                        app.assistant.expanded = false;
+                        app.assistant.auto_background = false;
+                        app.assistant.pending_auto_background = false;
+                        app.persist_assistant_references()?;
+                    }
                     let blank = app.assistant.references.is_empty()
-                        && app.value(crate::InputKey::Question, cx).trim().is_empty()
+                        && question_empty
                         && (material_page
                             || (!app.assistant.draft_initialized && app.chat.history.is_empty()));
                     if blank {
-                        if let Err(error) = app.attach_current_background(cx) {
-                            app.report_status(
-                                FeedbackKind::Info,
-                                format!("未自动加入当前全文背景：{error:#}"),
-                            );
-                        }
-                        if !app.assistant.references.is_empty() {
-                            app.assistant.draft_initialized = true;
-                            app.persist_assistant_references()?;
+                        if !(app.page == "listening" && app.audio.blind.enabled) {
+                            if let Err(error) = app.attach_current_background(cx) {
+                                app.report_status(
+                                    FeedbackKind::Info,
+                                    format!("未自动加入当前全文背景：{error:#}"),
+                                );
+                            }
+                            if !app.assistant.references.is_empty() {
+                                app.assistant.auto_background = true;
+                                app.assistant.pending_auto_background = false;
+                                app.assistant.draft_initialized = true;
+                                app.persist_assistant_references()?;
+                            } else if material_page {
+                                // Subtitles are still loading; attach them
+                                // automatically once `accept_data` delivers them.
+                                app.assistant.pending_auto_background = true;
+                            }
                         }
                     } else if !app.assistant.references.is_empty()
                         && !app.assistant.draft_initialized
@@ -140,9 +159,20 @@ impl Command {
             Command::AssistantRemove(index) => {
                 if index < app.assistant.references.len() {
                     app.assistant.references.remove(index);
+                    app.assistant.auto_background = false;
+                    app.assistant.pending_auto_background = false;
                     app.assistant.draft_initialized = true;
                     app.persist_assistant_references()?;
                 }
+            }
+
+            Command::AssistantClearReferences => {
+                app.assistant.references.clear();
+                app.assistant.expanded = false;
+                app.assistant.auto_background = false;
+                app.assistant.pending_auto_background = false;
+                app.assistant.draft_initialized = true;
+                app.persist_assistant_references()?;
             }
 
             Command::AssistantReferenceDetails => app.assistant.expanded = !app.assistant.expanded,
@@ -199,6 +229,8 @@ impl Command {
                 app.assistant.sessions_open = false;
                 if session.is_empty() {
                     app.assistant.references.clear();
+                    app.assistant.auto_background = false;
+                    app.assistant.pending_auto_background = false;
                     app.assistant.draft_initialized = false;
                     app.persist_assistant_references()?;
                 } else {

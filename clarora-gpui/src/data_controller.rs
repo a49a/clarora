@@ -79,7 +79,7 @@ impl AppView {
         false
     }
 
-    pub(super) fn poll_data(&mut self) -> bool {
+    pub(super) fn poll_data(&mut self, cx: &App) -> bool {
         let key = self.data_key();
         if self.loads.requested.as_ref() != Some(&key) {
             self.refresh();
@@ -88,7 +88,7 @@ impl AppView {
             return false;
         };
         match result {
-            Ok(snapshot) => self.accept_data(snapshot),
+            Ok(snapshot) => self.accept_data(snapshot, cx),
             Err(error) => {
                 self.loads.error = error.clone();
                 self.report_status(
@@ -100,7 +100,7 @@ impl AppView {
         true
     }
 
-    fn accept_data(&mut self, mut snapshot: Snapshot) {
+    fn accept_data(&mut self, mut snapshot: Snapshot, cx: &App) {
         let snapshot_key = snapshot.key.clone();
         self.audio.practices = snapshot.practices;
         self.audio.audios = snapshot.audios;
@@ -183,6 +183,18 @@ impl AppView {
             self.video.set_cues(cues);
             self.video.material = None;
             self.video.material_error.clear();
+        }
+        // New audio/video subtitles may be the material a page or video switch
+        // was waiting for. Replace the automatic background here; explicit
+        // references and unsent question drafts are left untouched.
+        if (self.assistant.pending_auto_background
+            || (self.assistant_open && self.assistant.auto_background))
+            && let Err(error) = self.refresh_auto_background(cx)
+        {
+            self.report_status(
+                FeedbackKind::Error,
+                format!("刷新当前全文背景失败：{error:#}"),
+            );
         }
         self.clip_catalog = snapshot.clip_catalog;
         self.refresh_saved_ranges();

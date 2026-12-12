@@ -16,13 +16,20 @@ pub(super) enum Mount {
     Page,
 }
 
-#[derive(Default)]
 pub(super) struct State {
     #[cfg(debug_assertions)]
     pub debug_history_builds: std::rc::Rc<std::cell::Cell<u64>>,
     pub enabled: bool,
     pub legacy: bool,
     pub references: Vec<Reference>,
+    /// The current transcript background was attached automatically for the
+    /// active material, not chosen by the user. It may be refreshed or dropped
+    /// when the learning page or material changes.
+    pub(crate) auto_background: bool,
+    /// A page/material change dropped or invalidated the automatic background
+    /// before the new subtitles were ready. Attach the new background as soon
+    /// as those subtitles arrive.
+    pub(crate) pending_auto_background: bool,
     pub pending: Option<(String, Vec<Reference>)>,
     pub draft_initialized: bool,
     pub error: String,
@@ -32,6 +39,7 @@ pub(super) struct State {
     pub sessions_open: bool,
     pub width_mode: ColumnWidth,
     pub scroll: ScrollHandle,
+    pub conversation_list: ListState,
     pub(super) history_view: Option<Entity<super::assistant_history_ui::HistoryView>>,
     pub press: Option<Point<Pixels>>,
     /// Last mouse-down position, used when a keyboard shortcut quotes the
@@ -43,6 +51,149 @@ pub(super) struct State {
     /// English transcript frozen when the quote overlay was created.
     pub offer_transcript: Option<String>,
     pub return_focus: Option<FocusHandle>,
+    /// Slide-in/out motion for the whole assistant panel. `None` at rest, so an
+    /// open or closed window never schedules animation frames.
+    pub slide: Option<Slide>,
+    /// Progress the panel last presented. Retargeting starts from here.
+    pub slide_position: f32,
+}
+/// A single smoothstep segment for the whole assistant panel. A new segment is
+/// created unarmed (`started: None`) so the frame that mounts the Markdown and
+/// history at the previous position cannot advance the clock. The next frame
+/// anchors the clock and holds the origin once more; only later frames move.
+/// At rest `slide` is `None`, so an open or closed window never schedules
+/// animation frames.
+#[derive(Clone, Copy)]
+pub(super) struct Slide {
+    started: Option<Instant>,
+    from: f32,
+    target: f32,
+    duration: Duration,
+}
+impl Slide {
+    const OPEN: Duration = Duration::from_millis(260);
+    const CLOSE: Duration = Duration::from_millis(200);
+    /// Even a short retarget keeps enough time to read as motion.
+    const FLOOR: Duration = Duration::from_millis(65);
+    fn new(from: f32, target: f32) -> Self {
+        let travel = (target - from).abs().clamp(0., 1.);
+        let base = if target > from {
+            Self::OPEN
+        } else {
+            Self::CLOSE
+        };
+        let duration = Duration::from_secs_f32(base.as_secs_f32() * travel).max(Self::FLOOR);
+        Self {
+            started: None,
+            from,
+            target,
+            duration,
+        }
+    }
+    fn smoothstep(t: f32) -> f32 {
+        let t = t.clamp(0., 1.);
+        t * t * (3. - 2. * t)
+    }
+    fn progress(&self, now: Instant) -> f32 {
+        let Some(started) = self.started else {
+            return self.from;
+        };
+        let total = self.duration.as_secs_f32().max(f32::EPSILON);
+        let elapsed = (now.saturating_duration_since(started).as_secs_f32() / total).clamp(0., 1.);
+        self.from + (self.target - self.from) * Self::smoothstep(elapsed)
+    }
+    fn done(&self, now: Instant) -> bool {
+        self.started
+            .is_some_and(|started| now.saturating_duration_since(started) >= self.duration)
+    }
+}
+impl State {
+    /// Jump straight to the resting state. Startup restores `assistant_open`
+    /// from settings and must not replay the opening animation.
+    pub(super) fn settle_slide(&mut self, open: bool) {
+        self.slide = None;
+        self.slide_position = if open { 1. } else { 0. };
+    }
+    /// Advance the slide for one frame. `assistant_open` stays the only source
+    /// of truth: a change retargets from the last presented position without a
+    /// jump, even when a long frame stall delayed the previous segment.
+    pub(super) fn slide_progress(&mut self, open: bool, now: Instant) -> f32 {
+        let target = if open { 1. } else { 0. };
+        if let Some(mut slide) = self.slide {
+            // Retarget first, from the position the last frame presented. This
+            // also covers a reversal before the segment has ever moved.
+            if slide.target != target {
+                let from = self.slide_position;
+                if from == target {
+                    self.settle_slide(open);
+                } else {
+                    self.slide = Some(Slide::new(from, target));
+                }
+                return from;
+            }
+            if slide.started.is_none() {
+                // The previous frame only mounted and laid out the panel at
+                // `from`. Anchor the clock now and hold the origin for this
+                // frame too, so mounting cost is never mistaken for elapsed
+                // animation time and there is no synthetic first step.
+                slide.started = Some(now);
+                self.slide_position = slide.from;
+                self.slide = Some(slide);
+                return slide.from;
+            }
+            if slide.done(now) {
+                self.slide = None;
+                self.slide_position = target;
+                return target;
+            }
+            let progress = slide.progress(now);
+            self.slide_position = progress;
+            self.slide = Some(slide);
+            return progress;
+        }
+        if self.slide_position != target {
+            // Mount the new segment logically at the previous position. It is
+            // unarmed until the next frame so the expensive first layout does
+            // not consume any of the travel.
+            let from = self.slide_position;
+            self.slide = Some(Slide::new(from, target));
+            return from;
+        }
+        target
+    }
+}
+impl Default for State {
+    fn default() -> Self {
+        Self {
+            #[cfg(debug_assertions)]
+            debug_history_builds: Default::default(),
+            enabled: false,
+            legacy: false,
+            references: vec![],
+            auto_background: false,
+            pending_auto_background: false,
+            pending: None,
+            draft_initialized: false,
+            error: String::new(),
+            failed_output: String::new(),
+            expanded: false,
+            expanded_turn: None,
+            sessions_open: false,
+            width_mode: ColumnWidth::default(),
+            scroll: ScrollHandle::new(),
+            conversation_list: ListState::new(0, ListAlignment::Bottom, px(360.)),
+            history_view: None,
+            press: None,
+            last_press: None,
+            last_source: SelectionSource::default(),
+            dragging: false,
+            offer: None,
+            offer_transcript: None,
+            return_focus: None,
+            slide: None,
+            slide_position: 0.,
+        }
+    }
 }
 impl AppView {
     // Synchronize at action/tick boundaries, before drawing. Notifying a cached
@@ -68,17 +219,12 @@ impl AppView {
                 ColumnWidth::Default => "fullscreen",
             }),
             Action::Assistant => Some("assistant-close"),
-            Action::AssistantCurrent => Some("plus"),
             Action::AssistantRemove(_) => Some("close"),
+            Action::AssistantClearReferences => Some("close"),
             Action::AssistantCopy(_) | Action::CopySelection(_) => Some("copy"),
             Action::SaveAnswer => Some("bookmark"),
             Action::Chat => Some("send"),
             Action::Cancel => Some("close"),
-            Action::AssistantReferenceDetails => Some(if self.assistant.expanded {
-                "chevron-up"
-            } else {
-                "chevron-down"
-            }),
             _ => None,
         };
         let selected = match &action {
@@ -118,6 +264,145 @@ impl AppView {
             },
         )
     }
+    /// A transcript background belongs to the page that produced it. The
+    /// prefixes mirror `subtitle_source`: audio IDs for listening and the two
+    /// video identity forms (library entry or local file) for video.
+    pub(super) fn background_matches_page(reference: &Reference, page: &str) -> bool {
+        let Some(source) = reference.source.as_deref() else {
+            return false;
+        };
+        match page {
+            "listening" => source.starts_with("audio:"),
+            "video" => source.starts_with("video:") || source.starts_with("video-file:"),
+            _ => false,
+        }
+    }
+
+    /// True when the draft holds only full-text backgrounds (no user-selected
+    /// subtitle or plain quote).
+    fn only_transcript_backgrounds(&self) -> bool {
+        !self.assistant.references.is_empty()
+            && self
+                .assistant
+                .references
+                .iter()
+                .all(|reference| reference.kind == ReferenceKind::TranscriptBackground)
+    }
+
+    /// True when the draft still carries only full-text backgrounds produced by
+    /// a different page, so switching pages must not send the old transcript.
+    fn has_cross_page_transcript_background(&self) -> bool {
+        self.only_transcript_backgrounds()
+            && self
+                .assistant
+                .references
+                .iter()
+                .any(|reference| !Self::background_matches_page(reference, &self.page))
+    }
+
+    /// True when the automatic background no longer describes the active
+    /// material. Missing cues count as stale so a material switch can clear the
+    /// old text before the new subtitles arrive.
+    pub(super) fn auto_background_is_stale(&self) -> bool {
+        if !self.assistant.auto_background {
+            return false;
+        }
+        let Some((source, revision)) = self.subtitle_source() else {
+            return true;
+        };
+        !self.assistant.references.iter().any(|reference| {
+            reference.kind == ReferenceKind::TranscriptBackground
+                && reference.source.as_deref() == Some(source.as_str())
+                && reference.revision.as_deref() == Some(revision.as_str())
+        })
+    }
+
+    /// Clear a background that belonged to the previous page. Only automatic
+    /// backgrounds or drafts made purely of transcript backgrounds are touched;
+    /// user selections and non-empty question drafts stay intact.
+    pub(super) fn refresh_auto_background_after_navigation(&mut self, cx: &App) -> Result<()> {
+        if !self.value(crate::InputKey::Question, cx).trim().is_empty() {
+            return Ok(());
+        }
+        let material_page = matches!(self.page.as_str(), "listening" | "video");
+        let stale_cross_page = self.has_cross_page_transcript_background();
+        if !self.assistant.auto_background && !stale_cross_page {
+            return Ok(());
+        }
+        self.assistant.references.clear();
+        self.assistant.expanded = false;
+        self.assistant.auto_background = false;
+        self.assistant.pending_auto_background = false;
+        self.persist_assistant_references()?;
+        if !self.assistant_open || !material_page {
+            return Ok(());
+        }
+        // Blind listening must not attach the hidden transcript. Wait for the
+        // user to reveal a sentence instead.
+        if self.page == "listening" && self.audio.blind.enabled {
+            return Ok(());
+        }
+        if self.subtitle_source().is_some()
+            && !self.current_material_text(cx, false).trim().is_empty()
+        {
+            let attached =
+                self.attach_current_background(cx).is_ok() && !self.assistant.references.is_empty();
+            self.assistant.auto_background = attached;
+            self.assistant.pending_auto_background = !attached;
+            if attached {
+                self.persist_assistant_references()?;
+            }
+        } else {
+            // The new page's subtitles are still loading; attach them once they
+            // reach `accept_data`.
+            self.assistant.pending_auto_background = true;
+        }
+        Ok(())
+    }
+
+    /// Replace the automatic background after switching audio/video material or
+    /// receiving the new cues. Explicit user references and unsent question
+    /// drafts are never overwritten.
+    pub(super) fn refresh_auto_background(&mut self, cx: &App) -> Result<()> {
+        if !matches!(self.page.as_str(), "listening" | "video") {
+            return Ok(());
+        }
+        if self.page == "listening" && self.audio.blind.enabled {
+            return Ok(());
+        }
+        if !self.value(crate::InputKey::Question, cx).trim().is_empty() {
+            return Ok(());
+        }
+        if !self.assistant.pending_auto_background
+            && !(self.assistant_open
+                && self.assistant.auto_background
+                && self.auto_background_is_stale())
+        {
+            return Ok(());
+        }
+        if self.subtitle_source().is_none()
+            || self.current_material_text(cx, false).trim().is_empty()
+        {
+            if self.assistant.auto_background && self.auto_background_is_stale() {
+                self.assistant.references.clear();
+                self.assistant.expanded = false;
+                self.assistant.auto_background = false;
+                self.persist_assistant_references()?;
+            }
+            self.assistant.pending_auto_background = true;
+            return Ok(());
+        }
+        self.assistant.references.clear();
+        self.assistant.expanded = false;
+        let attached =
+            self.attach_current_background(cx).is_ok() && !self.assistant.references.is_empty();
+        self.assistant.auto_background = attached;
+        self.assistant.pending_auto_background = !attached;
+        if attached {
+            self.persist_assistant_references()?;
+        }
+        Ok(())
+    }
     pub(super) fn open_assistant(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !self.assistant_open {
             self.assistant.return_focus = window.focused(cx);
@@ -132,7 +417,7 @@ impl AppView {
     /// Attach the current material as the single full-text background. It is
     /// local-only until the user sends; blind modes keep their hidden text out.
     pub(super) fn attach_current_background(&mut self, cx: &App) -> Result<()> {
-        self.attach_current_background_with(cx, false, true)
+        self.attach_current_background_with(cx, false)
     }
 
     /// Blind listening exposes exactly the sentence the user explicitly
@@ -173,12 +458,7 @@ impl AppView {
         )
     }
 
-    fn attach_current_background_with(
-        &mut self,
-        cx: &App,
-        include_hidden: bool,
-        expand: bool,
-    ) -> Result<()> {
+    fn attach_current_background_with(&mut self, cx: &App, include_hidden: bool) -> Result<()> {
         let text = self.current_material_text(cx, include_hidden);
         if text.trim().is_empty() {
             return Ok(());
@@ -216,10 +496,15 @@ impl AppView {
             }
         };
         if next != self.assistant.references {
+            let was_empty = self.assistant.references.is_empty();
             self.assistant.references = next;
             self.assistant.draft_initialized = true;
             self.persist_assistant_references()?;
-            self.assistant.expanded = expand;
+            // A fresh attachment stays collapsed: the status strip says the
+            // original is quoted, and the text itself is opt-in.
+            if was_empty {
+                self.assistant.expanded = false;
+            }
             self.assistant.error.clear();
         }
         Ok(())
@@ -526,10 +811,19 @@ impl AppView {
                 }
             }
         }
+        let was_empty = self.assistant.references.is_empty();
         self.lib
             .set_setting("assistant_reference_draft", &serde_json::to_string(&next)?)?;
         self.assistant.references = next;
-        self.assistant.expanded = true;
+        // Any explicit quote owns the draft: page/material changes must not
+        // silently replace it with the current background.
+        self.assistant.auto_background = false;
+        self.assistant.pending_auto_background = false;
+        // Quoting never unfolds the original by default. Keep an already
+        // expanded list open while the user adds more material to it.
+        if was_empty {
+            self.assistant.expanded = false;
+        }
         self.assistant.error.clear();
         self.assistant.offer = None;
         self.open_assistant(window, cx);
@@ -724,6 +1018,159 @@ impl AppView {
                 .into_any_element(),
         )
     }
+    /// A single always-visible strip that answers the outbound question:
+    /// does this turn quote the original? Both states share one structure so
+    /// they read as the same control, while the solid badge on the left and
+    /// the 4px accent rule make the answer obvious at a glance in light and
+    /// dark themes, even next to the surrounding buttons.
+    fn assistant_reference_status(
+        &self,
+        refs: &[Reference],
+        ui: UiLang,
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        let cited = !refs.is_empty();
+        let accent = if cited {
+            cx.theme().primary
+        } else {
+            design::annotation_accent(cx)
+        };
+        // The amber accent is mid-luminance in both themes, so neither white
+        // nor a pale foreground stays sharp on the solid badge. A warm
+        // near-black ink keeps about 7:1 in the dark theme and 4.6:1 in the
+        // light theme instead of greying out.
+        let badge_foreground: Hsla = if cited {
+            cx.theme().primary_foreground
+        } else {
+            rgb(0x140f08).into()
+        };
+        let badge = if cited {
+            ui.text("✓ 已引用原文", "✓ Con original")
+        } else {
+            ui.text("! 未引用原文", "! Sin original")
+        };
+        let summary = if !cited {
+            ui.text("仅发送问题", "Solo tu pregunta").to_string()
+        } else if refs.len() == 1 {
+            let chars = refs[0].text.chars().count();
+            match ui {
+                UiLang::Zh => match refs[0].kind {
+                    ReferenceKind::TranscriptBackground => format!("全文背景 · {chars} 字"),
+                    ReferenceKind::SelectedSubtitle | ReferenceKind::Plain => {
+                        format!("选区片段 · {chars} 字")
+                    }
+                },
+                UiLang::Es => match refs[0].kind {
+                    ReferenceKind::TranscriptBackground => format!("Contexto · {chars} car."),
+                    ReferenceKind::SelectedSubtitle | ReferenceKind::Plain => {
+                        format!("Fragmento · {chars} car.")
+                    }
+                },
+            }
+        } else {
+            let chars: usize = refs
+                .iter()
+                .map(|reference| reference.text.chars().count())
+                .sum();
+            match ui {
+                UiLang::Zh => format!("共 {} 份 · {chars} 字", refs.len()),
+                UiLang::Es => format!("{} fragmentos · {chars} car.", refs.len()),
+            }
+        };
+        let actions = if cited {
+            let mut actions = div().flex().items_center().gap_1().flex_shrink_0().child(
+                self.assistant_button(
+                    "expand-reference",
+                    if self.assistant.expanded {
+                        ui.text("收起 ▴", "Ocultar ▴")
+                    } else {
+                        ui.text("查看原文 ▾", "Ver original ▾")
+                    },
+                    Action::AssistantReferenceDetails,
+                    cx,
+                )
+                .px_2()
+                .xsmall(),
+            );
+            actions = actions.child(if refs.len() == 1 {
+                self.assistant_button(
+                    "clear-reference",
+                    ui.text("移除", "Quitar"),
+                    Action::AssistantRemove(0),
+                    cx,
+                )
+                .px_2()
+                .xsmall()
+            } else {
+                self.assistant_button(
+                    "clear-reference",
+                    ui.text("清空", "Quitar todo"),
+                    Action::AssistantClearReferences,
+                    cx,
+                )
+                .px_2()
+                .xsmall()
+            });
+            actions
+        } else {
+            div().flex().items_center().flex_shrink_0().child(
+                self.assistant_button(
+                    "assistant-reference-current",
+                    ui.text("+ 引用原文", "+ Citar"),
+                    Action::AssistantCurrent,
+                    cx,
+                )
+                .px_2()
+                .xsmall()
+                .primary()
+                .disabled(self.chat.running),
+            )
+        };
+        div()
+            .id("assistant-reference-status")
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap_2()
+            .px_3()
+            .py_2()
+            .rounded_lg()
+            .border_1()
+            .border_l_4()
+            .border_color(accent.opacity(if cited { 0.6 } else { 0.75 }))
+            .bg(accent.opacity(if cited { 0.14 } else { 0.16 }))
+            .child(
+                div()
+                    .flex()
+                    .flex_1()
+                    .min_w_0()
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        div()
+                            .id("assistant-reference-badge")
+                            .flex_shrink_0()
+                            .rounded_full()
+                            .px_2()
+                            .py_0p5()
+                            .bg(accent)
+                            .text_color(badge_foreground)
+                            .text_xs()
+                            .font_weight(FontWeight::BOLD)
+                            .child(badge),
+                    )
+                    .child(
+                        div()
+                            .id("assistant-reference-summary")
+                            .text_xs()
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(cx.theme().foreground)
+                            .child(summary),
+                    ),
+            )
+            .child(actions)
+            .into_any_element()
+    }
     fn assistant_quote_view(
         &self,
         key: String,
@@ -762,8 +1209,10 @@ impl AppView {
         window: &mut Window,
         cx: &mut Context<Self>,
         mount: Mount,
+        column_width: f32,
     ) -> AnyElement {
         let ui = self.ui_lang;
+        let target = self.settings.target_lang;
         let history_view = if let Some(view) = &self.assistant.history_view {
             view.clone()
         } else {
@@ -783,134 +1232,62 @@ impl AppView {
             .flex()
             .flex_col()
             .gap_3();
-        if !self.assistant.references.is_empty() {
-            let refs = self.assistant.references.clone();
-            let groups = assistant::group_indices(&refs);
-            let mut attachments = div()
-                .id("assistant-draft-references")
-                .max_h(px(if self.assistant.expanded { 200. } else { 94. }))
-                .overflow_y_scroll()
-                .flex()
-                .flex_col()
-                .gap_2();
-            for (i, reference) in refs.iter().enumerate() {
-                let row = div()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .child(div().flex_1().min_w_0().text_xs().child(match ui {
-                        UiLang::Zh => format!(
-                            "材料 {} · {} · {} 字符",
-                            groups.get(i).copied().unwrap_or(0) + 1,
-                            reference.kind.label(),
-                            reference.text.chars().count()
-                        ),
-                        UiLang::Es => format!(
-                            "Material {} · {} · {} caracteres",
-                            groups.get(i).copied().unwrap_or(0) + 1,
-                            reference.kind.label(),
-                            reference.text.chars().count()
-                        ),
-                    }))
-                    .child(self.assistant_button(
-                        format!("remove-ref-{i}"),
-                        ui.text("移除", "Quitar"),
-                        Action::AssistantRemove(i),
-                        cx,
-                    ));
-                attachments = attachments.child(row);
-                if self.assistant.expanded {
-                    attachments = attachments.child(self.assistant_quote_view(
-                        format!("draft-ref-{i}"),
-                        reference,
-                        window,
-                        cx,
-                    ));
-                }
-            }
-            if !self.assistant.references.is_empty() {
-                composer = composer.child(
-                    div()
-                        .flex()
-                        .gap_2()
-                        .flex_wrap()
-                        .child(
-                            self.assistant_button(
-                                "prompt-explain",
-                                ui.text("解释用法", "Explicar el uso"),
-                                Action::AssistantPrompt(
-                                    ui.text("请解释选中的文字，说明重点词语和用法。", "Explica el texto seleccionado, sus palabras clave y su uso.").into(),
-                                ),
-                                cx,
-                            )
-                            .disabled(self.chat.running || self.chat.is_loading()),
-                        )
-                        .child(
-                            self.assistant_button(
-                                "prompt-translate",
-                                if clarora_gpui::language::TargetLang::from_library(&self.lib)
-                                    == clarora_gpui::language::TargetLang::Es
-                                {
-                                    ui.text("翻译成西班牙语", "Traducir al español")
-                                } else {
-                                    ui.text("翻译成中文", "Traducir al chino")
-                                },
-                                Action::AssistantPrompt(
-                                    clarora_gpui::language::TargetLang::from_library(&self.lib)
-                                        .selection_translation_prompt()
-                                        .into(),
-                                ),
-                                cx,
-                            )
-                            .disabled(self.chat.running || self.chat.is_loading()),
-                        )
-                        .child(
-                            self.assistant_button(
-                                "prompt-examples",
-                                ui.text("举个例子", "Dar un ejemplo"),
-                                Action::AssistantPrompt(
-                                    ui.text("请解释选中的表达，并给出两个使用例句。", "Explica la expresión seleccionada y da dos ejemplos de uso.").into(),
-                                ),
-                                cx,
-                            )
-                            .disabled(self.chat.running || self.chat.is_loading()),
-                        ),
-                );
-            }
-            composer =
-                composer
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .child(div().text_xs().font_weight(FontWeight::SEMIBOLD).child(
-                                match ui {
-                                    UiLang::Zh => format!("待发送引用 · {} 份", refs.len()),
-                                    UiLang::Es => format!("Citas para enviar · {}", refs.len()),
-                                },
-                            ))
-                            .child(self.assistant_button(
-                                "expand-reference",
-                                if self.assistant.expanded {
-                                    ui.text("收起原文", "Ocultar original")
-                                } else {
-                                    ui.text("查看完整原文", "Ver texto completo")
-                                },
-                                Action::AssistantReferenceDetails,
-                                cx,
-                            )),
-                    )
-                    .child(attachments);
-        } else {
+        let refs = &self.assistant.references;
+        let has_background = refs
+            .iter()
+            .any(|reference| reference.kind == ReferenceKind::TranscriptBackground);
+        // Quick prompts only make sense once material is quoted, and they stay
+        // above the model picker so the status strip is the last thing read
+        // before the question box.
+        if !refs.is_empty() {
             composer = composer.child(
                 div()
-                    .text_xs()
-                    .text_color(cx.theme().muted_foreground)
-                    .child(ui.text(
-                        "本次未附加引用，仅发送你的问题和本会话历史。",
-                        "Se enviará tu pregunta y el historial de esta conversación.",
-                    )),
+                    .flex()
+                    .gap_2()
+                    .flex_wrap()
+                    .child(
+                        self.assistant_button(
+                            "prompt-explain",
+                            ui.text("解释用法", "Explicar el uso"),
+                            Action::AssistantPrompt(
+                                ui.text(
+                                    "请解释选中的文字，说明重点词语和用法。",
+                                    "Explica el texto seleccionado, sus palabras clave y su uso.",
+                                )
+                                .into(),
+                            ),
+                            cx,
+                        )
+                        .disabled(self.chat.running || self.chat.is_loading()),
+                    )
+                    .child(
+                        self.assistant_button(
+                            "prompt-translate",
+                            if target == clarora_gpui::language::TargetLang::Es {
+                                ui.text("翻译成西班牙语", "Traducir al español")
+                            } else {
+                                ui.text("翻译成中文", "Traducir al chino")
+                            },
+                            Action::AssistantPrompt(target.selection_translation_prompt().into()),
+                            cx,
+                        )
+                        .disabled(self.chat.running || self.chat.is_loading()),
+                    )
+                    .child(
+                        self.assistant_button(
+                            "prompt-examples",
+                            ui.text("举个例子", "Dar un ejemplo"),
+                            Action::AssistantPrompt(
+                                ui.text(
+                                    "请解释选中的表达，并给出两个使用例句。",
+                                    "Explica la expresión seleccionada y da dos ejemplos de uso.",
+                                )
+                                .into(),
+                            ),
+                            cx,
+                        )
+                        .disabled(self.chat.running || self.chat.is_loading()),
+                    ),
             );
         }
         composer = composer
@@ -980,6 +1357,55 @@ impl AppView {
                 Action::Page("settings".into()),
                 cx,
             ))
+            // The last confirmation before send: does this turn quote the
+            // original? It sits directly above the question box, so the answer
+            // is in view while the user is typing.
+            .child(self.assistant_reference_status(refs, ui, cx));
+        if !refs.is_empty() && self.assistant.expanded {
+            let groups = assistant::group_indices(refs);
+            let mut attachments = div()
+                .id("assistant-draft-references")
+                .max_h(px(220.))
+                .overflow_y_scroll()
+                .flex()
+                .flex_col()
+                .gap_2();
+            for (i, reference) in refs.iter().enumerate() {
+                let row = div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(div().flex_1().min_w_0().text_xs().child(match ui {
+                        UiLang::Zh => format!(
+                            "材料 {} · {} · {} 字符",
+                            groups.get(i).copied().unwrap_or(0) + 1,
+                            reference.kind.label(),
+                            reference.text.chars().count()
+                        ),
+                        UiLang::Es => format!(
+                            "Material {} · {} · {} caracteres",
+                            groups.get(i).copied().unwrap_or(0) + 1,
+                            reference.kind.label(),
+                            reference.text.chars().count()
+                        ),
+                    }))
+                    .child(self.assistant_button(
+                        format!("remove-ref-{i}"),
+                        ui.text("移除", "Quitar"),
+                        Action::AssistantRemove(i),
+                        cx,
+                    ));
+                attachments = attachments.child(row);
+                attachments = attachments.child(self.assistant_quote_view(
+                    format!("draft-ref-{i}"),
+                    reference,
+                    window,
+                    cx,
+                ));
+            }
+            composer = composer.child(attachments);
+        }
+        composer = composer
             .child(
                 div()
                     .id("assistant-question-click-target")
@@ -1014,6 +1440,9 @@ impl AppView {
                         }
                     })),
             )
+            // Citing the current material lives in the status strip. Only a
+            // draft that already quotes something keeps a second, lighter
+            // entry point here, so the footer never accumulates duplicates.
             .child(
                 div()
                     .flex()
@@ -1021,30 +1450,35 @@ impl AppView {
                     .justify_between()
                     .items_center()
                     .gap_2()
-                    .child(
-                        self.assistant_button(
-                            "assistant-reference-current",
-                            ui.text("引用当前材料", "Citar material actual"),
-                            Action::AssistantCurrent,
-                            cx,
+                    .when(!refs.is_empty() && !has_background, |row| {
+                        row.child(
+                            self.assistant_button(
+                                "assistant-reference-append",
+                                ui.text("+ 追加当前材料", "+ Añadir material"),
+                                Action::AssistantCurrent,
+                                cx,
+                            )
+                            .xsmall()
+                            .disabled(self.chat.running),
                         )
-                        .disabled(self.chat.running),
-                    )
+                    })
                     .child(
-                        div()
-                            .text_xs()
-                            .text_color(cx.theme().muted_foreground)
-                            .child(if cfg!(target_os = "macos") {
-                                ui.text(
-                                    "Enter 换行 · ⌘ Enter 发送",
-                                    "Intro para otra línea · ⌘ Intro para enviar",
-                                )
-                            } else {
-                                ui.text(
-                                    "Enter 换行 · Ctrl Enter 发送",
-                                    "Intro para otra línea · Ctrl Intro para enviar",
-                                )
-                            }),
+                        div().flex_1().min_w_0().flex().justify_end().child(
+                            div()
+                                .text_xs()
+                                .text_color(cx.theme().muted_foreground)
+                                .child(if cfg!(target_os = "macos") {
+                                    ui.text(
+                                        "Enter 换行 · ⌘ Enter 发送",
+                                        "Intro para otra línea · ⌘ Intro para enviar",
+                                    )
+                                } else {
+                                    ui.text(
+                                        "Enter 换行 · Ctrl Enter 发送",
+                                        "Intro para otra línea · Ctrl Intro para enviar",
+                                    )
+                                }),
+                        ),
                     ),
             )
             .child(
@@ -1209,8 +1643,7 @@ impl AppView {
         } else {
             self.chat.error.clone()
         };
-        let width = self
-            .assistant_width
+        let width = column_width
             .max(assistant::MIN_COLUMN)
             .min(f32::from(window.viewport_size().width) - 16.);
         let mut root = div().id("global-assistant").h_full().flex();
@@ -1225,10 +1658,20 @@ impl AppView {
             .shadow_lg()
             .overflow_hidden()
             // The sidebar overlays selectable content with independent mouse hitboxes.
-            .capture_any_mouse_down(cx.listener(|this, _: &MouseDownEvent, _, _| {
+            // While closing, a fading panel must not activate its old buttons.
+            .capture_any_mouse_down(cx.listener(|this, _: &MouseDownEvent, _, cx| {
+                if !this.assistant_open {
+                    cx.stop_propagation();
+                    return;
+                }
                 this.assistant.last_source = SelectionSource::Assistant;
             }))
             .on_any_mouse_down(|_, _, cx| cx.stop_propagation())
+            .capture_any_mouse_up(cx.listener(|this, _: &MouseUpEvent, _, cx| {
+                if !this.assistant_open {
+                    cx.stop_propagation();
+                }
+            }))
             .child(
                 div()
                     .id("assistant-header-scroll")

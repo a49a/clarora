@@ -2,6 +2,7 @@
 //! This intentionally avoids macOS-only native pointer events; it is a startup and
 //! handler smoke, not mouse/keyboard/visual acceptance.
 use crate::*;
+use clarora_gpui::assistant::{Reference, ReferenceKind};
 
 const PAGES: &[&str] = &[
     "flashcard",
@@ -201,6 +202,98 @@ impl Probe {
                     "Chinese interface did not restore immediately and persist"
                 );
                 self.note("Chinese interface restores and persists", app)?;
+                self.advance();
+            }
+            7 => {
+                // Regression: an automatic audio background must never be sent
+                // after switching to video learning.
+                app.handle(Action::Page("listening".into()), window, cx);
+                app.set(crate::InputKey::Question, "", window, cx);
+                app.audio.current_id = "ui-smoke-audio".into();
+                app.audio.cues = vec![Cue {
+                    track: None,
+                    start: 0.,
+                    end: 1.,
+                    text: "Audio only sentence.".into(),
+                }];
+                app.assistant.references.clear();
+                app.assistant.auto_background = false;
+                app.assistant.pending_auto_background = false;
+                app.assistant.draft_initialized = false;
+                app.handle(Action::Assistant, window, cx);
+                ensure!(
+                    app.assistant_open
+                        && app.assistant.auto_background
+                        && app.assistant.references.len() == 1
+                        && app.assistant.references[0].kind == ReferenceKind::TranscriptBackground
+                        && app.assistant.references[0].source.as_deref()
+                            == Some("audio:ui-smoke-audio"),
+                    "audio learning did not attach its automatic background: {:?}",
+                    app.assistant.references
+                );
+                app.handle(Action::Page("video".into()), window, cx);
+                ensure!(
+                    app.page == "video"
+                        && app.assistant.references.is_empty()
+                        && !app.assistant.auto_background
+                        && app.assistant.pending_auto_background,
+                    "cross-page navigation kept the previous audio background: {:?}",
+                    app.assistant.references
+                );
+                app.video.set_cues(vec![Cue {
+                    track: None,
+                    start: 0.,
+                    end: 1.,
+                    text: "Video only sentence.".into(),
+                }]);
+                app.refresh_auto_background(cx)?;
+                ensure!(
+                    app.assistant.references.len() == 1
+                        && app.assistant.references[0].kind == ReferenceKind::TranscriptBackground
+                        && app.assistant.references[0]
+                            .source
+                            .as_deref()
+                            .is_some_and(|source| {
+                                source.starts_with("video:") || source.starts_with("video-file:")
+                            })
+                        && app.assistant.auto_background
+                        && !app.assistant.pending_auto_background,
+                    "video cues did not replace the automatic background: {:?}",
+                    app.assistant.references
+                );
+                self.note(
+                    "audio→video replaces the automatic background after cues load",
+                    app,
+                )?;
+                // An explicit selection and an unsent question draft survive
+                // page switches unchanged.
+                let explicit = Reference {
+                    text: "Video selection.".into(),
+                    kind: ReferenceKind::SelectedSubtitle,
+                    source: Some("video:ui-smoke".into()),
+                    revision: Some("ui-smoke-revision".into()),
+                };
+                app.set(crate::InputKey::Question, "keep my draft", window, cx);
+                app.assistant.references = vec![explicit.clone()];
+                app.assistant.auto_background = false;
+                app.assistant.pending_auto_background = false;
+                app.handle(Action::Page("listening".into()), window, cx);
+                ensure!(
+                    app.assistant.references == vec![explicit.clone()],
+                    "cross-page navigation dropped an explicit selection or unsent draft"
+                );
+                app.set(crate::InputKey::Question, "", window, cx);
+                app.handle(Action::Page("video".into()), window, cx);
+                ensure!(
+                    app.assistant.references == vec![explicit],
+                    "an explicit selection was dropped when the question draft was empty"
+                );
+                self.note("explicit selection survives cross-page navigation", app)?;
+                app.assistant.references.clear();
+                app.assistant.auto_background = false;
+                app.assistant.pending_auto_background = false;
+                app.assistant.draft_initialized = true;
+                app.persist_assistant_references()?;
                 self.advance();
             }
             _ => {

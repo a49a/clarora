@@ -638,6 +638,27 @@ impl AppView {
             Ok(references) => {
                 this.assistant.draft_initialized = !references.is_empty();
                 this.assistant.references = references;
+                // A draft restored from another page must not smuggle that
+                // page's old full-text background into this startup page. Keep
+                // explicit selections, plain quotes and non-empty drafts.
+                let only_backgrounds = !this.assistant.references.is_empty()
+                    && this.assistant.references.iter().all(|reference| {
+                        reference.kind
+                            == clarora_gpui::assistant::ReferenceKind::TranscriptBackground
+                    });
+                let cross_page =
+                    only_backgrounds
+                        && this.assistant.references.iter().any(|reference| {
+                            !AppView::background_matches_page(reference, &this.page)
+                        });
+                if cross_page && this.value(crate::InputKey::Question, cx).trim().is_empty() {
+                    this.assistant.references.clear();
+                    this.assistant.expanded = false;
+                    this.assistant.auto_background = false;
+                    this.assistant.pending_auto_background = false;
+                    this.assistant.draft_initialized = false;
+                    let _ = this.persist_assistant_references();
+                }
             }
             Err(error) => this.assistant.error = format!("未恢复引用草稿：{error:#}"),
         }
@@ -653,6 +674,8 @@ impl AppView {
         if this.lib.setting("assistant_open").ok().as_deref() == Some("true") {
             this.assistant.enabled = true;
             this.assistant_open = true;
+            // Restoring an already-open panel must not replay the slide.
+            this.assistant.settle_slide(true);
             this.sync_chat(window, cx);
         }
         let ai_result = ai::load_config(&this.lib);

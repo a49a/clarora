@@ -140,6 +140,7 @@ pub(super) enum Action {
     AssistantQuote(clarora_gpui::assistant::Reference),
     AssistantCurrent,
     AssistantRemove(usize),
+    AssistantClearReferences,
     AssistantReferenceDetails,
     AssistantTurnReference(usize),
     AssistantSessions,
@@ -419,6 +420,9 @@ impl From<Action> for Command {
             Action::AssistantCurrent => Routed::Assistant(assistant::Command::AssistantCurrent),
             Action::AssistantRemove(v0) => {
                 Routed::Assistant(assistant::Command::AssistantRemove(v0))
+            }
+            Action::AssistantClearReferences => {
+                Routed::Assistant(assistant::Command::AssistantClearReferences)
             }
             Action::AssistantReferenceDetails => {
                 Routed::Assistant(assistant::Command::AssistantReferenceDetails)

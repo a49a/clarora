@@ -50,11 +50,41 @@ impl Model {
             && self.expanded_turn == app.assistant.expanded_turn
     }
 }
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum TurnEntry {
+    Message { index: usize, paired: bool },
+    Pending,
+}
+
+fn build_turns(model: &Model) -> Vec<TurnEntry> {
+    let messages = &model.history;
+    let mut turns = Vec::new();
+    let mut i = 0;
+    while let Some(message) = messages.get(i) {
+        let user = message["role"] == "user";
+        let paired = user
+            && messages
+                .get(i + 1)
+                .is_some_and(|m| m["role"] == "assistant");
+        turns.push(TurnEntry::Message { index: i, paired });
+        i += if paired { 2 } else { 1 };
+    }
+    if model.pending.is_some() {
+        turns.push(TurnEntry::Pending);
+    }
+    turns
+}
+
+const STREAM_PAINT_INTERVAL: Duration = Duration::from_millis(120);
+
 pub(super) struct HistoryView {
     owner: WeakEntity<AppView>,
     model: Model,
+    turns: Vec<TurnEntry>,
     scroll: ScrollHandle,
+    conversation_list: ListState,
     show_conversation: bool,
+    last_stream_paint: Option<Instant>,
     #[cfg(debug_assertions)]
     mode_bounds: Rc<Cell<Option<[Bounds<Pixels>; 2]>>>,
     #[cfg(debug_assertions)]
@@ -62,11 +92,18 @@ pub(super) struct HistoryView {
 }
 impl HistoryView {
     pub fn new(owner: WeakEntity<AppView>, app: &AppView) -> Self {
+        let model = Model::capture(app);
+        let turns = build_turns(&model);
+        let conversation_list = app.assistant.conversation_list.clone();
+        conversation_list.reset(turns.len());
         Self {
             owner,
-            model: Model::capture(app),
+            model,
+            turns,
             scroll: app.assistant.scroll.clone(),
+            conversation_list,
             show_conversation: false,
+            last_stream_paint: None,
             #[cfg(debug_assertions)]
             mode_bounds: Default::default(),
             #[cfg(debug_assertions)]
@@ -79,32 +116,79 @@ impl HistoryView {
         if self.model.matches(app) {
             return;
         }
+        let stream_only = app.chat.running
+            && self.model.running
+            && self.model.chat_id == app.chat.id
+            && self.model.context == app.chat.context
+            && self.model.request == app.chat.current_request()
+            && self.model.history.len() == app.chat.history.len()
+            && self.model.pending == app.assistant.pending
+            && self.model.expanded_turn == app.assistant.expanded_turn
+            && self.model.reasoning_open == app.chat.reasoning_open
+            && self.model.error == app.assistant.error
+            && self.model.failed_output == app.assistant.failed_output;
+        if stream_only
+            && self
+                .last_stream_paint
+                .is_some_and(|last| last.elapsed() < STREAM_PAINT_INTERVAL)
+        {
+            return;
+        }
         let next = Model::capture(app);
+        self.last_stream_paint = next.running.then(Instant::now);
+        let next_turns = build_turns(&next);
         let reset = self.model.chat_id != next.chat_id
             || self.model.context != next.context
             || (next.request.is_some() && self.model.request != next.request);
-        let follow = !reset
-            && self.show_conversation
-            && self.near_bottom()
-            && (self.model.history != next.history
-                || self.model.pending != next.pending
-                || self.model.output != next.output
-                || self.model.error != next.error);
+        let old_len = self.turns.len();
+        let new_len = next_turns.len();
         if reset {
             self.show_conversation = false;
             self.scroll.set_offset(Point::default());
+            self.conversation_list.reset(new_len);
+        } else if old_len != new_len {
+            let common = self
+                .turns
+                .iter()
+                .zip(next_turns.iter())
+                .take_while(|(a, b)| a == b)
+                .count();
+            self.conversation_list
+                .splice(common..old_len, new_len.saturating_sub(common));
+        } else if new_len > 0
+            && (self.model.output != next.output
+                || self.model.reasoning != next.reasoning
+                || self.model.reasoning_open != next.reasoning_open
+                || self.model.error != next.error
+                || self.model.failed_output != next.failed_output
+                || self.model.history != next.history
+                || self.model.expanded_turn != next.expanded_turn)
+        {
+            // Only re-measure the affected turn(s) instead of resetting scroll to the top.
+            if self.model.expanded_turn != next.expanded_turn {
+                let top = self.conversation_list.logical_scroll_top();
+                let mut touched = false;
+                for target in [self.model.expanded_turn, next.expanded_turn]
+                    .into_iter()
+                    .flatten()
+                {
+                    if let Some(pos) = next_turns.iter().position(|entry| {
+                        matches!(entry, TurnEntry::Message { index, .. } if *index == target)
+                    }) {
+                        self.conversation_list.splice(pos..(pos + 1), 1);
+                        touched = true;
+                    }
+                }
+                if touched {
+                    self.conversation_list.scroll_to(top);
+                }
+            } else {
+                self.conversation_list.splice((new_len - 1)..new_len, 1);
+            }
         }
         self.model = next;
-        if follow {
-            self.scroll.scroll_to_bottom();
-        }
+        self.turns = next_turns;
         cx.notify();
-    }
-    /// A conversation view should follow new output only while the reader is
-    /// already at the bottom. Scrolling up to inspect older turns must pause it.
-    fn near_bottom(&self) -> bool {
-        let max = self.scroll.max_offset().height;
-        max <= px(1.) || -self.scroll.offset().y >= max - px(24.)
     }
     #[cfg(debug_assertions)]
     pub(super) fn mode_bounds(&self) -> Option<[Bounds<Pixels>; 2]> {
@@ -541,6 +625,36 @@ impl HistoryView {
                 }
                 AnswerBlock::Markdown(_) => {}
                 AnswerBlock::Table { headers, rows } => {
+                    let columns = headers.len().max(1);
+                    let table_markdown = {
+                        let format_row = |cells: &[String]| {
+                            let mut out = String::from("|");
+                            for i in 0..columns {
+                                let cell = cells
+                                    .get(i)
+                                    .map(|s| {
+                                        s.replace('|', "\\|")
+                                            .replace("\r\n", "<br>")
+                                            .replace(['\n', '\r'], "<br>")
+                                    })
+                                    .unwrap_or_default();
+                                out.push(' ');
+                                out.push_str(&cell);
+                                out.push_str(" |");
+                            }
+                            out
+                        };
+                        let mut lines = Vec::with_capacity(rows.len() + 2);
+                        lines.push(format_row(&headers));
+                        lines.push(format!(
+                            "|{}|",
+                            (0..columns).map(|_| " --- ").collect::<Vec<_>>().join("|")
+                        ));
+                        for row in &rows {
+                            lines.push(format_row(row));
+                        }
+                        lines.join("\n")
+                    };
                     let mut table = div()
                         .id(("assistant-answer-table", index * 1000 + block_index))
                         .w_full()
@@ -550,7 +664,6 @@ impl HistoryView {
                         .border_1()
                         .rounded_lg()
                         .border_color(cx.theme().border);
-                    let columns = headers.len().max(1);
                     for (row_index, row) in std::iter::once(&headers).chain(rows.iter()).enumerate()
                     {
                         let header = row_index == 0;
@@ -561,10 +674,28 @@ impl HistoryView {
                             .min_w_0()
                             .flex_shrink_0()
                             .when(header, |row| row.bg(cx.theme().muted))
-                            .when(row_index + 1 < rows.len() + 1, |row| {
-                                row.border_b_1().border_color(cx.theme().border)
-                            });
+                            .border_b_1()
+                            .border_color(cx.theme().border);
                         for column_index in 0..columns {
+                            let cell_text = row.get(column_index).cloned().unwrap_or_default();
+                            let cell_content: AnyElement = if cell_text.is_empty() {
+                                div().text_sm().into_any_element()
+                            } else {
+                                TextView::markdown(
+                                    SharedString::from(format!(
+                                        "assistant-table-cell-{index}-{block_index}-{row_index}-{column_index}"
+                                    )),
+                                    cell_text,
+                                    window,
+                                    cx,
+                                )
+                                .w_full()
+                                .min_w_0()
+                                .text_sm()
+                                .when(header, |text| text.font_weight(FontWeight::SEMIBOLD))
+                                .selectable(true)
+                                .into_any_element()
+                            };
                             cells = cells.child(
                                 div()
                                     .flex_1()
@@ -574,22 +705,29 @@ impl HistoryView {
                                     .when(column_index + 1 < columns, |cell| {
                                         cell.border_r_1().border_color(cx.theme().border)
                                     })
-                                    .child(
-                                        div()
-                                            .min_w_0()
-                                            .text_sm()
-                                            .whitespace_normal()
-                                            .when(header, |text| {
-                                                text.font_weight(FontWeight::SEMIBOLD)
-                                            })
-                                            .child(
-                                                row.get(column_index).cloned().unwrap_or_default(),
-                                            ),
-                                    ),
+                                    .child(cell_content),
                             );
                         }
                         table = table.child(cells);
                     }
+                    table = table.child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_end()
+                            .px_2()
+                            .py_1()
+                            .bg(cx.theme().muted)
+                            .child(
+                                self.button(
+                                    format!("copy-table-{index}-{block_index}"),
+                                    "复制表格",
+                                    Action::AssistantCopy(table_markdown),
+                                    cx,
+                                )
+                                .xsmall(),
+                            ),
+                    );
                     column = column.child(table);
                 }
             }
@@ -623,7 +761,7 @@ impl HistoryView {
                     this.show_conversation = conversation;
                     this.sync(app, cx);
                     if this.show_conversation {
-                        this.scroll.scroll_to_bottom();
+                        this.conversation_list.reset(this.turns.len());
                     } else {
                         this.scroll.set_offset(Point::default());
                     }
@@ -631,6 +769,84 @@ impl HistoryView {
                 });
             });
         })
+    }
+    fn render_turn_entry(
+        &self,
+        entry: TurnEntry,
+        latest: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let messages = &self.model.history;
+        let end = messages.len();
+        match entry {
+            TurnEntry::Message { index, paired } => {
+                let Some(message) = messages.get(index) else {
+                    return div().into_any_element();
+                };
+                let user = message["role"] == "user";
+                let answer = if paired {
+                    Some(&messages[index + 1])
+                } else {
+                    (!user).then_some(message)
+                };
+                let mut references = assistant::references(message);
+                if references.is_empty()
+                    && let Some(text) = message["reference"].as_str().filter(|s| !s.is_empty())
+                {
+                    references.push(Reference {
+                        text: assistant::plain_reference(text),
+                        ..Default::default()
+                    });
+                }
+                self.turn(
+                    Turn {
+                        index,
+                        question: user.then(|| message["content"].as_str().unwrap_or_default()),
+                        references,
+                        answer: answer.and_then(|m| m["content"].as_str()),
+                        status: if answer.is_some() {
+                            "已完成"
+                        } else {
+                            "暂无回答"
+                        },
+                        current: index == latest,
+                        complete: answer.is_some(),
+                    },
+                    window,
+                    cx,
+                )
+                .into_any_element()
+            }
+            TurnEntry::Pending => {
+                let Some((question, references)) = &self.model.pending else {
+                    return div().into_any_element();
+                };
+                let (answer, status) = if !self.model.error.is_empty() {
+                    (self.model.failed_output.as_str(), "未完成")
+                } else if self.model.output.is_empty() {
+                    ("", "等待回复")
+                } else if self.model.running {
+                    (self.model.output.as_str(), "正在回答…")
+                } else {
+                    (self.model.output.as_str(), "正在保存…")
+                };
+                self.turn(
+                    Turn {
+                        index: end,
+                        question: Some(question),
+                        references: references.clone(),
+                        answer: Some(answer),
+                        status,
+                        current: true,
+                        complete: false,
+                    },
+                    window,
+                    cx,
+                )
+                .into_any_element()
+            }
+        }
     }
 }
 
@@ -650,89 +866,63 @@ impl Render for HistoryView {
         } else {
             end.saturating_sub(1)
         };
-        let mut history = div()
-            .id("assistant-history")
-            .track_scroll(&self.scroll)
-            .flex_1()
-            .w_full()
-            .min_h_0()
-            .overflow_y_scroll()
-            .p_4()
-            .flex()
-            .flex_col()
-            .gap_4()
-            .on_scroll_wheel(|_, _, cx| cx.stop_propagation());
         let empty = end == 0 && self.model.pending.is_none();
-        if empty {
-            history = history.child(div().py_6().flex().flex_col().gap_3()
-                .child(div().text_lg().font_weight(FontWeight::SEMIBOLD).child("选一段文字，从这里问起"))
-                .child(div().text_sm().text_color(cx.theme().muted_foreground).child("在字幕、电子书、闪卡或写作中拖选文字，点击浮出的「问 AI」。引用会先放在下方，确认后再发送。"))
-                .child(div().text_sm().text_color(cx.theme().muted_foreground).child("也可以直接提问。切换栏目仍保留这段对话。")));
-        }
-        let mut i = if self.show_conversation { 0 } else { latest };
-        while let Some(message) = messages.get(i) {
-            let user = message["role"] == "user";
-            let paired = user
-                && messages
-                    .get(i + 1)
-                    .is_some_and(|m| m["role"] == "assistant");
-            let answer = if paired {
-                Some(&messages[i + 1])
-            } else {
-                (!user).then_some(message)
-            };
-            let mut references = assistant::references(message);
-            if references.is_empty()
-                && let Some(text) = message["reference"].as_str().filter(|s| !s.is_empty())
-            {
-                references.push(Reference {
-                    text: assistant::plain_reference(text),
-                    ..Default::default()
-                });
+        let body: AnyElement = if !empty && self.show_conversation {
+            // Virtualized list: only visible turns are laid out, Markdown-shaped,
+            // and painted during scrolling, eliminating lag in long conversations.
+            let list_state = self.conversation_list.clone();
+            let scrollbar_state = self.conversation_list.clone();
+            div()
+                .id("assistant-history")
+                .relative()
+                .flex_1()
+                .w_full()
+                .min_h_0()
+                .on_scroll_wheel(|_, _, cx| cx.stop_propagation())
+                .child(
+                    list(
+                        list_state,
+                        cx.processor(move |this, row_idx: usize, window, cx| {
+                            let Some(&entry) = this.turns.get(row_idx) else {
+                                return div().into_any_element();
+                            };
+                            div()
+                                .w_full()
+                                .px_4()
+                                .when(row_idx == 0, |v| v.pt_4())
+                                .pb_4()
+                                .child(this.render_turn_entry(entry, latest, window, cx))
+                                .into_any_element()
+                        }),
+                    )
+                    .size_full()
+                    .pr_2(),
+                )
+                .child(Scrollbar::vertical(&scrollbar_state).scrollbar_show(ScrollbarShow::Hover))
+                .into_any_element()
+        } else {
+            let mut history = div()
+                .id("assistant-history")
+                .track_scroll(&self.scroll)
+                .flex_1()
+                .w_full()
+                .min_h_0()
+                .overflow_y_scroll()
+                .p_4()
+                .flex()
+                .flex_col()
+                .gap_4()
+                .on_scroll_wheel(|_, _, cx| cx.stop_propagation());
+            if empty {
+                history = history.child(div().py_6().flex().flex_col().gap_3()
+                    .child(div().text_lg().font_weight(FontWeight::SEMIBOLD).child("选一段文字，从这里问起"))
+                    .child(div().text_sm().text_color(cx.theme().muted_foreground).child("在字幕、电子书、闪卡或写作中拖选文字，点击浮出的「问 AI」。引用会先放在下方，确认后再发送。"))
+                    .child(div().text_sm().text_color(cx.theme().muted_foreground).child("也可以直接提问。切换栏目仍保留这段对话。")));
+            } else if let Some(&entry) = self.turns.last() {
+                history = history.child(self.render_turn_entry(entry, latest, window, cx));
             }
-            history = history.child(self.turn(
-                Turn {
-                    index: i,
-                    question: user.then(|| message["content"].as_str().unwrap_or_default()),
-                    references,
-                    answer: answer.and_then(|m| m["content"].as_str()),
-                    status: if answer.is_some() {
-                        "已完成"
-                    } else {
-                        "暂无回答"
-                    },
-                    current: i == latest,
-                    complete: answer.is_some(),
-                },
-                window,
-                cx,
-            ));
-            i += if paired { 2 } else { 1 };
-        }
-        if let Some((question, references)) = &self.model.pending {
-            let (answer, status) = if !self.model.error.is_empty() {
-                (self.model.failed_output.as_str(), "未完成")
-            } else if self.model.output.is_empty() {
-                ("", "等待回复")
-            } else if self.model.running {
-                (self.model.output.as_str(), "正在回答…")
-            } else {
-                (self.model.output.as_str(), "正在保存…")
-            };
-            history = history.child(self.turn(
-                Turn {
-                    index: end,
-                    question: Some(question),
-                    references: references.clone(),
-                    answer: Some(answer),
-                    status,
-                    current: true,
-                    complete: false,
-                },
-                window,
-                cx,
-            ));
-        }
+            history.into_any_element()
+        };
         let controls = div()
             .flex_shrink_0()
             .flex()
@@ -757,6 +947,6 @@ impl Render for HistoryView {
             .flex()
             .flex_col()
             .when(!empty, |v| v.child(controls))
-            .child(history)
+            .child(body)
     }
 }

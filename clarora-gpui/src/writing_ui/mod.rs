@@ -78,7 +78,9 @@ pub(super) mod paste_probe {
                 .clone()
                 .context("writing editor did not mount")?;
             if self.follow_up_opened {
-                ensure!(app.assistant_open && app.assistant.expanded);
+                // The quote opens the assistant but keeps the original
+                // collapsed behind the status strip.
+                ensure!(app.assistant_open && !app.assistant.expanded);
                 let [reference] = app.assistant.references.as_slice() else {
                     anyhow::bail!("expected one pending writing review reference");
                 };

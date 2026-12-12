@@ -661,8 +661,8 @@ impl Probe {
                 );
                 app.handle(Action::VideoAskTranscript, window, cx);
                 ensure!(
-                    app.assistant_open && app.assistant.enabled && app.assistant.expanded,
-                    "whole-English quote did not open assistant preview"
+                    app.assistant_open && app.assistant.enabled && !app.assistant.expanded,
+                    "whole-English quote unfolded the original by default"
                 );
                 ensure!(
                     app.assistant.references.len() == 1
@@ -677,7 +677,7 @@ impl Probe {
                 self.no_request(app)?;
                 self.stable(app)?;
                 self.note(
-                    "whole-English quote opens preview without sending or replacing the question",
+                    "whole-English quote opens the sidebar without unfolding or sending",
                     app,
                 )?;
                 self.advance();

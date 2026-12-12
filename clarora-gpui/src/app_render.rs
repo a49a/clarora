@@ -50,22 +50,36 @@ impl Render for AppView {
         } else {
             620.
         };
-        self.assistant_width = if self.assistant_open {
-            clarora_gpui::assistant::column_width(
-                available,
-                minimum_content,
-                self.assistant.width_mode,
-            )
+        // The slide animates the container around a fixed-width panel, so the
+        // panel's own layout never changes between frames.
+        let assistant_target_width = clarora_gpui::assistant::column_width(
+            available,
+            minimum_content,
+            self.assistant.width_mode,
+        );
+        let assistant_embedded_target = clarora_gpui::assistant::side_by_side(
+            available,
+            minimum_content,
+            assistant_target_width,
+            self.assistant.width_mode,
+        );
+        let assistant_progress = self
+            .assistant
+            .slide_progress(self.assistant_open, Instant::now());
+        if self.assistant.slide.is_some() {
+            window.request_animation_frame();
+        }
+        // Responsive consumers see the slot the panel visually occupies. The
+        // settled logical embedded/columns flags below stay unchanged.
+        let assistant_mounted = self.assistant_open || assistant_progress > 0.;
+        self.assistant_width = if assistant_embedded_target {
+            assistant_target_width * assistant_progress
+        } else if assistant_mounted {
+            assistant_target_width
         } else {
             0.
         };
-        self.assistant_embedded = self.assistant_open
-            && clarora_gpui::assistant::side_by_side(
-                available,
-                minimum_content,
-                self.assistant_width,
-                self.assistant.width_mode,
-            );
+        self.assistant_embedded = assistant_mounted && assistant_embedded_target;
         let fullscreen_assistant_page =
             fullscreen && self.assistant_open && !self.assistant_embedded;
         self.assistant_page_mode = fullscreen_assistant_page;
@@ -75,7 +89,14 @@ impl Render for AppView {
             0
         };
         if fullscreen {
-            return self.render_fullscreen_video(window, cx);
+            return self.render_fullscreen_video(
+                window,
+                cx,
+                assistant_progress,
+                assistant_target_width,
+                assistant_embedded_target,
+                assistant_mounted,
+            );
         }
         let navigation_progress = self.navigation_progress();
         let compact_video_header = self.page == "video"
@@ -87,7 +108,10 @@ impl Render for AppView {
                 self.navigation_motion = None;
             }
         }
-        let content = self.content(window, cx);
+        // Fully open narrow pages let the assistant own the page body, so the
+        // learning content underneath is only built while it is still visible.
+        let settled_narrow_page =
+            self.assistant_open && assistant_progress >= 1. && !assistant_embedded_target;
         let narrow_assistant = self.assistant_open && !self.assistant_embedded;
         self.assistant_page_mode = narrow_assistant;
         self.assistant_columns = if self.assistant_open {
@@ -95,19 +119,22 @@ impl Render for AppView {
         } else {
             0
         };
-        let mount = if self.assistant_embedded {
+        let mount = if assistant_embedded_target {
             assistant_ui::Mount::Column
         } else {
             assistant_ui::Mount::Page
         };
-        let mut assistant = if self.assistant_open {
-            Some(self.assistant_view(window, cx, mount))
+        let mut assistant = if assistant_mounted {
+            Some(self.assistant_view(window, cx, mount, assistant_target_width))
         } else {
             None
         };
-        let page_body = if narrow_assistant {
-            assistant.take().expect("narrow assistant")
+        let page_body = if settled_narrow_page {
+            assistant
+                .take()
+                .expect("settled narrow page mounts the assistant panel")
         } else {
+            let content = self.content(window, cx);
             let scroll = div()
                 .id("page-scroll")
                 .track_scroll(&self.page_scroll)
@@ -127,7 +154,7 @@ impl Render for AppView {
                     |view| view.pb(px(88.)),
                 )
                 .child(content);
-            if self.page == "pdf"
+            let content_body = if self.page == "pdf"
                 && (self.reading.pdf_path.is_some() || self.reading.ebook_reading.is_some())
             {
                 div()
@@ -140,6 +167,33 @@ impl Render for AppView {
                     .into_any_element()
             } else {
                 scroll.into_any_element()
+            };
+            if assistant_embedded_target {
+                content_body
+            } else if let Some(panel) = assistant.take() {
+                // Narrow pages ride over the content with a short proportional
+                // travel and a linear fade; the parent clips the offset.
+                div()
+                    .relative()
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_w_0()
+                    .min_h_0()
+                    .overflow_hidden()
+                    .child(content_body)
+                    .child(assistant_scrim(
+                        "assistant-slide-page-scrim",
+                        assistant_progress,
+                    ))
+                    .child(assistant_slide_page(
+                        "assistant-slide-page",
+                        panel,
+                        assistant_progress,
+                    ))
+                    .into_any_element()
+            } else {
+                content_body
             }
         };
         let nav = self.render_navigation_sidebar(ui, cx);
@@ -184,7 +238,13 @@ impl Render for AppView {
                 window,
                 cx,
             ))
-            .when_some(assistant, |view, assistant| view.child(assistant))
+            .when_some(assistant, |view, panel| {
+                view.child(assistant_slide_column(
+                    panel,
+                    assistant_target_width,
+                    assistant_progress,
+                ))
+            })
             .when(self.page == "listening" && self.audio.note_open, |view| {
                 view.child(self.audio_note_panel(window, cx))
             })
@@ -204,23 +264,28 @@ impl AppView {
         &mut self,
         window: &mut Window,
         cx: &mut Context<Self>,
+        assistant_progress: f32,
+        assistant_width: f32,
+        assistant_embedded: bool,
+        assistant_mounted: bool,
     ) -> AnyElement {
-        let assistant = if self.assistant_open {
+        let assistant = if assistant_mounted {
             Some(self.assistant_view(
                 window,
                 cx,
-                if self.assistant_embedded {
+                if assistant_embedded {
                     assistant_ui::Mount::Column
                 } else {
                     assistant_ui::Mount::Page
                 },
+                assistant_width,
             ))
         } else {
             None
         };
         let selection = self.selection_offer(window, cx);
-        let mut root = div().relative().size_full();
-        if self.assistant_embedded {
+        let mut root = div().relative().size_full().overflow_hidden();
+        if assistant_embedded {
             root = root.flex().child(
                 div()
                     .flex_1()
@@ -228,10 +293,14 @@ impl AppView {
                     .h_full()
                     .child(self.fullscreen_video(window, cx)),
             );
-            if let Some(assistant) = assistant {
-                root = root.child(assistant);
+            if let Some(panel) = assistant {
+                root = root.child(assistant_slide_column(
+                    panel,
+                    assistant_width,
+                    assistant_progress,
+                ));
             }
-        } else if self.assistant_open {
+        } else if assistant_mounted {
             root = root
                 .key_context("VideoFullscreen")
                 .track_focus(&self.focus)
@@ -245,8 +314,25 @@ impl AppView {
                         cx.stop_propagation();
                     }
                 }));
-            if let Some(assistant) = assistant {
-                root = root.child(assistant);
+            if let Some(panel) = assistant {
+                if self.assistant_open && assistant_progress >= 1. {
+                    // At rest the assistant replaces the video, exactly as the
+                    // previous full-page drawer did.
+                    root = root.child(panel);
+                } else {
+                    // Sliding in: keep the video behind the drawer.
+                    root = root
+                        .child(self.fullscreen_video(window, cx))
+                        .child(assistant_scrim(
+                            "assistant-slide-fullscreen-scrim",
+                            assistant_progress,
+                        ))
+                        .child(assistant_slide_page(
+                            "assistant-slide-fullscreen",
+                            panel,
+                            assistant_progress,
+                        ));
+                }
             }
         } else {
             root = root.child(self.fullscreen_video(window, cx));
@@ -1170,4 +1256,57 @@ impl AppView {
                     .children(self.subtitle_task_banner(cx))
                     .child(page_body)
     }
+}
+
+/// Soft darkening under a page/fullscreen drawer while it travels over the
+/// learning content. At rest the scrim is not part of the tree at all (the
+/// fully open layout renders the panel instead of this overlay branch).
+fn assistant_scrim(id: &'static str, progress: f32) -> impl IntoElement {
+    div()
+        .id(id)
+        .absolute()
+        .top_0()
+        .bottom_0()
+        .left_0()
+        .right_0()
+        .when(progress < 1., |view| {
+            view.bg(hsla(0., 0., 0., 0.16 * progress.clamp(0., 1.)))
+        })
+        .when(progress >= 1., |view| view.invisible())
+}
+
+/// Narrow and fullscreen drawers share this wrapper: a short proportional
+/// travel plus a linear fade. The caller's parent clips the offset.
+fn assistant_slide_page(id: &'static str, panel: AnyElement, progress: f32) -> impl IntoElement {
+    let offset = (1. - progress.clamp(0., 1.)) * 24.;
+    div()
+        .id(id)
+        .absolute()
+        .top_0()
+        .bottom_0()
+        .left(px(offset))
+        .right(px(-offset))
+        .opacity(progress.clamp(0., 1.))
+        .child(panel)
+}
+
+/// Clip a fixed-width assistant column while its slot grows from `0` to
+/// `width`. The inner panel keeps its full `width` for every frame, so its
+/// contents never reflow mid-flight and only the reserved slot changes.
+fn assistant_slide_column(panel: AnyElement, width: f32, progress: f32) -> Div {
+    div()
+        .relative()
+        .h_full()
+        .w(px((width * progress.clamp(0., 1.)).max(0.)))
+        .flex_shrink_0()
+        .overflow_hidden()
+        .child(
+            div()
+                .absolute()
+                .top_0()
+                .left_0()
+                .h_full()
+                .w(px(width))
+                .child(panel),
+        )
 }

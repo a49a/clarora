@@ -435,12 +435,17 @@ impl Flow {
                     }),
                     "盲听揭晓后引用区没有原文"
                 );
-                ensure!(app.assistant.expanded, "盲听揭晓后引用预览没有展开");
-                let final_payload = serde_json::to_string(&clarora_gpui::assistant::messages(
+                ensure!(!app.assistant.expanded, "盲听揭晓后应默认收起原文卡片");
+                let final_messages = clarora_gpui::assistant::messages(
                     "盲听问题",
                     &app.assistant.references,
                     &cleaned,
-                )?)?;
+                )?;
+                let final_payload = final_messages
+                    .iter()
+                    .filter_map(|message| message["content"].as_str())
+                    .collect::<Vec<_>>()
+                    .join("\n");
                 let hidden_next = app.audio.cues.get(1).map(|cue| cue.text.clone());
                 ensure!(
                     final_payload.contains(&expected)
@@ -450,7 +455,7 @@ impl Flow {
                             .is_none_or(|text| !final_payload.contains(text)),
                     "盲听最终负载没有只保留揭晓后的单句引用"
                 );
-                cases.push(json!({"case":"blind listening quotes only the revealed sentence and expands the preview","passed":true}));
+                cases.push(json!({"case":"blind listening quotes only the revealed sentence without unfolding the original","passed":true}));
                 while !app.assistant.references.is_empty() {
                     app.handle(Action::AssistantRemove(0), window, cx);
                 }

@@ -217,10 +217,10 @@ impl AppView {
         changed |= self.poll_video_titles();
         changed |= self.poll_cloud_tasks(window, cx);
         while let Some(event) = self.tasks.foreground.poll() {
-            changed = true;
             match event {
                 task_runtime::Event::Progress { value, .. } => match value {
                     TaskUpdate::SubtitleProgress(stage) => {
+                        changed = true;
                         if let Some(notice) = self
                             .tasks
                             .notice
@@ -231,6 +231,7 @@ impl AppView {
                         }
                     }
                     TaskUpdate::VideoDownloadProgress(progress) => {
+                        changed = true;
                         // yt-dlp writes media and post-processing events on different pipes.
                         // An already queued media update may arrive after finalizing begins.
                         if progress.is_none()
@@ -240,10 +241,22 @@ impl AppView {
                             self.tasks.video_download_progress = progress;
                         }
                     }
-                    TaskUpdate::BackupProgress(progress) => self.update_backup_progress(progress),
-                    TaskUpdate::Chunk(request, chunk) => self.update_chat_task(&request, chunk),
+                    TaskUpdate::BackupProgress(progress) => {
+                        changed = true;
+                        self.update_backup_progress(progress);
+                    }
+                    TaskUpdate::Chunk(request, chunk) => {
+                        self.update_chat_task(&request, chunk);
+                        // The global assistant renders streaming tokens inside its
+                        // own HistoryView entity (throttled via sync_assistant_history),
+                        // so chunks should not force a full AppView re-render at 20 FPS.
+                        if !self.assistant.enabled {
+                            changed = true;
+                        }
+                    }
                 },
                 task_runtime::Event::Completed(done) => {
+                    changed = true;
                     self.tasks.video_download_progress = None;
                     let request = self.tasks.chat_request.take();
                     let result = done.result;
