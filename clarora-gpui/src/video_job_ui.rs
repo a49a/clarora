@@ -102,7 +102,10 @@ impl AppView {
             self.tasks.video_job.is_none(),
             "已有后台视频字幕任务，可先取消或等待完成"
         );
-        ensure!(!self.tasks.foreground.is_running(), "请先完成当前前台任务");
+        ensure!(
+            !(self.tasks.foreground.is_running() && self.tasks.chat_request.is_none()),
+            "请先完成当前前台任务"
+        );
         ensure!(self.page == "video", "请先进入视频学习");
         let path = self.video.path.clone().context("请先选择视频")?;
         let source = self.video_source_for_path(&path).context("请先导入视频")?;
@@ -134,7 +137,10 @@ impl AppView {
             self.tasks.video_job.is_none(),
             "已有后台视频字幕任务，可先取消或等待完成"
         );
-        ensure!(!self.tasks.foreground.is_running(), "请先完成当前前台任务");
+        ensure!(
+            !(self.tasks.foreground.is_running() && self.tasks.chat_request.is_none()),
+            "请先完成当前前台任务"
+        );
         ensure!(self.page == "video", "请先进入视频学习");
         let path = self.video.path.clone().context("请先选择视频")?;
         let source = self.video_source_for_path(&path).context("请先导入视频")?;
@@ -177,7 +183,10 @@ impl AppView {
             self.tasks.video_job.is_none(),
             "已有后台视频字幕任务，可先取消或等待完成"
         );
-        ensure!(!self.tasks.foreground.is_running(), "请先完成当前前台任务");
+        ensure!(
+            !(self.tasks.foreground.is_running() && self.tasks.chat_request.is_none()),
+            "请先完成当前前台任务"
+        );
         ensure!(self.page == "video", "请先进入视频学习");
         let path = self.video.path.clone().context("请先选择视频")?;
         let source = self.video_source_for_path(&path).context("请先导入视频")?;
@@ -200,13 +209,13 @@ impl AppView {
             UiLang::Zh => (
                 format!("全部 {count} P 翻译{translation_label} · {source_title}"),
                 format!(
-                    "已有{translation_label}字幕的P会跳过；缺少英文字幕的P会列入失败，可先生成英文后重试。"
+                    "已有{translation_label}字幕的P会跳过；缺少英文字幕的P会自动先生成英文再翻译。"
                 ),
             ),
             UiLang::Es => (
                 format!("Traducir las {count} partes al {translation_label} · {source_title}"),
                 format!(
-                    "Se omitirán las partes con subtítulos en {translation_label}. Si faltan subtítulos en inglés, genéralos y vuelve a intentarlo."
+                    "Se omitirán las partes con subtítulos en {translation_label}. Si faltan subtítulos en inglés, se generarán automáticamente antes de traducir."
                 ),
             ),
         };
@@ -314,12 +323,13 @@ impl AppView {
                         && self.media.session.is_video()
                         && self.video.path.as_ref() == Some(&path)
                         && self.media.session.path.as_ref() == Some(&path)
-                        && self
-                            .video
-                            .collection
-                            .items
-                            .iter()
-                            .any(|v| v.id == source_id)
+                        && (source_id.is_empty()
+                            || self
+                                .video
+                                .collection
+                                .items
+                                .iter()
+                                .any(|v| v.id == source_id))
                     {
                         self.video.set_cues(cues);
                         self.video.active = None;
@@ -366,18 +376,25 @@ impl AppView {
                         };
                         n.detail = if report.mode == video_jobs::Mode::Chinese {
                             let language = self.ui_lang.translation_name(translation_target);
-                            let (total, translated, skipped, failed) = (
+                            let (total, translated, generated, skipped, failed) = (
                                 report.total,
                                 report.translated,
+                                report.generated,
                                 report.skipped,
                                 report.failed.len(),
                             );
                             match self.ui_lang {
+                                UiLang::Zh if generated > 0 => format!(
+                                    "共 {total} P · 已翻译 {translated} · 自动生成英文 {generated} · 已有{language}字幕跳过 {skipped} · 失败 {failed}。已完成结果已保存。"
+                                ),
                                 UiLang::Zh => format!(
-                                    "共 {total} P · 已翻译 {translated} · 已有{language}字幕跳过 {skipped} · 失败 {failed}。已完成结果已保存；缺少英文字幕的P请先生成英文后重试。"
+                                    "共 {total} P · 已翻译 {translated} · 已有{language}字幕跳过 {skipped} · 失败 {failed}。已完成结果已保存。"
+                                ),
+                                UiLang::Es if generated > 0 => format!(
+                                    "{total} partes · Traducidas {translated} · Inglés generado {generated} · Omitidas {skipped} por tener subtítulos en {language} · Fallidas {failed}. Se guardaron los resultados completados."
                                 ),
                                 UiLang::Es => format!(
-                                    "{total} partes · Traducidas {translated} · Omitidas {skipped} por tener subtítulos en {language} · Fallidas {failed}. Se guardaron las traducciones completadas. Si faltan subtítulos en inglés, genéralos y vuelve a intentarlo."
+                                    "{total} partes · Traducidas {translated} · Omitidas {skipped} por tener subtítulos en {language} · Fallidas {failed}. Se guardaron las traducciones completadas."
                                 ),
                             }
                         } else {

@@ -19,13 +19,6 @@ pub(super) enum Outcome {
         group: String,
     },
     Output(String),
-    VideoTranslated {
-        video: PathBuf,
-        path: String,
-        source: Vec<Cue>,
-        cues: Vec<Cue>,
-        favorite_id: String,
-    },
     VideoDownloaded(
         PathBuf,
         Option<clarora_gpui::video_source::Origin>,

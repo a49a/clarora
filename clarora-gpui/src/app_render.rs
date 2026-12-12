@@ -1027,18 +1027,87 @@ impl AppView {
                                                     .child(self.audio_current_header_menu(cx))
                                             })
                                             .when(self.page == "video", |row| {
+                                                let starred = self
+                                                    .video
+                                                    .collection
+                                                    .items
+                                                    .iter()
+                                                    .filter(|video| {
+                                                        video_library::matches_group(
+                                                            video,
+                                                            &self.video.group,
+                                                        ) && clarora_gpui::video_stars::video_starred(
+                                                            &self.lib,
+                                                            video,
+                                                        )
+                                                    })
+                                                    .count();
+                                                let filter_label: SharedString = match ui {
+                                                    UiLang::Zh => {
+                                                        match (self.video.star_only, starred) {
+                                                            (true, 0) => "只看星标 ✓".into(),
+                                                            (true, n) => {
+                                                                format!("只看星标 · {n} ✓").into()
+                                                            }
+                                                            (false, 0) => "只看星标".into(),
+                                                            (false, n) => {
+                                                                format!("只看星标 ({n})").into()
+                                                            }
+                                                        }
+                                                    }
+                                                    UiLang::Es => {
+                                                        match (self.video.star_only, starred) {
+                                                            (true, 0) => {
+                                                                "Solo destacadas ✓".into()
+                                                            }
+                                                            (true, n) => format!(
+                                                                "Solo destacadas · {n} ✓"
+                                                            )
+                                                            .into(),
+                                                            (false, 0) => {
+                                                                "Solo destacadas".into()
+                                                            }
+                                                            (false, n) => {
+                                                                format!("Solo destacadas ({n})")
+                                                                    .into()
+                                                            }
+                                                        }
+                                                    }
+                                                };
                                                 row.child(self.video_group_header_menu(cx))
+                                                    .child(self.video_current_star_button(cx))
+                                                    .when(
+                                                        self.video_current_star_key().is_some(),
+                                                        |row| {
+                                                            row.child(
+                                                                div()
+                                                                    .w(px(1.))
+                                                                    .h(px(16.))
+                                                                    .bg(cx.theme().border),
+                                                            )
+                                                        },
+                                                    )
                                                     .child(
                                                         self.button(
                                                             "video-star-filter",
-                                                            ui.text("★ 重点复习", "★ Repasar destacadas"),
+                                                            filter_label,
                                                             Action::VideoStarFilter,
                                                             cx,
                                                         )
-                                                        .outline()
-                                                        .selected(self.video.star_only),
+                                                        .when(self.video.star_only, |b| b.primary())
+                                                        .when(!self.video.star_only, |b| b.outline())
+                                                        .tooltip(if self.video.star_only {
+                                                            ui.text(
+                                                                "退出筛选，显示全部视频",
+                                                                "Salir del filtro y ver todos los vídeos",
+                                                            )
+                                                        } else {
+                                                            ui.text(
+                                                                "只显示已标星的视频与 B 站分 P",
+                                                                "Ver solo los vídeos y partes destacadas",
+                                                            )
+                                                        }),
                                                     )
-                                                    .child(self.video_current_star_button(cx))
                                             })
                                             .when(
                                                 self.page == "pdf"

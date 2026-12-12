@@ -301,6 +301,11 @@ impl Command {
                 ensure!(matches!(code.as_str(), "zh" | "es"), "不支持的翻译目标语言");
                 app.lib
                     .set_setting(clarora_gpui::language::SETTING, &code)?;
+                app.settings.target_lang = if code == "es" {
+                    clarora_gpui::language::TargetLang::Es
+                } else {
+                    clarora_gpui::language::TargetLang::Zh
+                };
                 app.refresh();
                 app.report_status(
                     FeedbackKind::Info,

@@ -19,6 +19,20 @@ use std::{
 pub const KEY: &str = "video_progress_v1";
 const VERSION: u8 = 1;
 
+/// Whether two paths name the same media file.
+///
+/// The player may report the resolved path (`/private/var/...` on macOS) while
+/// the library stores the symlinked one (`/var/...`). Comparing raw strings then
+/// leaves a pending start waiting forever, so fall back to canonical paths.
+pub fn same_media_path(left: &Path, right: &Path) -> bool {
+    left == right
+        || left
+            .canonicalize()
+            .ok()
+            .zip(right.canonicalize().ok())
+            .is_some_and(|(a, b)| a == b)
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Resume {
     #[default]
@@ -33,6 +47,38 @@ pub fn resume(item: Option<&Item>) -> Resume {
         Some(item) if item.position > 0.5 => Resume::Continue,
         _ => Resume::None,
     }
+}
+
+/// Whether saving progress now must record the video as completed.
+///
+/// `completion_marked` is set when either the natural end or the final
+/// sentence-repeat play finishes the video. Sentence repeat still owns the
+/// player range after that mark, so `eof` alone would drop the completed flag on
+/// the next save, for example when automatic next-part playback saves progress
+/// right before switching away.
+pub fn records_completed(
+    completion_marked: bool,
+    eof: bool,
+    plain_playback: bool,
+    sentence_repeat: Option<u32>,
+) -> bool {
+    completion_marked || (eof && plain_playback && sentence_repeat.is_none())
+}
+
+/// Sentence-repeat mode to bind when a video is opened.
+///
+/// A manual open uses the opened video's own saved mode, so picking an
+/// unrelated video never inherits the previous file's choice. Automatic
+/// next-video playback keeps the mode the user is practising right now:
+/// the next video has no saved mode yet, and overwriting the active
+/// "three plays per sentence" with `None` silently falls back to normal
+/// playback.
+pub fn sentence_repeat_on_open(
+    saved: Option<u32>,
+    current: Option<u32>,
+    keep_current: bool,
+) -> Option<u32> {
+    if keep_current { current } else { saved }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]

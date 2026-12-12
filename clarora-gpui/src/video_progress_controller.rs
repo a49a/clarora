@@ -232,10 +232,13 @@ impl AppView {
             return;
         };
         let position = raw_position;
-        let completed = playback.eof
-            && self.media.session.mode == PlaybackMode::Normal
-            && self.media.session.video_sentence().is_none()
-            && self.video.sentence_repeat.is_none();
+        let completed = video_progress::records_completed(
+            self.video.completion_marked,
+            playback.eof,
+            self.media.session.mode == PlaybackMode::Normal
+                && self.media.session.video_sentence().is_none(),
+            self.video.sentence_repeat,
+        );
         let key = video_progress::item_key(&self.video.collection, &path);
         let item = self.progress_item(position, completed);
         let v2_key = self.v2_progress_key(&path);
@@ -278,13 +281,18 @@ impl AppView {
         item: Option<Item>,
         from_start: bool,
         autoplay: bool,
+        keep_sentence_repeat: bool,
     ) -> bool {
         let key = video_progress::item_key(&self.video.collection, &path);
         let reading = item
             .as_ref()
             .map(|item| item.reading.clone())
             .unwrap_or_default();
-        let repeat = item.as_ref().and_then(|item| item.sentence_repeat);
+        let repeat = video_progress::sentence_repeat_on_open(
+            item.as_ref().and_then(|item| item.sentence_repeat),
+            self.video.sentence_repeat,
+            keep_sentence_repeat,
+        );
         let mode = item
             .as_ref()
             .map(|item| match item.repeat_mode {
@@ -294,7 +302,13 @@ impl AppView {
             })
             .unwrap_or(PlaybackMode::Normal);
         self.video.sentence_repeat = repeat;
-        self.video.repeat_mode = mode;
+        // Sentence repeat always runs in normal mode; only a file opened
+        // without it may keep its own track-loop preference.
+        self.video.repeat_mode = if repeat.is_some() {
+            PlaybackMode::Normal
+        } else {
+            mode
+        };
         // A completed item behaves like Replay: start at zero while keeping
         // the chosen reading tab, but do not jump back to the last cue.
         let restart = from_start || item.as_ref().is_some_and(|item| item.completed);
@@ -324,13 +338,23 @@ impl AppView {
     pub(super) fn open_continue(&mut self, path: PathBuf, autoplay: bool) -> bool {
         self.video_progress = video_progress::Progress::load(&self.lib);
         let (_, item) = self.saved_item(&path);
-        self.open_with_item(path, item, false, autoplay)
+        self.open_with_item(path, item, false, autoplay, false)
     }
 
     pub(super) fn open_from_start(&mut self, path: PathBuf, autoplay: bool) -> bool {
         self.video_progress = video_progress::Progress::load(&self.lib);
         let (_, item) = self.saved_item(&path);
-        self.open_with_item(path, item, true, autoplay)
+        self.open_with_item(path, item, true, autoplay, false)
+    }
+
+    /// Open the next video during automatic playback. Unlike a manual open,
+    /// this keeps the sentence-repeat mode the user is practising and makes
+    /// `poll_pending_video_start` begin the new file at its first valid cue,
+    /// first play, with the same number of plays per sentence.
+    pub(super) fn open_auto_next(&mut self, path: PathBuf) -> bool {
+        self.video_progress = video_progress::Progress::load(&self.lib);
+        let (_, item) = self.saved_item(&path);
+        self.open_with_item(path, item, true, true, true)
     }
 
     pub(super) fn mark_video_completed(&mut self) {
@@ -351,6 +375,17 @@ impl AppView {
             let _ = self.video_progress.save(&self.lib);
             self.video.progress_key = Some(key);
         }
+    }
+
+    /// Mark the current video finished exactly once, whichever path reached the
+    /// end of the learning content (natural EOF or the last sentence repeat).
+    /// Callers must run this before switching away from `self.video.path`.
+    pub(super) fn complete_video_once(&mut self) {
+        if self.video.completion_marked {
+            return;
+        }
+        self.mark_video_completed();
+        self.video.completion_marked = true;
     }
 
     pub(super) fn resume_state(&self, video: &video_library::Video) -> Resume {

@@ -1,6 +1,6 @@
 use crate::{
     data::{Library, id, now},
-    process::{Cancel, run, tool},
+    process::{Cancel, tool},
     subtitles::{Cue, parse, srt},
 };
 use anyhow::{Context, Result, ensure};
@@ -786,6 +786,11 @@ pub fn transcribe_with_model(
                     && !c.text.is_empty()),
             "转写模型返回无效字幕时间轴"
         );
+        let cues = cues
+            .into_iter()
+            .filter(|c| !crate::subtitles::is_non_speech_cue(&c.text))
+            .collect::<Vec<_>>();
+        ensure!(!cues.is_empty(), "未识别到有效人声字幕");
         return Ok(cues);
     }
     let selected_model = local_model(&c.local_model).context("请选择已支持的本地转写模型")?;
@@ -800,7 +805,7 @@ pub fn transcribe_with_model(
     let stem = lib.root.join("recordings").join(id());
     let wav = stem.with_extension("wav");
     let result = (|| {
-        run(
+        crate::process::run_background(
             &tool("ffmpeg")?,
             &[
                 "-nostdin".into(),
@@ -827,7 +832,7 @@ pub fn transcribe_with_model(
             } else {
                 selected_model.language.into()
             };
-            let output = run(
+            let output = crate::process::run_background(
                 &tool("clarora-asr")?,
                 &[
                     if c.local_model == "sense-voice" {
@@ -868,14 +873,24 @@ pub fn transcribe_with_model(
                         && c.end.is_finite()
                         && c.end > c.start
                         && !c.text.is_empty()
+                        && !crate::subtitles::is_non_speech_cue(&c.text)
                 })
                 .collect::<Vec<_>>();
-            ensure!(!cues.is_empty(), "端侧引擎没有识别出文字");
+            ensure!(!cues.is_empty(), "端侧引擎没有识别出有效人声字幕");
             return Ok(cues);
         }
-        run(
+        // Reserve 2 cores for GUI typing and media playback so local Whisper
+        // does not saturate every CPU core during study.
+        let threads = std::thread::available_parallelism()
+            .map(|n| n.get())
+            .unwrap_or(4)
+            .saturating_sub(2)
+            .clamp(1, 6);
+        crate::process::run_background(
             &tool("whisper-cli")?,
             &[
+                "-t".into(),
+                threads.to_string(),
                 "-m".into(),
                 model.to_string_lossy().into(),
                 "-f".into(),
@@ -890,8 +905,11 @@ pub fn transcribe_with_model(
             Duration::from_secs(1800),
         )?;
         let body = fs::read_to_string(stem.with_extension("srt"))?;
-        let cues = parse(&body);
-        ensure!(!cues.is_empty(), "端侧转写未生成字幕");
+        let cues = parse(&body)
+            .into_iter()
+            .filter(|c| !crate::subtitles::is_non_speech_cue(&c.text))
+            .collect::<Vec<_>>();
+        ensure!(!cues.is_empty(), "端侧转写未生成有效人声字幕");
         Ok(cues)
     })();
     let _ = fs::remove_file(wav);

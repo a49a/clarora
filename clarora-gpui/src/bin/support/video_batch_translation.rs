@@ -8,7 +8,7 @@ use clarora_gpui::{
     subtitles::{self, Cue},
     ui_language,
     video_jobs::{Downloads, Event, Job, Mode, Plan, Report},
-    video_subtitles,
+    video_source, video_subtitles,
 };
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -25,6 +25,7 @@ type Hook = Box<dyn FnOnce() -> Result<()> + Send>;
 struct Server {
     url: String,
     stop: process::Cancel,
+    allow_asr: Arc<std::sync::atomic::AtomicBool>,
     seen: Arc<Mutex<Vec<Value>>>,
     hook: Arc<Mutex<Option<Hook>>>,
     worker: Option<thread::JoinHandle<Result<()>>>,
@@ -36,6 +37,8 @@ impl Server {
         let url = format!("http://{}", listener.local_addr()?);
         let stop = process::cancel_token();
         let flag = stop.clone();
+        let allow_asr = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let asr_flag = allow_asr.clone();
         let seen = Arc::new(Mutex::new(vec![]));
         let requests = seen.clone();
         let hook: Arc<Mutex<Option<Hook>>> = Arc::new(Mutex::new(None));
@@ -63,8 +66,9 @@ impl Server {
                     }
                 };
                 let headers = String::from_utf8_lossy(&bytes[..split]).to_string();
+                let is_asr = headers.contains("audio/transcriptions");
                 ensure!(
-                    !headers.contains("audio/transcriptions"),
+                    !is_asr || asr_flag.load(Ordering::SeqCst),
                     "batch translation ran ASR"
                 );
                 let length = headers
@@ -79,6 +83,24 @@ impl Server {
                     let n = socket.read(&mut buf)?;
                     ensure!(n > 0, "HTTP body interrupted");
                     bytes.extend_from_slice(&buf[..n]);
+                }
+                if is_asr {
+                    let payload = json!({
+                        "segments": [
+                            {"start": 0.2, "end": 1.8, "text": "Auto generated English line."}
+                        ]
+                    })
+                    .to_string();
+                    requests
+                        .lock()
+                        .unwrap()
+                        .push(json!({"kind":"asr","path":"audio/transcriptions"}));
+                    let _ = write!(
+                        socket,
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{payload}",
+                        payload.len()
+                    );
+                    continue;
                 }
                 let request: Value = serde_json::from_slice(&bytes[split..split + length])?;
                 let message = request["messages"][0]["content"]
@@ -122,6 +144,7 @@ impl Server {
         Ok(Self {
             url,
             stop,
+            allow_asr,
             seen,
             hook,
             worker: Some(worker),
@@ -210,7 +233,7 @@ fn report(job: &Job) -> Result<(Report, Vec<String>, usize)> {
 fn run_plan(lib: &Library, series: Series) -> Result<(Report, Vec<String>, usize)> {
     report(&Job::start(
         lib.clone(),
-        Plan::translate_all("video-source".into(), series),
+        Plan::translate_all("video-source".into(), series).with_auto_generate_english(false),
         Downloads::default(),
     ))
 }
@@ -388,7 +411,7 @@ pub fn run(parent: &Library, results: &mut Vec<Value>) -> Result<()> {
     let count = server.count();
     let job = Job::start(
         lib.clone(),
-        Plan::translate_all("cancel-source".into(), all),
+        Plan::translate_all("cancel-source".into(), all).with_auto_generate_english(false),
         Downloads::default(),
     );
     tx.send(job.cancel.clone())?;
@@ -478,6 +501,88 @@ pub fn run(parent: &Library, results: &mut Vec<Value>) -> Result<()> {
         &mut evidence,
         "starting-Spanish-target-survives-mid-job-settings-change",
         json!({"report":spanish,"progress":progress,"target_after_first_request":TargetLang::Zh,"http_requests":server.count()-count}),
+    )?;
+
+    // Default Plan::translate_all (auto_generate_english = true) automatically generates
+    // missing English subtitles via ASR before translating to Chinese, while skipping already-translated Ps.
+    lib.set_setting(language::SETTING, TargetLang::Zh.code())?;
+    lib.set_setting(ui_language::SETTING, "zh-CN")?;
+    lib.set_setting(
+        "ai_config",
+        &json!({
+            "engine": "compatible",
+            "base_url": server.url,
+            "model": "good",
+            "asr_engine": "compatible",
+            "asr_base_url": server.url,
+            "asr_model": "whisper-mock"
+        })
+        .to_string(),
+    )?;
+    server.allow_asr.store(true, Ordering::SeqCst);
+    let auto_lib = Library::open(root.join("auto-gen-library"))?;
+    auto_lib.set_setting(language::SETTING, TargetLang::Zh.code())?;
+    auto_lib.set_setting(ui_language::SETTING, "zh-CN")?;
+    auto_lib.set_setting(
+        "ai_config",
+        &json!({
+            "engine": "compatible",
+            "base_url": server.url,
+            "model": "good",
+            "asr_engine": "compatible",
+            "asr_base_url": server.url,
+            "asr_model": "whisper-mock"
+        })
+        .to_string(),
+    )?;
+    let (mut auto_series, auto_paths) = series(&auto_lib, 2);
+    video_subtitles::save(&auto_lib, &auto_paths[0], &bilingual, &cancel)?;
+    fs::create_dir_all(auto_paths[1].parent().unwrap())?;
+    let status = std::process::Command::new(process::tool("ffmpeg")?)
+        .args([
+            "-y",
+            "-f",
+            "lavfi",
+            "-i",
+            "anullsrc=r=16000:cl=mono",
+            "-t",
+            "1",
+            "-c:a",
+            "aac",
+        ])
+        .arg(&auto_paths[1])
+        .status()?;
+    ensure!(
+        status.success(),
+        "failed to synthesize test mp4 for auto-gen"
+    );
+    let origin = video_source::Origin::from_bilibili_series(&auto_series, 1)?;
+    video_source::stamp_path(&auto_paths[1], &origin);
+    auto_series.parts[1].path = Some(auto_paths[1].clone());
+    let (auto_report, _, _) = report(&Job::start(
+        auto_lib.clone(),
+        Plan::translate_all("auto-gen-source".into(), auto_series),
+        Downloads::default(),
+    ))?;
+    ensure!(
+        auto_report.total == 2
+            && auto_report.skipped == 1
+            && auto_report.generated == 1
+            && auto_report.translated == 1
+            && auto_report.failed.is_empty(),
+        "auto-generate-english + translate report unexpected: {}",
+        serde_json::to_string(&auto_report)?
+    );
+    let auto_cues = video_subtitles::load(&auto_lib, &auto_paths[1])?;
+    ensure!(
+        auto_cues.len() == 1 && auto_cues[0].text == "Auto generated English line.\n整集中文翻译",
+        "auto-generated + translated cues unexpected: {auto_cues:?}"
+    );
+    record(
+        &root,
+        &mut evidence,
+        "auto-generate-english-then-translate-missing-P",
+        json!({"report":auto_report,"cues":auto_cues.len()}),
     )?;
 
     fs::write(

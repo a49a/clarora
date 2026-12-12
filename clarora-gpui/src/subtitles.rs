@@ -452,6 +452,193 @@ pub fn languages(cues: &[Cue]) -> (String, String) {
     }
 }
 
+/// Returns `true` when every non-empty line in a subtitle cue consists solely
+/// of non-speech stage/sound-effect annotations such as `(bell chimes)`,
+/// `（铃声响）`, `[Music]`, `【掌声】`, `*beep*`, or bare music notes (`♪`).
+/// Any spoken text outside those markers returns `false`.
+pub fn is_non_speech_cue(text: &str) -> bool {
+    let mut has_line = false;
+    for line in text.lines().map(str::trim).filter(|line| !line.is_empty()) {
+        has_line = true;
+        if !is_non_speech_line(line) {
+            return false;
+        }
+    }
+    has_line
+}
+
+fn is_non_speech_line(line: &str) -> bool {
+    let chars: Vec<char> = line.chars().collect();
+    let mut i = 0;
+    let mut saw_marker = false;
+    while i < chars.len() {
+        let ch = chars[i];
+        if let Some(close) = match ch {
+            '(' => Some(')'),
+            '[' => Some(']'),
+            '（' => Some('）'),
+            '【' => Some('】'),
+            '*' => Some('*'),
+            _ => None,
+        } {
+            let mut depth = 1usize;
+            let mut j = i + 1;
+            while j < chars.len() && depth > 0 {
+                if ch != '*' && chars[j] == ch {
+                    depth += 1;
+                } else if chars[j] == close {
+                    depth -= 1;
+                }
+                j += 1;
+            }
+            if depth != 0 {
+                return false;
+            }
+            if ch == '*' && !is_asterisk_sfx(&chars[i + 1..j - 1]) {
+                return false;
+            }
+            saw_marker = true;
+            i = j;
+        } else if matches!(ch, '♪' | '♫' | '♬' | '♩' | '🎵' | '🎶') {
+            saw_marker = true;
+            i += 1;
+        } else if ch.is_whitespace()
+            || matches!(
+                ch,
+                '-' | '–'
+                    | '—'
+                    | '.'
+                    | '。'
+                    | ','
+                    | '，'
+                    | '!'
+                    | '！'
+                    | '?'
+                    | '？'
+                    | ':'
+                    | '：'
+                    | ';'
+                    | '；'
+                    | '/'
+                    | '·'
+                    | '…'
+                    | '~'
+            )
+        {
+            i += 1;
+        } else {
+            return false;
+        }
+    }
+    saw_marker
+}
+
+fn is_asterisk_sfx(inner: &[char]) -> bool {
+    let text: String = inner.iter().collect();
+    let trimmed = text.trim();
+    if trimmed.is_empty()
+        || trimmed
+            .chars()
+            .any(|c| matches!(c, '?' | '!' | '.' | '？' | '！' | '。' | '\'' | '’'))
+    {
+        return false;
+    }
+    const CJK_SFX: &[&str] = &["铃", "掌声", "音乐", "笑声", "叹气", "咳嗽", "敲门", "警报"];
+    if CJK_SFX.iter().any(|kw| trimmed.contains(kw)) {
+        return trimmed.chars().count() <= 8;
+    }
+    let words: Vec<String> = trimmed
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .filter(|w| !w.is_empty())
+        .map(|w| w.to_ascii_lowercase())
+        .collect();
+    if words.is_empty() || words.len() > 4 {
+        return false;
+    }
+    const NON_SFX_WORDS: &[&str] = &[
+        "i", "you", "we", "they", "he", "she", "it", "my", "your", "our", "love", "like", "need",
+        "want", "bring", "have", "has", "had", "was", "were", "is", "are", "am", "will", "would",
+        "can", "could", "during", "after", "before",
+    ];
+    if words.iter().any(|w| NON_SFX_WORDS.contains(&w.as_str())) {
+        return false;
+    }
+    const SFX_WORDS: &[&str] = &[
+        "beep",
+        "beeps",
+        "beeping",
+        "bell",
+        "bells",
+        "chime",
+        "chimes",
+        "chiming",
+        "music",
+        "applause",
+        "clap",
+        "claps",
+        "clapping",
+        "cough",
+        "coughs",
+        "coughing",
+        "sigh",
+        "sighs",
+        "sighing",
+        "laugh",
+        "laughs",
+        "laughing",
+        "laughter",
+        "giggle",
+        "giggles",
+        "giggling",
+        "chuckle",
+        "chuckles",
+        "chuckling",
+        "snort",
+        "snorts",
+        "groan",
+        "groans",
+        "gasp",
+        "gasps",
+        "ring",
+        "rings",
+        "ringing",
+        "click",
+        "clicks",
+        "clicking",
+        "buzz",
+        "buzzes",
+        "buzzing",
+        "ding",
+        "dings",
+        "tone",
+        "tones",
+        "silence",
+        "static",
+        "footstep",
+        "footsteps",
+        "door",
+        "phone",
+        "alarm",
+        "siren",
+        "sirens",
+        "thunder",
+        "rain",
+        "wind",
+        "cheer",
+        "cheers",
+        "cheering",
+        "horn",
+        "horns",
+        "whistle",
+        "whistles",
+        "whistling",
+        "knock",
+        "knocks",
+        "knocking",
+    ];
+    words.iter().any(|w| SFX_WORDS.contains(&w.as_str()))
+}
+
 /// A boundary anchored inside a word cell; wraps with that word in the native UI.
 #[derive(Clone, Copy, Debug, Serialize)]
 pub struct WordEdge {

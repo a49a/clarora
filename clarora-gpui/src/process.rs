@@ -211,7 +211,22 @@ pub fn run(
     cancel: &Cancel,
     timeout: Duration,
 ) -> Result<String> {
-    let output = run_output(executable, args, cancel, timeout, None)?;
+    let output = run_output(executable, args, cancel, timeout, None, false)?;
+    if !output.status.success() {
+        return Err(command_failure(executable, &output.stderr));
+    }
+    String::from_utf8(output.stdout).context("命令输出不是 UTF-8")
+}
+
+/// Like [`run`], but lowers child scheduling priority so heavy background work
+/// (ASR transcription, FFmpeg extraction) does not starve GUI typing or playback.
+pub fn run_background(
+    executable: &Path,
+    args: &[String],
+    cancel: &Cancel,
+    timeout: Duration,
+) -> Result<String> {
+    let output = run_output(executable, args, cancel, timeout, None, true)?;
     if !output.status.success() {
         return Err(command_failure(executable, &output.stderr));
     }
@@ -224,6 +239,7 @@ fn run_output(
     cancel: &Cancel,
     timeout: Duration,
     report: Option<DownloadReporter>,
+    low_priority: bool,
 ) -> Result<Output> {
     ensure!(!cancel.load(Ordering::SeqCst), "已取消");
     let mut cmd = Command::new(executable);
@@ -235,11 +251,26 @@ fn run_output(
     {
         use std::os::unix::process::CommandExt;
         cmd.process_group(0);
+        if low_priority {
+            unsafe {
+                cmd.pre_exec(|| {
+                    libc::setpriority(libc::PRIO_PROCESS, 0, 10);
+                    Ok(())
+                });
+            }
+        }
     }
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
-        cmd.creation_flags(0x08000000);
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        const BELOW_NORMAL_PRIORITY_CLASS: u32 = 0x0000_4000;
+        let flags = if low_priority {
+            CREATE_NO_WINDOW | BELOW_NORMAL_PRIORITY_CLASS
+        } else {
+            CREATE_NO_WINDOW
+        };
+        cmd.creation_flags(flags);
     }
     let mut child = cmd
         .spawn()
@@ -860,7 +891,7 @@ fn download_into(
             "--".into(),
             url.to_owned(),
         ]);
-        let output = run_output(&yt, &args, cancel, Duration::from_secs(1800), report)
+        let output = run_output(&yt, &args, cancel, Duration::from_secs(1800), report, true)
             .map_err(|error| describe_browser_download_error(browser, error))?;
         check_cancel(cancel)?;
         if output.status.success() {

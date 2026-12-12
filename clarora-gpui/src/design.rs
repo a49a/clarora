@@ -9,13 +9,15 @@ pub fn apply(cx: &mut App) {
     theme.font_size = px(14.);
     theme.radius = px(8.);
     theme.radius_lg = px(16.);
-    let (surface, foreground, muted, secondary, border, accent, primary) = if dark {
+    let (surface, foreground, muted, secondary, border, accent, primary, accent_fg) = if dark {
+        // Warm low-saturation graphite charcoal + soft pine sage green:
+        // avoids green-cast visual fatigue and neon mint halation on dark surfaces.
         (
-            0x172522, 0xe3ede8, 0x20332d, 0xa2b6ac, 0x30463d, 0x24493d, 0x7dd8b5,
+            0x1f2321, 0xd4d9d6, 0x272c2a, 0x8f9994, 0x323836, 0x23332d, 0x59a98a, 0x89c4ad,
         )
     } else {
         (
-            0xffffff, 0x233b34, 0xf0f4ef, 0x74817a, 0xe2e8df, 0xe2f0e7, 0x26765b,
+            0xffffff, 0x233b34, 0xf0f4ef, 0x74817a, 0xe2e8df, 0xe2f0e7, 0x26765b, 0x26765b,
         )
     };
     theme.background = rgb(surface).into();
@@ -25,20 +27,20 @@ pub fn apply(cx: &mut App) {
     theme.border = rgb(border).into();
     theme.input = rgb(border).into();
     theme.accent = rgb(accent).into();
-    theme.accent_foreground = rgb(primary).into();
+    theme.accent_foreground = rgb(accent_fg).into();
     theme.primary = rgb(primary).into();
-    theme.primary_hover = rgb(if dark { 0x95e3c5 } else { 0x1e634c }).into();
-    theme.primary_active = rgb(if dark { 0x65c7a4 } else { 0x174d3c }).into();
-    theme.primary_foreground = rgb(if dark { 0x102c21 } else { 0xffffff }).into();
+    theme.primary_hover = rgb(if dark { 0x6bb89a } else { 0x1e634c }).into();
+    theme.primary_active = rgb(if dark { 0x4b9679 } else { 0x174d3c }).into();
+    theme.primary_foreground = rgb(if dark { 0x0f1f18 } else { 0xffffff }).into();
     theme.ring = rgb(primary).into();
-    theme.caret = rgb(primary).into();
-    theme.link = rgb(primary).into();
+    theme.caret = rgb(accent_fg).into();
+    theme.link = rgb(accent_fg).into();
     theme.secondary = rgb(muted).into();
     theme.secondary_foreground = rgb(foreground).into();
 }
 pub fn canvas(cx: &App) -> Hsla {
     rgb(if cx.theme().is_dark() {
-        0x101c18
+        0x161817
     } else {
         0xf6f7f3
     })
@@ -46,9 +48,31 @@ pub fn canvas(cx: &App) -> Hsla {
 }
 pub fn rail(cx: &App) -> Hsla {
     rgb(if cx.theme().is_dark() {
-        0x14211c
+        0x1b1e1d
     } else {
         0xeef2eb
+    })
+    .into()
+}
+/// Warm amber underline for media annotations. Deliberately distinct from the
+/// green saved-clip underline and the yellow AI key-point underline, and soft
+/// enough for long reading sessions in both themes.
+pub fn annotation_accent(cx: &App) -> Hsla {
+    rgb(if cx.theme().is_dark() {
+        0xd98a4e
+    } else {
+        0xb26b2a
+    })
+    .into()
+}
+/// Soft warm gold for per-item review stars. Deliberately distinct from the
+/// green primary accent (filters and queue toggles) so a starred item reads as
+/// a personal mark, not as an active selection.
+pub fn star_accent(cx: &App) -> Hsla {
+    rgb(if cx.theme().is_dark() {
+        0xe5b14a
+    } else {
+        0xc68416
     })
     .into()
 }

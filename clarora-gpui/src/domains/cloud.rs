@@ -256,6 +256,8 @@ impl Completed {
                 }
                 app.cloud.plan = None;
                 app.cloud.status = report.summary.clone();
+                app.settings.target_lang =
+                    clarora_gpui::language::TargetLang::from_library(&app.lib);
                 app.refresh_view_data();
                 app.report_status(FeedbackKind::Info, report.summary);
             }
@@ -346,6 +348,8 @@ impl Completed {
                 // The restore just merged per-video progress in SQLite; reload it
                 // so the stale in-memory map cannot write over the merged values.
                 app.video_progress = video_progress::Progress::load(&app.lib);
+                app.settings.target_lang =
+                    clarora_gpui::language::TargetLang::from_library(&app.lib);
                 app.refresh_view_data();
                 app.report_status(FeedbackKind::Info, "资料、附件与学习进度已恢复".into());
             }

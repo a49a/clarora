@@ -568,7 +568,7 @@ impl AppView {
                     study = study
                                 .child(div().px_3().py_2().flex().flex_col().gap_1()
                                     .child(self.button("parts-translate-all", {
-                                        let name = ui.translation_name(clarora_gpui::language::TargetLang::from_library(&self.lib));
+                                        let name = ui.translation_name(self.settings.target_lang);
                                         match ui {
                                             UiLang::Zh => format!("全部P翻译{name}"),
                                             UiLang::Es => format!("Traducir todas las partes al {name}"),

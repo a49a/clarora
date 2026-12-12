@@ -418,13 +418,14 @@ impl PlaybackState {
         changed
     }
     pub(super) fn matches_snapshot(&self, snapshot: &Playback) -> bool {
-        self.session
-            .path
-            .as_ref()
-            .is_some_and(|path| path.to_string_lossy() == snapshot.path)
-            && self
-                .load_after
-                .is_none_or(|revision| snapshot.load_revision > revision)
+        self.session.path.as_ref().is_some_and(|path| {
+            clarora_gpui::video_progress::same_media_path(
+                path,
+                std::path::Path::new(&snapshot.path),
+            )
+        }) && self
+            .load_after
+            .is_none_or(|revision| snapshot.load_revision > revision)
     }
     pub(super) fn activate(&mut self, owner: PlaybackOwner, path: PathBuf, mode: PlaybackMode) {
         self.player.clear_sentence_repeat();
@@ -541,6 +542,8 @@ impl TasksState {
 
 pub(super) struct SettingsState {
     pub(super) secure_credentials: bool,
+    /// Cached translation target so rendering never reads SQLite per frame.
+    pub(super) target_lang: clarora_gpui::language::TargetLang,
     pub(super) runtime: clarora_gpui::runtime::Report,
     pub(super) backup_scope: clarora_gpui::backup::BackupScope,
     /// Cached preview from an explicit estimate action; rendering must not
@@ -559,6 +562,7 @@ impl SettingsState {
     pub(super) fn new(lib: &Library) -> Self {
         Self {
             secure_credentials: credentials::secure_mode(lib).unwrap_or(false),
+            target_lang: clarora_gpui::language::TargetLang::from_library(lib),
             runtime: clarora_gpui::runtime::inspect(),
             backup_scope: match lib.setting("backup_scope_v1").ok().as_deref() {
                 Some("full") => clarora_gpui::backup::BackupScope::Full,

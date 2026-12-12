@@ -149,6 +149,8 @@ pub struct Plan {
     pub paths: Vec<(usize, String, Option<PathBuf>)>,
     pub skip_existing: bool,
     pub mode: Mode,
+    pub auto_generate_english: bool,
+    pub source_cues: Option<Vec<Cue>>,
     pub model: Option<String>,
     pub targets: Vec<Option<video_model::TargetToken>>,
 }
@@ -167,6 +169,8 @@ impl Plan {
             paths,
             skip_existing: true,
             mode: Mode::English,
+            auto_generate_english: false,
+            source_cues: None,
             model: None,
             targets: vec![None; paths_len],
         }
@@ -174,7 +178,12 @@ impl Plan {
     pub fn translate_all(source_id: String, series: Series) -> Self {
         let mut plan = Self::all(source_id, series);
         plan.mode = Mode::Chinese;
+        plan.auto_generate_english = true;
         plan
+    }
+    pub fn with_auto_generate_english(mut self, enabled: bool) -> Self {
+        self.auto_generate_english = enabled;
+        self
     }
     pub fn current(source_id: String, path: PathBuf) -> Self {
         let label = path
@@ -188,9 +197,18 @@ impl Plan {
             paths: vec![(0, label, Some(path))],
             skip_existing: false,
             mode: Mode::English,
+            auto_generate_english: false,
+            source_cues: None,
             model: None,
             targets: vec![None; 1],
         }
+    }
+    pub fn translate_current(source_id: String, path: PathBuf, source: Vec<Cue>) -> Self {
+        let mut plan = Self::current(source_id, path);
+        plan.mode = Mode::Chinese;
+        plan.skip_existing = false;
+        plan.source_cues = Some(source);
+        plan
     }
     pub fn with_targets(mut self, lib: &Library, favorite_id: &str) -> Result<Self> {
         let mut targets = Vec::with_capacity(self.paths.len());
@@ -328,19 +346,62 @@ impl Job {
                     let name = translation.ui.translation_name(translation.target);
                     match translation.ui {
                         UiLang::Zh => {
-                            format!("正在检查已有字幕；已有{name}会跳过，不下载视频或重新识别")
+                            if plan.auto_generate_english {
+                                format!(
+                                    "正在检查已有字幕；已有{name}会跳过，缺少英文会自动先生成英文再翻译"
+                                )
+                            } else {
+                                format!("正在检查已有字幕；已有{name}会跳过，不下载视频或重新识别")
+                            }
                         }
-                        UiLang::Es => format!(
-                            "Comprobando los subtítulos guardados. Se omitirán las partes que ya tengan subtítulos en {name}."
-                        ),
+                        UiLang::Es => {
+                            if plan.auto_generate_english {
+                                format!(
+                                    "Comprobando los subtítulos guardados. Se omitirán las partes con {name}; si faltan subtítulos en inglés, se generarán primero."
+                                )
+                            } else {
+                                format!(
+                                    "Comprobando los subtítulos guardados. Se omitirán las partes que ya tengan subtítulos en {name}."
+                                )
+                            }
+                        }
                     }
                 } else {
                     "正在准备视频，未下载的分P会先下载".to_string()
                 };
                 progress(&checking);
+                let mut generated_english = false;
                 let result = (|| -> Result<bool> {
                     if mode == Mode::Chinese {
-                        let path = translation_path(
+                        if !plan.skip_existing
+                            && let Some(source) = plan.source_cues.as_ref()
+                            && let Some(path) = input.clone()
+                        {
+                            let (subtitle, cues) = match target.as_ref() {
+                                Some(expected) => {
+                                    video_subtitles::translate_with_progress_for_target(
+                                        &lib, &path, source, &token, expected, progress,
+                                    )?
+                                }
+                                None => video_subtitles::translate_with_progress(
+                                    &lib, &path, source, &token, progress,
+                                )?,
+                            };
+                            if let Some(expected) = plan.targets.get(done).and_then(Option::as_ref)
+                                && !video_model::target_is_current(&lib, expected)
+                            {
+                                anyhow::bail!("TASK_STALE · 翻译目标已变化，结果未写回");
+                            }
+                            let _ = tx.send(Event::Ready {
+                                source_id: plan.source_id.clone(),
+                                path,
+                                subtitle,
+                                cues,
+                                target: target.clone(),
+                            });
+                            return Ok(true);
+                        }
+                        let path = match find_saved_translation_path(
                             &lib,
                             plan.series.as_ref(),
                             *index,
@@ -348,7 +409,79 @@ impl Job {
                             &downloads,
                             target.as_ref().map(|token| token.instance_id.as_str()),
                             translation.target,
-                        )?;
+                        )? {
+                            Some(path) => path,
+                            None if !plan.auto_generate_english => {
+                                anyhow::bail!(
+                                    "没有已保存的英文字幕，请先为本P导入或生成英文字幕；未下载或重新识别"
+                                );
+                            }
+                            None => {
+                                progress(match translation.ui {
+                                    UiLang::Zh => "未找到英文字幕，正在自动准备视频并生成英文字幕…",
+                                    UiLang::Es => {
+                                        "Sin subtítulos en inglés; descargando y generando subtítulos en inglés…"
+                                    }
+                                });
+                                let path = obtain_part_media(
+                                    &lib,
+                                    &plan,
+                                    done,
+                                    *index,
+                                    input.as_deref(),
+                                    &downloads,
+                                    &token,
+                                    &tx,
+                                )?;
+                                ensure!(!token.load(Ordering::SeqCst), "已取消");
+                                if let Some(expected) =
+                                    plan.targets.get(done).and_then(Option::as_ref)
+                                    && !video_model::target_is_current(&lib, expected)
+                                {
+                                    anyhow::bail!("TASK_STALE · 转写目标已变化，未开始生成");
+                                }
+                                let cues = video_subtitles::transcribe_with_progress_model(
+                                    &lib,
+                                    &path,
+                                    &token,
+                                    plan.model.as_deref(),
+                                    progress,
+                                )?;
+                                if let Some(expected) =
+                                    plan.targets.get(done).and_then(Option::as_ref)
+                                    && !video_model::target_is_current(&lib, expected)
+                                {
+                                    anyhow::bail!("TASK_STALE · 任务目标已变化，结果未写回");
+                                }
+                                progress(match translation.ui {
+                                    UiLang::Zh => "已生成英文字幕，正在保存并翻译…",
+                                    UiLang::Es => {
+                                        "Subtítulos en inglés listos; guardando y traduciendo…"
+                                    }
+                                });
+                                let subtitle = match plan.targets.get(done).and_then(Option::as_ref)
+                                {
+                                    Some(expected) => video_subtitles::save_for_instance(
+                                        &lib,
+                                        &path,
+                                        &cues,
+                                        &token,
+                                        &expected.instance_id,
+                                        expected,
+                                    )?,
+                                    None => video_subtitles::save(&lib, &path, &cues, &token)?,
+                                };
+                                generated_english = true;
+                                let _ = tx.send(Event::Ready {
+                                    source_id: plan.source_id.clone(),
+                                    path: path.clone(),
+                                    subtitle,
+                                    cues,
+                                    target: target.clone(),
+                                });
+                                path
+                            }
+                        };
                         let translated = video_subtitles::translate_cached_with_checkpoint(
                             &lib,
                             &path,
@@ -383,52 +516,16 @@ impl Job {
                         }
                         return Ok(false);
                     }
-                    let path = if let Some(series) = &plan.series {
-                        let mut p = downloads.obtain(&lib, series, *index, &token)?;
-                        if let Some(expected) = plan.targets.get(done).and_then(Option::as_ref) {
-                            // Install into a stable slot with one atomic rename before
-                            // the typed graph records it as available.
-                            if let Some(slot) = series
-                                .parts
-                                .get(*index)
-                                .and_then(|part| part.path.clone())
-                                .or_else(|| {
-                                    series.url(*index).ok().and_then(|url| {
-                                        crate::bilibili::source_path(&lib, &url).ok()
-                                    })
-                                })
-                                && slot != p
-                            {
-                                if let Some(parent) = slot.parent() {
-                                    std::fs::create_dir_all(parent)?;
-                                }
-                                anyhow::ensure!(
-                                    video_model::install_download_at(
-                                        &lib,
-                                        expected,
-                                        &p,
-                                        Some(&slot)
-                                    )?,
-                                    "TASK_STALE · 下载目标已变化或路径冲突，未写回"
-                                );
-                                p = slot;
-                            } else {
-                                anyhow::ensure!(
-                                    video_model::install_download(&lib, expected, &p)?,
-                                    "TASK_STALE · 下载目标已变化或路径冲突，未写回"
-                                );
-                            }
-                        }
-                        let _ = tx.send(Event::Downloaded {
-                            source_id: plan.source_id.clone(),
-                            index: *index,
-                            path: p.clone(),
-                            target: plan.targets.get(done).and_then(Clone::clone),
-                        });
-                        p
-                    } else {
-                        input.clone().context("视频路径不存在")?
-                    };
+                    let path = obtain_part_media(
+                        &lib,
+                        &plan,
+                        done,
+                        *index,
+                        input.as_deref(),
+                        &downloads,
+                        &token,
+                        &tx,
+                    )?;
                     ensure!(!token.load(Ordering::SeqCst), "已取消");
                     if plan.skip_existing {
                         let existing = match plan.targets.get(done).and_then(Option::as_ref) {
@@ -484,6 +581,9 @@ impl Job {
                     });
                     Ok(true)
                 })();
+                if generated_english {
+                    report.generated += 1;
+                }
                 match result {
                     Ok(true) if mode == Mode::Chinese => report.translated += 1,
                     Ok(true) => report.generated += 1,
@@ -506,9 +606,64 @@ impl Job {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
+fn obtain_part_media(
+    lib: &Library,
+    plan: &Plan,
+    done: usize,
+    index: usize,
+    input: Option<&Path>,
+    downloads: &Downloads,
+    token: &Cancel,
+    tx: &mpsc::Sender<Event>,
+) -> Result<PathBuf> {
+    if let Some(series) = &plan.series {
+        let mut p = downloads.obtain(lib, series, index, token)?;
+        if let Some(expected) = plan.targets.get(done).and_then(Option::as_ref) {
+            // Install into a stable slot with one atomic rename before
+            // the typed graph records it as available.
+            if let Some(slot) = series
+                .parts
+                .get(index)
+                .and_then(|part| part.path.clone())
+                .or_else(|| {
+                    series
+                        .url(index)
+                        .ok()
+                        .and_then(|url| crate::bilibili::source_path(lib, &url).ok())
+                })
+                && slot != p
+            {
+                if let Some(parent) = slot.parent() {
+                    std::fs::create_dir_all(parent)?;
+                }
+                anyhow::ensure!(
+                    video_model::install_download_at(lib, expected, &p, Some(&slot))?,
+                    "TASK_STALE · 下载目标已变化或路径冲突，未写回"
+                );
+                p = slot;
+            } else {
+                anyhow::ensure!(
+                    video_model::install_download(lib, expected, &p)?,
+                    "TASK_STALE · 下载目标已变化或路径冲突，未写回"
+                );
+            }
+        }
+        let _ = tx.send(Event::Downloaded {
+            source_id: plan.source_id.clone(),
+            index,
+            path: p.clone(),
+            target: plan.targets.get(done).and_then(Clone::clone),
+        });
+        Ok(p)
+    } else {
+        input.map(Path::to_path_buf).context("视频路径不存在")
+    }
+}
+
 /// Translation needs subtitle identity, not playable media. Restored Bilibili
 /// cache slots remain addressable while the actual video file is absent.
-fn translation_path(
+fn find_saved_translation_path(
     lib: &Library,
     series: Option<&Series>,
     index: usize,
@@ -516,7 +671,7 @@ fn translation_path(
     downloads: &Downloads,
     instance: Option<&str>,
     translation_target: TargetLang,
-) -> Result<PathBuf> {
+) -> Result<Option<PathBuf>> {
     let mut candidates = vec![];
     if let Some(input) = input {
         candidates.push(input.to_path_buf());
@@ -538,11 +693,11 @@ fn translation_path(
             None => video_subtitles::load(lib, &path)?,
         };
         if crate::subtitles::has_translation(&cues, translation_target) {
-            return Ok(path);
+            return Ok(Some(path));
         }
         if !cues.is_empty() && english.is_none() {
             english = Some(path);
         }
     }
-    english.context("没有已保存的英文字幕，请先为本P导入或生成英文字幕；未下载或重新识别")
+    Ok(english)
 }

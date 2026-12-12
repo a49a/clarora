@@ -33,12 +33,12 @@ impl AppView {
         let color: Hsla = if self.page == "listening" {
             cx.theme().primary
         } else {
-            rgb(0x7dd8b5).into()
+            rgb(0x6ab397).into()
         };
         let background: Hsla = if self.page == "listening" {
             cx.theme().border
         } else {
-            rgb(0x345045).into()
+            rgb(0x343d39).into()
         };
         div()
             .id("video-timeline")
@@ -562,7 +562,19 @@ impl AppView {
                     },
                     Some(state) => {
                         let blind = clarora_gpui::video_repeat::blind_plays(total);
-                        if blind > 0 && state.current_play <= blind {
+                        let captions_off = !self.video.captions_enabled
+                            || self.video.caption_source == VideoCaptionSource::Hidden;
+                        if blind > 0 && captions_off {
+                            match ui {
+                                UiLang::Zh => {
+                                    format!("{mode} · 第 {} 遍 · 字幕已关 ▾", state.current_play)
+                                }
+                                UiLang::Es => format!(
+                                    "{mode} · Vuelta {} · Subtítulos desactivados ▾",
+                                    state.current_play
+                                ),
+                            }
+                        } else if blind > 0 && state.current_play <= blind {
                             match ui {
                                 UiLang::Zh => {
                                     format!("{mode} · 第 {} 遍 · 无字幕 ▾", state.current_play)
@@ -713,6 +725,13 @@ impl AppView {
                 )
             }),
         );
+        options.push((
+            ui.text("播完自动连播", "Reproducir siguiente automáticamente")
+                .into(),
+            Action::AutoNextPart,
+            self.video.auto_next_part,
+            false,
+        ));
         options.push((
             ui.text("A–B 精听工具", "Controles del fragmento A–B")
                 .into(),

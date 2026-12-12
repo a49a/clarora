@@ -13,13 +13,6 @@ pub(in crate::domains) enum Completed {
         resume: bool,
         group: String,
     },
-    VideoTranslated {
-        video: PathBuf,
-        path: String,
-        source: Vec<Cue>,
-        cues: Vec<Cue>,
-        favorite_id: String,
-    },
     VideoDownloaded(
         PathBuf,
         Option<clarora_gpui::video_source::Origin>,
@@ -357,7 +350,7 @@ impl Completed {
                         // Opening media reloads subtitles; keep the panel the user is viewing.
                         let panel = app.video.tab;
                         let restore_tab = reading.is_some();
-                        if app.open_part_video_at(path, position, from_end, reading, true) {
+                        if app.open_part_video_at(path, position, from_end, reading, true, true) {
                             if !restore_tab {
                                 app.video.tab = panel;
                             }
@@ -409,77 +402,6 @@ impl Completed {
                     ]);
                 }
                 app.report_status(FeedbackKind::Info, "片段已存为闪卡，字幕已加下划线".into());
-            }
-
-            Completed::VideoTranslated {
-                video,
-                path,
-                source,
-                cues,
-                favorite_id,
-            } if !context.cancelled => {
-                let same_source = app.video.cues.len() == source.len()
-                    && app
-                        .video
-                        .cues
-                        .iter()
-                        .zip(&source)
-                        .all(|(a, b)| a.start == b.start && a.end == b.end && a.text == b.text);
-                let favorite_matches = favorite_id.is_empty()
-                    || app.video.collection.selected.as_deref() == Some(favorite_id.as_str());
-                let selected_matches =
-                    app.video
-                        .collection
-                        .selected
-                        .as_ref()
-                        .is_none_or(|selected| {
-                            app.video.collection.items.iter().any(|candidate| {
-                                &candidate.id == selected && candidate.contains(&video)
-                            })
-                        });
-                if app.page == "video"
-                    && app.media.session.path.as_ref() == Some(&video)
-                    && same_source
-                    && selected_matches
-                    && favorite_matches
-                {
-                    let ui = app.ui_lang;
-                    let status = match cues.iter().find_map(Cue::translation_language) {
-                        Some(lang) => {
-                            let name = ui.translation_name(lang);
-                            match ui {
-                                UiLang::Zh => {
-                                    format!("{name}字幕已生成并保存，英文和时间轴已保留")
-                                }
-                                UiLang::Es => format!(
-                                    "Se guardaron los subtítulos en {name}. Se conservaron el original en inglés y los tiempos."
-                                ),
-                            }
-                        }
-                        None => ui.text(
-                            "字幕翻译已保存，英文和时间轴已保留",
-                            "Se guardó la traducción. Se conservaron el original en inglés y los tiempos.",
-                        ).into(),
-                    };
-                    app.video.set_cues(cues);
-                    app.refresh_saved_ranges();
-                    app.video.active = None;
-                    app.video.caption_source = VideoCaptionSource::Transcript;
-                    app.video.material = None;
-                    app.video.material_error.clear();
-                    app.media
-                        .player
-                        .command(["sub-add".into(), path, "select".into()]);
-                    app.report_status(FeedbackKind::Info, status);
-                } else {
-                    app.report_status(
-                        FeedbackKind::Info,
-                        app.ui_lang.text(
-                            "翻译已完成，当前材料已改变，未切换显示",
-                            "Se completó la traducción. La vista actual se mantuvo porque cambió el material.",
-                        ).into(),
-                    );
-                }
             }
 
             _ => app.report_status(FeedbackKind::Info, "已取消".into()),

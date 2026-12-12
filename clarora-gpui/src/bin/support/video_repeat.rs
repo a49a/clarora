@@ -574,6 +574,77 @@ fn ordinary_navigation(
         root.join("subtitle-navigation-cases.json"),
         serde_json::to_vec_pretty(&json!({"passed":true,"cases":cases}))?,
     )?;
+    {
+        use clarora_gpui::{
+            subtitles::is_non_speech_cue,
+            video_repeat::{Session, at_or_next, first},
+        };
+        for cue in [
+            "(bell chimes)",
+            "(bell chimes)\n（铃声响）",
+            "[Music]",
+            "【掌声】",
+            "*beep*",
+            "♪",
+            "- (bell chimes).",
+        ] {
+            ensure!(is_non_speech_cue(cue), "应识别为非人声字幕: {cue}");
+        }
+        for cue in [
+            "Yes (of course) I will.",
+            "(1) First, read the book.",
+            "[inaudible] then he left.",
+            "♪ Never gonna give you up ♪",
+            "(bell chimes)\nWhen you're finished reading.",
+            "*Really?*",
+            "*I know.*",
+            "*What a great idea*",
+            "",
+            "...",
+        ] {
+            ensure!(!is_non_speech_cue(cue), "不应误判人声字幕: {cue}");
+        }
+        let mixed = vec![
+            Cue {
+                track: None,
+                start: 0.1,
+                end: 0.25,
+                text: "[Music]".into(),
+            },
+            Cue {
+                track: None,
+                start: 0.3,
+                end: 1.0,
+                text: "First spoken line.".into(),
+            },
+            Cue {
+                track: None,
+                start: 1.15,
+                end: 1.6,
+                text: "(bell chimes)\n（铃声响）".into(),
+            },
+        ];
+        ensure!(
+            first(&mixed, duration) == Some(1)
+                && adjacent(&mixed, 0.5, true, duration).is_none()
+                && adjacent(&mixed, 0.5, false, duration).is_none()
+                && at_or_next(&mixed, 1.3, duration) == Some(1)
+                && at_or_next(&mixed, 0.15, duration) == Some(1),
+            "非人声提示句未在复读与切句中被跳过"
+        );
+        ensure!(
+            Session::start_padded(player, video, &mixed, 2, Some(3), duration, 0.35).is_err(),
+            "直接对非人声提示句启动复读应被拒绝"
+        );
+        let session = Session::start_padded(player, video, &mixed, 1, Some(3), duration, 0.35)?;
+        ensure!(
+            session.range.1 <= 1.15 - 0.03 + 0.001,
+            "末句尾音未在后续铃声前截断: {:?}",
+            session.range
+        );
+        player.clear_sentence_repeat();
+        checks.push(json!({"scenario":"非人声提示句跳过复读/切句与尾音截断", "passed":true}));
+    }
     Ok(())
 }
 
@@ -848,6 +919,422 @@ fn precise_sentence_seek(
         },
     )?;
     checks.push(json!({"scenario":"换媒体后的精确定位消息不控制新文件", "passed":true}));
+    Ok(())
+}
+
+/// Failure modes recorded before implementation:
+/// - a trailing prompt such as `(bell chimes)` makes the auto-next gate wait
+///   for the literal media EOF instead of the end of the last spoken line;
+/// - `spoken_tail_end` returns the prompt's end, or the raw cue end without
+///   the configured tail;
+/// - a speech-only track, or one whose last cue precedes an uncaptioned
+///   chime/blank tail, never reports an end; all-prompt or subtitle-less media
+///   reports an early end;
+/// - the completion gate ignores the paused state or a real EOF;
+/// - the real player cannot cross the spoken end while `eof` is still false;
+/// - the last finite sentence repeat finishes without `Transition::Completed`.
+fn auto_advance_boundary(
+    player: &Player,
+    video: &Path,
+    traces: &mut Vec<Value>,
+    checks: &mut Vec<Value>,
+) -> Result<()> {
+    use clarora_gpui::{
+        subtitles::Cue,
+        video_repeat::{Session, Transition, content_finished, spoken_tail_end},
+    };
+    let duration = ready(player, video, traces)?.duration;
+    let speech = |start, end, text: &str| Cue {
+        track: None,
+        start,
+        end,
+        text: text.into(),
+    };
+    let cues = vec![
+        speech(0.3, 1.0, "Last spoken line."),
+        speech(1.15, 1.6, "(bell chimes)"),
+    ];
+    let end = spoken_tail_end(&cues, duration, 0.35).context("末尾提示句未给出行人声结束点")?;
+    ensure!(
+        (end - 1.12).abs() < 0.001,
+        "人声结束点未在提示句前截断: {end}"
+    );
+    let speech_only_end =
+        spoken_tail_end(&cues[..1], duration, 0.35).context("纯人声字幕未给出最后一句的结束点")?;
+    ensure!(
+        (speech_only_end - 1.35).abs() < 0.001,
+        "纯人声字幕未按最后一句人声加尾音结束: {speech_only_end}"
+    );
+    ensure!(
+        spoken_tail_end(&[speech(0.3, 1.6, "[Music]")], duration, 0.35).is_none(),
+        "没有有效人声时不应提前连播"
+    );
+    ensure!(
+        spoken_tail_end(&[], duration, 0.35).is_none()
+            && spoken_tail_end(&cues, f64::NAN, 0.35).is_none(),
+        "空字幕或无效时长未回退到媒体 EOF"
+    );
+    let two_spoken = vec![
+        speech(0.3, 0.6, "First."),
+        speech(0.75, 1.0, "Last spoken."),
+        speech(1.15, 1.6, "(bell chimes)"),
+    ];
+    ensure!(
+        spoken_tail_end(&two_spoken, duration, 0.35) == spoken_tail_end(&cues, duration, 0.35),
+        "多句字幕未以最后一句人声作为结束点"
+    );
+    ensure!(
+        content_finished(&cues, end + 0.1, duration, 0.35, false, false)
+            && !content_finished(&cues, end - 0.1, duration, 0.35, false, false)
+            && !content_finished(&cues, end + 0.1, duration, 0.35, true, false)
+            && content_finished(&cues, 0., duration, 0.35, true, true),
+        "内容结束判定未尊重暂停/EOF/提示句边界"
+    );
+    // The subtitle track may already have the trailing prompt filtered out (or
+    // never had one) while the media still plays a chime/blank tail. The last
+    // meaningful spoken sentence must end the learning content by itself.
+    ensure!(
+        content_finished(
+            &cues[..1],
+            speech_only_end + 0.01,
+            duration,
+            0.35,
+            false,
+            false
+        ) && !content_finished(
+            &cues[..1],
+            speech_only_end - 0.01,
+            duration,
+            0.35,
+            false,
+            false
+        ) && !content_finished(
+            &cues[..1],
+            speech_only_end + 0.01,
+            duration,
+            0.35,
+            true,
+            false
+        ),
+        "无末尾提示句时最后一句人声后未立即结束或暂停仍连播"
+    );
+    checks.push(json!({"scenario":"末尾提示句与纯人声均在最后一句人声后结束/全提示句与空字幕回退EOF/暂停不连播","passed":true}));
+
+    // Normal playback: cross the spoken end while the prompt and the media
+    // EOF are still ahead. The old EOF-only gate stayed blocked here.
+    player.open_range(video, cues[0].start, 0., false);
+    let crossed = wait(
+        player,
+        "末尾提示句前越过人声结束点",
+        Duration::from_secs(4),
+        traces,
+        |s| !s.paused && !s.eof && s.position >= end,
+    )?;
+    ensure!(
+        crossed.position < duration,
+        "人声结束点越过媒体时长: {}",
+        crossed.position
+    );
+    player.set("pause", "yes");
+    let seek_end = (end + 0.05).to_string();
+    player.command(["seek".into(), seek_end, "absolute+exact".into()]);
+    let at_end = wait(
+        player,
+        "人声结束点后仍停在提示句范围内",
+        Duration::from_secs(3),
+        traces,
+        |s| s.paused && (s.position - (end + 0.05)).abs() < 0.03,
+    )?;
+    ensure!(
+        !at_end.eof
+            && at_end.position < cues[1].end
+            && content_finished(&cues, at_end.position, duration, 0.35, false, false),
+        "真实播放器在人声结束点后未判定结束或提示句已播完: {}",
+        at_end.position
+    );
+    checks.push(json!({
+        "scenario":"真实libmpv在人声结束点即可连播且未到EOF/提示句未播完",
+        "passed":true
+    }));
+
+    // Same gate when the track has no trailing prompt at all: the media keeps
+    // playing an uncaptioned chime/blank tail past the final subtitle.
+    player.open_range(video, cues[0].start, 0., false);
+    let spoken_crossed = wait(
+        player,
+        "无末尾提示句时越过最后一句人声结束点",
+        Duration::from_secs(4),
+        traces,
+        |s| !s.paused && !s.eof && s.position >= speech_only_end,
+    )?;
+    ensure!(
+        spoken_crossed.position < duration
+            && content_finished(
+                &cues[..1],
+                spoken_crossed.position,
+                duration,
+                0.35,
+                false,
+                false,
+            ),
+        "无末尾提示句的真实播放未在最后一句人声后结束: position={}",
+        spoken_crossed.position
+    );
+    player.set("pause", "yes");
+    checks.push(json!({
+        "scenario":"末尾无提示句且仍有片尾空白时最后一句人声后立即连播",
+        "passed":true
+    }));
+
+    let mut session = Session::start_padded(player, video, &cues, 0, Some(3), duration, 0.35)?;
+    ensure!(
+        (session.range.1 - end).abs() < 0.001,
+        "逐句复读与自动连播使用了不同的人声结束点"
+    );
+    let completed = finished(
+        player,
+        "末尾提示句前末句三遍",
+        session.request_id,
+        session.range.0,
+        session.range.1,
+        traces,
+    )?;
+    ensure!(
+        session.poll(player, video, &cues, &completed)? == Transition::Completed,
+        "末句三遍完成未给出自动连播信号"
+    );
+    ensure!(
+        session.poll(player, video, &cues, &completed)? == Transition::Unchanged,
+        "末句完成重复触发自动连播"
+    );
+    player.clear_sentence_repeat();
+    checks.push(
+        json!({"scenario":"逐句复读末句Completed仅触发一次且与提示句边界一致","passed":true}),
+    );
+    Ok(())
+}
+
+/// Failure modes recorded before implementation:
+/// - automatic next-video playback opens the next collection video through its
+///   saved progress item, whose `sentence_repeat` is `None`, so "three plays
+///   per sentence" silently falls back to normal playback;
+/// - the next video resumes at a saved position or loop mode instead of its
+///   first valid cue, first play, with the retained number of plays;
+/// - clearing the loop range (`LoopMode(0)`) or toggling auto-next discards the
+///   sentence-repeat mode even though neither changes the repeated range.
+fn auto_next_preserves_repeat(
+    player: &Player,
+    second: &Path,
+    root: &Path,
+    traces: &mut Vec<Value>,
+    checks: &mut Vec<Value>,
+) -> Result<()> {
+    use clarora_gpui::{
+        subtitles::Cue,
+        video_progress::{records_completed, same_media_path, sentence_repeat_on_open},
+        video_repeat::{
+            Session, Transition, auto_next_continues_finished_sentence, first,
+            fresh_download_without_subtitles_clears, loop_mode_clears_sentence,
+        },
+    };
+    // V-001 contract: auto-advance keeps the mode being practised; a manual
+    // open still uses that video's own saved mode (never another file's).
+    ensure!(
+        sentence_repeat_on_open(None, Some(3), true) == Some(3)
+            && sentence_repeat_on_open(None, Some(5), true) == Some(5)
+            && sentence_repeat_on_open(None, None, true).is_none()
+            && sentence_repeat_on_open(Some(4), Some(3), false) == Some(4)
+            && sentence_repeat_on_open(None, Some(3), false).is_none(),
+        "自动连播/手动打开的字幕遍数继承规则错误"
+    );
+    // V-004 contract: only range-owning loop modes leave sentence repeat.
+    ensure!(
+        !loop_mode_clears_sentence(0)
+            && loop_mode_clears_sentence(1)
+            && loop_mode_clears_sentence(2)
+            && !loop_mode_clears_sentence(3),
+        "关闭循环错误退出逐句复读，或冲突循环模式未退出"
+    );
+    // V-002 contract: a video finished by its final repeated sentence stays
+    // completed when auto-advance saves progress before switching away, while
+    // a repeat still running at EOF is not a completion.
+    ensure!(
+        records_completed(true, false, false, Some(3))
+            && records_completed(true, false, true, None)
+            && !records_completed(false, true, false, Some(3))
+            && !records_completed(false, false, true, None)
+            && records_completed(false, true, true, None),
+        "逐句复读完成后保存进度错误地丢掉完成标记"
+    );
+    checks.push(json!({
+        "scenario":"自动连播保留逐句遍数/关闭循环与播完自动连播不退出逐句复读/复读完成保留完成标记",
+        "passed":true
+    }));
+
+    // Round 3 contracts: a part switch or auto-next never clears the mode just
+    // because the next file has no subtitles yet; only a first-time standalone
+    // download keeps the old fallback. Enabling auto-next after the last
+    // sentence completed must continue immediately instead of waiting for the
+    // next Play to clear the mode.
+    ensure!(
+        fresh_download_without_subtitles_clears(true, false, false, Some(3))
+            && !fresh_download_without_subtitles_clears(true, true, false, Some(3))
+            && !fresh_download_without_subtitles_clears(false, false, false, Some(3))
+            && !fresh_download_without_subtitles_clears(true, false, true, Some(3))
+            && !fresh_download_without_subtitles_clears(true, false, false, None),
+        "下载无字幕时清除逐句复读的条件错误（分P/自动连播不应清除）"
+    );
+    ensure!(
+        auto_next_continues_finished_sentence(true, true, true)
+            && !auto_next_continues_finished_sentence(false, true, true)
+            && !auto_next_continues_finished_sentence(true, false, true)
+            && !auto_next_continues_finished_sentence(true, true, false),
+        "末句完成后开启播完自动连播没有立即连播"
+    );
+    let target = root.join("same-media-target.mp4");
+    fs::copy(second, &target)?;
+    #[cfg(unix)]
+    {
+        use clarora_gpui::media::{Playback, SentenceRepeat};
+        let link = root.join("same-media-link.mp4");
+        let _ = fs::remove_file(&link);
+        std::os::unix::fs::symlink(&target, &link)?;
+        ensure!(
+            same_media_path(&target, &link),
+            "符号链接指向同一视频却比较为不同路径"
+        );
+        // The player may report the resolved path while the session keeps the
+        // symlinked one. `poll` used a raw string comparison, so the final
+        // sentence never reported `Completed` and auto-next never fired.
+        let linked_cues = vec![Cue {
+            track: None,
+            start: 0.3,
+            end: 0.65,
+            text: "Only spoken sentence.".into(),
+        }];
+        let mut linked = Session::start(player, &link, &linked_cues, 0, Some(3), 3.)?;
+        let linked_snapshot = Playback {
+            duration: 3.,
+            path: target.to_string_lossy().into_owned(),
+            sentence_repeat: Some(SentenceRepeat {
+                request_id: linked.request_id,
+                path: target.to_string_lossy().into_owned(),
+                start: 0.3,
+                end: 0.65,
+                total_plays: Some(3),
+                current_play: 3,
+                finished: true,
+            }),
+            ..Playback::default()
+        };
+        ensure!(
+            linked.poll(player, &link, &linked_cues, &linked_snapshot)? == Transition::Completed,
+            "符号链接路径下末句完成未触发自动连播"
+        );
+        player.clear_sentence_repeat();
+    }
+    ensure!(
+        same_media_path(&target, &target)
+            && !same_media_path(&target, second)
+            && !same_media_path(
+                Path::new("/var/does-not-exist"),
+                Path::new("/private/var/does-not-exist")
+            ),
+        "同一媒体路径比较错误"
+    );
+    checks.push(json!({
+        "scenario":"分P/自动连播缺字幕保留逐句复读/末句完成开启自动连播立即续播/符号链接路径末句Completed与路径归一",
+        "passed":true
+    }));
+
+    // The retained mode must really start the next file at its first valid
+    // cue, first play, then keep the same number of plays per sentence.
+    let duration = ready(player, second, traces)?.duration;
+    let cues = vec![
+        Cue {
+            track: None,
+            start: 0.2,
+            end: 0.24,
+            text: "(bell chimes)".into(),
+        },
+        Cue {
+            track: None,
+            start: 0.3,
+            end: 0.65,
+            text: "First sentence of the next video.".into(),
+        },
+        Cue {
+            track: None,
+            start: 1.2,
+            end: 1.24,
+            text: "Last sentence of the next video.".into(),
+        },
+    ];
+    let index = first(&cues, duration).context("下一视频没有首个有效句")?;
+    ensure!(index == 1, "自动连播未跳过非人声提示从首个有效句开始");
+    let total = sentence_repeat_on_open(None, Some(3), true);
+    ensure!(total == Some(3), "下一视频丢失了保留的三遍模式");
+    let mut session = Session::start_padded(player, second, &cues, index, total, duration, 0.35)?;
+    let started = wait(
+        player,
+        "自动连播新视频从首句第一遍开始",
+        Duration::from_secs(4),
+        traces,
+        |s| {
+            s.path == second.to_string_lossy()
+                && !s.paused
+                && s.sentence_repeat.as_ref().is_some_and(|r| {
+                    r.request_id == session.request_id
+                        && r.total_plays == Some(3)
+                        && r.current_play == 1
+                        && !r.finished
+                        && (r.start - 0.3).abs() < 0.001
+                })
+        },
+    )?;
+    ensure!(
+        started.position >= 0.29 && started.position < session.range.1,
+        "自动连播新视频第一遍没有落在首句范围：position={}",
+        started.position
+    );
+    let done = finished_times(
+        player,
+        "自动连播新视频首句严格三遍",
+        session.request_id,
+        session.range.0,
+        session.range.1,
+        3,
+        traces,
+    )?;
+    ensure!(
+        session.poll(player, second, &cues, &done)? == Transition::Advanced
+            && session.index == 2
+            && session.total == Some(3),
+        "自动连播新视频切句后丢失保留的三遍模式"
+    );
+    let last = finished_times(
+        player,
+        "自动连播新视频末句严格三遍",
+        session.request_id,
+        session.range.0,
+        session.range.1,
+        3,
+        traces,
+    )?;
+    ensure!(
+        session.poll(player, second, &cues, &last)? == Transition::Completed
+            && session.is_completed(),
+        "自动连播新视频末句三遍完成后未给出完成信号"
+    );
+    ensure!(
+        session.poll(player, second, &cues, &last)? == Transition::Unchanged,
+        "自动连播新视频末句重复发布完成信号"
+    );
+    player.clear_sentence_repeat();
+    checks.push(json!({
+        "scenario":"自动连播下一视频首句第一遍起按保留遍数逐句复读直至完成",
+        "passed":true
+    }));
     Ok(())
 }
 
@@ -1328,6 +1815,10 @@ pub fn run(lib: &Library, results: &mut Vec<Value>) -> Result<()> {
         sequence(&sequence_player, &video, &root, &mut traces, &mut checks)?;
         let precise_player = Player::without_audio_device();
         precise_sentence_seek(&precise_player, &video, &second, &mut traces, &mut checks)?;
+        let auto_advance_player = Player::without_audio_device();
+        auto_advance_boundary(&auto_advance_player, &video, &mut traces, &mut checks)?;
+        let auto_next_player = Player::without_audio_device();
+        auto_next_preserves_repeat(&auto_next_player, &second, &root, &mut traces, &mut checks)?;
         Ok(())
     })();
     fs::write(
@@ -1343,7 +1834,7 @@ pub fn run(lib: &Library, results: &mut Vec<Value>) -> Result<()> {
     )?;
     outcome?;
     results.push(json!({
-        "workflow": "真实视频逐句无限/三、四、五、六遍重复、短句与EOF、暂停恢复与清除、切媒体复位",
+        "workflow": "真实视频逐句无限/三、四、五、六遍重复、短句与EOF、暂停恢复与清除、切媒体复位、自动连播保留遍数",
         "passed": true,
         "checks": checks.len(),
         "evidence": root.join("repeat-evidence.json"),

@@ -195,34 +195,32 @@ impl AppView {
             && self.media.session.video_sentence().is_none()
             && self.video.sentence_repeat.is_none()
         {
-            if !self.media.snapshot.eof {
+            let ended = {
+                let snapshot = &self.media.snapshot;
+                // A trailing prompt such as `(bell chimes)` can keep playback
+                // running long after the final spoken cue; treat that cue and
+                // its tail as the end of the learning content.
+                clarora_gpui::video_repeat::content_finished(
+                    &self.video.cues,
+                    snapshot.position,
+                    snapshot.duration,
+                    f64::from(self.video.repeat_tail_ms) / 1000.,
+                    snapshot.paused,
+                    snapshot.eof,
+                )
+            };
+            if !ended {
                 self.media.session.end_handled = false;
                 self.video.completion_marked = false;
-            } else if !self.video.completion_marked {
-                self.mark_video_completed();
-                self.video.completion_marked = true;
+            } else {
+                self.complete_video_once();
             }
-            if self.video.auto_next_part
-                && self.media.snapshot.error.is_empty()
-                && self.media.snapshot.eof
+            if ended
                 && !self.media.session.end_handled
-                && !self.tasks.foreground.is_running()
-                && self
-                    .media
-                    .session
-                    .path
-                    .as_ref()
-                    .is_some_and(|p| p.to_string_lossy() == self.media.snapshot.path)
+                && self.can_auto_advance_video(&self.media.snapshot)
             {
                 self.media.session.end_handled = true;
-                if let Some(next) = self
-                    .video
-                    .series
-                    .as_ref()
-                    .and_then(|s| self.media.session.path.as_ref().and_then(|p| s.next_for(p)))
-                {
-                    self.start_part_next(next);
-                }
+                self.advance_video_auto();
             }
         }
         if let Some(error) = self.timer_chimes.take_error() {

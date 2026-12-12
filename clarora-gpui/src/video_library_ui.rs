@@ -207,9 +207,8 @@ impl AppView {
         }
         Ok(true)
     }
-    pub(super) fn video_current_star_button(&self, cx: &Context<Self>) -> AnyElement {
-        let ui = self.ui_lang;
-        let key = if let Some(series) = &self.video.series {
+    pub(super) fn video_current_star_key(&self) -> Option<String> {
+        if let Some(series) = &self.video.series {
             series
                 .current
                 .and_then(|index| clarora_gpui::video_stars::part_key(series, index))
@@ -222,22 +221,40 @@ impl AppView {
                     .find(|video| &video.path == path)
                     .map(clarora_gpui::video_stars::video_key)
             })
-        };
-        let Some(key) = key else {
+        }
+    }
+
+    pub(super) fn video_current_star_button(&self, cx: &Context<Self>) -> AnyElement {
+        let ui = self.ui_lang;
+        let Some(key) = self.video_current_star_key() else {
             return div().into_any_element();
         };
         let starred = clarora_gpui::video_stars::is_starred(&self.lib, &key);
+        let star = design::star_accent(cx);
         self.button(
             "video-current-star",
             if starred {
-                ui.text("★ 已星标", "★ Destacado")
+                ui.text("★ 已标星", "★ Destacado")
             } else {
-                ui.text("☆ 星标", "☆ Destacar")
+                ui.text("☆ 标星", "☆ Destacar")
             },
             Action::VideoStar(key),
             cx,
         )
-        .outline()
+        .ghost()
+        .text_color(if starred {
+            star
+        } else {
+            cx.theme().muted_foreground
+        })
+        .tooltip(if starred {
+            ui.text("取消当前视频的星标", "Quitar la estrella de este vídeo")
+        } else {
+            ui.text(
+                "给当前视频加星标，之后只看星标复习",
+                "Marcar este vídeo para repasarlo después",
+            )
+        })
         .into_any_element()
     }
 
@@ -583,18 +600,20 @@ impl AppView {
                     } else {
                         let key = clarora_gpui::video_stars::video_key(video);
                         let starred = clarora_gpui::video_stars::is_starred(&self.lib, &key);
+                        let star = design::star_accent(cx);
                         div().child(
                             self.button(
                                 SharedString::from(format!("video-star-{key}")),
                                 if starred {
-                                    ui.text("★ 重点复习", "★ Repasar destacadas")
+                                    ui.text("★ 已标星", "★ Destacado")
                                 } else {
-                                    ui.text("☆ 加星标", "☆ Destacar")
+                                    ui.text("☆ 标星", "☆ Destacar")
                                 },
                                 Action::VideoStar(key),
                                 cx,
                             )
-                            .outline(),
+                            .outline()
+                            .when(starred, |b| b.text_color(star)),
                         )
                     })
                     .child(
@@ -682,8 +701,8 @@ impl AppView {
                 .text_sm()
                 .text_color(cx.theme().muted_foreground)
                 .child(ui.text(
-                    "还没有星标视频。在视频或 B 站分 P 上点 ☆，即可加入重点复习。",
-                    "Marca un vídeo o una parte de Bilibili con ☆ para incluirla en este repaso.",
+                    "还没有星标视频。点视频或 B 站分 P 旁的「☆ 标星」，即可加入「只看星标」。",
+                    "Aún no hay vídeos destacados. Pulsa «☆ Destacar» en un vídeo o una parte de Bilibili para verlo con «Solo destacadas».",
                 ))
                 .into_any_element();
         }

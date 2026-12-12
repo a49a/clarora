@@ -68,10 +68,27 @@ impl Series {
             .filter(|p| p.is_file() && std::fs::metadata(p).is_ok_and(|m| m.len() > 0))
     }
     pub fn next_for(&self, path: &Path) -> Option<usize> {
-        let current = self.current?;
-        if self.parts.get(current)?.path.as_deref() != Some(path) {
-            return None;
-        }
+        let same = |candidate: &Path| {
+            candidate == path
+                || candidate
+                    .canonicalize()
+                    .ok()
+                    .zip(path.canonicalize().ok())
+                    .is_some_and(|(left, right)| left == right)
+        };
+        let current = self
+            .current
+            .filter(|&index| {
+                self.parts
+                    .get(index)
+                    .and_then(|part| part.path.as_deref())
+                    .is_some_and(same)
+            })
+            .or_else(|| {
+                self.parts
+                    .iter()
+                    .position(|part| part.path.as_deref().is_some_and(same))
+            })?;
         (current + 1 < self.parts.len()).then_some(current + 1)
     }
     pub fn save(&self, lib: &Library) -> Result<()> {

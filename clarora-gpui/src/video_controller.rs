@@ -26,6 +26,107 @@ impl AppView {
     pub(super) fn start_part_next(&mut self, index: usize) {
         self.start_part_with(index, false, false);
     }
+    pub(super) fn same_media_path(left: &Path, right: &Path) -> bool {
+        video_progress::same_media_path(left, right)
+    }
+    /// Subtitles may be stored under the active typed MediaInstance, a source
+    /// key, or the legacy path key. `load` already resolves the instance first;
+    /// probing it directly as well keeps a just-installed instance revision from
+    /// being mistaken for "no subtitles" during an automatic part switch.
+    fn has_video_subtitles(&self, path: &Path) -> bool {
+        video_subtitles::load(&self.lib, path).is_ok_and(|cues| !cues.is_empty())
+            || clarora_gpui::video_model::instance_for_path(&self.lib, path)
+                .ok()
+                .flatten()
+                .is_some_and(|instance| {
+                    video_subtitles::load_for_instance(&self.lib, path, &instance)
+                        .is_ok_and(|cues| !cues.is_empty())
+                })
+    }
+    /// Whether automatic next-part playback may start for the current snapshot.
+    /// The caller passes the snapshot it just judged, not the previous frame's
+    /// `self.media.snapshot`, which may still describe the file being left.
+    pub(super) fn can_auto_advance_video(&self, snapshot: &Playback) -> bool {
+        self.video.auto_next_part
+            && snapshot.error.is_empty()
+            && !self.tasks.foreground.is_running()
+            && self
+                .media
+                .session
+                .path
+                .as_ref()
+                .is_some_and(|path| Self::same_media_path(path, Path::new(&snapshot.path)))
+    }
+    /// Open the next part, then the next video in the current list. Returns
+    /// whether a switch was started; the sentence-repeat mode is preserved.
+    pub(super) fn advance_video_auto(&mut self) -> bool {
+        let Some(current_path) = self.media.session.path.clone() else {
+            return false;
+        };
+        if let Some(next) = self
+            .video
+            .series
+            .as_ref()
+            .and_then(|series| series.next_for(&current_path))
+        {
+            self.start_part_next(next);
+            return true;
+        }
+        let Some(next_id) = self.next_video_in_collection(&current_path) else {
+            return false;
+        };
+        let Ok(mut videos) = video_library::Collection::load(&self.lib) else {
+            return false;
+        };
+        let Ok(video) = videos.select(&next_id) else {
+            return false;
+        };
+        if videos.save(&self.lib).is_err() {
+            return false;
+        }
+        self.video.collection = videos;
+        let Some(next_path) = video.resume_path() else {
+            return false;
+        };
+        if !self.open_auto_next(next_path) {
+            return false;
+        }
+        self.video.tools_open = false;
+        self.report_status(
+            FeedbackKind::Info,
+            format!("已自动播放下一视频：{}", video.title),
+        );
+        true
+    }
+    fn next_video_in_collection(&self, current_path: &Path) -> Option<String> {
+        let visible: Vec<&video_library::Video> = self
+            .video
+            .collection
+            .items
+            .iter()
+            .filter(|video| {
+                video_library::matches_group(video, &self.video.group)
+                    && (!self.video.star_only
+                        || clarora_gpui::video_stars::video_starred(&self.lib, video))
+            })
+            .collect();
+        let current_index = self
+            .video
+            .collection
+            .selected
+            .as_deref()
+            .and_then(|id| visible.iter().position(|video| video.id == id))
+            .or_else(|| {
+                visible
+                    .iter()
+                    .position(|video| Self::same_media_path(&video.path, current_path))
+            })?;
+        visible
+            .iter()
+            .skip(current_index + 1)
+            .find(|video| video.resume_path().is_some())
+            .map(|video| video.id.clone())
+    }
     fn start_part_with(&mut self, index: usize, from_end: bool, resume: bool) {
         self.video.part_confirmation = None;
         if self.tasks.foreground.is_running() {
@@ -52,7 +153,7 @@ impl AppView {
             self.video.series = Some(series);
             let panel = self.video.tab;
             let restore_tab = reading.is_some();
-            if self.open_part_video_at(path, position, from_end, reading, true) {
+            if self.open_part_video_at(path, position, from_end, reading, true, false) {
                 if !restore_tab {
                     self.video.tab = panel;
                 }
@@ -206,8 +307,17 @@ impl AppView {
         from_end: bool,
         reading: Option<clarora_gpui::video_progress::Reading>,
         autoplay: bool,
+        fresh_download: bool,
     ) -> bool {
-        if !self.open_at_start(path, position, !autoplay, from_end, None, None, true) {
+        if !self.open_at_start(
+            path,
+            position,
+            !autoplay,
+            from_end,
+            None,
+            None,
+            fresh_download,
+        ) {
             return false;
         }
         if let Some(reading) = reading {
@@ -273,10 +383,11 @@ impl AppView {
         self.audio.waveform_rx = None;
         self.audio.key_points.clear();
         if let Some(series) = &mut self.video.series {
-            series.current = series
-                .parts
-                .iter()
-                .position(|p| p.path.as_ref() == Some(&path));
+            series.current = series.parts.iter().position(|p| {
+                p.path
+                    .as_deref()
+                    .is_some_and(|candidate| Self::same_media_path(candidate, &path))
+            });
             let _ = series.save(&self.lib);
         }
         let parts_key = self.video.series.as_ref().map(|series| {
@@ -304,10 +415,12 @@ impl AppView {
         let _ = clarora_gpui::local_cache::clear_manual_deletion(&self.lib, &path);
         self.video.path = Some(path.clone());
         self.attach_downloaded_subtitles(&path);
-        if fresh_download
-            && self.video.sentence_repeat.is_some()
-            && video_subtitles::load(&self.lib, &path).is_ok_and(|cues| cues.is_empty())
-        {
+        if clarora_gpui::video_repeat::fresh_download_without_subtitles_clears(
+            fresh_download,
+            self.video.series.is_some(),
+            self.has_video_subtitles(&path),
+            self.video.sentence_repeat,
+        ) {
             self.clear_video_sentence_repeat();
             from_end = false;
             self.report_status(
@@ -510,7 +623,7 @@ impl AppView {
         }
         let state = self.media.player.snapshot();
         if !self.media.matches_snapshot(&state)
-            || state.path != pending.path.to_string_lossy()
+            || !Self::same_media_path(Path::new(&state.path), &pending.path)
             || !state.duration.is_finite()
             || state.duration <= 0.
             || !state.error.is_empty()
@@ -760,18 +873,32 @@ impl AppView {
             Ok(transition) => {
                 self.media.session.set_video_sentence(Some(session));
                 if transition == clarora_gpui::video_repeat::Transition::Advanced {
+                    // Watching continues in the next sentence, so the video is
+                    // no longer finished.
+                    self.video.completion_marked = false;
                     self.follow_video_repeat();
                 } else {
-                    self.report_status(
-                        FeedbackKind::Info,
-                        format!(
-                            "最后一句已播放{}，已暂停；← 切上一句，→ 确认下一 P",
-                            session
-                                .total
-                                .map(|total| format!("{total}遍"))
-                                .unwrap_or_else(|| "完".into())
-                        ),
-                    );
+                    // `poll` only yields Completed when the final sentence has
+                    // played its last repetition. Mark the video finished while
+                    // `self.video.path` still points at it, exactly like the
+                    // natural-EOF path does.
+                    self.complete_video_once();
+                    if self.can_auto_advance_video(&snapshot) && self.advance_video_auto() {
+                        // The last sentence is finished: honour "auto next part"
+                        // instead of pausing until the media EOF. The sentence
+                        // repeat mode stays selected for the next part.
+                    } else {
+                        self.report_status(
+                            FeedbackKind::Info,
+                            format!(
+                                "最后一句已播放{}，已暂停；← 切上一句，→ 确认下一 P",
+                                session
+                                    .total
+                                    .map(|total| format!("{total}遍"))
+                                    .unwrap_or_else(|| "完".into())
+                            ),
+                        );
+                    }
                 }
                 true
             }
@@ -1126,6 +1253,40 @@ impl AppView {
             .is_none_or(|state| !state.finished && state.current_play <= blind)
     }
 
+    fn ensure_captions_for_blind_repeat(&mut self, total: Option<u32>) {
+        let Some(total) = total else {
+            return;
+        };
+        let blind = clarora_gpui::video_repeat::blind_plays(total);
+        if blind == 0 {
+            return;
+        }
+        let hidden =
+            !self.video.captions_enabled || self.video.caption_source == VideoCaptionSource::Hidden;
+        if !hidden {
+            return;
+        }
+        self.video.captions_enabled = true;
+        let _ = self.lib.set_setting("video_captions_enabled", "true");
+        if self.video.caption_source == VideoCaptionSource::Hidden {
+            self.video.caption_source = if self.video.cues.is_empty() {
+                VideoCaptionSource::Track
+            } else {
+                VideoCaptionSource::Transcript
+            };
+            self.media.player.set("sid", "auto");
+        }
+        self.media.player.set_subtitles_visible(true);
+        let revealed = total.saturating_sub(blind);
+        let msg = match self.ui_lang {
+            UiLang::Zh => format!("已开启字幕（前 {blind} 遍盲听，后 {revealed} 遍显示）"),
+            UiLang::Es => format!(
+                "Subtítulos activados ({blind} vueltas sin subtítulos y {revealed} con subtítulos)"
+            ),
+        };
+        self.report_status(FeedbackKind::Info, msg);
+    }
+
     pub(super) fn start_video_sentence_repeat(
         &mut self,
         index: Option<usize>,
@@ -1138,6 +1299,7 @@ impl AppView {
             self.media.session.is_video() && self.media.session.path.as_ref() == Some(&path),
             "视频正在切换，请稍候再重复本句"
         );
+        self.ensure_captions_for_blind_repeat(total);
         if total.is_some() && index.is_none() {
             // The mode menu is independent of a selected/active subtitle. Bind
             // its intent to this file and let the existing readiness path pick
@@ -1161,6 +1323,7 @@ impl AppView {
                 .or_else(|| (!from_end).then_some(position));
             self.reset_video_sentence_request();
             self.video.sentence_repeat = total;
+            self.video.completion_marked = false;
             self.video.pending_start = Some(app_state::PendingVideoStart {
                 revision: self.media.session.revision(),
                 path,
@@ -1211,6 +1374,7 @@ impl AppView {
             )?,
         ));
         self.video.sentence_repeat = total;
+        self.video.completion_marked = false;
         self.video.pending_start = None;
         self.media.session.mode = PlaybackMode::Normal;
         self.media.session.loop_a = None;

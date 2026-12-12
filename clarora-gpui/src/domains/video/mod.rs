@@ -446,6 +446,24 @@ impl Command {
                     .set_setting("video_auto_next", if enabled { "true" } else { "false" })?;
                 app.video.auto_next_part = enabled;
                 app.media.session.end_handled = false;
+                // `poll` stops once the final sentence completed, so toggling
+                // the switch after that pause would otherwise wait for EOF that
+                // never comes. The next Play would then clear the finished
+                // sentence and silently drop "three plays per sentence".
+                if clarora_gpui::video_repeat::auto_next_continues_finished_sentence(
+                    enabled,
+                    app.page == "video",
+                    app.media
+                        .session
+                        .video_sentence()
+                        .is_some_and(|session| session.is_completed()),
+                ) {
+                    let snapshot = app.media.player.snapshot();
+                    app.complete_video_once();
+                    if app.can_auto_advance_video(&snapshot) {
+                        app.advance_video_auto();
+                    }
+                }
             }
 
             Command::VideoAsk(scope) => {
@@ -820,6 +838,14 @@ pub(in crate::domains) fn enter(app: &mut AppView) {
 
 impl AppView {
     fn begin_video_translate(&mut self) -> Result<()> {
+        ensure!(
+            self.tasks.video_job.is_none(),
+            "已有后台视频字幕任务，可先取消或等待完成"
+        );
+        ensure!(
+            !(self.tasks.foreground.is_running() && self.tasks.chat_request.is_none()),
+            "请先完成当前前台任务"
+        );
         let video = self.media.session.path.clone().context("请先打开视频")?;
         video_subtitles::english_source(&self.video.cues)?;
         let source = self.video.cues.clone();
@@ -844,43 +870,24 @@ impl AppView {
             })
             .map(|candidate| candidate.id.clone());
         let favorite_id = favorite.clone().unwrap_or_default();
-        let target = match favorite {
-            Some(favorite) => {
-                clarora_gpui::video_model::target_for_path(&self.lib, &favorite, &video)?
-            }
-            None => None,
-        };
+        let mut plan = video_jobs::Plan::translate_current(favorite_id.clone(), video, source);
+        if !favorite_id.is_empty() {
+            plan = plan.with_targets(&self.lib, &favorite_id)?;
+        }
         let ui = self.ui_lang;
-        let language =
-            ui.translation_name(clarora_gpui::language::TargetLang::from_library(&self.lib));
+        let job = video_jobs::Job::start(self.lib.clone(), plan, self.tasks.downloads.clone());
+        let language = ui.translation_name(job.translation_target);
         let title = match ui {
             UiLang::Zh => format!("生成{language}字幕"),
             UiLang::Es => format!("Generar subtítulos en {language}"),
         };
-        self.begin_subtitle(
-            &title,
-            ui.text("正在准备英文字幕…", "Preparando los subtítulos en inglés…"),
-            move |lib, cancel, tx| {
-                let progress = |stage: &str| {
-                    let _ = tx.send(TaskUpdate::SubtitleProgress(stage.into()));
-                };
-                let (path, cues) = match target.as_ref() {
-                    Some(expected) => video_subtitles::translate_with_progress_for_target(
-                        &lib, &video, &source, &cancel, expected, progress,
-                    )?,
-                    None => video_subtitles::translate_with_progress(
-                        &lib, &video, &source, &cancel, progress,
-                    )?,
-                };
-                Ok(Outcome::VideoTranslated {
-                    video,
-                    path,
-                    source,
-                    cues,
-                    favorite_id,
-                })
-            },
+        let detail = ui.text(
+            "正在准备英文字幕，后台翻译不阻塞学习助手…",
+            "Preparando subtítulos en inglés en segundo plano…",
         );
+        self.tasks.video_error.clear();
+        self.tasks.video_notice = Some(TaskNotice::new(&title, detail));
+        self.tasks.video_job = Some(job);
         Ok(())
     }
 

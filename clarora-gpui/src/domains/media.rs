@@ -52,16 +52,21 @@ impl Command {
                     self,
                     Command::Boundary(..) | Command::Word(..) | Command::Mark(..)
                 ),
-            leave_video_sentence: matches!(
-                self,
+            // A–B and single-track loop own the playback range, so they leave
+            // sentence repeat. Turning looping off (`0`) and toggling auto-next
+            // must keep the mode the user is practising.
+            leave_video_sentence: match self {
                 Command::Seek(..)
-                    | Command::SeekTo(..)
-                    | Command::Boundary(..)
-                    | Command::Mark(..)
-                    | Command::Repeat
-                    | Command::LoopMode(..)
-                    | Command::Subtitle(..)
-            ),
+                | Command::SeekTo(..)
+                | Command::Boundary(..)
+                | Command::Mark(..)
+                | Command::Repeat
+                | Command::Subtitle(..) => true,
+                Command::LoopMode(mode) => {
+                    clarora_gpui::video_repeat::loop_mode_clears_sentence(*mode)
+                }
+                _ => false,
+            },
             ..Effects::default()
         }
     }

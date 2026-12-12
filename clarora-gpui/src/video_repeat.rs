@@ -1,7 +1,7 @@
 //! Subtitle sequence coordination; the player owns precise per-sentence counting.
 use crate::{
     media::{Playback, Player},
-    subtitles::Cue,
+    subtitles::{Cue, is_non_speech_cue},
 };
 use anyhow::{Context, Result, ensure};
 use std::path::Path;
@@ -38,6 +38,47 @@ pub fn blind_plays(total: u32) -> u32 {
     }
 }
 
+/// Whether selecting this video loop mode must leave per-sentence repetition.
+///
+/// Single-track (`1`) and A–B (`2`) looping own the playback range, so they are
+/// mutually exclusive with sentence repeat. Turning looping off (`0`) only
+/// clears the loop range, and toggling auto-next does not change the range at
+/// all, so neither may discard an active sentence-repeat mode.
+pub fn loop_mode_clears_sentence(mode: usize) -> bool {
+    matches!(mode, 1 | 2)
+}
+
+/// Whether a freshly finished download without subtitles should end the
+/// current sentence-repeat practice and fall back to normal playback.
+///
+/// Only a first-time standalone download keeps that historical behaviour. A
+/// Bilibili part switch or an automatic next-part/next-video step runs inside a
+/// series, where the next file may not have generated subtitles yet; clearing
+/// the mode there silently turns "three plays per sentence" into normal
+/// playback. Those paths keep the mode and wait for subtitles instead.
+pub fn fresh_download_without_subtitles_clears(
+    fresh_download: bool,
+    in_series: bool,
+    has_subtitles: bool,
+    sentence_repeat: Option<u32>,
+) -> bool {
+    fresh_download && !in_series && !has_subtitles && sentence_repeat.is_some()
+}
+
+/// Whether enabling "auto next" should immediately continue a video whose last
+/// sentence already finished all its repetitions.
+///
+/// `poll` stops reporting transitions once the session is completed, so without
+/// this jump the first later play would hit
+/// `clear_finished_video_sentence_repeat()` and discard the mode.
+pub fn auto_next_continues_finished_sentence(
+    enabled: bool,
+    page_is_video: bool,
+    sentence_completed: bool,
+) -> bool {
+    enabled && page_is_video && sentence_completed
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Transition {
     Unchanged,
@@ -50,7 +91,7 @@ pub enum Transition {
 pub const END_PADDING: f64 = 0.35;
 const END_GAP: f64 = 0.03;
 
-fn range(cue: &Cue, duration: f64) -> Option<(f64, f64)> {
+fn time_range(cue: &Cue, duration: f64) -> Option<(f64, f64)> {
     let end = cue.end.min(duration);
     (duration.is_finite()
         && duration > 0.
@@ -61,14 +102,21 @@ fn range(cue: &Cue, duration: f64) -> Option<(f64, f64)> {
         .then_some((cue.start, end))
 }
 
+fn range(cue: &Cue, duration: f64) -> Option<(f64, f64)> {
+    (!is_non_speech_cue(&cue.text))
+        .then(|| time_range(cue, duration))
+        .flatten()
+}
+
 /// Playback range: the subtitle interval plus a quiet tail, bounded by the
-/// next valid cue so one sentence does not swallow the start of the next.
+/// next timed cue so one sentence does not swallow the start of the next cue
+/// (including trailing sound effects such as bell chimes).
 fn playback_range(cues: &[Cue], index: usize, duration: f64, padding: f64) -> Option<(f64, f64)> {
     let cue = cues.get(index)?;
     let (start, cue_end) = range(cue, duration)?;
     let next_start = cues[index + 1..]
         .iter()
-        .filter_map(|cue| range(cue, duration).map(|(start, _)| start))
+        .filter_map(|cue| time_range(cue, duration).map(|(start, _)| start))
         .find(|next| *next > start);
     let mut end = (cue_end + padding.clamp(0.2, 0.65)).min(duration);
     if let Some(next) = next_start {
@@ -76,6 +124,37 @@ fn playback_range(cues: &[Cue], index: usize, duration: f64, padding: f64) -> Op
     }
     end = end.max(cue_end);
     Some((start, end))
+}
+
+/// Playback end of the final meaningful spoken cue.
+///
+/// A subtitle track may finish with non-speech prompts such as `(bell chimes)`,
+/// may already have those prompts filtered out, or may simply end while the
+/// media keeps a chime/blank tail. All three cases must follow the final spoken
+/// sentence instead of waiting for the media EOF. `None` means there is no
+/// timed spoken cue at all (empty, all-prompt or invalid duration), so natural
+/// EOF stays in charge.
+pub fn spoken_tail_end(cues: &[Cue], duration: f64, padding: f64) -> Option<f64> {
+    let last_spoken = cues
+        .iter()
+        .rposition(|cue| range(cue, duration).is_some())?;
+    playback_range(cues, last_spoken, duration, padding).map(|(_, end)| end)
+}
+
+/// Whether the current video's learning content has finished. A trailing
+/// non-speech prompt or an uncaptioned chime/blank tail must not defer this
+/// until the media EOF, while a paused player never auto-advances on its own.
+pub fn content_finished(
+    cues: &[Cue],
+    position: f64,
+    duration: f64,
+    padding: f64,
+    paused: bool,
+    eof: bool,
+) -> bool {
+    eof || (!paused
+        && position.is_finite()
+        && spoken_tail_end(cues, duration, padding).is_some_and(|end| position >= end))
 }
 
 /// Move relative to the current subtitle; in a gap, choose the nearest cue in
@@ -123,6 +202,11 @@ pub fn at_or_next(cues: &[Cue], position: f64, duration: f64) -> Option<usize> {
 }
 
 impl Session {
+    /// Whether the final sentence has finished all its repetitions.
+    pub fn is_completed(&self) -> bool {
+        self.completed
+    }
+
     pub fn start(
         player: &Player,
         path: &Path,
@@ -168,6 +252,12 @@ impl Session {
         pad_end: bool,
         padding: f64,
     ) -> Result<Self> {
+        if cues
+            .get(index)
+            .is_some_and(|cue| is_non_speech_cue(&cue.text))
+        {
+            anyhow::bail!("本句为非人声提示，不参与复读");
+        }
         let range =
             Self::range_for(cues, index, duration, pad_end, padding).context("本句字幕时间无效")?;
         let request_id = player.repeat_sentence(path, range.0, range.1, total)?;
@@ -272,7 +362,7 @@ impl Session {
         let Some(total) = self.total.filter(|_| !self.completed) else {
             return Ok(Transition::Unchanged);
         };
-        let finished = snapshot.path == path.to_string_lossy()
+        let finished = crate::video_progress::same_media_path(Path::new(&snapshot.path), path)
             && snapshot.sentence_repeat.as_ref().is_some_and(|r| {
                 r.request_id == self.request_id && r.finished && r.total_plays == Some(total)
             });

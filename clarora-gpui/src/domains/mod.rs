@@ -721,20 +721,6 @@ pub(super) fn complete(
         }
         .apply(app, context, window, cx),
         Outcome::Output(v0) => assistant::Completed::Output(v0).apply(app, context, window, cx),
-        Outcome::VideoTranslated {
-            video,
-            path,
-            source,
-            cues,
-            favorite_id,
-        } => video::Completed::VideoTranslated {
-            video,
-            path,
-            source,
-            cues,
-            favorite_id,
-        }
-        .apply(app, context, window, cx),
         Outcome::VideoDownloaded(path, video_origin, origin, group, source) => {
             video::Completed::VideoDownloaded(path, video_origin, origin, group, source)
                 .apply(app, context, window, cx)

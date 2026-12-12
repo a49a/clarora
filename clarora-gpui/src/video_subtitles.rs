@@ -507,7 +507,7 @@ pub fn transcribe_with_progress_model(
         .join(format!("video-asr-{}.mp3", id()));
     let result = (|| {
         progress("1/3 · 正在提取视频音轨");
-        process::run(
+        process::run_background(
             &process::tool("ffmpeg")?,
             &[
                 "-y".into(),
