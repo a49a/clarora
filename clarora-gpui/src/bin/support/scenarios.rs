@@ -245,6 +245,9 @@ playback_session_native::run(output, results)
 let lib = Library::open(output.join(format!("video-repeat-{}", data::id())))?;
         video_repeat::run(&lib, results)
     },
+    "--study-plan-only",0,0 => {
+        study_plan::run(output, results)
+    },
     "--speaking-groups-only",0,0 => {speaking_groups::run(output, results)},
     "--writing-only",0,0 => {
 let lib = Library::open(output.join(format!("writing-{}", data::id())))?;

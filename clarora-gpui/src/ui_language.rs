@@ -115,6 +115,10 @@ impl UiLang {
                 ("闪卡列表", "全部复习卡片"),
                 ("Lista de tarjetas", "Todas tus tarjetas"),
             ),
+            "plan" => self.pair(
+                ("学习路线", "每日一站，按真实资料推进"),
+                ("Ruta de estudio", "Una estación al día con tus materiales"),
+            ),
             "stats" => self.pair(
                 ("学习统计", "记录每一点进步"),
                 ("Estadísticas", "Cada pequeño avance"),
@@ -136,7 +140,7 @@ impl UiLang {
         match key {
             "listening" => self.text("学习空间", "Espacio de estudio"),
             "library" => self.text("资料库", "Biblioteca"),
-            "stats" => self.text("我的", "Mi espacio"),
+            "plan" => self.text("我的", "Mi espacio"),
             "discover" => self.text("复习", "Repaso"),
             _ => "",
         }

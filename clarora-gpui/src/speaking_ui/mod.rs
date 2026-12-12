@@ -342,6 +342,19 @@ impl AppView {
         Ok(())
     }
 
+    pub(super) fn select_speaking_group_by_id(
+        &mut self,
+        id: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if !self.speaking.groups.iter().any(|group| group.id == id) {
+            return false;
+        }
+        self.open_speaking_group(id, window, cx);
+        true
+    }
+
     fn open_speaking_group(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
         let saved = self
             .speaking

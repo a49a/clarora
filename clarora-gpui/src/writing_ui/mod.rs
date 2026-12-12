@@ -811,6 +811,29 @@ impl WritingView {
         self.entries.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
     }
 
+    pub(crate) fn select_entry_by_id(
+        &mut self,
+        id: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let entry = self
+            .entries
+            .iter()
+            .find(|entry| entry.id == id)
+            .cloned()
+            .or_else(|| writing::get(&self.lib, id).ok().flatten());
+        let Some(entry) = entry else {
+            return false;
+        };
+        if !self.in_group(&entry) {
+            self.group_filter = GroupFilter::All;
+        }
+        self.load_entry(entry, window, cx);
+        cx.notify();
+        true
+    }
+
     fn load_entry(&mut self, entry: Entry, window: &mut Window, cx: &mut Context<Self>) {
         let entry = ordered_history(entry);
         self.autosave.take();

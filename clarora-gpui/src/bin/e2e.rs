@@ -98,6 +98,8 @@ mod sentence_search_native;
 mod speaking_groups;
 #[path = "support/storage_errors.rs"]
 mod storage_errors;
+#[path = "support/study_plan.rs"]
+mod study_plan;
 #[path = "support/subtitle_selection.rs"]
 mod subtitle_selection;
 #[path = "support/subtitle_workbench_native.rs"]
@@ -439,6 +441,7 @@ fn run(output: &Path, results: &mut Vec<Value>) -> Result<()> {
     video_repeat::run(&lib, results)?;
     writing::run(&lib, results)?;
     speaking_groups::run(&root, results)?;
+    study_plan::run(&root, results)?;
     reliability(&lib, results)?;
     lib.import_words("bright\t明亮的\ncalm - 平静的", "manual", false)?;
     ensure!(lib.list("words")?.len() == 2, "词条导入失败");

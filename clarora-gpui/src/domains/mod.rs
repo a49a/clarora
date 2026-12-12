@@ -13,12 +13,14 @@ mod settings;
 pub(super) use settings::{cache_in_use, media_idle};
 mod shell;
 mod speech;
+mod study_plan;
 mod tasks;
 mod video;
 #[derive(Clone)]
 pub(super) enum Action {
     ChatGpt(chatgpt_ui::Command),
     Sentence(sentence_search_ui::Command),
+    StudyPlan(study_plan_ui::Command),
     Page(String),
     Pick(String),
     Audio(String),
@@ -289,6 +291,7 @@ enum Routed {
     Settings(settings::Command),
     Shell(shell::Command),
     Speech(speech::Command),
+    StudyPlan(study_plan::Command),
     Tasks(tasks::Command),
     Video(video::Command),
 }
@@ -298,6 +301,7 @@ impl From<Action> for Command {
         Self(match action {
             Action::ChatGpt(v0) => Routed::Settings(settings::Command::ChatGpt(v0)),
             Action::Sentence(v0) => Routed::Sentences(sentences::Command::Sentence(v0)),
+            Action::StudyPlan(v0) => Routed::StudyPlan(study_plan::Command::Ui(v0)),
             Action::Page(v0) => Routed::Shell(shell::Command::Page(v0)),
             Action::Pick(v0) => Routed::Shell(shell::Command::Pick(v0)),
             Action::Audio(v0) => Routed::Audio(audio::Command::Audio(v0)),
@@ -642,6 +646,7 @@ impl Command {
             Routed::Settings(command) => command.effects(app),
             Routed::Shell(command) => command.effects(app),
             Routed::Speech(command) => command.effects(app),
+            Routed::StudyPlan(command) => command.effects(app),
             Routed::Tasks(command) => command.effects(app),
             Routed::Video(command) => command.effects(app),
         }
@@ -665,6 +670,7 @@ impl Command {
             Routed::Settings(command) => command.execute(app, window, cx),
             Routed::Shell(command) => command.execute(app, window, cx),
             Routed::Speech(command) => command.execute(app, window, cx),
+            Routed::StudyPlan(command) => command.execute(app, window, cx),
             Routed::Tasks(command) => command.execute(app, window, cx),
             Routed::Video(command) => command.execute(app, window, cx),
         }
@@ -745,6 +751,9 @@ pub(super) fn complete(
             cloud::Completed::LibraryRestored(v0, v1).apply(app, context, window, cx)
         }
         Outcome::Message(v0) => tasks::Completed::Message(v0).apply(app, context, window, cx),
+        Outcome::StudyPlanCreated(v0) => {
+            study_plan::Completed::Created(v0).apply(app, context, window, cx)
+        }
         Outcome::AudioSceneArt(v0) => {
             audio::Completed::AudioSceneArt(v0).apply(app, context, window, cx)
         }

@@ -703,3 +703,17 @@ pub(super) struct OcrState {
     pub(super) text: String,
     pub(super) path: Option<PathBuf>,
 }
+
+#[derive(Default)]
+pub(super) struct StudyPlanState {
+    pub(super) loaded: bool,
+    pub(super) plans: Vec<clarora_gpui::study_plan::StudyPlan>,
+    pub(super) selected_id: Option<String>,
+    pub(super) chapter_idx: usize,
+    pub(super) station_idx: usize,
+    pub(super) creating: bool,
+    pub(super) draft: clarora_gpui::study_plan::PlanGoal,
+    pub(super) notice: String,
+    pub(super) just_completed_station: Option<String>,
+    pub(super) edit_station: bool,
+}

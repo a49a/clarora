@@ -82,3 +82,4 @@ mod sentence_search_worker;
 
 mod practice_groups;
 pub mod speaking;
+pub mod study_plan;

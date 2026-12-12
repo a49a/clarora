@@ -46,6 +46,7 @@ mod settings_ui;
 mod shortcuts_ui;
 mod speaking_ui;
 mod stats_ui;
+mod study_plan_ui;
 mod subtitle_follow_ui;
 mod subtitle_text_ui;
 mod task_controller;
@@ -167,6 +168,7 @@ const PAGES: &[(&str, &str, &str)] = &[
     ("meditation", "冥想放松", "给专注留白"),
     ("settings", "设置", "AI 与存储"),
     ("sentences", "句型搜索", "搜遍音视频，逐句对照听"),
+    ("plan", "学习路线", "每日一站，按真实资料推进"),
 ];
 /// Display order only; Cmd/Ctrl+number keeps the PAGES order above.
 const NAV_ORDER: &[&str] = &[
@@ -178,6 +180,7 @@ const NAV_ORDER: &[&str] = &[
     "library",
     "pdf",
     "ocr",
+    "plan",
     "stats",
     "meditation",
     "settings",
@@ -263,6 +266,7 @@ struct AppView {
     focus_note_close_saved: Option<String>,
     reading: app_state::ReadingState,
     ocr: app_state::OcrState,
+    study_plan: app_state::StudyPlanState,
     dark: bool,
     focus: FocusHandle,
     assistant_open: bool,
@@ -409,6 +413,7 @@ impl AppView {
             focus_note_close_saved: None,
             reading: app_state::ReadingState::default(),
             ocr: app_state::OcrState::default(),
+            study_plan: app_state::StudyPlanState::default(),
             dark: cx.theme().is_dark(),
             focus: cx.focus_handle(),
             assistant_open: false,

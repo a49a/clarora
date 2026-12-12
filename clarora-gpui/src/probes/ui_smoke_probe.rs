@@ -27,6 +27,11 @@ pub(crate) fn prepare(out: &Path) -> Result<Library> {
         }),
     )?;
     lib.set_setting("last_page", "flashcard")?;
+    let plan = clarora_gpui::study_plan::build_offline_plan(
+        &lib,
+        &clarora_gpui::study_plan::PlanGoal::default(),
+    )?;
+    clarora_gpui::study_plan::store::save_plan(&lib, &plan)?;
     let now = clarora_gpui::focus_timer::now_ms() as i64;
     let mut db = lib.db()?;
     let tx = db.transaction()?;
@@ -307,6 +312,70 @@ impl Probe {
                 self.advance();
             }
             8 => {
+                app.handle(Action::Page("plan".into()), window, cx);
+                app.reload_study_plans();
+                let plan = app
+                    .active_study_plan()
+                    .cloned()
+                    .context("UI smoke fixture is missing its study plan")?;
+                let chapter_idx = app.study_plan.chapter_idx;
+                let station_idx = app.study_plan.station_idx;
+                let item_id = plan
+                    .chapters
+                    .get(chapter_idx)
+                    .and_then(|chapter| chapter.stations.get(station_idx))
+                    .and_then(|station| station.next_undone())
+                    .map(|item| item.id.clone())
+                    .context("UI smoke study plan has no next task")?;
+                app.handle(
+                    Action::StudyPlan(crate::study_plan_ui::Command::ToggleItem(item_id)),
+                    window,
+                    cx,
+                );
+                ensure!(
+                    app.study_plan.chapter_idx == chapter_idx
+                        && app.study_plan.station_idx == station_idx,
+                    "manual completion moved away before the next-station action was visible"
+                );
+                let saved = clarora_gpui::study_plan::store::list_plans(&app.lib)?
+                    .into_iter()
+                    .find(|saved| saved.id == plan.id)
+                    .context("UI smoke study plan disappeared")?;
+                ensure!(
+                    saved
+                        .chapters
+                        .get(chapter_idx)
+                        .and_then(|chapter| chapter.stations.get(station_idx))
+                        .is_some_and(|station| station.done_count() == 1),
+                    "manual completion was not persisted"
+                );
+                app.handle(Action::Page("listening".into()), window, cx);
+                app.handle(Action::Page("plan".into()), window, cx);
+                ensure!(
+                    app.page == "plan"
+                        && app.study_plan.chapter_idx == chapter_idx
+                        && app.study_plan.station_idx == station_idx,
+                    "returning from material did not reopen the same station"
+                );
+                let next = (station_idx + 1).min(
+                    plan.chapters
+                        .get(chapter_idx)
+                        .map(|chapter| chapter.stations.len().saturating_sub(1))
+                        .unwrap_or(0),
+                );
+                app.handle(
+                    Action::StudyPlan(crate::study_plan_ui::Command::SelectStation(next)),
+                    window,
+                    cx,
+                );
+                ensure!(
+                    app.study_plan.station_idx == next,
+                    "continuing to the next station did not update navigation"
+                );
+                self.note("study roadmap keeps selection and continues", app)?;
+                self.advance();
+            }
+            9 => {
                 // The full-size preview keeps the stored path (so copy works)
                 // and closing it clears the overlay.
                 app.handle(Action::Page("stats".into()), window, cx);

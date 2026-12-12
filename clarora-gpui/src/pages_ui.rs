@@ -36,6 +36,9 @@ impl AppView {
         }
         match self.page.as_str() {
             "sentences" => return self.sentence_search_view(window, cx),
+            "plan" => {
+                content = content.child(self.study_plan_view(window, cx));
+            }
             "flashcard" | "discover" => {
                 content = self.flashcard_page_view(content, window, cx);
             }
