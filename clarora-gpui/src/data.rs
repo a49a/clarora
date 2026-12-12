@@ -146,6 +146,20 @@ impl Library {
             )?;
             tx.commit()?;
         }
+        let has_note_images = {
+            let mut statement = db.prepare("PRAGMA table_info(focus_notes)")?;
+            statement
+                .query_map([], |row| row.get::<_, String>(1))?
+                .collect::<rusqlite::Result<Vec<_>>>()?
+                .iter()
+                .any(|name| name == "images")
+        };
+        if !has_note_images {
+            db.execute(
+                "ALTER TABLE focus_notes ADD COLUMN images TEXT NOT NULL DEFAULT '[]'",
+                [],
+            )?;
+        }
         tracking::install(&db)?;
         tracking::install_video_model(&db)?;
         for dir in ["media", "pdf", "models", "downloads", "recordings"] {

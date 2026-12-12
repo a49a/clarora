@@ -519,7 +519,7 @@ impl Render for Cover {
                     .max_w(px(420.))
                     .text_sm()
                     .text_center()
-                    .text_color(Hsla::from(rgb(0x7dd8b5)).opacity(0.85))
+                    .text_color(Hsla::from(rgb(0x6ab397)).opacity(0.88))
                     .child(super::focus_ui::REFOCUS_MESSAGE),
             )
             .child(

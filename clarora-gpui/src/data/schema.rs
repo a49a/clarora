@@ -203,7 +203,7 @@ pub(crate) const TABLES: &[TableSpec] = &[
     },
     TableSpec {
         name: "focus_notes",
-        columns: &["id", "created_ms", "body"],
+        columns: &["id", "created_ms", "body", "images"],
         sync_key: &["id"],
         card: None,
         media: &[],

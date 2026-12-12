@@ -253,6 +253,10 @@ struct AppView {
     focus_mode: focus_mode_ui::Mode,
     stats: app_state::StatsState,
     focus_notes: Vec<focus_notes::Note>,
+    focus_note_images: Vec<app_state::FocusNoteDraftImage>,
+    focus_note_thumbs:
+        std::cell::RefCell<std::collections::BTreeMap<String, Option<std::sync::Arc<RenderImage>>>>,
+    focus_note_preview: Option<app_state::FocusNotePreview>,
     focus_note_open: bool,
     focus_note_close_saved: Option<String>,
     reading: app_state::ReadingState,
@@ -396,6 +400,9 @@ impl AppView {
             focus_mode: focus_mode_ui::Mode::default(),
             stats: app_state::StatsState::default(),
             focus_notes,
+            focus_note_images: Vec::new(),
+            focus_note_thumbs: Default::default(),
+            focus_note_preview: None,
             focus_note_open: false,
             focus_note_close_saved: None,
             reading: app_state::ReadingState::default(),
@@ -593,15 +600,34 @@ impl AppView {
             })
             .detach();
         }
-        cx.subscribe(
-            &this.inputs[crate::InputKey::FocusNote],
-            |this, _, event, _| {
-                if matches!(event, InputEvent::Change) {
-                    this.focus_note_close_saved = None;
-                }
-            },
-        )
-        .detach();
+        {
+            let mut last_non_empty = false;
+            let mut last_over_limit = false;
+            let mut last_notify: Option<Instant> = None;
+            cx.subscribe(
+                &this.inputs[crate::InputKey::FocusNote],
+                move |this, input, event, cx| {
+                    if matches!(event, InputEvent::Change) {
+                        this.focus_note_close_saved = None;
+                        let value = input.read(cx).value();
+                        let non_empty = !value.trim().is_empty();
+                        let over_limit = value.chars().count() > focus_notes::MAX_CHARS;
+                        let state_flipped =
+                            non_empty != last_non_empty || over_limit != last_over_limit;
+                        if state_flipped
+                            || last_notify
+                                .is_none_or(|at| at.elapsed() >= Duration::from_millis(180))
+                        {
+                            last_non_empty = non_empty;
+                            last_over_limit = over_limit;
+                            last_notify = Some(Instant::now());
+                            cx.notify();
+                        }
+                    }
+                },
+            )
+            .detach();
+        }
         for key in [InputKey::SpeakingAnswerDraft, InputKey::SpeakingTargetWords] {
             cx.subscribe(&this.inputs[key], |this, _, event, cx| {
                 if matches!(event, InputEvent::Change) {
@@ -1046,7 +1072,10 @@ impl AppView {
         let picker = cx.prompt_for_paths(PathPromptOptions {
             files: !directory,
             directories: directory,
-            multiple: kind == "audio" || kind == "merge" || kind == "video",
+            multiple: kind == "audio"
+                || kind == "merge"
+                || kind == "video"
+                || kind == "focus-note-image",
             prompt: kind.ends_with("-bilingual").then(|| self.ui_lang.text(
                 "请选择双语 SRT / VTT。英西字幕先写英文，再写西语。多行英文与西语之间用单独一行 --- 分隔。",
                 "Selecciona un SRT o VTT bilingüe. En inglés y español, pon primero el inglés. Si el inglés ocupa varias líneas, separa los idiomas con una línea que contenga ---.",
@@ -1108,6 +1137,37 @@ impl AppView {
         .detach();
     }
     fn picked(&mut self, kind: &str, paths: Vec<PathBuf>) {
+        if kind == "focus-note-image" {
+            let mut added = 0;
+            let mut issues = Vec::new();
+            for path in &paths {
+                if self.focus_note_images.len() >= focus_notes::MAX_IMAGES {
+                    issues.push("最多附加 4 张图片".to_string());
+                    break;
+                }
+                let result = focus_notes::PreparedImage::from_path(path)
+                    .and_then(|image| self.add_focus_note_image(image));
+                match result {
+                    Ok(()) => added += 1,
+                    Err(error) => issues.push(format!(
+                        "{}：{error:#}",
+                        path.file_name().unwrap_or_default().to_string_lossy()
+                    )),
+                }
+            }
+            if !issues.is_empty() {
+                self.report_status(
+                    FeedbackKind::Error,
+                    format!(
+                        "已添加 {added} 张图片；{}",
+                        issues.into_iter().take(3).collect::<Vec<_>>().join("；")
+                    ),
+                );
+            } else if added > 0 {
+                self.report_status(FeedbackKind::Info, format!("已添加 {added} 张图片"));
+            }
+            return;
+        }
         let Some(path) = paths.first().cloned() else {
             return;
         };
@@ -1545,17 +1605,17 @@ impl AppView {
             .h(px(32.))
             .custom(
                 ButtonCustomVariant::new(cx)
-                    .foreground(if self.page == "listening" {
+                    .foreground(if self.page != "video" {
                         cx.theme().foreground
                     } else {
                         rgb(0xe8f0eb).into()
                     })
-                    .hover(if self.page == "listening" {
+                    .hover(if self.page != "video" {
                         cx.theme().accent
                     } else {
                         rgb(0x303c38).into()
                     })
-                    .active(if self.page == "listening" {
+                    .active(if self.page != "video" {
                         cx.theme().accent
                     } else {
                         rgb(0x41554b).into()
@@ -1572,7 +1632,7 @@ impl AppView {
         options: Vec<(String, Action, bool, bool)>,
         cx: &Context<Self>,
     ) -> impl IntoElement {
-        self.menu_control(key, label, options, false, cx)
+        self.menu_control(key, label, options, false, None, cx)
     }
     fn surface_menu(
         &self,
@@ -1581,7 +1641,19 @@ impl AppView {
         options: Vec<(String, Action, bool, bool)>,
         cx: &Context<Self>,
     ) -> impl IntoElement {
-        self.menu_control(key, label, options, true, cx)
+        self.menu_control(key, label, options, true, None, cx)
+    }
+    /// A surface menu with an explicit button style, used where the menu sits
+    /// on a colored surface that the theme does not describe (video fullscreen).
+    fn surface_menu_styled(
+        &self,
+        key: impl Into<SharedString>,
+        label: String,
+        options: Vec<(String, Action, bool, bool)>,
+        style: ButtonCustomVariant,
+        cx: &Context<Self>,
+    ) -> impl IntoElement {
+        self.menu_control(key, label, options, true, Some(style), cx)
     }
     fn menu_control(
         &self,
@@ -1589,33 +1661,38 @@ impl AppView {
         label: String,
         options: Vec<(String, Action, bool, bool)>,
         surface: bool,
+        style: Option<ButtonCustomVariant>,
         cx: &Context<Self>,
     ) -> impl IntoElement {
         let view = cx.entity().downgrade();
         let focus = self.focus.clone();
-        let theme_colors = surface || self.page == "listening" || self.page == "library";
-        let variant = ButtonCustomVariant::new(cx)
-            .foreground(if theme_colors {
-                cx.theme().foreground
-            } else {
-                rgb(0xe8f0eb).into()
-            })
-            .hover(if theme_colors {
-                cx.theme().accent
-            } else {
-                rgb(0x303c38).into()
-            })
-            .active(if theme_colors {
-                cx.theme().accent
-            } else {
-                rgb(0x41554b).into()
-            });
-        let variant = if surface {
-            variant
-                .color(cx.theme().background)
-                .border(cx.theme().border)
+        let variant = if let Some(style) = style {
+            style
         } else {
-            variant
+            let theme_colors = surface || self.page == "listening" || self.page == "library";
+            let variant = ButtonCustomVariant::new(cx)
+                .foreground(if theme_colors {
+                    cx.theme().foreground
+                } else {
+                    rgb(0xe8f0eb).into()
+                })
+                .hover(if theme_colors {
+                    cx.theme().accent
+                } else {
+                    rgb(0x303c38).into()
+                })
+                .active(if theme_colors {
+                    cx.theme().accent
+                } else {
+                    rgb(0x41554b).into()
+                });
+            if surface {
+                variant
+                    .color(cx.theme().background)
+                    .border(cx.theme().border)
+            } else {
+                variant
+            }
         };
         // The menu is transient; the checked value is rebuilt from current playback state.
         Button::new(key.into())

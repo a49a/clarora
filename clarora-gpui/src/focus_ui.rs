@@ -1,15 +1,22 @@
 use super::*;
 
 pub(super) const REFOCUS_MESSAGE: &str = "每次分神再回神都是对大脑的训练。";
+const RECENT_POPOVER_NOTES: usize = 12;
 
-fn note_html(text: &str) -> SharedString {
-    SharedString::from(format!(
-        "<p>{}</p>",
-        text.replace('&', "&amp;")
-            .replace('<', "&lt;")
-            .replace('>', "&gt;")
-            .replace('\n', "<br/>")
-    ))
+/// Muted controls for the dark video-fullscreen focus bar. `selected` marks the
+/// active toggle so the note button keeps a visible pressed state.
+fn fullscreen_bar_variant(cx: &App, selected: bool) -> ButtonCustomVariant {
+    let (color, foreground, border, hover) = if selected {
+        (0x2d4a3f, 0xe8efec, 0x6ab397, 0x345b4b)
+    } else {
+        (0x232f2b, 0xd8ddd9, 0x3a5248, 0x2d3d37)
+    };
+    ButtonCustomVariant::new(cx)
+        .color(rgb(color).into())
+        .foreground(rgb(foreground).into())
+        .border(rgb(border).into())
+        .hover(rgb(hover).into())
+        .active(rgb(0x345b4b).into())
 }
 
 impl AppView {
@@ -48,7 +55,7 @@ impl AppView {
             return self.focus_mode_button(cx);
         }
         let primary: Hsla = if self.video.fullscreen {
-            rgb(0x7dd8b5).into()
+            rgb(0x6ab397).into()
         } else {
             cx.theme().primary
         };
@@ -86,12 +93,12 @@ impl AppView {
         let fullscreen = self.video.fullscreen;
         let compact = window.viewport_size().width < px(900.);
         let foreground = if fullscreen {
-            rgb(0xe8f0eb).into()
+            rgb(0xd8ddd9).into()
         } else {
             cx.theme().foreground
         };
         let primary = if fullscreen {
-            rgb(0x7dd8b5).into()
+            rgb(0x6ab397).into()
         } else {
             cx.theme().primary
         };
@@ -119,13 +126,16 @@ impl AppView {
         } else {
             cx.theme().muted_foreground
         };
-        let inline_hint = show_refocus_hint && fullscreen && !compact;
+        let inline_hint =
+            show_refocus_hint && fullscreen && window.viewport_size().width >= px(1080.);
         let second_row_hint = show_refocus_hint && !inline_hint;
-        let row = div()
+        let bar_button = |selected: bool| fullscreen_bar_variant(cx, selected);
+        let mut controls = div()
             .flex()
             .items_center()
             .flex_wrap()
             .gap_2()
+            .min_w_0()
             .child(design::icon("meditation", primary))
             .child(div().text_sm().child(if self.timer.focus() {
                 "已专注"
@@ -139,19 +149,22 @@ impl AppView {
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(primary)
                     .child(clock(self.timer_seconds as f64)),
-            )
-            .when(self.timer.focus() && !compact, |row| {
-                row.child(
-                    div()
-                        .text_xs()
-                        .child(format!("最低目标 {} 分钟", self.timer.goal_seconds() / 60)),
-                )
-            })
-            .child(div().text_xs().child(status))
+            );
+        controls = if self.timer.focus() && !compact {
+            controls.child(div().text_xs().child(format!(
+                "最低目标 {} 分钟 · {status}",
+                self.timer.goal_seconds() / 60
+            )))
+        } else {
+            controls.child(div().text_xs().child(status))
+        };
+        controls = controls
             .when(self.timer.active_round(), |row| {
                 row.child(
                     self.button("focus-finish-round", "结束本轮", Action::FocusFinish, cx)
-                        .outline(),
+                        .outline()
+                        .h(px(32.))
+                        .when(fullscreen, |button| button.custom(bar_button(false))),
                 )
             })
             .child(
@@ -166,27 +179,42 @@ impl AppView {
                     cx,
                 )
                 .outline()
+                .h(px(32.))
+                .when(fullscreen, |button| {
+                    button.custom(bar_button(self.focus_note_open))
+                })
                 .selected(self.focus_note_open)
                 .tooltip("随时记录或查看专注想法；内容和来源都保存在本机"),
             )
             .when(self.timer.active_round(), |row| {
-                row.child(self.surface_menu(
-                    "focus-more",
-                    format!("更多 · 分心 {}", self.timer.distractions()),
-                    vec![(
-                        "记录一次分心 +1".into(),
-                        Action::FocusDistraction,
-                        false,
-                        !self.timer.active_round(),
-                    )],
-                    cx,
-                ))
-            })
+                let more = format!("更多 · 分心 {}", self.timer.distractions());
+                let options = vec![(
+                    "记录一次分心 +1".into(),
+                    Action::FocusDistraction,
+                    false,
+                    !self.timer.active_round(),
+                )];
+                row.child(if fullscreen {
+                    self.surface_menu_styled("focus-more", more, options, bar_button(false), cx)
+                        .into_any_element()
+                } else {
+                    self.surface_menu("focus-more", more, options, cx)
+                        .into_any_element()
+                })
+            });
+        let row = div()
+            .w_full()
+            .min_w_0()
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap_3()
+            .child(controls)
             .when(inline_hint, |row| {
                 row.child(
                     div()
-                        .ml_auto()
-                        .min_w_0()
+                        .flex_shrink_0()
+                        .whitespace_nowrap()
                         .text_xs()
                         .text_color(hint_color)
                         .child(REFOCUS_MESSAGE),
@@ -236,7 +264,7 @@ impl AppView {
 
     pub(super) fn focus_note_editor(
         &self,
-        window: &mut Window,
+        _window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let mut notes = div()
@@ -246,7 +274,7 @@ impl AppView {
             .gap_2()
             .max_h(px(220.))
             .overflow_y_scroll();
-        for note in self.focus_notes.iter() {
+        for note in self.focus_notes.iter().take(RECENT_POPOVER_NOTES) {
             let time = chrono::DateTime::from_timestamp_millis(note.created_ms as i64)
                 .map(|date| {
                     date.with_timezone(&chrono::Local)
@@ -268,30 +296,33 @@ impl AppView {
                             .text_color(cx.theme().muted_foreground)
                             .child(time),
                     )
-                    .child({
-                        let body = note.body.clone();
-                        div()
-                            .on_mouse_down(
-                                MouseButton::Left,
-                                cx.listener(move |this, event: &MouseDownEvent, window, cx| {
-                                    if event.click_count == 2 {
-                                        this.handle(
-                                            Action::CopySelection(body.clone()),
-                                            window,
-                                            cx,
-                                        );
-                                    }
-                                }),
-                            )
-                            .child(
-                                TextView::html(
-                                    SharedString::from(format!("focus-recent-note-{}", note.id)),
-                                    note_html(&note.body),
-                                    window,
-                                    cx,
+                    .when(!note.body.trim().is_empty(), |card| {
+                        card.child({
+                            let body = note.body.clone();
+                            div()
+                                .on_mouse_down(
+                                    MouseButton::Left,
+                                    cx.listener(move |this, event: &MouseDownEvent, window, cx| {
+                                        if event.click_count == 2 {
+                                            this.handle(
+                                                Action::CopySelection(body.clone()),
+                                                window,
+                                                cx,
+                                            );
+                                        }
+                                    }),
                                 )
-                                .selectable(true),
-                            )
+                                .child(
+                                    div()
+                                        .text_sm()
+                                        .line_height(relative(1.5))
+                                        .text_color(cx.theme().foreground)
+                                        .child(note.body.clone()),
+                                )
+                        })
+                    })
+                    .when(!note.images.is_empty(), |card| {
+                        card.child(self.focus_note_image_strip("focus-recent-image", note, cx))
                     })
                     .child(
                         div()
@@ -306,7 +337,8 @@ impl AppView {
                                     cx,
                                 )
                                 .small()
-                                .outline(),
+                                .outline()
+                                .disabled(note.body.trim().is_empty()),
                             )
                             .child(
                                 self.button(
@@ -321,9 +353,26 @@ impl AppView {
                     ),
             );
         }
+        if self.focus_notes.len() > RECENT_POPOVER_NOTES {
+            notes = notes.child(
+                div()
+                    .text_xs()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(format!(
+                        "仅显示最近 {} 条，全部 {} 条可在「统计 → 专注训练」查看",
+                        RECENT_POPOVER_NOTES,
+                        self.focus_notes.len()
+                    )),
+            );
+        }
         let body = self.value(crate::InputKey::FocusNote, cx);
         let length = body.chars().count();
         let over_limit = length > focus_notes::MAX_CHARS;
+        let at_image_limit = self.focus_note_images.len() >= focus_notes::MAX_IMAGES;
+        let mut drafts = div().flex().items_start().gap_2().flex_wrap();
+        for (index, draft) in self.focus_note_images.iter().enumerate() {
+            drafts = drafts.child(self.focus_note_draft_tile(index, draft.thumb.clone(), cx));
+        }
         div()
             .id("focus-note-editor")
             .w_full()
@@ -339,6 +388,9 @@ impl AppView {
             .flex_col()
             .gap_2()
             .child(Input::new(&self.inputs[crate::InputKey::FocusNote]).h(px(84.)))
+            .when(!self.focus_note_images.is_empty(), |editor| {
+                editor.child(drafts)
+            })
             .child(
                 div()
                     .flex()
@@ -346,9 +398,34 @@ impl AppView {
                     .gap_2()
                     .flex_wrap()
                     .child(
+                        self.button(
+                            "focus-note-paste-image",
+                            "粘贴截图",
+                            Action::FocusNotePasteImage,
+                            cx,
+                        )
+                        .small()
+                        .ghost()
+                        .disabled(at_image_limit),
+                    )
+                    .child(
+                        self.button(
+                            "focus-note-add-image",
+                            "添加图片",
+                            Action::Pick("focus-note-image".into()),
+                            cx,
+                        )
+                        .small()
+                        .ghost()
+                        .disabled(at_image_limit),
+                    )
+                    .child(
                         self.button("focus-note-save", "保存想法", Action::FocusNoteSave, cx)
                             .primary()
-                            .disabled(body.trim().is_empty() || over_limit),
+                            .disabled(
+                                (body.trim().is_empty() && self.focus_note_images.is_empty())
+                                    || over_limit,
+                            ),
                     )
                     .child(div().text_xs().text_color(if over_limit {
                         cx.theme().danger
@@ -363,7 +440,7 @@ impl AppView {
                         div()
                             .text_xs()
                             .text_color(cx.theme().muted_foreground)
-                            .child("保存后可在「统计 → 专注训练」查看；未保存内容会在关闭应用时自动收录"),
+                            .child("最多 4 张图片，单张不超过 15 MB；保存后可在「统计 → 专注训练」查看"),
                     ),
             )
             .when(!self.focus_notes.is_empty(), |view| {
@@ -371,10 +448,208 @@ impl AppView {
                     div()
                         .text_xs()
                         .text_color(cx.theme().muted_foreground)
-                        .child("最近记录 · 双击整条想法可复制"),
+                        .child("最近记录 · 双击文字可复制，点击图片放大或右键复制"),
                 )
                 .child(notes)
             })
+            .capture_action::<gpui_component::input::Paste>(cx.listener(
+                |this, _: &gpui_component::input::Paste, window, cx| {
+                    if this.focus_note_clipboard_has_image(cx) {
+                        this.handle(Action::FocusNotePasteImage, window, cx);
+                        cx.stop_propagation();
+                    }
+                },
+            ))
+            .into_any_element()
+    }
+
+    fn focus_note_draft_tile(
+        &self,
+        index: usize,
+        thumb: Option<std::sync::Arc<RenderImage>>,
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        let mut tile = div()
+            .id(("focus-note-draft-image", index))
+            .relative()
+            .w(px(56.))
+            .h(px(56.))
+            .rounded_md()
+            .overflow_hidden()
+            .border_1()
+            .border_color(cx.theme().border)
+            .bg(cx.theme().muted);
+        tile = match thumb {
+            Some(image) => tile.child(img(image).size_full().object_fit(ObjectFit::Cover)),
+            None => tile.child(
+                div()
+                    .size_full()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .text_xs()
+                    .text_color(cx.theme().muted_foreground)
+                    .child("图片缺失"),
+            ),
+        };
+        tile.child(
+            div()
+                .id(("focus-note-draft-remove", index))
+                .absolute()
+                .top(px(1.))
+                .right(px(1.))
+                .size(px(18.))
+                .rounded_full()
+                .flex()
+                .items_center()
+                .justify_center()
+                .bg(cx.theme().background.opacity(0.92))
+                .text_color(cx.theme().foreground)
+                .cursor_pointer()
+                .text_xs()
+                .child("×")
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this, _, window, cx| {
+                        this.handle(Action::FocusNoteRemoveImage(index), window, cx);
+                        cx.notify();
+                    }),
+                ),
+        )
+        .into_any_element()
+    }
+
+    fn focus_note_image_strip(
+        &self,
+        prefix: &'static str,
+        note: &focus_notes::Note,
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        let mut strip = div().flex().items_center().gap_2().flex_wrap();
+        for (index, stored) in note.images.iter().enumerate() {
+            let thumb = self.focus_note_thumbnail(stored);
+            let target = stored.clone();
+            let copy_target = stored.clone();
+            let mut tile = div()
+                .id((SharedString::from(format!("{prefix}-{}", note.id)), index))
+                .w(px(56.))
+                .h(px(56.))
+                .rounded_md()
+                .overflow_hidden()
+                .border_1()
+                .border_color(cx.theme().border)
+                .bg(cx.theme().muted)
+                .cursor_pointer()
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this, _, window, cx| {
+                        this.handle(Action::FocusNotePreview(target.clone()), window, cx);
+                    }),
+                )
+                // Right click copies in one step; the overlay stays untouched so
+                // trained users skip the preview entirely.
+                .on_mouse_down(
+                    MouseButton::Right,
+                    cx.listener(move |this, _, window, cx| {
+                        this.handle(Action::FocusNoteCopyImage(copy_target.clone()), window, cx);
+                    }),
+                );
+            tile = match thumb {
+                Some(image) => tile.child(img(image).size_full().object_fit(ObjectFit::Cover)),
+                None => tile.child(
+                    div()
+                        .size_full()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .text_xs()
+                        .text_color(cx.theme().muted_foreground)
+                        .child("图片缺失"),
+                ),
+            };
+            strip = strip.child(tile);
+        }
+        strip.into_any_element()
+    }
+
+    fn focus_note_thumbnail(&self, stored: &str) -> Option<std::sync::Arc<RenderImage>> {
+        if let Some(cached) = self.focus_note_thumbs.borrow().get(stored) {
+            return cached.clone();
+        }
+        let image = focus_notes::render_stored(&self.lib, stored, Some(160)).ok();
+        self.focus_note_thumbs
+            .borrow_mut()
+            .insert(stored.to_owned(), image.clone());
+        image
+    }
+
+    pub(crate) fn add_focus_note_image(&mut self, image: focus_notes::PreparedImage) -> Result<()> {
+        ensure!(
+            self.focus_note_images.len() < focus_notes::MAX_IMAGES,
+            "单条想法最多附加 4 张图片"
+        );
+        let thumb = focus_notes::thumbnail(&image.bytes).ok();
+        self.focus_note_images
+            .push(app_state::FocusNoteDraftImage { image, thumb });
+        Ok(())
+    }
+
+    pub(super) fn focus_note_preview_overlay(&self, cx: &Context<Self>) -> AnyElement {
+        let Some(preview) = &self.focus_note_preview else {
+            return div().into_any_element();
+        };
+        div()
+            .id("focus-note-preview")
+            .absolute()
+            .inset_0()
+            .occlude()
+            .flex()
+            .items_center()
+            .justify_center()
+            .bg(rgba(0x050807e6))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, window, cx| {
+                    this.handle(Action::FocusNotePreviewClose, window, cx);
+                    cx.notify();
+                }),
+            )
+            .child(
+                img(preview.image.clone())
+                    .max_w(relative(0.92))
+                    .max_h(relative(0.92))
+                    .object_fit(ObjectFit::Contain),
+            )
+            .child(
+                div()
+                    .absolute()
+                    .top(px(16.))
+                    .right(px(16.))
+                    .flex()
+                    .items_center()
+                    .gap_3()
+                    // Copying must not reach the preview backdrop's close
+                    // handler, which fires on any click.
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|_, _, _, cx| cx.stop_propagation()),
+                    )
+                    .child(
+                        self.button(
+                            "focus-note-preview-copy",
+                            "复制图片",
+                            Action::FocusNoteCopyImage(preview.stored.clone()),
+                            cx,
+                        )
+                        .primary(),
+                    )
+                    .child(
+                        div()
+                            .text_sm()
+                            .text_color(rgb(0xe8efec))
+                            .child("点击背景或按 Esc 关闭"),
+                    ),
+            )
             .into_any_element()
     }
 
@@ -484,7 +759,7 @@ impl AppView {
 
     pub(super) fn focus_training(
         &self,
-        window: &mut Window,
+        _window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let mut view = panel(cx)
@@ -592,35 +867,39 @@ impl AppView {
                                     .text_color(cx.theme().muted_foreground)
                                     .child(time),
                             )
-                            .child({
-                                let body = note.body.clone();
-                                div()
-                                    .on_mouse_down(
-                                        MouseButton::Left,
-                                        cx.listener(
-                                            move |this, event: &MouseDownEvent, window, cx| {
-                                                if event.click_count == 2 {
-                                                    this.handle(
-                                                        Action::CopySelection(body.clone()),
-                                                        window,
-                                                        cx,
-                                                    );
-                                                }
-                                            },
-                                        ),
-                                    )
-                                    .child(
-                                        TextView::html(
-                                            SharedString::from(format!(
-                                                "focus-note-body-{}",
-                                                note.id
-                                            )),
-                                            note_html(&note.body),
-                                            window,
-                                            cx,
+                            .when(!note.body.trim().is_empty(), |card| {
+                                card.child({
+                                    let body = note.body.clone();
+                                    div()
+                                        .on_mouse_down(
+                                            MouseButton::Left,
+                                            cx.listener(
+                                                move |this, event: &MouseDownEvent, window, cx| {
+                                                    if event.click_count == 2 {
+                                                        this.handle(
+                                                            Action::CopySelection(body.clone()),
+                                                            window,
+                                                            cx,
+                                                        );
+                                                    }
+                                                },
+                                            ),
                                         )
-                                        .selectable(true),
-                                    )
+                                        .child(
+                                            div()
+                                                .text_sm()
+                                                .line_height(relative(1.5))
+                                                .text_color(cx.theme().foreground)
+                                                .child(note.body.clone()),
+                                        )
+                                })
+                            })
+                            .when(!note.images.is_empty(), |card| {
+                                card.child(self.focus_note_image_strip(
+                                    "focus-stats-image",
+                                    note,
+                                    cx,
+                                ))
                             }),
                     )
                     .child(
@@ -631,7 +910,8 @@ impl AppView {
                             cx,
                         )
                         .small()
-                        .outline(),
+                        .outline()
+                        .disabled(note.body.trim().is_empty()),
                     )
                     .child(
                         self.button(

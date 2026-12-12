@@ -58,6 +58,8 @@ pub mod writing_format;
 
 pub mod clip_marks;
 
+pub mod clipboard_image;
+
 pub mod timer_chimes;
 
 pub mod subtitle_selection;

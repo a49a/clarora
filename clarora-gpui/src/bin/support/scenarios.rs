@@ -66,6 +66,9 @@ data_loader::run(output, results)
     "--focus-timer-only",0,0 => {
 focus_timer::run(output, results)
     },
+    "--focus-notes-images-only",0,0 => {
+focus_notes_images::run(output, results)
+    },
     "--credential-mode-only",0,0 => {
 Library::open(output.join("credential-mode-source"))
             .and_then(|lib| credential_mode::run(&lib, results))

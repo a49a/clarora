@@ -15,6 +15,15 @@ pub(super) struct AudioClipReview {
     pub(super) index: usize,
     pub(super) started: Instant,
 }
+pub(super) struct FocusNoteDraftImage {
+    pub(super) image: clarora_gpui::focus_notes::PreparedImage,
+    pub(super) thumb: Option<std::sync::Arc<RenderImage>>,
+}
+pub(super) struct FocusNotePreview {
+    /// Library-relative path, kept so the preview can copy the image.
+    pub(super) stored: String,
+    pub(super) image: std::sync::Arc<RenderImage>,
+}
 pub(super) struct AudioState {
     pub(super) library: audio_library::State,
     pub(super) rename_subscription: Option<Subscription>,

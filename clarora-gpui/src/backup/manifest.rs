@@ -411,8 +411,18 @@ pub(super) fn map_media(
             let mut payload: Value = serde_json::from_str(&text(row, "payload"))?;
             if let Some(path) = payload["audio"]["path"].as_str() {
                 payload["audio"]["path"] = json!(map(path)?);
-                row.insert("payload".into(), json!(payload.to_string()));
             }
+            row.insert("payload".into(), json!(payload.to_string()));
+        }
+    }
+    if let Some(rows) = data.get_mut("focus_notes") {
+        for row in rows {
+            let images = crate::focus_notes::images_for_map(row)?;
+            let mut mapped = Vec::with_capacity(images.len());
+            for image in images {
+                mapped.push(map(&image)?);
+            }
+            crate::focus_notes::set_images(row, &mapped)?;
         }
     }
     Ok(())
@@ -572,6 +582,7 @@ pub(super) fn collect_cancellable(
         origins,
         library: Some(library),
     };
+    crate::focus_notes::absolutize_images(&mut manifest.data, &lib.root)?;
     let mut paths = BTreeMap::new();
     let mut refs: HashMap<PathBuf, String> = HashMap::new();
     let mut sources = BTreeMap::new();
@@ -690,6 +701,9 @@ pub fn validate(manifest: &mut Manifest) -> Result<()> {
                 && !row.get("note").is_some_and(|value| value.is_string())
             {
                 row.insert("note".into(), json!(""));
+            }
+            if table == "focus_notes" && !row.get("images").is_some_and(|value| value.is_string()) {
+                row.insert("images".into(), json!("[]"));
             }
             ensure!(
                 columns.iter().all(|col| row

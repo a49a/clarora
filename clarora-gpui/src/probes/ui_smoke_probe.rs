@@ -3,6 +3,7 @@
 //! handler smoke, not mouse/keyboard/visual acceptance.
 use crate::*;
 use clarora_gpui::assistant::{Reference, ReferenceKind};
+use std::io::Cursor;
 
 const PAGES: &[&str] = &[
     "flashcard",
@@ -46,6 +47,15 @@ pub(crate) fn prepare(out: &Path) -> Result<Library> {
         rusqlite::params![now - 60 * 60_000, 25 * 60_000, 12 * 60_000],
     )?;
     tx.commit()?;
+    // A note with an image so the preview command path is exercised with a real
+    // library-relative media file.
+    let image = {
+        let image = image::RgbaImage::from_pixel(8, 8, image::Rgba([40, 120, 200, 255]));
+        let mut png = Cursor::new(Vec::new());
+        image.write_to(&mut png, image::ImageFormat::Png)?;
+        focus_notes::PreparedImage::from_bytes(png.into_inner())?
+    };
+    focus_notes::save_with_images(&lib, "UI smoke 图片想法", &[image], now as u64)?;
     Ok(lib)
 }
 
@@ -294,6 +304,30 @@ impl Probe {
                 app.assistant.pending_auto_background = false;
                 app.assistant.draft_initialized = true;
                 app.persist_assistant_references()?;
+                self.advance();
+            }
+            8 => {
+                // The full-size preview keeps the stored path (so copy works)
+                // and closing it clears the overlay.
+                app.handle(Action::Page("stats".into()), window, cx);
+                let stored = app
+                    .focus_notes
+                    .iter()
+                    .find_map(|note| note.images.first().cloned())
+                    .context("UI smoke fixture is missing a focus-note image")?;
+                app.handle(Action::FocusNotePreview(stored.clone()), window, cx);
+                ensure!(
+                    app.focus_note_preview
+                        .as_ref()
+                        .is_some_and(|preview| preview.stored == stored),
+                    "focus note preview did not keep its stored image path"
+                );
+                app.handle(Action::FocusNotePreviewClose, window, cx);
+                ensure!(
+                    app.focus_note_preview.is_none(),
+                    "focus note preview did not close"
+                );
+                self.note("focus note preview keeps its path and closes", app)?;
                 self.advance();
             }
             _ => {

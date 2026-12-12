@@ -159,12 +159,20 @@ impl AppView {
         }
         let note = self.value(crate::InputKey::FocusNote, cx);
         let note = note.trim();
-        if !note.is_empty() && self.focus_note_close_saved.as_deref() != Some(note) {
-            match focus_notes::save(&self.lib, note, focus_timer::now_ms()) {
+        if (!note.is_empty() || !self.focus_note_images.is_empty())
+            && self.focus_note_close_saved.as_deref() != Some(note)
+        {
+            let images: Vec<_> = self
+                .focus_note_images
+                .iter()
+                .map(|draft| draft.image.clone())
+                .collect();
+            match focus_notes::save_with_images(&self.lib, note, &images, focus_timer::now_ms()) {
                 Ok(saved) => {
                     self.focus_note_close_saved = Some(note.to_owned());
                     self.focus_notes.insert(0, saved);
                     self.focus_notes.truncate(100);
+                    self.focus_note_images.clear();
                 }
                 Err(error) => {
                     self.report_status(

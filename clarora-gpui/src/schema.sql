@@ -43,7 +43,8 @@ CREATE INDEX IF NOT EXISTS focus_segments_round ON focus_segments(round_id, star
 CREATE TABLE IF NOT EXISTS focus_notes (
     id TEXT PRIMARY KEY,
     created_ms INTEGER NOT NULL,
-    body TEXT NOT NULL
+    body TEXT NOT NULL,
+    images TEXT NOT NULL DEFAULT '[]'
 );
 
 CREATE INDEX IF NOT EXISTS focus_notes_created ON focus_notes(created_ms DESC);

@@ -202,6 +202,11 @@ pub(super) enum Action {
     FocusNoteToggle,
     FocusNoteSave,
     FocusNoteDelete(String),
+    FocusNotePasteImage,
+    FocusNoteRemoveImage(usize),
+    FocusNotePreview(String),
+    FocusNotePreviewClose,
+    FocusNoteCopyImage(String),
     Shortcuts,
     SaveAi,
     SaveAiProfile,
@@ -503,6 +508,15 @@ impl From<Action> for Command {
             Action::FocusNoteToggle => Routed::Focus(focus::Command::FocusNoteToggle),
             Action::FocusNoteSave => Routed::Focus(focus::Command::FocusNoteSave),
             Action::FocusNoteDelete(id) => Routed::Focus(focus::Command::FocusNoteDelete(id)),
+            Action::FocusNotePasteImage => Routed::Focus(focus::Command::FocusNotePasteImage),
+            Action::FocusNoteRemoveImage(index) => {
+                Routed::Focus(focus::Command::FocusNoteRemoveImage(index))
+            }
+            Action::FocusNotePreview(path) => Routed::Focus(focus::Command::FocusNotePreview(path)),
+            Action::FocusNotePreviewClose => Routed::Focus(focus::Command::FocusNotePreviewClose),
+            Action::FocusNoteCopyImage(path) => {
+                Routed::Focus(focus::Command::FocusNoteCopyImage(path))
+            }
             Action::Shortcuts => Routed::Shell(shell::Command::Shortcuts),
             Action::SaveAi => Routed::Settings(settings::Command::SaveAi),
             Action::SaveTranscription => Routed::Settings(settings::Command::SaveTranscription),

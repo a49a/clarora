@@ -9,9 +9,45 @@ impl Drop for ClipboardImageGuard {
     }
 }
 
-enum ClipboardSource {
+pub(super) enum ClipboardSource {
     Bytes(Vec<u8>),
     Path(PathBuf),
+}
+
+/// Read the first usable image from the system clipboard. Raw screenshots come
+/// back as bytes; copied image files are returned as paths. Plain text-only
+/// clipboards yield `None` so normal text paste keeps working.
+pub(super) fn clipboard_image(cx: &gpui::App) -> Option<ClipboardSource> {
+    let item = cx.read_from_clipboard();
+    let native_paths = native_clipboard_paths();
+    let mut source = None;
+    if let Some(item) = item.as_ref() {
+        if let Some(image) = item.entries().iter().find_map(|entry| match entry {
+            gpui::ClipboardEntry::Image(image) => Some(image.bytes.clone()),
+            _ => None,
+        }) {
+            source = Some(ClipboardSource::Bytes(image));
+        } else {
+            let text_paths = item
+                .text()
+                .map(|text| clipboard_image_paths(&text))
+                .unwrap_or_default();
+            if let Some(path) = text_paths
+                .into_iter()
+                .chain(native_paths.iter().cloned())
+                .find(|path| supported_image_path(path) && path.is_file())
+            {
+                source = Some(ClipboardSource::Path(path));
+            }
+        }
+    }
+    source.or_else(|| {
+        native_paths
+            .into_iter()
+            .find(|path| supported_image_path(path) && path.is_file())
+            .map(ClipboardSource::Path)
+            .or_else(|| native_clipboard_image().map(ClipboardSource::Bytes))
+    })
 }
 
 fn supported_image_path(path: &Path) -> bool {
@@ -271,38 +307,8 @@ impl Command {
                 );
                 const MAX_BYTES: u64 = 30 * 1024 * 1024;
                 const MAX_PIXELS: u64 = 40_000_000;
-                let item = cx.read_from_clipboard();
-                let native_paths = native_clipboard_paths();
-                let mut source = None;
-                if let Some(item) = item.as_ref() {
-                    if let Some(image) = item.entries().iter().find_map(|entry| match entry {
-                        gpui::ClipboardEntry::Image(image) => Some(image.bytes.clone()),
-                        _ => None,
-                    }) {
-                        ensure!(image.len() as u64 <= MAX_BYTES, "剪贴板图片超过 30 MB");
-                        source = Some(ClipboardSource::Bytes(image));
-                    } else {
-                        let text_paths = item
-                            .text()
-                            .map(|text| clipboard_image_paths(&text))
-                            .unwrap_or_default();
-                        if let Some(path) = text_paths
-                            .into_iter()
-                            .chain(native_paths.iter().cloned())
-                            .find(|path| supported_image_path(path) && path.is_file())
-                        {
-                            source = Some(ClipboardSource::Path(path));
-                        }
-                    }
-                }
-                if source.is_none() {
-                    source = native_paths
-                        .into_iter()
-                        .find(|path| supported_image_path(path) && path.is_file())
-                        .map(ClipboardSource::Path)
-                        .or_else(|| native_clipboard_image().map(ClipboardSource::Bytes));
-                }
-                let source = source.context("剪贴板中没有图片。请复制截图或图片文件后再试")?;
+                let source =
+                    clipboard_image(cx).context("剪贴板中没有图片。请复制截图或图片文件后再试")?;
                 // Reading a file, checking dimensions before full decode, and
                 // PNG encoding all happen inside the cancellable background
                 // task; the UI thread only inspects the clipboard entry.

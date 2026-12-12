@@ -397,6 +397,9 @@ pub(super) fn run(
             }
             crate::clip_marks::map_sources(&mut manifest.data, &clip_mapping)?;
         }
+        // Note images are materialized as absolute local paths above; rows keep
+        // relative media references like the local database does.
+        crate::focus_notes::relativize_images(&mut manifest.data, &lib.root)?;
         {
             let old_selected = crate::video_library::Collection::from_settings(
                 &crate::video_library::Collection::saved_settings(&tx)?,

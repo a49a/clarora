@@ -58,6 +58,8 @@ mod fixtures;
 mod flashcard_resume;
 #[path = "support/focus_mode_native.rs"]
 mod focus_mode_native;
+#[path = "support/focus_notes_images.rs"]
+mod focus_notes_images;
 #[path = "support/focus_timer.rs"]
 mod focus_timer;
 #[path = "support/gpu_memory.rs"]
@@ -407,6 +409,7 @@ fn run(output: &Path, results: &mut Vec<Value>) -> Result<()> {
     diagnostic_entry::native(&root, results)?;
     asr_models::run(&Library::open(root.join("asr-model-fixtures"))?, results)?;
     focus_timer::run(&root, results)?;
+    focus_notes_images::run(&root, results)?;
     flashcard_resume::run(&root, results)?;
     focus_mode_native::run(&root, results)?;
     playback_session_native::run(&root, results)?;

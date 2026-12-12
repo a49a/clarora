@@ -16,6 +16,17 @@ impl Render for AppView {
                 images.extend(self.reading.pdf_image.clone());
             }
         }
+        images.extend(
+            self.focus_note_images
+                .iter()
+                .filter_map(|draft| draft.thumb.clone()),
+        );
+        images.extend(
+            self.focus_note_preview
+                .iter()
+                .map(|preview| preview.image.clone()),
+        );
+        images.extend(self.focus_note_thumbs.borrow().values().flatten().cloned());
         self.rendered_images.retain(images, window, cx);
         self.subtitle_text.borrow_mut().begin_frame();
         let ui = self.ui_lang;
@@ -212,6 +223,25 @@ impl Render for AppView {
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
                 this.handle_global_key_down(event, window, cx);
             }))
+            // The "Clarora" context binds Cmd/Ctrl+C to transcript copy and a
+            // focused input can claim it too. While an image preview is open,
+            // copy that image instead of letting those handlers win.
+            .capture_action(
+                cx.listener(|this, _: &CopyTranscriptSelection, window, cx| {
+                    if this.focus_note_preview.is_some() {
+                        this.copy_focus_note_preview(window, cx);
+                        cx.stop_propagation();
+                    }
+                }),
+            )
+            .capture_action(
+                cx.listener(|this, _: &gpui_component::input::Copy, window, cx| {
+                    if this.focus_note_preview.is_some() {
+                        this.copy_focus_note_preview(window, cx);
+                        cx.stop_propagation();
+                    }
+                }),
+            )
             .when(navigation_progress > 0., |view| {
                 view.child(
                     div()
@@ -250,6 +280,9 @@ impl Render for AppView {
             })
             .when(self.focus_note_open, |view| {
                 view.child(self.focus_note_overlay(window, cx))
+            })
+            .when(self.focus_note_preview.is_some(), |view| {
+                view.child(self.focus_note_preview_overlay(cx))
             })
             .children(self.selection_offer(window, cx))
             .children(self.feedback_view(window, cx))
@@ -339,6 +372,9 @@ impl AppView {
         }
         root.when(self.focus_note_open, |view| {
             view.child(self.focus_note_overlay(window, cx))
+        })
+        .when(self.focus_note_preview.is_some(), |view| {
+            view.child(self.focus_note_preview_overlay(cx))
         })
         .children(selection)
         .children(self.feedback_view(window, cx))
@@ -847,6 +883,22 @@ impl AppView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.focus_note_preview.is_some() && event.keystroke.key == "escape" {
+            self.handle(Action::FocusNotePreviewClose, window, cx);
+            cx.stop_propagation();
+            return;
+        }
+        if self.focus_note_preview.is_some()
+            && event.keystroke.key == "c"
+            && !event.keystroke.modifiers.alt
+            && !event.keystroke.modifiers.shift
+            && (event.keystroke.modifiers.control
+                || (cfg!(target_os = "macos") && event.keystroke.modifiers.platform))
+        {
+            self.copy_focus_note_preview(window, cx);
+            cx.stop_propagation();
+            return;
+        }
         if self.handle_card_study_key(event, window, cx) {
             cx.stop_propagation();
             return;

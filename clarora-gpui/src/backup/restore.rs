@@ -262,8 +262,16 @@ fn prune_stage(lib: &Library, stage: &Path) {
         for entry in entries.flatten() {
             let path = entry.path();
             let value = path.to_string_lossy();
-            if path.is_file() && !references(&data, &value, 0) && !references(&settings, &value, 0)
-            {
+            let relative = path
+                .strip_prefix(&lib.root)
+                .ok()
+                .map(|path| path.to_string_lossy().replace('\\', "/"));
+            let referenced = references(&data, &value, 0)
+                || references(&settings, &value, 0)
+                || relative.as_ref().is_some_and(|relative| {
+                    references(&data, relative, 0) || references(&settings, relative, 0)
+                });
+            if path.is_file() && !referenced {
                 let sidecar_base = path.file_name().and_then(|name| {
                     name.to_str()
                         .and_then(|name| name.strip_suffix(".clarora-video-source.json"))
@@ -337,6 +345,9 @@ fn merge_snapshot_tx(
     if let Some(library) = &mut library {
         prepare_library(lib, tx, &mut data, library, cancel)?;
     }
+    // Restore/import materialize attachments by absolute path; notes keep
+    // library-relative media references so moving the library stays valid.
+    crate::focus_notes::relativize_images(&mut data, &lib.root)?;
     let data = &data;
     let mut mapping: HashMap<(String, String), String> = HashMap::new();
     let mut imported = 0;
@@ -1266,6 +1277,10 @@ pub fn import_sqlite(lib: &Library, path: &Path) -> Result<usize> {
     let mut paths: HashMap<String, String> = HashMap::new();
     let mut adopted: Vec<PathBuf> = Vec::new();
     let result = (|| {
+        // Legacy SQLite stores note images relative to its own library root.
+        if let Some(root) = path.parent() {
+            crate::focus_notes::absolutize_images(&mut data, root)?;
+        }
         map_media(&mut data, |uri| {
             if let Some(path) = paths.get(uri) {
                 return Ok(path.clone());

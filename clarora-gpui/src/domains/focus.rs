@@ -1,6 +1,27 @@
 //! Focus commands own their action effects and execution.
 use super::*;
 
+impl AppView {
+    /// Intercept Cmd/Ctrl+V before the focused text input consumes it only when
+    /// the clipboard holds an image. Plain text paste continues untouched.
+    pub(crate) fn focus_note_clipboard_has_image(&self, cx: &gpui::App) -> bool {
+        super::speech::clipboard_image(cx).is_some()
+    }
+
+    /// Copy the image currently shown in the full-size preview. Callers use it
+    /// from the overlay button and the Cmd/Ctrl+C interception while the
+    /// preview stays open.
+    pub(crate) fn copy_focus_note_preview(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(stored) = self
+            .focus_note_preview
+            .as_ref()
+            .map(|preview| preview.stored.clone())
+        {
+            self.handle(Action::FocusNoteCopyImage(stored), window, cx);
+        }
+    }
+}
+
 pub(super) enum Command {
     Timer(u64),
     TimerPause,
@@ -15,6 +36,11 @@ pub(super) enum Command {
     FocusNoteToggle,
     FocusNoteSave,
     FocusNoteDelete(String),
+    FocusNotePasteImage,
+    FocusNoteRemoveImage(usize),
+    FocusNotePreview(String),
+    FocusNotePreviewClose,
+    FocusNoteCopyImage(String),
 }
 impl Command {
     pub(super) fn effects(&self, app: &AppView) -> Effects {
@@ -122,14 +148,61 @@ impl Command {
                     app.inputs[crate::InputKey::FocusNote]
                         .update(cx, |input, cx| input.focus(window, cx));
                 } else {
+                    app.focus_note_preview = None;
                     window.focus(&app.focus);
                 }
             }
+            Command::FocusNotePasteImage => {
+                ensure!(
+                    app.focus_note_images.len() < focus_notes::MAX_IMAGES,
+                    "单条想法最多附加 4 张图片"
+                );
+                let source = super::speech::clipboard_image(cx)
+                    .context("剪贴板中没有图片。请复制截图或图片文件后再试")?;
+                let image = match source {
+                    super::speech::ClipboardSource::Bytes(bytes) => {
+                        focus_notes::PreparedImage::from_bytes(bytes)?
+                    }
+                    super::speech::ClipboardSource::Path(path) => {
+                        focus_notes::PreparedImage::from_path(&path)?
+                    }
+                };
+                app.add_focus_note_image(image)?;
+                app.report_status(FeedbackKind::Info, "已添加图片".into());
+            }
+            Command::FocusNoteRemoveImage(index) => {
+                if index < app.focus_note_images.len() {
+                    app.focus_note_images.remove(index);
+                }
+            }
+            Command::FocusNotePreview(path) => {
+                let image = focus_notes::render_stored(&app.lib, &path, None)?;
+                app.focus_note_preview = Some(app_state::FocusNotePreview {
+                    stored: path,
+                    image,
+                });
+                window.focus(&app.focus);
+            }
+            Command::FocusNotePreviewClose => {
+                app.focus_note_preview = None;
+                window.focus(&app.focus);
+            }
+            Command::FocusNoteCopyImage(path) => {
+                focus_notes::copy_image(&app.lib, &path)?;
+                app.report_status(FeedbackKind::Info, "已复制图片到剪贴板".into());
+            }
             Command::FocusNoteSave => {
                 let body = app.value(crate::InputKey::FocusNote, cx);
-                let note = focus_notes::save(&app.lib, &body, now)?;
+                let images: Vec<_> = app
+                    .focus_note_images
+                    .iter()
+                    .map(|draft| draft.image.clone())
+                    .collect();
+                let note = focus_notes::save_with_images(&app.lib, &body, &images, now)?;
                 app.focus_notes.insert(0, note);
                 app.focus_notes.truncate(100);
+                app.focus_note_images.clear();
+                app.focus_note_preview = None;
                 app.set(crate::InputKey::FocusNote, "", window, cx);
                 app.report_status(
                     FeedbackKind::Info,
@@ -142,6 +215,9 @@ impl Command {
                     .iter()
                     .find(|note| note.id == id)
                     .map(|note| {
+                        if note.body.trim().is_empty() {
+                            return format!("{} 张图片", note.images.len());
+                        }
                         let body: String = note.body.chars().take(120).collect();
                         if body.chars().count() < note.body.chars().count() {
                             format!("{body}…")
@@ -176,6 +252,7 @@ impl Command {
                                 match focus_notes::delete(&this.lib, &id) {
                                     Ok(()) => {
                                         this.focus_notes.retain(|note| note.id != id);
+                                        this.focus_note_thumbs.borrow_mut().clear();
                                         this.report_status(
                                             FeedbackKind::Info,
                                             "已删除这条想法".into(),
