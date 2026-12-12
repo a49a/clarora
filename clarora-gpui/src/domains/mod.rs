@@ -39,6 +39,18 @@ pub(super) enum Action {
     AudioTools,
     AudioNote,
     AudioNoteSave,
+    AudioAnnotate,
+    AudioAnnotationView(String, Point<Pixels>),
+    AudioAnnotationEdit(String, Option<Point<Pixels>>),
+    AudioAnnotationSave,
+    AudioAnnotationCancel,
+    AudioAnnotationDelete(String),
+    AudioAnnotationFlashcard(String),
+    AudioAnnotationsCopyMarkdown,
+    AudioSceneArtGenerate,
+    AudioSceneArtToggle,
+    AudioSceneArtCopy,
+    AudioSceneArtDelete,
     AudioFont(u8),
     AudioCurrent,
     AudioFollow,
@@ -310,6 +322,28 @@ impl From<Action> for Command {
             Action::AudioTools => Routed::Audio(audio::Command::AudioTools),
             Action::AudioNote => Routed::Audio(audio::Command::AudioNote),
             Action::AudioNoteSave => Routed::Audio(audio::Command::AudioNoteSave),
+            Action::AudioAnnotate => Routed::Audio(audio::Command::AudioAnnotate),
+            Action::AudioAnnotationView(v0, v1) => {
+                Routed::Audio(audio::Command::AudioAnnotationView(v0, v1))
+            }
+            Action::AudioAnnotationEdit(v0, v1) => {
+                Routed::Audio(audio::Command::AudioAnnotationEdit(v0, v1))
+            }
+            Action::AudioAnnotationSave => Routed::Audio(audio::Command::AudioAnnotationSave),
+            Action::AudioAnnotationCancel => Routed::Audio(audio::Command::AudioAnnotationCancel),
+            Action::AudioAnnotationDelete(v0) => {
+                Routed::Audio(audio::Command::AudioAnnotationDelete(v0))
+            }
+            Action::AudioAnnotationFlashcard(v0) => {
+                Routed::Audio(audio::Command::AudioAnnotationFlashcard(v0))
+            }
+            Action::AudioAnnotationsCopyMarkdown => {
+                Routed::Audio(audio::Command::AudioAnnotationsCopyMarkdown)
+            }
+            Action::AudioSceneArtGenerate => Routed::Audio(audio::Command::AudioSceneArtGenerate),
+            Action::AudioSceneArtToggle => Routed::Audio(audio::Command::AudioSceneArtToggle),
+            Action::AudioSceneArtCopy => Routed::Audio(audio::Command::AudioSceneArtCopy),
+            Action::AudioSceneArtDelete => Routed::Audio(audio::Command::AudioSceneArtDelete),
             Action::AudioFont(v0) => Routed::Audio(audio::Command::AudioFont(v0)),
             Action::AudioCurrent => Routed::Audio(audio::Command::AudioCurrent),
             Action::AudioFollow => Routed::Audio(audio::Command::AudioFollow),
@@ -711,6 +745,9 @@ pub(super) fn complete(
             cloud::Completed::LibraryRestored(v0, v1).apply(app, context, window, cx)
         }
         Outcome::Message(v0) => tasks::Completed::Message(v0).apply(app, context, window, cx),
+        Outcome::AudioSceneArt(v0) => {
+            audio::Completed::AudioSceneArt(v0).apply(app, context, window, cx)
+        }
         Outcome::ClipSaved => audio::Completed::ClipSaved.apply(app, context, window, cx),
         Outcome::AudioDirectoryImported(v0) => {
             audio::Completed::AudioDirectoryImported(v0).apply(app, context, window, cx)

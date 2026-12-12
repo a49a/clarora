@@ -399,6 +399,7 @@ fn merge_snapshot_tx(
             let old = text(&row, "id");
             if table == "ai_records" {
                 crate::clip_marks::map_audio(&mut row, &mapping)?;
+                crate::annotations::map_audio(&mut row, &mapping)?;
                 crate::audio_tools::map_record(&mut row, &mapping)?;
             }
             let mut existing = None;

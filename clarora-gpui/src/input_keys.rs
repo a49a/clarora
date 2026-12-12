@@ -13,6 +13,7 @@ pub(crate) enum InputKey {
     LibraryGroups,
     LibraryName,
     AudioNote,
+    AudioAnnotation,
     LibraryAudioName,
     Group,
     VideoGroupName,
@@ -52,12 +53,13 @@ pub(crate) enum InputKey {
 }
 
 impl InputKey {
-    const ALL: [Self; 41] = [
+    const ALL: [Self; 42] = [
         Self::Search,
         Self::LibrarySearch,
         Self::LibraryGroups,
         Self::LibraryName,
         Self::AudioNote,
+        Self::AudioAnnotation,
         Self::LibraryAudioName,
         Self::Group,
         Self::VideoGroupName,
@@ -114,6 +116,14 @@ impl InputKey {
                     "Notas, objetivos o vocabulario…",
                 ),
                 true,
+                false,
+            ),
+            Self::AudioAnnotation => (
+                ui.text(
+                    "写下批注，Enter 保存",
+                    "Escribe una nota. Intro para guardar",
+                ),
+                false,
                 false,
             ),
             Self::LibraryAudioName => (ui.text("音频名称", "Nombre del audio"), false, false),

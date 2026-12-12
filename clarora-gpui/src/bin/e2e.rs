@@ -1,6 +1,8 @@
 //! End-to-end library workflows using real SQLite, ZIP, filesystem, processes and HTTP.
 #[path = "support/ai_completion.rs"]
 mod ai_completion;
+#[path = "support/annotations.rs"]
+mod annotations;
 #[path = "support/asr_models.rs"]
 mod asr_models;
 #[path = "support/asr_pauses.rs"]
@@ -423,6 +425,7 @@ fn run(output: &Path, results: &mut Vec<Value>) -> Result<()> {
     #[cfg(debug_assertions)]
     chatgpt::run(&lib, results)?;
     assistant::run(&lib, results)?;
+    annotations::run(&root, results)?;
     network_proxy::run(&root, results)?;
     chat_controller::run(&lib, results)?;
     data_loader::run(&root, results)?;

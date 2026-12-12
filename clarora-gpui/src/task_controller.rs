@@ -4,6 +4,7 @@ pub(super) enum Outcome {
     CredentialMode(bool),
     LibraryRestored(usize, video_library::Collection),
     Message(String),
+    AudioSceneArt(Box<clarora_gpui::audio_scene_art::SceneArt>),
     ClipSaved,
     VideoClipSaved,
     Issue(String),

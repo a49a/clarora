@@ -285,6 +285,10 @@ impl Render for AppView {
                 view.child(self.focus_note_preview_overlay(cx))
             })
             .children(self.selection_offer(window, cx))
+            .when(self.page == "listening", |view| {
+                view.children(self.annotation_editor_view(window, cx))
+                    .children(self.annotation_bubble_view(window, cx))
+            })
             .children(self.feedback_view(window, cx))
             .children(self.video_part_confirmation_view(window, cx))
             .children(Root::render_dialog_layer(window, cx))
@@ -591,7 +595,14 @@ impl AppView {
         }))
         .on_mouse_down(
             MouseButton::Left,
-            cx.listener(|this, _, _, _| this.subtitle_text.borrow_mut().block_click = false),
+            cx.listener(|this, _, _, _| {
+                this.subtitle_text.borrow_mut().block_click = false;
+                // Any background click dismisses the lightweight annotation
+                // bubble; the editor keeps focus until saved or cancelled.
+                if this.audio.annotation_bubble.is_some() {
+                    this.audio.annotation_bubble = None;
+                }
+            }),
         )
         .on_action(cx.listener(|this, _: &ToggleFloatingWindow, window, cx| {
             this.toggle_floating_window(window, cx);
@@ -896,6 +907,14 @@ impl AppView {
                 || (cfg!(target_os = "macos") && event.keystroke.modifiers.platform))
         {
             self.copy_focus_note_preview(window, cx);
+            cx.stop_propagation();
+            return;
+        }
+        if self.page == "listening"
+            && event.keystroke.key == "escape"
+            && (self.audio.annotation_editor.is_some() || self.audio.annotation_bubble.is_some())
+        {
+            self.handle(Action::AudioAnnotationCancel, window, cx);
             cx.stop_propagation();
             return;
         }

@@ -569,6 +569,20 @@ impl AppView {
             .child(div().flex_1())
             .child(
                 self.button(
+                    "audio-annotations-markdown",
+                    ui.text("复制 Markdown", "Copiar Markdown"),
+                    Action::AudioAnnotationsCopyMarkdown,
+                    cx,
+                )
+                .ghost()
+                .icon(Icon::default().path("ui/copy.svg"))
+                .tooltip(ui.text(
+                    "复制整篇总结与时间轴批注为 Markdown",
+                    "Copia el resumen y las notas de la línea de tiempo en Markdown",
+                )),
+            )
+            .child(
+                self.button(
                     "audio-note-close",
                     ui.text("收起", "Ocultar"),
                     Action::AudioNote,
@@ -599,10 +613,24 @@ impl AppView {
                     .min_h_0()
                     .overflow_y_scroll()
                     .p_5()
-                    .child(self.field(
-                        crate::InputKey::AudioNote,
-                        ui.text("这条音频的笔记内容", "Notas para este audio"),
-                    )),
+                    .flex()
+                    .flex_col()
+                    .gap_5()
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(cx.theme().muted_foreground)
+                                    .child(ui.text("整篇总结", "Resumen completo")),
+                            )
+                            .child(Input::new(&self.inputs[crate::InputKey::AudioNote])),
+                    )
+                    .child(self.audio_annotations_section(cx)),
             )
             .child(
                 div()
@@ -643,6 +671,8 @@ impl AppView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        self.sync_audio_scene_art();
+        self.sync_audio_annotations();
         let ui = self.ui_lang;
         let mut audios = self
             .audio
@@ -718,11 +748,31 @@ impl AppView {
         available: bool,
         cx: &mut Context<Self>,
     ) -> Div {
-        let group_starred = self.audio.audios.iter().any(|r| {
-            text(r, "practice_id") == self.audio.practice_id
-                && self.audio.library.starred.contains(&text(r, "id"))
-        });
+        let group_starred = self
+            .audio
+            .audios
+            .iter()
+            .filter(|r| {
+                text(r, "practice_id") == self.audio.practice_id
+                    && self.audio.library.starred.contains(&text(r, "id"))
+            })
+            .count();
         let current_starred = self.audio.library.starred.contains(&self.audio.current_id);
+        let star = design::star_accent(cx);
+        let review_label: SharedString = match ui {
+            UiLang::Zh => match (self.audio.starred_review, group_starred) {
+                (true, 0) => "只看星标 ✓".into(),
+                (true, n) => format!("只看星标 · {n} ✓").into(),
+                (false, 0) => "只看星标".into(),
+                (false, n) => format!("只看星标 ({n})").into(),
+            },
+            UiLang::Es => match (self.audio.starred_review, group_starred) {
+                (true, 0) => "Solo favoritas ✓".into(),
+                (true, n) => format!("Solo favoritas · {n} ✓").into(),
+                (false, 0) => "Solo favoritas".into(),
+                (false, n) => format!("Solo favoritas ({n})").into(),
+            },
+        };
         let index = audios
             .iter()
             .position(|r| text(r, "id") == self.audio.current_id);
@@ -792,7 +842,11 @@ impl AppView {
                 )
                 .small()
                 .ghost()
-                .selected(current_starred)
+                .text_color(if current_starred {
+                    star
+                } else {
+                    cx.theme().muted_foreground
+                })
                 .tooltip(if current_starred {
                     ui.text("取消当前音频的星标", "Quitar la estrella del audio")
                 } else {
@@ -803,25 +857,29 @@ impl AppView {
                 })
                 .disabled(!available),
             )
+            .child(div().w(px(1.)).h(px(16.)).bg(cx.theme().border))
             .child(
                 self.button(
                     "audio-starred-review",
-                    if self.audio.starred_review {
-                        ui.text("★ 星标复习 ✓", "★ Repasar favoritos ✓")
-                    } else {
-                        ui.text("★ 星标复习", "★ Repasar favoritos")
-                    },
+                    review_label,
                     Action::AudioStarredReview,
                     cx,
                 )
                 .small()
-                .outline()
-                .selected(self.audio.starred_review)
-                .tooltip(ui.text(
-                    "只在本练习组的星标音频之间切换",
-                    "Ir solo a audios favoritos de este grupo",
-                ))
-                .disabled(!self.audio.starred_review && !group_starred),
+                .when(self.audio.starred_review, |b| b.primary())
+                .when(!self.audio.starred_review, |b| b.outline())
+                .tooltip(if self.audio.starred_review {
+                    ui.text(
+                        "退出星标筛选，恢复本练习组的全部音频",
+                        "Salir del filtro y ver todo el grupo",
+                    )
+                } else {
+                    ui.text(
+                        "只显示并切换本练习组的已星标音频",
+                        "Ver y cambiar solo los audios destacados de este grupo",
+                    )
+                })
+                .disabled(!self.audio.starred_review && group_starred == 0),
             )
             .child(
                 div()
@@ -888,9 +946,23 @@ impl AppView {
                 self.button(
                     "audio-note",
                     if self.audio.note_open {
-                        ui.text("收起笔记", "Ocultar notas")
+                        match (ui, self.audio.annotations.is_empty()) {
+                            (UiLang::Zh, true) => "收起笔记".to_string(),
+                            (UiLang::Es, true) => "Ocultar notas".to_string(),
+                            (UiLang::Zh, false) => {
+                                format!("收起笔记 · {}", self.audio.annotations.len())
+                            }
+                            (UiLang::Es, false) => {
+                                format!("Ocultar notas · {}", self.audio.annotations.len())
+                            }
+                        }
+                    } else if self.audio.annotations.is_empty() {
+                        ui.text("笔记", "Notas").to_string()
                     } else {
-                        ui.text("笔记", "Notas")
+                        match ui {
+                            UiLang::Zh => format!("笔记 · {}", self.audio.annotations.len()),
+                            UiLang::Es => format!("Notas · {}", self.audio.annotations.len()),
+                        }
                     },
                     Action::AudioNote,
                     cx,
@@ -923,8 +995,148 @@ impl AppView {
                 "audio-study",
                 audios.len(),
                 cx,
-            )));
+            )))
+            .when_some(self.audio_scene_art_card(cx), |v, card| {
+                v.child(div().px_4().pb_3().child(card))
+            });
         header
+    }
+
+    fn sync_audio_scene_art(&mut self) {
+        if self.audio.scene_art_audio_id == self.audio.current_id {
+            return;
+        }
+        self.audio.scene_art_audio_id = self.audio.current_id.clone();
+        self.audio.scene_art =
+            clarora_gpui::audio_scene_art::load(&self.lib, &self.audio.current_id)
+                .ok()
+                .flatten()
+                .and_then(|art| {
+                    let parsed =
+                        clarora_gpui::audio_scene_art::parse_safe_pixel_svg(&art.svg).ok()?;
+                    Some((art, parsed))
+                });
+    }
+
+    fn audio_scene_art_card(&self, cx: &Context<Self>) -> Option<AnyElement> {
+        if !self.audio.scene_art_open {
+            return None;
+        }
+        let (art, parsed) = self.audio.scene_art.as_ref()?;
+        let ui = self.ui_lang;
+        let busy = self.tasks.foreground.is_running();
+        let keywords = div()
+            .flex()
+            .flex_wrap()
+            .gap_1p5()
+            .children(art.keywords.iter().map(|kw| {
+                div()
+                    .px_2()
+                    .py_0p5()
+                    .rounded_md()
+                    .bg(cx.theme().background)
+                    .border_1()
+                    .border_color(cx.theme().border)
+                    .text_xs()
+                    .child(if kw.zh.is_empty() {
+                        kw.en.clone()
+                    } else {
+                        format!("{} · {}", kw.en, kw.zh)
+                    })
+            }));
+        Some(
+            div()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap_3()
+                .p_3()
+                .rounded_xl()
+                .bg(cx.theme().muted)
+                .border_1()
+                .border_color(cx.theme().border)
+                .child(
+                    div()
+                        .w(px(144.))
+                        .h(px(108.))
+                        .flex_none()
+                        .rounded_lg()
+                        .border_1()
+                        .border_color(cx.theme().border)
+                        .overflow_hidden()
+                        .child(pixel_art::svg_scene_canvas(parsed.clone()).size_full()),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .flex_1()
+                        .min_w(px(180.))
+                        .gap_2()
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .gap_2()
+                                .child(
+                                    div()
+                                        .text_sm()
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .child(format!("🎨 {}", art.caption)),
+                                )
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .gap_1()
+                                        .child(
+                                            self.button(
+                                                "audio-scene-art-regen",
+                                                ui.text("重绘", "Regenerar"),
+                                                Action::AudioSceneArtGenerate,
+                                                cx,
+                                            )
+                                            .xsmall()
+                                            .outline()
+                                            .disabled(busy),
+                                        )
+                                        .child(
+                                            self.button(
+                                                "audio-scene-art-copy",
+                                                ui.text("复制 SVG", "Copiar SVG"),
+                                                Action::AudioSceneArtCopy,
+                                                cx,
+                                            )
+                                            .xsmall()
+                                            .ghost(),
+                                        )
+                                        .child(
+                                            self.button(
+                                                "audio-scene-art-hide",
+                                                ui.text("收起", "Ocultar"),
+                                                Action::AudioSceneArtToggle,
+                                                cx,
+                                            )
+                                            .xsmall()
+                                            .ghost(),
+                                        )
+                                        .child(
+                                            self.button(
+                                                "audio-scene-art-delete",
+                                                ui.text("删除", "Eliminar"),
+                                                Action::AudioSceneArtDelete,
+                                                cx,
+                                            )
+                                            .xsmall()
+                                            .ghost(),
+                                        ),
+                                ),
+                        )
+                        .when(!art.keywords.is_empty(), |v| v.child(keywords)),
+                )
+                .into_any_element(),
+        )
     }
 
     fn audio_study_transcript(&self, ui: UiLang, cx: &mut Context<Self>) -> AnyElement {
@@ -1157,6 +1369,14 @@ impl AppView {
                         )
                     })
                     .flatten();
+                let (original, _) = subtitles::languages(std::slice::from_ref(cue));
+                let word_spans = clarora_gpui::annotations::word_char_spans(&original);
+                let cue_marks = this
+                    .audio
+                    .annotation_placements
+                    .get(&i)
+                    .map(Vec::as_slice)
+                    .unwrap_or_default();
                 let mut line = div().flex().flex_wrap().gap_x_1().gap_y_1().items_center();
                 for (j, word) in subtitles::words(cue).into_iter().enumerate() {
                     let current = active
@@ -1170,9 +1390,24 @@ impl AppView {
                                 )
                         })
                     });
+                    let annotation = cue_marks
+                        .iter()
+                        .find(|(range, _)| {
+                            word_spans.get(j).is_some_and(|span| {
+                                span.start < range.end && span.end > range.start
+                            })
+                        })
+                        .and_then(|(_, index)| this.audio.annotations.get(*index));
+                    let annotation_id = annotation.map(|annotation| annotation.id.clone());
                     let saved = this.saved_at(true, word.start, word.end);
                     let is_saved = !saved.is_empty();
-                    let tip = if is_saved {
+                    let tip = if let Some(annotation) = annotation {
+                        Some(format!(
+                            "{}：{}",
+                            ui.text("批注", "Nota"),
+                            annotation.note.trim()
+                        ))
+                    } else if is_saved {
                         Some(ui.text("已加入闪卡 · 右键管理收藏复习；左键定位播放或选取片段", "Guardado como tarjeta. Clic para reproducir o seleccionar el fragmento, clic derecho para gestionarlo.").into())
                     } else {
                         marked.map(|p| format!("{} · {}", p.text, p.translation))
@@ -1202,6 +1437,9 @@ impl AppView {
                             .when(is_saved, |v| v.underline().text_color(cx.theme().primary))
                             .when(marked.is_some(), |v| {
                                 v.border_b_2().border_color(rgb(0xd8a947))
+                            })
+                            .when(annotation_id.is_some(), |v| {
+                                v.border_b_2().border_color(design::annotation_accent(cx))
                             })
                             .when_some(tip, |v, tip| {
                                 v.tooltip(move |window, cx| {
@@ -1237,16 +1475,21 @@ impl AppView {
                                     cx.stop_propagation();
                                     return;
                                 }
-                                this.handle(
-                                    Action::Word(
-                                        word.start,
-                                        word.end,
-                                        word.text.clone(),
-                                        event.modifiers().shift,
-                                    ),
-                                    window,
-                                    cx,
-                                );
+                                let action = annotation_id
+                                    .clone()
+                                    .filter(|_| {
+                                        !this.audio.clip_mode && !event.modifiers().shift
+                                    })
+                                    .map(|id| Action::AudioAnnotationView(id, event.position()))
+                                    .unwrap_or_else(|| {
+                                        Action::Word(
+                                            word.start,
+                                            word.end,
+                                            word.text.clone(),
+                                            event.modifiers().shift,
+                                        )
+                                    });
+                                this.handle(action, window, cx);
                             })),
                     );
                 }
@@ -1346,141 +1589,139 @@ impl AppView {
             .child(
                 div()
                     .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .flex_shrink_0()
+                            .child(
+                                self.player_icon(
+                                    "audio-back5",
+                                    "rewind",
+                                    match ui {
+                                        UiLang::Zh => format!("后退 {SEEK_STEP} 秒"),
+                                        UiLang::Es => format!("Retroceder {SEEK_STEP} s"),
+                                    },
+                                    Action::Seek(-SEEK_STEP),
+                                    cx,
+                                )
+                                .disabled(!available),
+                            )
+                            .child(
+                                self.player_icon(
+                                    "audio-play",
+                                    "play",
+                                    if self.media.snapshot.eof {
+                                        ui.text("重播 · 空格", "Volver a reproducir · Espacio")
+                                    } else if self.media.snapshot.paused {
+                                        ui.text("播放 · 空格", "Reproducir · Espacio")
+                                    } else {
+                                        ui.text("暂停 · 空格", "Pausar · Espacio")
+                                    },
+                                    Action::Play,
+                                    cx,
+                                )
+                                .icon(Icon::new(IconName::ChevronDown).path(
+                                    if self.media.snapshot.paused {
+                                        "ui/play.svg"
+                                    } else {
+                                        "ui/pause.svg"
+                                    },
+                                ))
+                                .w(px(40.))
+                                .h(px(40.))
+                                .rounded_full()
+                                .primary()
+                                .disabled(!available),
+                            )
+                            .child(
+                                self.player_icon(
+                                    "audio-forward5",
+                                    "forward",
+                                    match ui {
+                                        UiLang::Zh => format!("前进 {SEEK_STEP} 秒"),
+                                        UiLang::Es => format!("Avanzar {SEEK_STEP} s"),
+                                    },
+                                    Action::Seek(SEEK_STEP),
+                                    cx,
+                                )
+                                .disabled(!available),
+                            )
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .font_family("ui-monospace")
+                                    .text_color(cx.theme().muted_foreground)
+                                    .child(if available {
+                                        format!(
+                                            "{} / {}",
+                                            clock(self.media.snapshot.position),
+                                            clock(self.media.snapshot.duration)
+                                        )
+                                    } else {
+                                        "00:00 / 00:00".into()
+                                    }),
+                            )
+                            .child(self.study_speed_menu(
+                                "audio-speed",
+                                &[0.6, 0.7, 0.8, 0.9, 1., 1.2, 1.25, 1.5, 2.],
+                                cx,
+                            )),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .items_center()
+                            .justify_end()
+                            .gap_2()
+                            .when(self.audio.repeat_mode.is_sentence(), |v| {
+                                v.child(
+                                    self.transport_button(
+                                        "audio-previous-sentence",
+                                        ui.text("上一句", "Frase anterior"),
+                                        Action::AudioSentence(-1),
+                                        cx,
+                                    )
+                                    .disabled(!self.audio_seek_step_enabled())
+                                    .tooltip(ui.text("上一句字幕 · ←", "Subtítulo anterior · ←")),
+                                )
+                                .child(
+                                    self.transport_button(
+                                        "audio-next-sentence",
+                                        ui.text("下一句", "Frase siguiente"),
+                                        Action::AudioSentence(1),
+                                        cx,
+                                    )
+                                    .disabled(!self.audio_seek_step_enabled())
+                                    .tooltip(ui.text("下一句字幕 · →", "Subtítulo siguiente · →")),
+                                )
+                            })
+                            .child(self.player_menu(
+                                "audio-repeat",
+                                format!("{} ▾", self.audio_repeat_label()),
+                                repeat,
+                                cx,
+                            ))
+                            .child(self.study_volume_control(
+                                "audio-mute",
+                                ui.text("静音 / 恢复音量", "Silenciar o activar sonido"),
+                                false,
+                                cx,
+                            )),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
                     .items_center()
                     .gap_2()
-                    .flex_wrap()
-                    .child(
-                        self.player_icon(
-                            "audio-back5",
-                            "rewind",
-                            match ui {
-                                UiLang::Zh => format!("后退 {SEEK_STEP} 秒"),
-                                UiLang::Es => format!("Retroceder {SEEK_STEP} s"),
-                            },
-                            Action::Seek(-SEEK_STEP),
-                            cx,
-                        )
-                        .disabled(!available),
-                    )
-                    .child(
-                        self.player_icon(
-                            "audio-play",
-                            "play",
-                            if self.media.snapshot.eof {
-                                ui.text("重播 · 空格", "Volver a reproducir · Espacio")
-                            } else if self.media.snapshot.paused {
-                                ui.text("播放 · 空格", "Reproducir · Espacio")
-                            } else {
-                                ui.text("暂停 · 空格", "Pausar · Espacio")
-                            },
-                            Action::Play,
-                            cx,
-                        )
-                        .icon(Icon::new(IconName::ChevronDown).path(
-                            if self.media.snapshot.paused {
-                                "ui/play.svg"
-                            } else {
-                                "ui/pause.svg"
-                            },
-                        ))
-                        .w(px(40.))
-                        .h(px(40.))
-                        .rounded_full()
-                        .primary()
-                        .disabled(!available),
-                    )
-                    .child(
-                        self.player_icon(
-                            "audio-forward5",
-                            "forward",
-                            match ui {
-                                UiLang::Zh => format!("前进 {SEEK_STEP} 秒"),
-                                UiLang::Es => format!("Avanzar {SEEK_STEP} s"),
-                            },
-                            Action::Seek(SEEK_STEP),
-                            cx,
-                        )
-                        .disabled(!available),
-                    )
-                    .child(div().text_xs().child(if available {
-                        format!(
-                            "{} / {}",
-                            clock(self.media.snapshot.position),
-                            clock(self.media.snapshot.duration)
-                        )
-                    } else {
-                        "00:00 / 00:00".into()
-                    }))
-                    .child(self.study_speed_menu(
-                        "audio-speed",
-                        &[0.6, 0.7, 0.8, 0.9, 1., 1.2, 1.25, 1.5, 2.],
-                        cx,
-                    ))
-                    .child(div().flex_1())
-                    .child(
-                        self.transport_button(
-                            "audio-previous-sentence",
-                            if self.audio.repeat_mode.is_sentence() {
-                                ui.text("上一句", "Frase anterior").to_string()
-                            } else {
-                                match ui {
-                                    UiLang::Zh => format!("后退 {SEEK_STEP} 秒"),
-                                    UiLang::Es => format!("Retroceder {SEEK_STEP} s"),
-                                }
-                            },
-                            if self.audio.repeat_mode.is_sentence() {
-                                Action::AudioSentence(-1)
-                            } else {
-                                Action::Seek(-SEEK_STEP)
-                            },
-                            cx,
-                        )
-                        .disabled(!self.audio_seek_step_enabled())
-                        .tooltip(if self.audio.repeat_mode.is_sentence() {
-                            ui.text("上一句字幕 · ←", "Subtítulo anterior · ←")
-                                .to_string()
-                        } else {
-                            match ui {
-                                UiLang::Zh => format!("后退 {SEEK_STEP} 秒 · ←"),
-                                UiLang::Es => format!("Retroceder {SEEK_STEP} s · ←"),
-                            }
-                        }),
-                    )
-                    .child(
-                        self.transport_button(
-                            "audio-next-sentence",
-                            if self.audio.repeat_mode.is_sentence() {
-                                ui.text("下一句", "Frase siguiente").to_string()
-                            } else {
-                                match ui {
-                                    UiLang::Zh => format!("前进 {SEEK_STEP} 秒"),
-                                    UiLang::Es => format!("Avanzar {SEEK_STEP} s"),
-                                }
-                            },
-                            if self.audio.repeat_mode.is_sentence() {
-                                Action::AudioSentence(1)
-                            } else {
-                                Action::Seek(SEEK_STEP)
-                            },
-                            cx,
-                        )
-                        .disabled(!self.audio_seek_step_enabled())
-                        .tooltip(if self.audio.repeat_mode.is_sentence() {
-                            ui.text("下一句字幕 · →", "Subtítulo siguiente · →")
-                                .to_string()
-                        } else {
-                            match ui {
-                                UiLang::Zh => format!("前进 {SEEK_STEP} 秒 · →"),
-                                UiLang::Es => format!("Avanzar {SEEK_STEP} s · →"),
-                            }
-                        }),
-                    )
-                    .child(self.player_menu(
-                        "audio-repeat",
-                        format!("{} ▾", self.audio_repeat_label()),
-                        repeat,
-                        cx,
-                    ))
                     .child(
                         self.button(
                             "audio-clip-mode",
@@ -1492,6 +1733,7 @@ impl AppView {
                             Action::AudioClipMode,
                             cx,
                         )
+                        .small()
                         .selected(self.audio.clip_mode)
                         .disabled(!available || self.audio.blind.enabled),
                     )
@@ -1517,6 +1759,7 @@ impl AppView {
                                     Action::AudioReview,
                                     cx,
                                 )
+                                .small()
                                 .selected(self.audio.review.is_some())
                                 .disabled(!available || self.audio.blind.enabled),
                             )
@@ -1537,80 +1780,121 @@ impl AppView {
                             },
                             cx,
                         )
+                        .small()
                         .ghost()
                         .disabled(
                             self.tasks.foreground.is_running()
                                 || self.audio.cues.is_empty()
                                 || self.audio.blind.enabled,
                         ),
-                    )
-                    .child(self.study_volume_control(
-                        "audio-mute",
-                        ui.text("静音 / 恢复音量", "Silenciar o activar sonido"),
-                        false,
-                        cx,
-                    )),
+                    ),
             );
         if self.audio.clip_mode && !self.audio.blind.enabled {
             footer = footer.child(
                 div()
                     .flex()
-                    .gap_2()
-                    .items_center()
-                    .flex_wrap()
+                    .flex_col()
+                    .gap_1p5()
+                    .rounded_lg()
+                    .bg(cx.theme().muted)
+                    .border_1()
+                    .border_color(cx.theme().border)
+                    .px_3()
+                    .py_2()
                     .child(
-                        self.button(
-                            "audio-mark-a",
-                            self.study_loop_mark_label(
-                                true,
-                                "A ▶ ",
-                                ui.text("起点", "Inicio"),
-                                clip_clock,
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .items_center()
+                            .justify_between()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_wrap()
+                                    .items_center()
+                                    .gap_1p5()
+                                    .child(
+                                        self.button(
+                                            "audio-mark-a",
+                                            self.study_loop_mark_label(
+                                                true,
+                                                "A ▶ ",
+                                                ui.text("起点", "Inicio"),
+                                                clip_clock,
+                                            ),
+                                            Action::Mark(true),
+                                            cx,
+                                        )
+                                        .small()
+                                        .text_color(clip_selection_ui::edge_color(true)),
+                                    )
+                                    .child(
+                                        self.button(
+                                            "audio-mark-b",
+                                            self.study_loop_mark_label(
+                                                false,
+                                                "◀ B ",
+                                                ui.text("终点", "Fin"),
+                                                clip_clock,
+                                            ),
+                                            Action::Mark(false),
+                                            cx,
+                                        )
+                                        .small()
+                                        .text_color(clip_selection_ui::edge_color(false)),
+                                    )
+                                    .child(
+                                        self.button(
+                                            "audio-clear-ab",
+                                            ui.text("清除", "Borrar"),
+                                            Action::VideoClearLoop,
+                                            cx,
+                                        )
+                                        .ghost()
+                                        .small(),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap_2()
+                                    .flex_shrink_0()
+                                    .child(
+                                        self.button(
+                                            "audio-clip-editor",
+                                            if self.audio.tools_open {
+                                                ui.text("收起编辑", "Cerrar edición")
+                                            } else {
+                                                ui.text("编辑片段", "Editar fragmento")
+                                            },
+                                            Action::AudioTools,
+                                            cx,
+                                        )
+                                        .small(),
+                                    )
+                                    .child(
+                                        self.button(
+                                            "audio-save-clip",
+                                            ui.text("保存为闪卡", "Guardar como tarjeta"),
+                                            Action::Clip,
+                                            cx,
+                                        )
+                                        .primary()
+                                        .small()
+                                        .disabled(!valid || self.tasks.foreground.is_running()),
+                                    ),
                             ),
-                            Action::Mark(true),
-                            cx,
-                        )
-                        .text_color(clip_selection_ui::edge_color(true)),
-                    )
-                    .child(
-                        self.button(
-                            "audio-mark-b",
-                            self.study_loop_mark_label(
-                                false,
-                                "◀ B ",
-                                ui.text("终点", "Fin"),
-                                clip_clock,
-                            ),
-                            Action::Mark(false),
-                            cx,
-                        )
-                        .text_color(clip_selection_ui::edge_color(false)),
-                    )
-                    .child(
-                        self.button("audio-clear-ab", ui.text("清除", "Borrar"), Action::VideoClearLoop, cx)
-                            .ghost(),
                     )
                     .child(
                         div()
-                            .flex_1()
                             .text_xs()
                             .text_color(cx.theme().muted_foreground)
-                            .child(ui.text("点击单词选片段；Shift 点击扩展，拖动波形 A/B 调整", "Haz clic en palabras para seleccionar un fragmento. Mayús + clic amplía la selección. Arrastra A y B para ajustar.")),
-                    )
-                    .child(self.button(
-                        "audio-clip-editor",
-                        if self.audio.tools_open {
-                            ui.text("收起编辑", "Cerrar edición")
-                        } else {
-                            ui.text("编辑片段", "Editar fragmento")
-                        },
-                        Action::AudioTools,
-                        cx,
-                    ))
-                    .child(
-                        self.button("audio-save-clip", ui.text("保存为闪卡", "Guardar como tarjeta"), Action::Clip, cx)
-                            .primary()
-                            .disabled(!valid || self.tasks.foreground.is_running()),
+                            .child(ui.text(
+                                "点击单词选片段 · Shift 扩展 · 拖动波形 A/B 调整",
+                                "Clic en palabras · Mayús amplía · Arrastra A y B en la onda",
+                            )),
                     ),
             );
             if self.audio.tools_open {
@@ -1628,129 +1912,171 @@ impl AppView {
         if self.page == "video" {
             return self.video_controls(cx);
         }
+        let snapshot = &self.media.snapshot;
+        let card = self.current_card();
+        let card_active = card.as_ref().is_some_and(|c| {
+            matches!(
+                self.media.session.owner(),
+                Some(PlaybackOwner::Card { kind, id })
+                    if c.kind == kind.as_str() && c.id == id.as_str()
+            ) && self.media.session.path.as_deref() == Some(Path::new(&c.media))
+        });
+        let (clip_start, clip_end) = card
+            .as_ref()
+            .filter(|c| c.end > c.start && c.end > 0.)
+            .map(|c| (c.start.max(0.), c.end))
+            .unwrap_or((
+                0.,
+                if card_active {
+                    snapshot.duration.max(0.)
+                } else {
+                    0.
+                },
+            ));
+        let span = (clip_end - clip_start).max(0.);
+        let rel_pos = if card_active && span > 0. {
+            (snapshot.position - clip_start).clamp(0., span)
+        } else {
+            0.
+        };
+        let fraction = if card_active && span > 0. {
+            (rel_pos / span).clamp(0., 1.) as f32
+        } else {
+            0.
+        };
+        let at_end = card_active && (snapshot.eof || (span > 0. && rel_pos >= span - 0.15));
+        let playing = card_active && !snapshot.paused && !snapshot.eof;
+        let play_tooltip = if playing {
+            ui.text("暂停", "Pausar")
+        } else if at_end {
+            ui.text("重新播放本卡音频", "Volver a reproducir")
+        } else {
+            ui.text("播放本卡音频", "Reproducir audio")
+        };
+
+        let bounds_cell = self.media.card_bar_bounds.clone();
+        let primary = cx.theme().primary;
+        let rail_color = cx.theme().border;
+        let can_seek = card_active && span > 0.;
+
         div()
             .flex()
-            .flex_col()
+            .flex_wrap()
+            .items_center()
             .gap_3()
-            .p_4()
-            .rounded_lg()
+            .px_4()
+            .py_2p5()
+            .rounded_xl()
             .bg(cx.theme().muted)
+            .border_1()
+            .border_color(cx.theme().border)
             .child(
-                div()
-                    .flex()
-                    .gap_2()
-                    .flex_wrap()
-                    .items_center()
-                    .child(self.transport_button(
-                        "back5",
-                        match ui {
-                            UiLang::Zh => format!("−{SEEK_STEP}秒"),
-                            UiLang::Es => format!("−{SEEK_STEP} s"),
-                        },
-                        Action::Seek(-SEEK_STEP),
-                        cx,
-                    ))
-                    .child(
-                        self.transport_button(
-                            "play",
-                            if self.media.snapshot.paused {
-                                ui.text("播放", "Reproducir")
-                            } else {
-                                ui.text("暂停", "Pausar")
-                            },
-                            Action::Play,
-                            cx,
-                        )
-                        .primary(),
-                    )
-                    .child(self.transport_button(
-                        "forward5",
-                        match ui {
-                            UiLang::Zh => format!("+{SEEK_STEP}秒"),
-                            UiLang::Es => format!("+{SEEK_STEP} s"),
-                        },
-                        Action::Seek(SEEK_STEP),
-                        cx,
-                    ))
-                    .child(format!(
-                        "{} / {}",
-                        clock(self.media.snapshot.position),
-                        clock(self.media.snapshot.duration)
-                    ))
-                    .child(self.transport_button(
-                        "repeat",
-                        audio_repeat_controller::MODES[self.media.session.mode.index()],
-                        Action::Repeat,
-                        cx,
-                    )),
-            )
-            .child(
-                div()
-                    .flex()
-                    .gap_2()
-                    .flex_wrap()
-                    .children([0.6, 0.8, 0.9, 1., 1.25, 1.5, 2.].into_iter().map(|r| {
-                        self.transport_button(
-                            format!("speed-{r}"),
-                            format!("{r}×"),
-                            Action::Rate(r),
-                            cx,
-                        )
+                self.player_icon("play", "play", play_tooltip, Action::Play, cx)
+                    .icon(Icon::new(IconName::ChevronDown).path(if playing {
+                        "ui/pause.svg"
+                    } else {
+                        "ui/play.svg"
                     }))
-                    .child(self.transport_button(
-                        "volume-down",
-                        ui.text("音量 −", "Volumen −"),
-                        Action::Volume(self.media.volume - 10.),
-                        cx,
-                    ))
-                    .child(self.transport_button(
-                        "volume-up",
-                        ui.text("音量 +", "Volumen +"),
-                        Action::Volume(self.media.volume + 10.),
-                        cx,
-                    )),
+                    .w(px(36.))
+                    .h(px(36.))
+                    .rounded_full()
+                    .primary()
+                    .flex_none(),
+            )
+            .child(
+                self.player_icon(
+                    "card-replay",
+                    "rewind",
+                    ui.text("从头重播本卡音频 (R)", "Repetir audio de la tarjeta (R)"),
+                    Action::ReplayCard,
+                    cx,
+                )
+                .flex_none(),
             )
             .child(
                 div()
-                    .flex()
-                    .gap_2()
-                    .flex_wrap()
-                    .child(self.transport_button(
-                        "point-a",
-                        format!(
-                                "A {}",
-                                self.media
-                                    .session
-                                    .loop_a
-                                    .map(clock)
-                                    .unwrap_or(ui.text("未设置", "Sin definir").into())
-                            ),
-                        Action::Mark(true),
-                        cx,
-                    ))
-                    .child(self.transport_button(
-                        "point-b",
-                        format!(
-                                "B {}",
-                                self.media
-                                    .session
-                                    .loop_b
-                                    .map(clock)
-                                    .unwrap_or(ui.text("未设置", "Sin definir").into())
-                            ),
-                        Action::Mark(false),
-                        cx,
-                    ))
+                    .id("card-progress-track")
+                    .relative()
+                    .flex_1()
+                    .min_w(px(120.))
+                    .h(px(24.))
+                    .when(can_seek, |t| t.cursor_pointer())
                     .child(
-                        self.transport_button(
-                            "export-clip",
-                            ui.text("保存 A/B 片段为闪卡", "Guardar fragmento A–B como tarjeta"),
-                            Action::Clip,
-                            cx,
+                        canvas(
+                            move |bounds, _, _| bounds_cell.set(bounds),
+                            move |bounds, _, window, _| {
+                                let rail_h = px(5.);
+                                let rail_y = bounds.top() + (bounds.size.height - rail_h) / 2.;
+                                let rail = Bounds::new(
+                                    point(bounds.left(), rail_y),
+                                    size(bounds.size.width, rail_h),
+                                );
+                                window.paint_quad(fill(rail, rail_color).corner_radii(px(3.)));
+                                if span > 0. {
+                                    let fill_w =
+                                        (rail.size.width * fraction).clamp(px(0.), rail.size.width);
+                                    if fill_w > px(0.) {
+                                        window.paint_quad(
+                                            fill(
+                                                Bounds::new(rail.origin, size(fill_w, rail_h)),
+                                                primary,
+                                            )
+                                            .corner_radii(px(3.)),
+                                        );
+                                    }
+                                    let thumb = px(11.);
+                                    let thumb_x = (fill_w - thumb / 2.)
+                                        .clamp(px(0.), (rail.size.width - thumb).max(px(0.)));
+                                    let thumb_y = bounds.top() + (bounds.size.height - thumb) / 2.;
+                                    window.paint_quad(
+                                        fill(
+                                            Bounds::new(
+                                                point(rail.left() + thumb_x, thumb_y),
+                                                size(thumb, thumb),
+                                            ),
+                                            primary,
+                                        )
+                                        .corner_radii(thumb / 2.),
+                                    );
+                                }
+                            },
                         )
-                        .disabled(self.tasks.foreground.is_running()),
+                        .absolute()
+                        .inset_0(),
+                    )
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, event: &MouseDownEvent, window, cx| {
+                            let bounds = this.media.card_bar_bounds.get();
+                            if can_seek && bounds.size.width > px(0.) {
+                                let ratio = ((event.position.x - bounds.left())
+                                    / bounds.size.width)
+                                    .clamp(0., 1.);
+                                let target = clip_start + f64::from(ratio) * span;
+                                this.handle(Action::SeekTo(target), window, cx);
+                            }
+                        }),
                     ),
             )
+            .child(
+                div()
+                    .flex_none()
+                    .text_xs()
+                    .font_family("ui-monospace")
+                    .text_color(cx.theme().muted_foreground)
+                    .child(format!("{} / {}", clock(rel_pos), clock(span))),
+            )
+            .child(self.study_speed_menu(
+                "card-speed",
+                &[0.6, 0.7, 0.8, 0.9, 1., 1.2, 1.25, 1.5, 2.],
+                cx,
+            ))
+            .child(self.study_volume_control(
+                "card-mute",
+                ui.text("静音 / 恢复音量", "Silenciar o activar sonido"),
+                false,
+                cx,
+            ))
             .into_any_element()
     }
     pub(super) fn tts_panel(&self, cx: &Context<Self>) -> AnyElement {

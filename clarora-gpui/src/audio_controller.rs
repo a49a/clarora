@@ -57,6 +57,11 @@ impl AppView {
         // A note panel is bound to the audio it was opened for. Do not leave
         // the previous audio's draft writable under the new audio ID.
         self.audio.note_open = false;
+        self.audio.annotation_audio_id.clear();
+        self.audio.annotations.clear();
+        self.audio.annotation_editor = None;
+        self.audio.annotation_bubble = None;
+        self.audio.annotation_cards.clear();
         if self.audio.repeat_mode == PlaybackMode::Ab {
             self.audio.repeat_mode = PlaybackMode::Normal;
         }
@@ -88,6 +93,7 @@ impl AppView {
         self.audio.scroll.reset(self.audio.cues.len());
         self.audio.active = None;
         self.audio.current_scroll.set_offset(Point::default());
+        self.refresh_annotation_placements();
         self.audio.clip_mode = false;
         self.audio.tools_open = false;
         self.audio.review = None;

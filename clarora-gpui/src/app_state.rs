@@ -24,6 +24,11 @@ pub(super) struct FocusNotePreview {
     pub(super) stored: String,
     pub(super) image: std::sync::Arc<RenderImage>,
 }
+pub(super) struct AnnotationEditor {
+    pub(super) id: Option<String>,
+    pub(super) anchor: clarora_gpui::annotations::Anchor,
+    pub(super) position: Option<Point<Pixels>>,
+}
 pub(super) struct AudioState {
     pub(super) library: audio_library::State,
     pub(super) rename_subscription: Option<Subscription>,
@@ -58,6 +63,22 @@ pub(super) struct AudioState {
     pub(super) current_scroll: ScrollHandle,
     pub(super) font_size: u8,
     pub(super) key_points: Vec<ai::KeyPoint>,
+    pub(super) annotation_audio_id: String,
+    pub(super) annotations: Vec<clarora_gpui::annotations::Annotation>,
+    /// Cue index → annotation underline ranges, refreshed when annotations or
+    /// cues change so rendering reads one entry instead of rescanning per frame.
+    pub(super) annotation_placements:
+        std::collections::BTreeMap<usize, Vec<(std::ops::Range<usize>, usize)>>,
+    pub(super) annotation_editor: Option<AnnotationEditor>,
+    pub(super) annotation_bubble: Option<(String, Point<Pixels>)>,
+    pub(super) annotation_cards: std::collections::BTreeSet<String>,
+    pub(super) annotation_subscription: Option<Subscription>,
+    pub(super) scene_art_audio_id: String,
+    pub(super) scene_art: Option<(
+        clarora_gpui::audio_scene_art::SceneArt,
+        clarora_gpui::audio_scene_art::ParsedSvg,
+    )>,
+    pub(super) scene_art_open: bool,
     pub(super) repeat_mode: PlaybackMode,
     pub(super) pending_repeat_pause: Option<bool>,
     pub(super) pending_repeat_position: Option<f64>,
@@ -97,6 +118,16 @@ impl AudioState {
             current_scroll: ScrollHandle::new(),
             font_size: 18,
             key_points: vec![],
+            annotation_audio_id: String::new(),
+            annotations: vec![],
+            annotation_placements: Default::default(),
+            annotation_editor: None,
+            annotation_bubble: None,
+            annotation_cards: Default::default(),
+            annotation_subscription: None,
+            scene_art_audio_id: String::new(),
+            scene_art: None,
+            scene_art_open: true,
             repeat_mode: lib
                 .setting("audio_repeat_mode")
                 .ok()

@@ -520,6 +520,7 @@ impl Library {
         let tx = db.transaction()?;
         Self::validate_targets(&tx, source, ids)?;
         for key in ids {
+            crate::annotations::delete_target_tx(&tx, crate::annotations::AUDIO, key)?;
             tx.execute("DELETE FROM listening_audios WHERE id=?", [key])?;
         }
         tx.commit()?;
@@ -537,6 +538,7 @@ impl Library {
             .query_map([key], |row| row.get::<_, String>(0))?
             .collect::<rusqlite::Result<Vec<_>>>()?;
         for id in &ids {
+            crate::annotations::delete_target_tx(&tx, crate::annotations::AUDIO, id)?;
             tx.execute("DELETE FROM audio_stars WHERE audio_id=?", [id])?;
             tx.execute("DELETE FROM audio_stats WHERE audio_id=?", [id])?;
             tx.execute("DELETE FROM listening_audios WHERE id=?", [id])?;

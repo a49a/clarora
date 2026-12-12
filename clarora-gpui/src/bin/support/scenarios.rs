@@ -38,6 +38,9 @@ let lib = Library::open(output.join(format!("youtube-import-{}", data::id())))?;
 Library::open(output.join("assistant-source"))
             .and_then(|lib| assistant::run(&lib, results))
     },
+    "--annotations-only",0,0 => {
+        annotations::run(output, results)
+    },
     "--ui-controller-only",0,0 => {
 ui_controller::run(output, results)
     },

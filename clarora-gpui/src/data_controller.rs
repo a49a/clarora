@@ -231,6 +231,7 @@ impl AppView {
             self.audio.scroll.reset(self.audio.cues.len());
             self.audio.active = None;
             self.audio.current_scroll.set_offset(Point::default());
+            self.refresh_annotation_placements();
         }
         if let Some(points) = snapshot.audio_key_points {
             self.audio.key_points = points;

@@ -80,6 +80,31 @@ impl State {
     pub fn selection_from_press(&self, press: Option<Point<Pixels>>) -> bool {
         self.selection.has_selection() && press.is_some_and(|p| p == self.press)
     }
+    /// Audio selection clamped to one cue, for creating a timeline annotation.
+    /// Returns the cue index, the quoted phrase and that cue's original text.
+    pub(super) fn annotation_selection(&self) -> Option<(usize, String, String)> {
+        if self.surface != Surface::Audio || !self.selection.has_selection() {
+            return None;
+        }
+        let range = self.selection.range();
+        let (index, cue) =
+            self.audio.cues.iter().enumerate().find(|(_, cue)| {
+                range.start < cue.original.end && range.end > cue.original.start
+            })?;
+        let start = range.start.max(cue.original.start);
+        let end = range.end.min(cue.original.end);
+        if start >= end {
+            return None;
+        }
+        let quote = self.audio.text.get(start..end)?.trim().to_string();
+        let cue_text = self
+            .audio
+            .text
+            .get(cue.original.clone())?
+            .trim()
+            .to_string();
+        (!quote.is_empty()).then_some((index, quote, cue_text))
+    }
     #[cfg(debug_assertions)]
     pub(super) fn set_probe_selection(
         &mut self,

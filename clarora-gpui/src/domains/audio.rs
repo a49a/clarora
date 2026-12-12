@@ -18,6 +18,18 @@ pub(super) enum Command {
     AudioTools,
     AudioNote,
     AudioNoteSave,
+    AudioAnnotate,
+    AudioAnnotationView(String, Point<Pixels>),
+    AudioAnnotationEdit(String, Option<Point<Pixels>>),
+    AudioAnnotationSave,
+    AudioAnnotationCancel,
+    AudioAnnotationDelete(String),
+    AudioAnnotationFlashcard(String),
+    AudioAnnotationsCopyMarkdown,
+    AudioSceneArtGenerate,
+    AudioSceneArtToggle,
+    AudioSceneArtCopy,
+    AudioSceneArtDelete,
     AudioFont(u8),
     AudioCurrent,
     AudioStar(String),
@@ -108,6 +120,7 @@ impl Command {
                 app.open_audio(&row);
                 app.page = "listening".into();
                 app.lib.set_setting("last_page", "listening")?;
+                app.refresh_auto_background(cx)?;
             }
 
             Command::AudioPractice(key) => {
@@ -130,6 +143,7 @@ impl Command {
                     .map(|row| (*row).clone())
                 {
                     app.open_audio(&row);
+                    app.refresh_auto_background(cx)?;
                 } else {
                     app.media.player.set("pause", "yes");
                     app.audio.current_id.clear();
@@ -214,6 +228,8 @@ impl Command {
                     // captured before the mode switch.
                     app.cancel_chat_task();
                     app.assistant.references.clear();
+                    app.assistant.auto_background = false;
+                    app.assistant.pending_auto_background = false;
                     app.assistant.pending = None;
                     app.assistant.offer = None;
                     app.assistant.draft_initialized = false;
@@ -523,6 +539,183 @@ impl Command {
                 app.report_status(FeedbackKind::Info, "音频笔记已保存".into());
             }
 
+            Command::AudioAnnotate => {
+                ensure!(
+                    app.page == "listening" && !app.audio.blind.enabled,
+                    "请先进入音频学习并显示字幕"
+                );
+                let anchor = app
+                    .selected_annotation_anchor()
+                    .context("请先在字幕中拖选要批注的词或短语")?;
+                let position = app.assistant.offer.as_ref().map(|(_, position)| *position);
+                app.start_annotation_editor(None, anchor, position, window, cx);
+            }
+
+            Command::AudioAnnotationView(id, position) => {
+                ensure!(app.page == "listening", "请先进入音频学习");
+                ensure!(app.annotation(&id).is_some(), "批注已不存在");
+                app.audio.annotation_editor = None;
+                app.audio.annotation_bubble = Some((id, position));
+            }
+
+            Command::AudioAnnotationEdit(id, position) => {
+                let annotation = app.annotation(&id).context("批注已不存在")?;
+                app.start_annotation_editor(
+                    Some(&annotation.id),
+                    annotation.anchor(),
+                    position,
+                    window,
+                    cx,
+                );
+            }
+
+            Command::AudioAnnotationSave => {
+                ensure!(app.audio.annotation_editor.is_some(), "批注输入框未打开");
+                let note = app.value(crate::InputKey::AudioAnnotation, cx);
+                ensure!(!note.trim().is_empty(), "批注内容不能为空");
+                ensure!(!app.audio.current_id.is_empty(), "请先选择音频");
+                // Keep the editor on screen until the write succeeds so a
+                // validation or database error never discards the typed note.
+                {
+                    let editor = app
+                        .audio
+                        .annotation_editor
+                        .as_ref()
+                        .context("批注输入框未打开")?;
+                    let mut annotation = editor
+                        .id
+                        .as_deref()
+                        .and_then(|id| app.annotation(id))
+                        .unwrap_or_else(|| {
+                            clarora_gpui::annotations::Annotation::new(
+                                clarora_gpui::annotations::AUDIO,
+                                &app.audio.current_id,
+                                &editor.anchor,
+                                "",
+                            )
+                        });
+                    ensure!(
+                        annotation.target_id == app.audio.current_id,
+                        "音频已切换，请重新批注"
+                    );
+                    annotation.start = editor.anchor.start;
+                    annotation.end = editor.anchor.end;
+                    annotation.quote = editor.anchor.quote.trim().into();
+                    annotation.cue_text = editor.anchor.cue_text.trim().into();
+                    annotation.note = note.trim().into();
+                    annotation.updated_at = clarora_gpui::data::now();
+                    clarora_gpui::annotations::save(&app.lib, &annotation)?;
+                }
+                app.audio.annotation_editor = None;
+                app.reload_annotations();
+                app.subtitle_text.borrow_mut().clear();
+                app.report_status(FeedbackKind::Info, "批注已保存".into());
+            }
+
+            Command::AudioAnnotationCancel => {
+                app.audio.annotation_editor = None;
+                app.audio.annotation_bubble = None;
+                app.subtitle_text.borrow_mut().clear();
+            }
+
+            Command::AudioAnnotationDelete(id) => {
+                clarora_gpui::annotations::delete(&app.lib, &id)?;
+                if app
+                    .audio
+                    .annotation_editor
+                    .as_ref()
+                    .and_then(|e| e.id.as_deref())
+                    == Some(id.as_str())
+                {
+                    app.audio.annotation_editor = None;
+                }
+                if app
+                    .audio
+                    .annotation_bubble
+                    .as_ref()
+                    .map(|(key, _)| key.as_str())
+                    == Some(id.as_str())
+                {
+                    app.audio.annotation_bubble = None;
+                }
+                app.reload_annotations();
+                app.report_status(FeedbackKind::Info, "批注已删除".into());
+            }
+
+            Command::AudioAnnotationFlashcard(id) => {
+                let annotation = app.annotation(&id).context("批注已不存在")?;
+                clarora_gpui::annotations::to_flashcard(&app.lib, &annotation)?;
+                app.audio.annotation_cards.insert(id);
+                app.report_status(FeedbackKind::Info, "已从批注创建闪卡".into());
+            }
+
+            Command::AudioAnnotationsCopyMarkdown => {
+                ensure!(app.page == "listening", "请先进入音频学习");
+                let summary = if app.audio.note_open {
+                    app.value(crate::InputKey::AudioNote, cx)
+                } else {
+                    app.audio
+                        .audios
+                        .iter()
+                        .find(|row| text(row, "id") == app.audio.current_id)
+                        .map(|row| text(row, "note"))
+                        .unwrap_or_default()
+                };
+                let body = clarora_gpui::annotations::markdown(
+                    &summary,
+                    &app.audio.annotations,
+                    app.ui_lang,
+                );
+                cx.write_to_clipboard(ClipboardItem::new_string(body));
+                app.report_status(FeedbackKind::Info, "已复制笔记与批注 Markdown".into());
+            }
+
+            Command::AudioSceneArtGenerate => {
+                ensure!(!app.audio.current_id.is_empty(), "请先选择音频");
+                let audio_id = app.audio.current_id.clone();
+                let title = app
+                    .audio
+                    .audios
+                    .iter()
+                    .find(|row| text(row, "id") == audio_id)
+                    .map(|row| text(row, "name"))
+                    .unwrap_or_default();
+                let cues = app.audio.cues.clone();
+                app.begin(
+                    "正在根据主题生成像素 SVG 记忆图…",
+                    move |lib, cancel, _| {
+                        let art = clarora_gpui::audio_scene_art::generate(
+                            &lib, &audio_id, &title, &cues, &cancel,
+                        )?;
+                        clarora_gpui::audio_scene_art::save(&lib, &art)?;
+                        Ok(Outcome::AudioSceneArt(Box::new(art)))
+                    },
+                );
+            }
+
+            Command::AudioSceneArtToggle => {
+                ensure!(!app.audio.current_id.is_empty(), "请先选择音频");
+                if app.audio.scene_art.is_none() {
+                    app.handle(Action::AudioSceneArtGenerate, window, cx);
+                } else {
+                    app.audio.scene_art_open = !app.audio.scene_art_open;
+                }
+            }
+
+            Command::AudioSceneArtCopy => {
+                if let Some((art, _)) = &app.audio.scene_art {
+                    cx.write_to_clipboard(ClipboardItem::new_string(art.svg.clone()));
+                    app.report_status(FeedbackKind::Info, "已复制主题像素 SVG 代码".into());
+                }
+            }
+
+            Command::AudioSceneArtDelete => {
+                ensure!(!app.audio.current_id.is_empty(), "请先选择音频");
+                clarora_gpui::audio_scene_art::delete(&app.lib, &app.audio.current_id)?;
+                app.audio.scene_art = None;
+                app.report_status(FeedbackKind::Info, "已移除当前音频的主题像素图".into());
+            }
+
             Command::AudioCurrent => app.audio.show_current = !app.audio.show_current,
 
             Command::AudioFollow => {
@@ -688,6 +881,7 @@ pub(super) enum Completed {
     TtsReady(Row),
     AudioMerged(clarora_gpui::audio_tools::Merged),
     AudioDirectoryImported(clarora_gpui::data::AudioDirectoryImport),
+    AudioSceneArt(Box<clarora_gpui::audio_scene_art::SceneArt>),
 }
 impl Completed {
     pub(super) fn apply(
@@ -826,6 +1020,18 @@ impl Completed {
                     app.audio.key_points = points;
                 }
                 app.report_status(FeedbackKind::Info, "学习重点已标注，可悬停查看释义".into());
+            }
+
+            Completed::AudioSceneArt(art) if !context.cancelled => {
+                if app.audio.current_id == art.audio_id
+                    && let Ok(parsed) =
+                        clarora_gpui::audio_scene_art::parse_safe_pixel_svg(&art.svg)
+                {
+                    app.audio.scene_art_audio_id = art.audio_id.clone();
+                    app.audio.scene_art = Some((*art, parsed));
+                    app.audio.scene_art_open = true;
+                }
+                app.report_status(FeedbackKind::Info, "主题像素记忆图已生成".into());
             }
 
             _ => app.report_status(FeedbackKind::Info, "已取消".into()),

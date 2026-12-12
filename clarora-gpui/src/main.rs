@@ -4,6 +4,7 @@ mod app_render;
 mod app_state;
 mod assistant_history_ui;
 mod assistant_ui;
+mod audio_annotation_ui;
 mod audio_controller;
 mod audio_current_ui;
 mod audio_directory_ui;
@@ -36,6 +37,7 @@ mod local_media_ui;
 mod model_controller;
 mod orphan_cache_ui;
 mod pages_ui;
+mod pixel_art;
 mod playback_controller;
 mod reading_ui;
 mod saved_clip_ui;
@@ -471,6 +473,20 @@ impl AppView {
                     })
                 {
                     this.handle(Action::LibraryCommitRename, window, cx);
+                }
+            },
+        ));
+        this.audio.annotation_subscription = Some(cx.subscribe_in(
+            &this.inputs[crate::InputKey::AudioAnnotation],
+            window,
+            |this, input, event, window, cx| {
+                if matches!(event, InputEvent::PressEnter { secondary: false })
+                    && this.audio.annotation_editor.is_some()
+                    && !input.update(cx, |state, cx| {
+                        state.marked_text_range(window, cx).is_some()
+                    })
+                {
+                    this.handle(Action::AudioAnnotationSave, window, cx);
                 }
             },
         ));

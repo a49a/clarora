@@ -1,5 +1,6 @@
 pub mod ai;
 mod ai_chat;
+pub mod annotations;
 pub mod assistant;
 pub mod audio_tools;
 pub mod backup;
@@ -40,6 +41,7 @@ pub mod tts;
 
 pub mod audio_batch;
 pub mod audio_library;
+pub mod audio_scene_art;
 
 pub mod twitter_doc;
 pub mod ui_language;

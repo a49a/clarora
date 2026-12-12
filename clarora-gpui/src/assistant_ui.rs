@@ -970,13 +970,15 @@ impl AppView {
     ) -> Option<AnyElement> {
         let ui = self.ui_lang;
         let (reference, position) = self.assistant.offer.as_ref()?;
+        let annotate = self.page == "listening";
+        let width = if annotate { 340. } else { 232. };
         Some(
             div()
                 .absolute()
                 .left(
                     position
                         .x
-                        .min(window.viewport_size().width - px(240.))
+                        .min(window.viewport_size().width - px(width + 8.))
                         .max(px(8.)),
                 )
                 .top(
@@ -985,7 +987,7 @@ impl AppView {
                         .max(px(8.)),
                 )
                 .p_1()
-                .w(px(232.))
+                .w(px(width))
                 .h(px(44.))
                 .occlude()
                 .flex()
@@ -1015,6 +1017,17 @@ impl AppView {
                     .primary()
                     .flex_1(),
                 )
+                .when(annotate, |v| {
+                    v.child(
+                        self.assistant_button(
+                            "selection-annotate",
+                            ui.text("批注", "Anotar"),
+                            Action::AudioAnnotate,
+                            cx,
+                        )
+                        .flex_1(),
+                    )
+                })
                 .into_any_element(),
         )
     }
