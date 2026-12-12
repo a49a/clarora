@@ -1,15 +1,16 @@
-# Clarora — Herramientas para aprender idiomas
+# Clarora — Estudio gratuito y de código abierto para entrenar el oído con audio y vídeo reales
 
 Idiomas: [简体中文](README.md) · [English](README.en.md) · **Español**
 
-- **Tarjetas y repaso**: vocabulario, fragmentos de audio y tarjetas de preguntas/respuestas de IA; repaso espaciado SM-2; importación de texto, directorios y mazos de Anki (Anki en escritorio macOS / Windows; en móvil no hay importación: las tarjetas importadas en escritorio llegan mediante Sincronización y copia de seguridad).
-- **Aprendizaje con audio y vídeo**: subtítulos por frase, velocidad de reproducción, bucles, combinación de subtítulos bilingües, favoritos de fragmentos, gestión de audio y reproducción nativa.
-- **Descubrir**: recomendaciones mezcladas de tu contenido local, con favoritos y precarga de fragmentos de audio.
-- **Herramientas de estudio**: estadísticas, temporizador Pomodoro, meditación, temas y lista de tarjetas.
-- **Copia de seguridad propia**: el cliente se conecta directamente a almacenamiento compatible con S3 o a Alibaba Cloud OSS, conserva versiones y permite combinar copias en otros dispositivos.
-- **API de IA personalizada**: chat, respuestas en streaming, resaltado de palabras clave, traducción, OCR, transcripción y puntuación de alineación de shadowing. Usa tu propio modelo y clave.
-- **Subtítulos en el dispositivo (macOS / Windows)**: los modelos locales whisper.cpp y SenseVoice generan subtítulos sin conexión; el audio nunca sale de tu equipo. La traducción inglés→español (o chino) usa la API de chat. Los modelos se descargan con un clic en Ajustes.
-- **Lector de documentos (macOS / Windows)**: lector PDF integrado con índice lateral, renderizado de página completa y zoom para estudiar sin conexión.
+> **Alternativa gratuita, local y sin suscripciones a LingQ y Language Reactor**: pasa de leer frases sueltas a entender a hablantes nativos reales usando tus propios podcasts, vídeos, audiolibros y PDF/EPUB, con repetición frase a frase, subtítulos locales con Whisper, tarjetas SRS (estilo Anki) e IA con tu propia clave. **Sin cuentas ni muros de pago.**
+
+- **Escucha intensiva y shadowing con audio y vídeo**: subtítulos frase por frase, velocidad ajustable, bucles A/B, repetición de 3/4/5/6 pasadas (con escucha a ciegas en la primera mitad), filtrado automático de efectos sonoros, búsqueda de frases y reproducción nativa.
+- **Tarjetas con repaso espaciado (SM-2)**: tarjetas de vocabulario, frases, fragmentos de audio/vídeo y preguntas a la IA; importación de texto, directorios y mazos de Anki en escritorio macOS / Windows (en móvil llegan mediante Sincronización y copia de seguridad).
+- **Subtítulos locales en tu dispositivo (macOS / Windows)**: modelos locales `whisper.cpp` y `SenseVoice` sin conexión — tu audio nunca sale de tu equipo. La traducción bilingüe (inglés → español o chino) usa tu API de chat. Descarga en un clic desde Ajustes.
+- **IA con tu propia clave (BYOK)**: compatible con cualquier endpoint OpenAI (DeepSeek, Google AI Studio, OpenRouter, Ollama local, etc.) para resolver dudas sobre selecciones, traducir, OCR y recibir correcciones de expresión oral y escrita.
+- **Mapa de estudio pixelado y herramientas de enfoque**: ruta diaria en estilo pixel art (offline o planificada con IA), modo Descubrir, temporizador de enfoque, estadísticas, meditación y modo oscuro suave para la vista.
+- **Lector de documentos (macOS / Windows)**: lector integrado de PDF / EPUB / TXT con índice lateral, zoom y consultas directas a la IA sobre cualquier pasaje.
+- **Copia de seguridad bajo tu control**: conecta directamente a almacenamiento S3 (como Cloudflare R2), Alibaba Cloud OSS o exporta archivos ZIP locales, sin depender de servidores cerrados.
 
 ## Plataformas
 

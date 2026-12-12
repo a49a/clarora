@@ -1,15 +1,16 @@
-# Clarora — Language Learning Tools
+# Clarora — Free, Open-Source, Local-First Intensive Listening & Immersion Studio
 
 Languages / Idiomas: [简体中文](README.md) · **English** · [Español](README.es.md)
 
-- **Flashcards & Review**: Vocabulary, audio clips, AI Q&A cards; SM-2 spaced repetition; text, directory, and Anki import (Anki deck support on macOS / Windows desktop; mobile import not supported — cards imported on desktop are distributed via Sync & Backup).
-- **Audio & Video Learning**: Per-sentence subtitles, playback speed, looping, bilingual subtitle merging, clip favorites, audio management, and native playback.
-- **Discover**: Mixed recommendations from local learning content, with favorites and audio clip preloading.
-- **Study Tools**: Statistics, Pomodoro timer, meditation, themes, and a flashcard list.
-- **Self-Hosted Backup**: Client connects directly to S3-compatible storage or Alibaba Cloud OSS, keeps versions, and merges backups on other devices.
-- **Custom AI API**: Chat, streaming responses, keyword highlighting, translation, OCR, transcription, and shadowing alignment scoring. Bring your own model and API key.
-- **On-Device Subtitles (macOS / Windows)**: whisper.cpp and SenseVoice local models generate subtitles offline — audio never leaves your machine; English-to-Chinese translation uses the chat API. Models are one-click downloads in Settings.
-- **Document Reader (macOS / Windows)**: Built-in PDF reader with sidebar TOC, full-page rendering, and zoom, for offline study materials.
+> **An open-source, offline-first alternative to LingQ & Language Reactor** — turn your own podcasts, videos, audiobooks, and PDFs/EPUBs into sentence-by-sentence shadowing, blind listening, local Whisper subtitles, Anki-style SM-2 flashcards, and BYOK AI tutoring. **No accounts. No monthly subscriptions. Your library stays on your device.**
+
+- **Intensive Audio & Video Shadowing**: Per-sentence subtitles, variable speed, A/B looping, 3/4/5/6-pass sentence repeat (with blind-first half-hidden captions), non-speech cue filtering, cross-media sentence search, and native libmpv playback.
+- **Spaced-Repetition Flashcards (SM-2)**: Word, sentence, audio/video clip, and AI Q&A cards; text, directory, and Anki deck import (Anki import on macOS / Windows desktop; mobile merges desktop cards via Sync & Backup).
+- **On-Device Subtitles (macOS / Windows)**: Local `whisper.cpp` and `SenseVoice` models transcribe offline so your audio never leaves your machine; bilingual subtitle translation uses your own chat API. One-click model download in Settings.
+- **Bring Your Own AI (BYOK)**: Connect any OpenAI-compatible endpoint (DeepSeek, Google AI Studio, OpenRouter, local Ollama, etc.) for contextual Q&A, streaming answers, key-phrase highlights, translation, OCR, and speaking/writing feedback.
+- **Pixel Learning Roadmap & Focus Tools**: Cozy pixel-art daily study roadmap (offline or AI-planned), Discover mode, focus timer & daily stats, meditation, and eye-friendly light/dark themes.
+- **Document Reader (macOS / Windows)**: Built-in PDF / EPUB / TXT reader with sidebar TOC, crisp rendering, zoom, and direct "Ask AI" on selected passages.
+- **Self-Hosted Sync & Backup**: Connect directly to S3-compatible storage (e.g., Cloudflare R2) or Alibaba Cloud OSS, or export local ZIP archives — no proprietary cloud server required.
 
 ## Platforms
 
