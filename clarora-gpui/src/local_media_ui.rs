@@ -385,6 +385,7 @@ impl AppView {
             self.video.path = None;
             self.video.series = None;
             self.video.set_cues(vec![]);
+            self.refresh_video_annotations();
             self.video.active = None;
             self.video.material = None;
             self.video.material_error.clear();

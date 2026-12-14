@@ -32,7 +32,7 @@ impl Command {
                         | Command::Rate(..)
                 ))
                 || (matches!(app.page.as_str(), "discover" | "flashcard")
-                    && matches!(self, Command::Play))
+                    && matches!(self, Command::Play | Command::Rate(..)))
                 || (app.page == "video"
                     && matches!(
                         self,
@@ -92,7 +92,7 @@ impl Command {
                         || (card.end > 0. && snapshot.position >= card.end - 0.15)
                         || (snapshot.duration > 0.
                             && snapshot.position >= snapshot.duration - 0.15);
-                    if !card_active || (snapshot.paused && at_end) {
+                    if !card_active || at_end {
                         app.media.preloaded_index = None;
                         app.play_card();
                         return Ok(());
@@ -223,6 +223,7 @@ impl Command {
             }
 
             Command::Rate(rate) => {
+                let rate = clarora_gpui::media::normalize_rate(rate);
                 app.media.rate = rate;
                 app.media.player.set("speed", rate);
             }

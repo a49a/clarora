@@ -1055,8 +1055,20 @@ impl Probe {
                             models: vec![Model {
                                 slug: "fixture-model".into(),
                                 display_name: "Fixture model".into(),
+                                reasoning_levels: vec![
+                                    "low".into(),
+                                    "medium".into(),
+                                    "high".into(),
+                                    "xhigh".into(),
+                                ],
+                                default_reasoning_level: "medium".into(),
                             }],
                             models_updated_at: 0,
+                            reasoning_effort: if case == "connected" {
+                                "xhigh".into()
+                            } else {
+                                String::new()
+                            },
                         };
                         app.chatgpt.snapshot = if case == "signed-out" {
                             Snapshot::default()

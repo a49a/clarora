@@ -88,6 +88,7 @@ use gpui_component::{
     dialog::DialogButtonProps,
     input::{Input, InputEvent, InputState},
     menu::{DropdownMenu, PopupMenuItem},
+    popover::Popover,
     progress::Progress,
     scroll::{Scrollbar, ScrollbarShow},
     switch::Switch,
@@ -213,15 +214,20 @@ struct AppView {
     chat_closing: Option<chat_controller_ui::Closing>,
     tasks: app_state::TasksState,
     media: app_state::PlaybackState,
+    card_playback: app_state::CardPlaybackState,
+    card_play_mode: clarora_gpui::flashcard_play_mode::FlashcardPlayMode,
     position_checkpoint: Instant,
     video: app_state::VideoState,
     video_progress: video_progress::Progress,
     audio: app_state::AudioState,
     card_notes: app_state::CardNotesState,
+    card_context: app_state::CardContextState,
+    card_delete_confirm: bool,
     sentences: sentence_search_ui::State,
     writing: Option<Entity<writing_ui::WritingView>>,
     tts: app_state::TtsState,
     page: String,
+    nav_history: Vec<app_state::NavHistoryEntry>,
     navigation_open: bool,
     navigation_motion: Option<(Instant, f32)>,
     inputs: AppInputs,
@@ -345,6 +351,11 @@ impl AppView {
             .setting("flashcard_due")
             .map(|value| value != "false")
             .unwrap_or(true);
+        let card_play_mode = lib
+            .setting("flashcard_play_mode")
+            .ok()
+            .map(|value| clarora_gpui::flashcard_play_mode::FlashcardPlayMode::parse(&value))
+            .unwrap_or_default();
         let mut this = Self {
             #[cfg(debug_assertions)]
             diagnostic: None,
@@ -359,11 +370,15 @@ impl AppView {
             chat_closing: None,
             tasks: app_state::TasksState::new(),
             media: app_state::PlaybackState::new(),
+            card_playback: Default::default(),
+            card_play_mode,
             position_checkpoint: Instant::now(),
             video: app_state::VideoState::new(cx),
             video_progress,
             audio: app_state::AudioState::new(&lib),
             card_notes: app_state::CardNotesState::default(),
+            card_context: app_state::CardContextState::default(),
+            card_delete_confirm: false,
             sentences: Default::default(),
             timer_chimes: timer_chimes::Chimes::new(lib.root.join("cache/timer-chimes")),
             rendered_images: Default::default(),
@@ -376,6 +391,7 @@ impl AppView {
             lib,
             writing: None,
             page: "flashcard".into(),
+            nav_history: Vec::new(),
             navigation_open: true,
             navigation_motion: None,
             inputs,
@@ -497,6 +513,20 @@ impl AppView {
                     })
                 {
                     this.handle(Action::AudioAnnotationSave, window, cx);
+                }
+            },
+        ));
+        this.video.annotation_subscription = Some(cx.subscribe_in(
+            &this.inputs[crate::InputKey::VideoAnnotation],
+            window,
+            |this, input, event, window, cx| {
+                if matches!(event, InputEvent::PressEnter { secondary: false })
+                    && this.video.annotation_editor.is_some()
+                    && !input.update(cx, |state, cx| {
+                        state.marked_text_range(window, cx).is_some()
+                    })
+                {
+                    this.handle(Action::VideoAnnotationSave, window, cx);
                 }
             },
         ));
@@ -952,6 +982,7 @@ impl AppView {
             (InputKey::BaseUrl, config.base_url),
             (InputKey::Model, config.model),
             (InputKey::VisionModel, config.vision_model),
+            (InputKey::AiReasoningEffort, config.reasoning_effort),
             (InputKey::LocalModel, config.local_model),
             (InputKey::Engine, config.engine),
         ] {
@@ -1084,6 +1115,10 @@ impl AppView {
         self.media.player.set("speed", self.media.rate);
         self.media.player.set("pause", "yes");
         if let Some(card) = self.current_card().filter(|card| !card.media.is_empty()) {
+            self.card_playback.begin(
+                clarora_gpui::flashcard_play_mode::target_key(&card.kind, &card.id),
+                self.card_play_mode,
+            );
             let owner = PlaybackOwner::Card {
                 kind: card.kind,
                 id: card.id,
@@ -1102,6 +1137,7 @@ impl AppView {
                 );
             }
         } else {
+            self.card_playback.clear();
             self.media.release();
         }
         self.media.preloaded_index = None;

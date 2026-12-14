@@ -280,12 +280,15 @@ impl AppView {
                                                     } else {
                                                         let (_,translation)=subtitles::languages(std::slice::from_ref(cue));
                                                         div().flex().flex_col().gap_1()
-                                                            .child(this.marked_cue(false,i,cue,14.,false,cx))
+                                                            .child(this.video_cue_text(i,cue,14.,cx))
                                                             .when(!translation.is_empty(),|v|v.child(div().text_sm().text_color(cx.theme().muted_foreground).child(this.subtitle_fragment(subtitle_text_ui::Surface::Video,i,None,cx))))
                                                             .into_any_element()
                                                     }
                                                 },
                                             )
+                                            .when_some(this.video_cue_annotations(i, cx), |column, chips| {
+                                                column.child(chips)
+                                            })
                                             .child(
                                                 div()
                                                     .flex()
@@ -299,6 +302,23 @@ impl AppView {
                                                             cx,
                                                         )
                                                         .ghost()
+                                                        .on_mouse_down(
+                                                            MouseButton::Left,
+                                                            |_, _, cx| cx.stop_propagation(),
+                                                        ),
+                                                    )
+                                                    .child(
+                                                        this.button(
+                                                            format!("video-cue-annotate-{i}"),
+                                                            ui.text("+ 批注", "+ Nota"),
+                                                            Action::VideoAnnotate(i),
+                                                            cx,
+                                                        )
+                                                        .ghost()
+                                                        .disabled(
+                                                            this.video.annotation_instance.is_empty()
+                                                                || cue_front.trim().is_empty(),
+                                                        )
                                                         .on_mouse_down(
                                                             MouseButton::Left,
                                                             |_, _, cx| cx.stop_propagation(),
@@ -415,6 +435,9 @@ impl AppView {
                         .min_h_0()
                         .w_full();
                 study = study.child(self.video_subtitle_toolbar(cx));
+                if let Some(editor) = self.video_annotation_editor(cx) {
+                    study = study.child(editor);
+                }
                 if self.video.transcript_open {
                     study = study.child(self.video_transcript_view(window, cx));
                 } else if self.video.cues.is_empty() {

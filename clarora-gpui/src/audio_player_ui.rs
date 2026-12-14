@@ -1667,11 +1667,7 @@ impl AppView {
                                         "00:00 / 00:00".into()
                                     }),
                             )
-                            .child(self.study_speed_menu(
-                                "audio-speed",
-                                &[0.6, 0.7, 0.8, 0.9, 1., 1.2, 1.25, 1.5, 2.],
-                                cx,
-                            )),
+                            .child(self.study_speed_menu("audio-speed", cx)),
                     )
                     .child(
                         div()
@@ -1903,6 +1899,44 @@ impl AppView {
         }
         footer
     }
+    fn card_play_mode_options(&self) -> Vec<(String, Action, bool, bool)> {
+        use clarora_gpui::flashcard_play_mode::FlashcardPlayMode;
+        FlashcardPlayMode::ALL
+            .into_iter()
+            .map(|mode| {
+                let label = match mode {
+                    FlashcardPlayMode::Once => self.ui_lang.text("单次播放", "Una vez"),
+                    FlashcardPlayMode::Loop => {
+                        self.ui_lang.text("循环播放本卡", "Repetir esta tarjeta")
+                    }
+                    FlashcardPlayMode::BlindThenReveal {
+                        blind: 2,
+                        reveal: 2,
+                    } => self.ui_lang.text(
+                        "四遍（前 2 盲听 · 后 2 显字）",
+                        "Cuatro pasadas (2 a ciegas · 2 con texto)",
+                    ),
+                    FlashcardPlayMode::BlindThenReveal {
+                        blind: 3,
+                        reveal: 3,
+                    } => self.ui_lang.text(
+                        "六遍（前 3 盲听 · 后 3 显字）",
+                        "Seis pasadas (3 a ciegas · 3 con texto)",
+                    ),
+                    FlashcardPlayMode::BlindThenReveal { .. } => self
+                        .ui_lang
+                        .text("盲听 2 遍 + 显字 1 遍", "2 a ciegas + 1 con texto"),
+                };
+                (
+                    label.to_string(),
+                    Action::CardPlayMode(mode),
+                    mode == self.card_play_mode,
+                    false,
+                )
+            })
+            .collect()
+    }
+
     pub(super) fn audio_seek_step_enabled(&self) -> bool {
         !self.audio.repeat_mode.is_sentence() || !self.audio.cues.is_empty()
     }
@@ -1971,27 +2005,28 @@ impl AppView {
             .border_1()
             .border_color(cx.theme().border)
             .child(
-                self.player_icon("play", "play", play_tooltip, Action::Play, cx)
-                    .icon(Icon::new(IconName::ChevronDown).path(if playing {
-                        "ui/pause.svg"
+                self.transport_button(
+                    "card-play",
+                    if playing {
+                        ui.text("暂停", "Pausar")
+                    } else if at_end {
+                        ui.text("重播", "Repetir")
                     } else {
-                        "ui/play.svg"
-                    }))
-                    .w(px(36.))
-                    .h(px(36.))
-                    .rounded_full()
-                    .primary()
-                    .flex_none(),
-            )
-            .child(
-                self.player_icon(
-                    "card-replay",
-                    "rewind",
-                    ui.text("从头重播本卡音频 (R)", "Repetir audio de la tarjeta (R)"),
-                    Action::ReplayCard,
+                        ui.text("播放", "Reproducir")
+                    },
+                    Action::Play,
                     cx,
                 )
-                .flex_none(),
+                .icon(Icon::new(IconName::ChevronDown).path(if playing {
+                    "ui/pause.svg"
+                } else {
+                    "ui/play.svg"
+                }))
+                .h(px(36.))
+                .rounded_full()
+                .primary()
+                .flex_none()
+                .tooltip(play_tooltip),
             )
             .child(
                 div()
@@ -2066,11 +2101,25 @@ impl AppView {
                     .text_color(cx.theme().muted_foreground)
                     .child(format!("{} / {}", clock(rel_pos), clock(span))),
             )
-            .child(self.study_speed_menu(
-                "card-speed",
-                &[0.6, 0.7, 0.8, 0.9, 1., 1.2, 1.25, 1.5, 2.],
+            .child(self.surface_menu(
+                "card-play-mode",
+                {
+                    use clarora_gpui::flashcard_play_mode::FlashcardPlayMode;
+                    match self.card_play_mode {
+                        FlashcardPlayMode::Once => ui.text("单次播放 ▾", "Una vez ▾").to_string(),
+                        FlashcardPlayMode::Loop => {
+                            ui.text("循环本卡 ▾", "Repetir tarjeta ▾").to_string()
+                        }
+                        FlashcardPlayMode::BlindThenReveal { blind, reveal } => match ui {
+                            UiLang::Zh => format!("盲{blind}显{reveal} ▾"),
+                            UiLang::Es => format!("{blind} ciegas · {reveal} texto ▾"),
+                        },
+                    }
+                },
+                self.card_play_mode_options(),
                 cx,
             ))
+            .child(self.study_speed_menu("card-speed", cx))
             .child(self.study_volume_control(
                 "card-mute",
                 ui.text("静音 / 恢复音量", "Silenciar o activar sonido"),

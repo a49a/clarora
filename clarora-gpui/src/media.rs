@@ -18,6 +18,52 @@ use std::{
 };
 /// Shared media seek step for keyboard and transport controls.
 pub const SEEK_STEP: f64 = 2.;
+/// Shared playback-rate range and slider step for every study surface.
+pub const RATE_MIN: f64 = 0.5;
+pub const RATE_MAX: f64 = 2.;
+pub const RATE_STEP: f64 = 0.05;
+
+/// Clamp a requested rate to the supported range and snap it to 0.05×.
+pub fn normalize_rate(rate: f64) -> f64 {
+    if !rate.is_finite() {
+        return 1.;
+    }
+    let stepped = (rate / RATE_STEP).round() * RATE_STEP;
+    let clamped = stepped.clamp(RATE_MIN, RATE_MAX);
+    // Remove binary floating point tails such as 1.1500000000000001.
+    (clamped * 100.).round() / 100.
+}
+
+pub fn step_rate(rate: f64, direction: i8) -> f64 {
+    normalize_rate(normalize_rate(rate) + f64::from(direction.signum()) * RATE_STEP)
+}
+
+/// Compact transport label, e.g. `1×`, `1.25×`, `1.5×`.
+pub fn rate_label(rate: f64) -> String {
+    let mut text = format!("{:.2}", normalize_rate(rate));
+    while text.ends_with('0') {
+        text.pop();
+    }
+    if text.ends_with('.') {
+        text.pop();
+    }
+    format!("{text}×")
+}
+
+/// Fixed two-decimal readout used inside the speed panel, e.g. `1.00×`.
+pub fn rate_precise_label(rate: f64) -> String {
+    format!("{:.2}×", normalize_rate(rate))
+}
+
+/// Preset capsule label that keeps one decimal for whole/half rates, e.g.
+/// `0.75×`, `1.0×`, `1.25×`, `1.5×`.
+pub fn rate_preset_label(rate: f64) -> String {
+    let mut text = format!("{:.2}", normalize_rate(rate));
+    if text.ends_with('0') {
+        text.pop();
+    }
+    format!("{text}×")
+}
 
 #[repr(C)]
 struct Param {

@@ -1,8 +1,12 @@
 use super::{Card, CardKind, Library, column_text, now, study_day, text};
+use crate::{annotations, clip_marks};
 use anyhow::{Context, Result, ensure};
 use chrono::{Local, Utc};
 use rusqlite::{OptionalExtension, TransactionBehavior, params};
-use std::collections::{BTreeMap, VecDeque};
+use std::{
+    collections::{BTreeMap, VecDeque},
+    path::PathBuf,
+};
 
 impl Library {
     pub fn cards(&self, due: bool) -> Result<Vec<Card>> {
@@ -143,6 +147,54 @@ impl Library {
             params![front.trim(), back.trim(), card.id],
         )?;
         ensure!(count == 1, "卡片尚未保存，请先收藏后编辑");
+        Ok(())
+    }
+    /// Delete one flashcard and every record that exists only because of it.
+    /// Favorites, schedule, provenance, notes and card-scoped annotations are
+    /// removed in one IMMEDIATE transaction; annotations on the original audio
+    /// or video are never touched. An exported clip file is pruned after commit
+    /// once no table references it any more.
+    pub fn delete_card(&self, card: &Card) -> Result<()> {
+        let kind = CardKind::from_name(&card.kind).context("未知卡片类型")?;
+        let table = kind.table().name;
+        let key = format!("{}:{}", card.kind, card.id);
+        let clip_file = matches!(kind, CardKind::Clip | CardKind::Video)
+            .then(|| PathBuf::from(&card.media))
+            .filter(|path| !path.as_os_str().is_empty());
+        let mut db = self.db()?;
+        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        tx.execute(&format!("DELETE FROM {table} WHERE id=?"), [&card.id])?;
+        tx.execute("DELETE FROM discover_favorites WHERE key=?", [&key])?;
+        if matches!(kind, CardKind::Clip | CardKind::Video) {
+            tx.execute(
+                "DELETE FROM ai_records WHERE id=? AND kind='clip_origin'",
+                [format!("clip-origin:{}:{}", card.kind, card.id)],
+            )?;
+        }
+        tx.execute(
+            "DELETE FROM review_schedule WHERE card_kind=? AND card_id=?",
+            params![card.kind, card.id],
+        )?;
+        tx.execute(
+            "DELETE FROM ai_records WHERE id=? AND kind=?",
+            params![
+                format!("card-note:{}:{}", card.kind, card.id),
+                annotations::CARD_NOTE_KIND
+            ],
+        )?;
+        annotations::delete_target_tx(
+            &tx,
+            annotations::CARD,
+            &annotations::card_target_id(&card.kind, &card.id),
+        )?;
+        tx.commit()?;
+        if let Some(path) = clip_file
+            && let Err(error) = clip_marks::prune_clip_media(self, &path)
+        {
+            // The database deletion already committed; keep the UI honest and
+            // leave the stale file for the normal media cleanup view.
+            eprintln!("无法清理已删除闪卡的切片文件：{error:#}");
+        }
         Ok(())
     }
     pub fn grade(&self, card: &Card, grade: &str) -> Result<String> {

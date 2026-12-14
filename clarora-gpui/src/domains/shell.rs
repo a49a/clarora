@@ -2,11 +2,13 @@
 use super::*;
 pub(super) enum Command {
     Page(String),
+    NavigateBack,
     Pick(String),
     Navigation,
     FloatingWindow,
     Refresh,
     ManageLocalMedia(local_media_ui::ManageTarget),
+    FocusNotesAll,
     StatsRange(u8),
     StatsDay(String),
     Shortcuts,
@@ -34,7 +36,22 @@ impl Command {
         cx: &mut Context<AppView>,
     ) -> Result<()> {
         match self {
-            Command::Page(page) => navigate(app, page, window, cx)?,
+            Command::Page(page) => navigate(app, page, true, window, cx)?,
+
+            Command::NavigateBack => {
+                let Some(entry) = app.nav_history.pop() else {
+                    return Ok(());
+                };
+                navigate(app, entry.page.clone(), false, window, cx)?;
+                if entry.page == "flashcard" {
+                    if let Some(card_id) = entry.card_id {
+                        app.pending_card_focus = Some(card_id);
+                    }
+                    if entry.card_delete_confirm {
+                        app.card_delete_confirm = true;
+                    }
+                }
+            }
 
             Command::Refresh => {
                 app.refresh();
@@ -43,6 +60,8 @@ impl Command {
             Command::ManageLocalMedia(target) => {
                 app.open_local_media_manager(target, window, cx)?
             }
+
+            Command::FocusNotesAll => open_focus_notes(app, window, cx)?,
 
             Command::Shortcuts => app.show_shortcuts(window, cx),
 
@@ -100,10 +119,24 @@ impl Command {
     }
 }
 
+/// Close the floating ideas panel and show the complete history in Meditation
+/// (where `focus_training` renders the full focus notes list).
+/// Navigating records history, so the global back shortcut returns in one step.
+pub(super) fn open_focus_notes(
+    app: &mut AppView,
+    window: &mut Window,
+    cx: &mut Context<AppView>,
+) -> Result<()> {
+    app.focus_note_open = false;
+    app.focus_note_preview = None;
+    navigate(app, "meditation".into(), true, window, cx)
+}
+
 /// Keep fallible saves before releasing the current learning session.
 fn navigate(
     app: &mut AppView,
     page: String,
+    record_history: bool,
     window: &mut Window,
     cx: &mut Context<AppView>,
 ) -> Result<()> {
@@ -122,6 +155,29 @@ fn navigate(
     }
     audio::prepare_leave(app);
     let previous = app.page.clone();
+    if record_history && !previous.is_empty() && previous != page {
+        let entry = app_state::NavHistoryEntry {
+            card_id: (previous == "flashcard")
+                .then(|| app.current_card().map(|card| card.id))
+                .flatten(),
+            card_delete_confirm: previous == "flashcard" && app.card_delete_confirm,
+            page: previous.clone(),
+        };
+        if app
+            .nav_history
+            .last()
+            .is_some_and(|last| last.page == previous)
+        {
+            if let Some(last) = app.nav_history.last_mut() {
+                *last = entry;
+            }
+        } else {
+            app.nav_history.push(entry);
+            if app.nav_history.len() > app_state::NAV_HISTORY_LIMIT {
+                app.nav_history.remove(0);
+            }
+        }
+    }
     library::leave(app);
     app.save_media_position();
     app.save_video_progress();
@@ -130,6 +186,9 @@ fn navigate(
     tasks::leave(app);
     media::leave(app, previous != page);
     app.page = page;
+    if !matches!(app.page.as_str(), "flashcard" | "discover") {
+        app.card_delete_confirm = false;
+    }
     if app.page != "flashcard" {
         app.pending_card_focus = None;
         app.restore_flashcard_position = false;

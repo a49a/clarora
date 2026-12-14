@@ -388,9 +388,13 @@ pub(crate) fn chat_messages(
                 .timeout(Duration::from_secs(180))
                 .build()?;
             for streaming in [true, false] {
-                let mut builder = client
-                    .post(format!("{base}/chat/completions"))
-                    .json(&json!({"model":config.model,"messages":messages,"stream":streaming}));
+                let mut body = json!({"model":config.model,"messages":messages,"stream":streaming});
+                // Only forward the effort when the user picked one: third-party
+                // OpenAI-compatible endpoints may reject unknown parameters.
+                if !config.reasoning_effort.is_empty() {
+                    body["reasoning_effort"] = json!(config.reasoning_effort);
+                }
+                let mut builder = client.post(format!("{base}/chat/completions")).json(&body);
                 builder = provider_headers(builder, &config.provider, &session);
                 if !key.is_empty() {
                     builder = builder.bearer_auth(&key);

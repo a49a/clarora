@@ -42,6 +42,11 @@ pub(in crate::domains) enum Command {
     VideoTranscriptMode(bool),
     VideoCopyTranscript,
     VideoAskTranscript,
+    VideoAnnotate(usize),
+    VideoAnnotationEdit(String),
+    VideoAnnotationSave,
+    VideoAnnotationCancel,
+    VideoAnnotationDelete(String),
     VideoSelect(String),
     VideoSelectFromStart(String),
     VideoRelink(String),
@@ -754,6 +759,192 @@ impl Command {
                         "已添加英文全文引用；请在助手中检查引用并输入问题后发送".into(),
                     );
                 }
+            }
+
+            Command::VideoAnnotate(index) => {
+                ensure!(app.page == "video", "请先进入视频学习");
+                ensure!(
+                    !app.video.annotation_instance.is_empty(),
+                    "视频尚未关联字幕实例，请稍后重试"
+                );
+                let cue = app.video.cues.get(index).context("字幕行不存在")?.clone();
+                let original = clarora_gpui::annotations::cue_original(&cue);
+                ensure!(!original.trim().is_empty(), "本句没有可批注的原文");
+                // A live subtitle selection wins over the whole sentence, so
+                // selecting one word or phrase in the video script is enough.
+                let selected = app
+                    .subtitle_text
+                    .borrow()
+                    .annotation_selection_video()
+                    .filter(|(selected_index, ..)| *selected_index == index)
+                    .map(|(_, quote, _)| quote);
+                app.assistant.offer = None;
+                app.subtitle_text.borrow_mut().clear();
+                let quote = selected.unwrap_or_else(|| original.clone());
+                let anchor = clarora_gpui::annotations::Anchor {
+                    start: cue.start,
+                    end: cue.end,
+                    quote: quote.clone(),
+                    cue_text: original,
+                };
+                // Re-annotating the same sentence edits its row instead of
+                // stacking a duplicate chip under the same cue.
+                let existing =
+                    clarora_gpui::annotations::duplicate(&app.video.annotations, &anchor)
+                        .map(|annotation| annotation.id.clone());
+                let note = existing
+                    .as_deref()
+                    .and_then(|id| {
+                        app.video
+                            .annotations
+                            .iter()
+                            .find(|annotation| annotation.id == id)
+                    })
+                    .map(|annotation| annotation.note.clone())
+                    .unwrap_or_default();
+                app.video.annotation_editor = Some(app_state::AnnotationEditor {
+                    id: existing,
+                    anchor,
+                    position: None,
+                });
+                app.set(crate::InputKey::VideoAnnotationQuote, quote, window, cx);
+                app.set(crate::InputKey::VideoAnnotation, note, window, cx);
+                let focus = app.inputs[crate::InputKey::VideoAnnotation]
+                    .read(cx)
+                    .focus_handle(cx);
+                window.focus(&focus);
+            }
+
+            Command::VideoAnnotationEdit(id) => {
+                let annotation = app
+                    .video
+                    .annotations
+                    .iter()
+                    .find(|annotation| annotation.id == id)
+                    .cloned()
+                    .context("批注已不存在；请重新添加")?;
+                app.video.annotation_editor = Some(app_state::AnnotationEditor {
+                    id: Some(annotation.id.clone()),
+                    anchor: annotation.anchor(),
+                    position: None,
+                });
+                app.set(
+                    crate::InputKey::VideoAnnotationQuote,
+                    annotation.quote.clone(),
+                    window,
+                    cx,
+                );
+                app.set(
+                    crate::InputKey::VideoAnnotation,
+                    annotation.note,
+                    window,
+                    cx,
+                );
+                let focus = app.inputs[crate::InputKey::VideoAnnotation]
+                    .read(cx)
+                    .focus_handle(cx);
+                window.focus(&focus);
+            }
+
+            Command::VideoAnnotationSave => {
+                ensure!(app.video.annotation_editor.is_some(), "批注输入框未打开");
+                ensure!(!app.video.annotation_instance.is_empty(), "请先打开视频");
+                let quote = app
+                    .value(crate::InputKey::VideoAnnotationQuote, cx)
+                    .trim()
+                    .to_string();
+                ensure!(!quote.is_empty(), "请填写要批注的短语或单词");
+                let note = app.value(crate::InputKey::VideoAnnotation, cx);
+                ensure!(!note.trim().is_empty(), "批注内容不能为空");
+                {
+                    let editor = app
+                        .video
+                        .annotation_editor
+                        .as_ref()
+                        .context("批注输入框未打开")?;
+                    // Saving the same cue + phrase twice updates the existing
+                    // row instead of stacking another underline on the cue.
+                    let mut anchor = editor.anchor.clone();
+                    anchor.quote = quote.clone();
+                    let existing = editor.id.as_deref().and_then(|id| {
+                        app.video
+                            .annotations
+                            .iter()
+                            .find(|annotation| annotation.id == id)
+                    });
+                    let mut annotation = existing
+                        .cloned()
+                        .or_else(|| {
+                            clarora_gpui::annotations::duplicate(&app.video.annotations, &anchor)
+                                .cloned()
+                        })
+                        .unwrap_or_else(|| {
+                            clarora_gpui::annotations::Annotation::new(
+                                clarora_gpui::annotations::VIDEO,
+                                &app.video.annotation_instance,
+                                &anchor,
+                                "",
+                            )
+                        });
+                    ensure!(
+                        annotation.target_id == app.video.annotation_instance,
+                        "视频已切换，请重新批注"
+                    );
+                    annotation.start = editor.anchor.start;
+                    annotation.end = editor.anchor.end;
+                    annotation.quote = quote;
+                    annotation.cue_text = editor.anchor.cue_text.trim().into();
+                    annotation.note = note.trim().into();
+                    annotation.updated_at = clarora_gpui::data::now();
+                    clarora_gpui::annotations::save(&app.lib, &annotation)?;
+                }
+                app.video.annotation_editor = None;
+                app.refresh_video_annotations();
+                let instance = app.video.annotation_instance.clone();
+                app.invalidate_card_notes_for_media(clarora_gpui::annotations::VIDEO, &instance);
+                app.set(crate::InputKey::VideoAnnotation, String::new(), window, cx);
+                app.set(
+                    crate::InputKey::VideoAnnotationQuote,
+                    String::new(),
+                    window,
+                    cx,
+                );
+                app.report_status(FeedbackKind::Info, "视频批注已保存".into());
+            }
+
+            Command::VideoAnnotationCancel => {
+                app.video.annotation_editor = None;
+                app.set(crate::InputKey::VideoAnnotation, String::new(), window, cx);
+                app.set(
+                    crate::InputKey::VideoAnnotationQuote,
+                    String::new(),
+                    window,
+                    cx,
+                );
+            }
+
+            Command::VideoAnnotationDelete(id) => {
+                clarora_gpui::annotations::delete(&app.lib, &id)?;
+                if app
+                    .video
+                    .annotation_editor
+                    .as_ref()
+                    .and_then(|editor| editor.id.as_deref())
+                    == Some(id.as_str())
+                {
+                    app.video.annotation_editor = None;
+                    app.set(crate::InputKey::VideoAnnotation, String::new(), window, cx);
+                    app.set(
+                        crate::InputKey::VideoAnnotationQuote,
+                        String::new(),
+                        window,
+                        cx,
+                    );
+                }
+                app.refresh_video_annotations();
+                let instance = app.video.annotation_instance.clone();
+                app.invalidate_card_notes_for_media(clarora_gpui::annotations::VIDEO, &instance);
+                app.report_status(FeedbackKind::Info, "视频批注已删除".into());
             }
 
             Command::VideoCopySubtitle(index) => {

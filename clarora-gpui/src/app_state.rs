@@ -9,6 +9,19 @@ pub(super) struct TranscriptSelection {
     pub(super) focus: (usize, usize),
 }
 
+/// Maximum number of page hops kept for the global back shortcut.
+pub(super) const NAV_HISTORY_LIMIT: usize = 20;
+
+/// One page hop for the global lightweight back stack.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct NavHistoryEntry {
+    pub(super) page: String,
+    /// Visible card when leaving flashcard review, restored on the way back.
+    pub(super) card_id: Option<String>,
+    /// Inline delete confirmation was open when leaving flashcard review.
+    pub(super) card_delete_confirm: bool,
+}
+
 pub(super) struct AudioClipReview {
     pub(super) audio_id: String,
     pub(super) ranges: Vec<clip_marks::Range>,
@@ -37,6 +50,9 @@ pub(super) struct CardNotesState {
     pub(super) open: bool,
     /// `card_target_id` that produced `note` and `annotations`.
     pub(super) loaded_target: Option<String>,
+    /// Where the visible card's phrase annotations live: a linked source
+    /// audio/video, or the card itself.
+    pub(super) linked_target: Option<clarora_gpui::annotations::CardAnnotationTarget>,
     pub(super) note: String,
     pub(super) annotations: Vec<clarora_gpui::annotations::Annotation>,
     /// Annotation being edited; `None` while creating a new one.
@@ -51,6 +67,31 @@ impl CardNotesState {
     pub(super) fn count(&self) -> usize {
         usize::from(!self.note.trim().is_empty()) + self.annotations.len()
     }
+}
+
+/// Jump target for a flashcard's original media, resolved when the visible card
+/// changes so rendering never reads SQLite.
+#[derive(Clone, Debug)]
+pub(super) enum CardSourceLink {
+    Audio {
+        audio_id: String,
+        practice_id: String,
+        start: f64,
+    },
+    Video {
+        path: PathBuf,
+        start: f64,
+    },
+}
+
+/// Per-card review metadata used by the compact "more" menu and the inline
+/// delete confirmation. Loaded alongside the notes on card changes.
+#[derive(Default)]
+pub(super) struct CardContextState {
+    /// `kind:id` that produced the current suspension/source values.
+    pub(super) loaded: Option<String>,
+    pub(super) suspended: bool,
+    pub(super) source: Option<CardSourceLink>,
 }
 
 pub(super) struct AudioState {
@@ -89,6 +130,8 @@ pub(super) struct AudioState {
     pub(super) key_points: Vec<ai::KeyPoint>,
     pub(super) annotation_audio_id: String,
     pub(super) annotations: Vec<clarora_gpui::annotations::Annotation>,
+    /// Non-empty notes of surviving flashcards cut from this audio.
+    pub(super) linked_card_notes: Vec<clarora_gpui::annotations::LinkedCardNote>,
     /// Cue index → annotation underline ranges, refreshed when annotations or
     /// cues change so rendering reads one entry instead of rescanning per frame.
     pub(super) annotation_placements:
@@ -144,6 +187,7 @@ impl AudioState {
             key_points: vec![],
             annotation_audio_id: String::new(),
             annotations: vec![],
+            linked_card_notes: vec![],
             annotation_placements: Default::default(),
             annotation_editor: None,
             annotation_bubble: None,
@@ -188,6 +232,18 @@ pub(super) struct VideoState {
     pub(super) series: Option<bilibili::Series>,
     pub(super) auto_next_part: bool,
     pub(super) cues: Vec<Cue>,
+    /// Timeline annotations of the current video MediaInstance.
+    pub(super) annotations: Vec<clarora_gpui::annotations::Annotation>,
+    /// Instance whose annotations are cached; empty when the video has none.
+    pub(super) annotation_instance: String,
+    /// Cue index → annotation underline ranges, refreshed with the cue list.
+    pub(super) annotation_placements:
+        std::collections::BTreeMap<usize, Vec<(std::ops::Range<usize>, usize)>>,
+    /// Cue index → annotation indices for compact chips under that sentence.
+    pub(super) annotation_cues: std::collections::BTreeMap<usize, Vec<usize>>,
+    pub(super) annotation_editor: Option<AnnotationEditor>,
+    /// Saves the sentence note on Enter while its input owns focus.
+    pub(super) annotation_subscription: Option<Subscription>,
     pub(super) caption_source: VideoCaptionSource,
     pub(super) transcript: clarora_gpui::video_transcript::Transcript,
     pub(super) transcript_open: bool,
@@ -310,6 +366,7 @@ impl VideoState {
         self.active = None;
         let empty = cues.is_empty();
         self.cues = cues;
+        self.rebuild_annotation_cues();
         // Subtitles are loaded in a second step after the player opens. Keep a
         // cue-bound snapshot until the real cue list arrives, otherwise the
         // empty reset consumes it and the sentence position is lost.
@@ -384,12 +441,31 @@ impl VideoState {
         }
     }
 
+    /// Rebuild the cue → annotation maps after cues or annotations change.
+    pub(super) fn rebuild_annotation_cues(&mut self) {
+        self.annotation_placements =
+            clarora_gpui::annotations::placements(&self.annotations, &self.cues);
+        let mut by_cue = std::collections::BTreeMap::new();
+        for (index, annotation) in self.annotations.iter().enumerate() {
+            if let Some(cue) = clarora_gpui::annotations::cue_index(annotation, &self.cues) {
+                by_cue.entry(cue).or_insert_with(Vec::new).push(index);
+            }
+        }
+        self.annotation_cues = by_cue;
+    }
+
     pub(super) fn new(cx: &mut Context<AppView>) -> Self {
         Self {
             path: None,
             series: None,
             auto_next_part: true,
             cues: vec![],
+            annotations: vec![],
+            annotation_instance: String::new(),
+            annotation_placements: Default::default(),
+            annotation_cues: Default::default(),
+            annotation_editor: None,
+            annotation_subscription: None,
             caption_source: VideoCaptionSource::Transcript,
             transcript: Default::default(),
             transcript_open: false,
@@ -441,6 +517,42 @@ impl VideoState {
             import_active: false,
             import_edit: None,
             group_aliases: Default::default(),
+        }
+    }
+}
+
+/// Per-card playback progress and the pending bounded/infinite repeat.
+#[derive(Default)]
+pub(super) struct CardPlaybackState {
+    pub(super) target: String,
+    pub(super) mode: clarora_gpui::flashcard_play_mode::FlashcardPlayMode,
+    pub(super) progress: clarora_gpui::flashcard_play_mode::FlashcardProgress,
+    pub(super) repeat_pending: bool,
+    pub(super) repeat_armed: bool,
+}
+impl CardPlaybackState {
+    pub(super) fn begin(
+        &mut self,
+        target: String,
+        mode: clarora_gpui::flashcard_play_mode::FlashcardPlayMode,
+    ) {
+        self.target = target;
+        self.mode = mode;
+        self.progress = clarora_gpui::flashcard_play_mode::FlashcardProgress::start();
+        self.repeat_pending = mode.repeats();
+        self.repeat_armed = false;
+    }
+    pub(super) fn clear(&mut self) {
+        *self = Self::default();
+    }
+    pub(super) fn progress_for(
+        &self,
+        target: &str,
+    ) -> clarora_gpui::flashcard_play_mode::FlashcardProgress {
+        if self.target == target {
+            self.progress
+        } else {
+            clarora_gpui::flashcard_play_mode::FlashcardProgress::start()
         }
     }
 }
@@ -685,12 +797,26 @@ impl TtsState {
     }
 }
 
-#[derive(Default)]
 pub(super) struct StatsState {
     pub(super) range: u8,
     /// Selected study day for the focus-period breakdown; empty means today.
     pub(super) day: String,
     pub(super) hour: Option<usize>,
+    /// Columns in the Google Calendar style focus view: 7 or 14 days.
+    pub(super) calendar_days: u8,
+    /// Selected continuous focus block as `(study day, start_ms, end_ms)`.
+    pub(super) focus_block: Option<(String, u64, u64)>,
+}
+impl Default for StatsState {
+    fn default() -> Self {
+        Self {
+            range: 0,
+            day: String::new(),
+            hour: None,
+            calendar_days: 7,
+            focus_block: None,
+        }
+    }
 }
 
 pub(super) struct ReadingState {

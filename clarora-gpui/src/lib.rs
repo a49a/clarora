@@ -69,6 +69,7 @@ pub mod subtitle_selection;
 
 pub mod render_images;
 
+pub mod flashcard_play_mode;
 pub mod flashcard_resume;
 pub mod focus_notes;
 pub mod focus_periods;

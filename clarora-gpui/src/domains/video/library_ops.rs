@@ -522,6 +522,7 @@ impl AppView {
         let moved = collection.remove_group(group)?;
         collection.save(&self.lib)?;
         self.video.collection = collection;
+        self.card_notes.loaded_target = None;
         self.video
             .group_aliases
             .insert(group.to_owned(), String::new());
@@ -565,6 +566,8 @@ impl AppView {
         videos.save(&self.lib)?;
         self.video.collection = videos;
         self.clear_removed_video_playback(std::slice::from_ref(&video), window, cx)?;
+        // A linked card whose video left the library now keeps its own notes.
+        self.card_notes.loaded_target = None;
         self.video.tab = 3;
         Ok(())
     }
@@ -595,6 +598,7 @@ impl AppView {
         self.video.path = None;
         self.video.series = None;
         self.video.set_cues(vec![]);
+        self.refresh_video_annotations();
         self.refresh_saved_ranges();
         self.video.active = None;
         self.video.material = None;

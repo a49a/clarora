@@ -1,6 +1,6 @@
 //! Saved clip provenance and subtitle ranges. Rendering consumes this in-memory catalog.
 use crate::{
-    data::{self, Library, Row, id, now, text},
+    data::{self, Library, Row, id, now, schema::TABLES, text},
     process::{self, Cancel},
     subtitles::{self, Cue},
 };
@@ -50,13 +50,13 @@ impl Source {
     }
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
-struct Origin {
-    source: Source,
-    start: f64,
-    end: f64,
+pub struct Origin {
+    pub source: Source,
+    pub start: f64,
+    pub end: f64,
     /// B3: the concrete MediaInstance this clip was cut from, when known.
     #[serde(default)]
-    instance_id: Option<String>,
+    pub instance_id: Option<String>,
 }
 #[derive(Clone, Debug, Serialize)]
 pub struct Saved {
@@ -92,6 +92,32 @@ fn table(kind: &str) -> Result<&'static str> {
         "video" => Ok("video_clips"),
         _ => anyhow::bail!("不是片段闪卡"),
     }
+}
+/// Read the provenance of one clip/video flashcard. Legacy clips created before
+/// provenance existed simply return `None`.
+pub fn origin_for_card(lib: &Library, card_kind: &str, card_id: &str) -> Result<Option<Origin>> {
+    if !matches!(card_kind, "clip" | "video") {
+        return Ok(None);
+    }
+    let rows = lib.rows(
+        "SELECT payload FROM ai_records WHERE id=? AND kind='clip_origin'",
+        &[origin_id(card_kind, card_id).into()],
+    )?;
+    let Some(row) = rows.first() else {
+        return Ok(None);
+    };
+    let mut origin: Origin =
+        serde_json::from_str(&text(row, "payload")).context("片段来源数据损坏")?;
+    if origin.source.page == "video" {
+        let instance = origin
+            .source
+            .instance_id
+            .clone()
+            .or(origin.instance_id.clone());
+        origin.source = Source::video(Path::new(&origin.source.key));
+        origin.source.instance_id = instance;
+    }
+    Ok(Some(origin))
 }
 impl Catalog {
     pub fn load(lib: &Library) -> Result<Self> {
@@ -313,6 +339,40 @@ pub fn remove(lib: &Library, saved: &Saved) -> Result<()> {
     )?;
     tx.commit()?;
     Ok(())
+}
+/// Delete one exported clip file after its database rows are gone. Only files
+/// inside this library's media directory are candidates, and only when no table
+/// still references the exact path, so a shared source audio is never removed.
+pub fn prune_clip_media(lib: &Library, path: &Path) -> Result<()> {
+    let Ok(media) = lib.root.join("media").canonicalize() else {
+        return Ok(());
+    };
+    let Ok(file) = path.canonicalize() else {
+        return Ok(());
+    };
+    if file.parent() != Some(media.as_path()) || !file.is_file() {
+        return Ok(());
+    }
+    let db = lib.db()?;
+    for candidate in [path.to_string_lossy(), file.to_string_lossy()] {
+        for spec in TABLES {
+            for column in spec.media {
+                let count: i64 = db.query_row(
+                    &format!("SELECT COUNT(*) FROM {} WHERE {}=?1", spec.name, column),
+                    [candidate.as_ref()],
+                    |row| row.get(0),
+                )?;
+                if count > 0 {
+                    return Ok(());
+                }
+            }
+        }
+    }
+    match fs::remove_file(&file) {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(error.into()),
+    }
 }
 /// Map only known media references. Provenance must never add/upload a source video.
 /// Rebind saved clip provenance when a source-only video is linked to a local file.

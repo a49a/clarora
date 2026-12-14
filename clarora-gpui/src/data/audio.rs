@@ -520,6 +520,13 @@ impl Library {
         let tx = db.transaction()?;
         Self::validate_targets(&tx, source, ids)?;
         for key in ids {
+            // Keep notes visible on surviving cards cut from this audio; only
+            // annotations no live card references are deleted afterwards.
+            crate::annotations::transfer_media_annotations_to_cards_tx(
+                &tx,
+                crate::annotations::AUDIO,
+                key,
+            )?;
             crate::annotations::delete_target_tx(&tx, crate::annotations::AUDIO, key)?;
             tx.execute("DELETE FROM listening_audios WHERE id=?", [key])?;
         }
@@ -538,6 +545,11 @@ impl Library {
             .query_map([key], |row| row.get::<_, String>(0))?
             .collect::<rusqlite::Result<Vec<_>>>()?;
         for id in &ids {
+            crate::annotations::transfer_media_annotations_to_cards_tx(
+                &tx,
+                crate::annotations::AUDIO,
+                id,
+            )?;
             crate::annotations::delete_target_tx(&tx, crate::annotations::AUDIO, id)?;
             tx.execute("DELETE FROM audio_stars WHERE audio_id=?", [id])?;
             tx.execute("DELETE FROM audio_stats WHERE audio_id=?", [id])?;

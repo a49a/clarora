@@ -13,6 +13,7 @@ impl AppView {
         self.audio.annotation_bubble = None;
         self.audio.annotation_cards.clear();
         self.audio.annotations = self.load_annotations();
+        self.audio.linked_card_notes = self.load_linked_card_notes();
         self.refresh_annotation_placements();
     }
 
@@ -29,9 +30,24 @@ impl AppView {
         }
     }
 
+    fn load_linked_card_notes(&self) -> Vec<annotations::LinkedCardNote> {
+        if self.audio.current_id.is_empty() {
+            return Vec::new();
+        }
+        match annotations::linked_card_notes(&self.lib, annotations::AUDIO, &self.audio.current_id)
+        {
+            Ok(notes) => notes,
+            Err(error) => {
+                eprintln!("无法读取关联闪卡笔记：{error:#}");
+                Vec::new()
+            }
+        }
+    }
+
     pub(super) fn reload_annotations(&mut self) {
         self.audio.annotation_audio_id = self.audio.current_id.clone();
         self.audio.annotations = self.load_annotations();
+        self.audio.linked_card_notes = self.load_linked_card_notes();
         self.refresh_annotation_placements();
     }
 
@@ -430,7 +446,7 @@ impl AppView {
                     ),
             );
         }
-        div()
+        let mut section = div()
             .flex()
             .flex_col()
             .gap_2()
@@ -458,7 +474,64 @@ impl AppView {
                     )
                     .child(div().flex_1()),
             )
-            .child(list)
-            .into_any_element()
+            .child(list);
+        if !self.audio.linked_card_notes.is_empty() {
+            let accent = design::annotation_accent(cx);
+            let heading = match ui {
+                UiLang::Zh => format!("关联闪卡笔记（{}）", self.audio.linked_card_notes.len()),
+                UiLang::Es => format!(
+                    "Notas de tarjetas asociadas ({})",
+                    self.audio.linked_card_notes.len()
+                ),
+            };
+            section = section.child(
+                div()
+                    .mt_2()
+                    .pt_3()
+                    .border_t_1()
+                    .border_color(cx.theme().border)
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .child(
+                        div()
+                            .text_xs()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(accent)
+                            .child(heading),
+                    )
+                    .children(self.audio.linked_card_notes.iter().map(|note| {
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap_1()
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap_2()
+                                    .text_xs()
+                                    .text_color(cx.theme().muted_foreground)
+                                    .child(annotations::clock(note.start))
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .truncate()
+                                            .text_color(cx.theme().foreground)
+                                            .child(note.front.clone()),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .whitespace_normal()
+                                    .text_color(cx.theme().foreground)
+                                    .child(note.note.clone()),
+                            )
+                    })),
+            );
+        }
+        section.into_any_element()
     }
 }

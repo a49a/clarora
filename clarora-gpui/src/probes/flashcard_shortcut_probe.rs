@@ -1,16 +1,23 @@
 //! Native flashcard shortcut acceptance; isolated SQLite, no external AI service.
 // Failure scenarios specified before production changes:
-// - Space does not flip from the page, or flips twice because handlers bubble.
-// - Clicking selectable card text changes focus and silently disables Space.
-// - Space/IME typing in the assistant, modified keys, held-repeat or a dialog flips a card.
-// - Explicit review controls retain stale editor focus; Discover has different behavior.
+// - Space does not play/pause/replay an audio card, or flips it by mistake.
+// - A text-only card does not degrade Space to flip.
+// - Clicking selectable card text changes focus or double-flips the card.
+// - Enter does not flip, or flips the back while blind listening is masking it.
+// - Space/Enter/IME typing in the assistant, modified keys, held-repeat or a
+//   dialog acts on the background card.
+// - Explicit review controls retain stale editor focus; Discover differs.
 // Replay failure scenarios specified before adding replay acceptance:
-// - R toggles pause or replays a stale shared file instead of this card's saved range.
-// - Replay starts at zero, overruns the clip end, changes the card, or flips its answer.
-// - A paused/ended clip cannot restart; input/modified/held R unexpectedly restarts it.
-// - A card without media restarts the old player; temporary fixture survives restoration.
+// - Space pauses instead of replaying an ended clip, replays a stale shared
+//   file, starts at zero, overruns the clip end or changes the card.
+// - R still replays or flips after the shortcut migration.
+// - A card without media restarts the old player; fixture survives restoration.
+// Blind-then-reveal failure scenarios specified before adding the mode:
+// - Enter while blind flips the back instead of only lifting the mask.
+// - Persisted mode strings or pass transitions disagree with the pure helpers.
+// - Speed stepping escapes 0.50×–2.00× or keeps floating-point tails.
 // Notes failure scenarios specified before adding notes acceptance:
-// - Space/R/digits/arrows typed into the card note input flip, replay or grade.
+// - Space/Enter/digits/arrows typed into the note input flip, replay or grade.
 // - Collapsing the note panel leaves keyboard focus in a removed input.
 // - Opening the panel changes the selected card or resets its revealed face.
 use crate::*;
@@ -60,6 +67,7 @@ pub(crate) struct Flow {
     paused_replay_started: Option<Instant>,
     original_rate: f64,
     original_repeat: PlaybackMode,
+    original_play_mode: clarora_gpui::flashcard_play_mode::FlashcardPlayMode,
     note_cards: usize,
 }
 impl Flow {
@@ -86,6 +94,7 @@ impl Flow {
             paused_replay_started: None,
             original_rate: 1.,
             original_repeat: PlaybackMode::Normal,
+            original_play_mode: Default::default(),
             note_cards: 0,
         }
     }
@@ -103,6 +112,110 @@ impl Flow {
     fn note(&mut self, case: &str) {
         self.cases.push(json!({"case":case,"passed":true}));
     }
+    fn playback_contract(&mut self) -> Result<()> {
+        use clarora_gpui::flashcard_play_mode::{
+            FlashcardPhase, FlashcardPlayMode, FlashcardProgress,
+        };
+        for value in ["once", "loop"] {
+            ensure!(
+                FlashcardPlayMode::parse(value).serialize() == value,
+                "play mode roundtrip failed for {value}"
+            );
+        }
+        for value in ["blind:2:2", "blind:3:3", "blind:2:1"] {
+            ensure!(
+                FlashcardPlayMode::parse(value).serialize() == value,
+                "blind mode roundtrip failed for {value}"
+            );
+        }
+        ensure!(
+            FlashcardPlayMode::parse("blind:0:2") == FlashcardPlayMode::Once
+                && FlashcardPlayMode::parse("nonsense") == FlashcardPlayMode::Once
+                && FlashcardPlayMode::parse("blind:2") == FlashcardPlayMode::Once,
+            "invalid persisted play mode did not fall back to Once"
+        );
+        self.note("flashcard play mode persists once/loop/blind:N:M and rejects invalid values");
+
+        let mode = FlashcardPlayMode::BlindThenReveal {
+            blind: 2,
+            reveal: 2,
+        };
+        let mut progress = FlashcardProgress::start();
+        ensure!(
+            progress.blind_active(mode, true)
+                && progress.phase(mode, true)
+                    == Some(FlashcardPhase::Blind {
+                        current: 1,
+                        total: 2
+                    }),
+            "first blind pass did not hide the front"
+        );
+        progress.sync_pass(mode, 2);
+        ensure!(
+            progress.blind_active(mode, true),
+            "second blind pass stopped hiding the front"
+        );
+        progress.sync_pass(mode, 3);
+        ensure!(
+            !progress.blind_active(mode, true)
+                && progress.phase(mode, true)
+                    == Some(FlashcardPhase::Reveal {
+                        current: 1,
+                        total: 2
+                    }),
+            "first reveal pass did not lift the mask"
+        );
+        progress.sync_pass(mode, 4);
+        ensure!(
+            progress.phase(mode, true)
+                == Some(FlashcardPhase::Reveal {
+                    current: 2,
+                    total: 2
+                }),
+            "final reveal pass badge was wrong"
+        );
+        progress.finish(mode);
+        ensure!(
+            progress.finished() && !progress.blind_active(mode, true),
+            "finished blind mode returned to masking"
+        );
+        let mut early = FlashcardProgress::start();
+        early.reveal_text();
+        ensure!(
+            early.manual_reveal() && !early.blind_active(mode, true),
+            "manual early reveal did not lift the mask"
+        );
+        ensure!(
+            !FlashcardProgress::start().blind_active(mode, false),
+            "text-only card activated the blind mask"
+        );
+        self.note(
+            "blind/reveal passes hide then auto-reveal the front; text-only cards never mask",
+        );
+
+        ensure!(
+            clarora_gpui::media::normalize_rate(8.) == 2.
+                && clarora_gpui::media::normalize_rate(0.1) == 0.5
+                && clarora_gpui::media::normalize_rate(1.234) == 1.25
+                && clarora_gpui::media::normalize_rate(f64::NAN) == 1.
+                && clarora_gpui::media::step_rate(2., 1) == 2.
+                && clarora_gpui::media::step_rate(0.5, -1) == 0.5
+                && clarora_gpui::media::step_rate(1., 1) == 1.05,
+            "speed stepping/clamping disagreed with 0.05× in 0.5..=2.0"
+        );
+        ensure!(
+            clarora_gpui::media::rate_label(1.) == "1×"
+                && clarora_gpui::media::rate_label(1.25) == "1.25×"
+                && clarora_gpui::media::rate_label(1.5) == "1.5×"
+                && clarora_gpui::media::rate_precise_label(1.) == "1.00×"
+                && clarora_gpui::media::rate_preset_label(1.) == "1.0×"
+                && clarora_gpui::media::rate_preset_label(1.5) == "1.5×"
+                && clarora_gpui::media::rate_preset_label(0.75) == "0.75×",
+            "speed labels retained trailing zeroes in the compact entry"
+        );
+        self.note("speed slider steps by 0.05×, clamps to 0.50×–2.00× and formats compact labels");
+        Ok(())
+    }
     fn replay_note(&mut self, case: &str, app: &AppView) {
         let state = app.media.player.snapshot();
         let end_gap = app
@@ -119,7 +232,7 @@ impl Flow {
                 .is_some_and(|card| card.id == self.replay_card)
                 && app.index == self.replay_index
                 && app.revealed == self.replay_revealed,
-            "R changed the selected card or revealed face"
+            "the shortcut changed the selected card or revealed face"
         );
         Ok(())
     }
@@ -141,6 +254,9 @@ impl Flow {
         app.lib.delete("clip_cards", "native-replay-shortcut")?;
         app.media.rate = self.original_rate;
         app.media.session.mode = self.original_repeat;
+        app.card_play_mode = self.original_play_mode;
+        app.lib
+            .set_setting("flashcard_play_mode", &self.original_play_mode.serialize())?;
         app.handle(Action::Page("flashcard".into()), window, cx);
         app.handle(Action::ReviewMode(self.due), window, cx);
         app.handle(Action::Filter(self.filter.clone()), window, cx);
@@ -236,6 +352,8 @@ impl Flow {
                 self.filter = app.card_filter.clone();
                 self.original_rate = app.media.rate;
                 self.original_repeat = app.media.session.mode;
+                self.original_play_mode = app.card_play_mode;
+                self.playback_contract()?;
                 app.handle(Action::Page("flashcard".into()), window, cx);
                 app.handle(Action::ReviewMode(false), window, cx);
                 app.handle(Action::Filter("sentence".into()), window, cx);
@@ -298,18 +416,18 @@ impl Flow {
                     "context":format!("{:?}",window.context_stack()),
                     "revealed":app.revealed}));
                 ensure!(
-                    window.focused(cx) != Some(app.focus.clone())
-                        && window
+                    window.focused(cx) == Some(app.focus.clone())
+                        || window
                             .context_stack()
                             .iter()
-                            .any(|c| c.contains("TextView"))
-                        && window
-                            .context_stack()
-                            .iter()
-                            .any(|c| c.contains("StudyCard")),
-                    "native card-text click did not take read-only StudyCard/TextView focus"
+                            .any(|c| c.contains("TextView")),
+                    "native card-body click did not keep keyboard focus usable"
                 );
-                ensure!(!app.revealed, "clicking text unexpectedly flipped card");
+                ensure!(
+                    app.revealed,
+                    "native click on the card body did not flip it"
+                );
+                self.note("native click on the card body flips the answer");
                 Self::keys(window, cx, &["space"]);
             }
             5 => {
@@ -317,10 +435,10 @@ impl Flow {
                     return Ok(false);
                 }
                 ensure!(
-                    app.revealed,
+                    !app.revealed,
                     "Space ignored after native click on selectable card text"
                 );
-                self.note("Space works after native pointer focuses selectable card front");
+                self.note("Space still flips after native pointer focuses selectable card front");
                 Self::keys(
                     window,
                     cx,
@@ -331,13 +449,13 @@ impl Flow {
                 if !self.settled() {
                     return Ok(false);
                 }
-                ensure!(app.revealed, "modified Space flipped a card");
+                ensure!(!app.revealed, "modified Space flipped a card");
                 let held = KeyDownEvent {
                     keystroke: Keystroke::parse("space").expect("probe held Space"),
                     is_held: true,
                 };
                 let _ = app.handle_card_study_key(&held, window, cx);
-                ensure!(app.revealed, "held Space repeatedly flipped a card");
+                ensure!(!app.revealed, "held Space repeatedly flipped a card");
                 self.note("modified Space and held repeat do not flip cards");
                 if !app.assistant_open {
                     app.handle(Action::Assistant, window, cx);
@@ -354,7 +472,7 @@ impl Flow {
                 }
                 ensure!(
                     app.value(crate::InputKey::Question, cx) == " "
-                        && app.revealed
+                        && !app.revealed
                         && app.inputs[crate::InputKey::Question]
                             .read(cx)
                             .focus_handle(cx)
@@ -410,14 +528,36 @@ impl Flow {
                     return Ok(false);
                 }
                 ensure!(!app.revealed, "discover opened revealed");
+                // Discover mixes cards. Select a text-only fixture so Space is
+                // deterministic; audio-card Space is covered by the clip stages.
+                if let Some(index) = app.cards.iter().position(|card| card.media.is_empty()) {
+                    app.index = index;
+                    app.play_card();
+                    window.focus(&app.focus);
+                }
                 Self::keys(window, cx, &["space"]);
             }
             13 => {
                 if !self.settled() {
                     return Ok(false);
                 }
-                ensure!(app.revealed, "Discover Space did not flip");
-                self.note("Discover shares the same flip shortcut");
+                let card = app.current_card().context("Discover lost its card")?;
+                if card.media.is_empty() {
+                    ensure!(app.revealed, "Discover Space did not flip a text-only card");
+                    self.note("Discover shares the text-only Space flip fallback");
+                } else {
+                    let active = matches!(
+                        app.media.session.owner(),
+                        Some(PlaybackOwner::Card { kind, id })
+                            if *kind == card.kind && *id == card.id
+                    ) && app.media.session.path.as_deref()
+                        == Some(Path::new(&card.media));
+                    ensure!(
+                        active && !app.revealed,
+                        "Discover Space did not route to the card player"
+                    );
+                    self.replay_note("Discover Space plays an audio card without flipping", app);
+                }
                 self.replay_path = app.lib.root.join("media/replay-shortcut.wav");
                 let mut writer = hound::WavWriter::create(
                     &self.replay_path,
@@ -432,7 +572,7 @@ impl Flow {
                     writer.write_sample(0i16)?;
                 }
                 writer.finalize()?;
-                app.lib.put("clip_cards", json!({"id":"native-replay-shortcut","en_text":"R replays only this saved clip.","zh_text":"R 只重播当前保存的片段。","audio_uri":self.replay_path,"start_ms":1000,"end_ms":2200}))?;
+                app.lib.put("clip_cards", json!({"id":"native-replay-shortcut","en_text":"Space controls only this saved clip.","zh_text":"空格只控制当前保存的片段。","audio_uri":self.replay_path,"start_ms":1000,"end_ms":2200}))?;
                 app.handle(Action::Page("flashcard".into()), window, cx);
                 app.handle(Action::ReviewMode(false), window, cx);
                 app.handle(Action::Filter("clip".into()), window, cx);
@@ -446,7 +586,7 @@ impl Flow {
                     .iter()
                     .position(|card| card.id == "native-replay-shortcut")
                     .context("temporary replay clip missing from SQLite snapshot")?;
-                app.revealed = true;
+                app.revealed = false;
                 self.replay_card = app.current_card().unwrap().id;
                 self.replay_index = app.index;
                 self.replay_revealed = app.revealed;
@@ -466,44 +606,60 @@ impl Flow {
                 }
                 ensure!(
                     state.position < 2.2 && state.duration > 3.9,
-                    "replay fixture did not start inside bounded clip"
+                    "playback fixture did not start inside bounded clip"
                 );
                 self.replay_revision = state.load_revision;
-                Self::keys(window, cx, &["r"]);
+                Self::keys(window, cx, &["space"]);
             }
             16 => {
-                if !self.at_replay_start(app) {
+                if !self.settled() {
                     return Ok(false);
                 }
-                self.same_replay_card(app)?;
-                self.replay_note("R replays the current bounded clip from its saved start without changing card or face", app);
-                app.media.player.set("pause", "yes");
-            }
-            17 => {
-                if !app.media.player.snapshot().paused {
-                    return Ok(false);
-                }
-            }
-            18 => {
                 let state = app.media.player.snapshot();
-                if !state.paused {
-                    return Ok(false);
-                }
-                self.replay_revision = state.load_revision;
-                self.paused_replay_started = Some(Instant::now());
-                Self::keys(window, cx, &["r"]);
-            }
-            19 => {
-                if !self.at_replay_start(app) {
-                    return Ok(false);
-                }
+                ensure!(
+                    state.path == self.replay_path.to_string_lossy() && state.paused,
+                    "Space did not pause the active card clip"
+                );
                 self.same_replay_card(app)?;
                 self.replay_note(
-                    "R restarts a paused card instead of merely toggling pause",
+                    "Space pauses the active card clip without changing card or face",
                     app,
                 );
+                self.paused_position = state.position;
+                self.replay_revision = state.load_revision;
+                Self::keys(window, cx, &["r"]);
             }
-            20 => {
+            17 => {
+                if !self.settled() {
+                    return Ok(false);
+                }
+                let state = app.media.player.snapshot();
+                ensure!(
+                    state.load_revision == self.replay_revision
+                        && state.paused
+                        && (state.position - self.paused_position).abs() < 0.1,
+                    "R restarted or flipped a paused card after the shortcut migration"
+                );
+                self.same_replay_card(app)?;
+                self.replay_note("R no longer replays or flips the flashcard", app);
+                Self::keys(window, cx, &["space"]);
+            }
+            18 => {
+                if !self.settled() {
+                    return Ok(false);
+                }
+                let state = app.media.player.snapshot();
+                ensure!(
+                    !state.paused
+                        && state.load_revision == self.replay_revision
+                        && state.position > self.paused_position,
+                    "Space did not resume the paused card clip"
+                );
+                self.same_replay_card(app)?;
+                self.replay_note("Space resumes the paused card clip", app);
+                app.handle(Action::Rate(2.), window, cx);
+            }
+            19 => {
                 let state = app.media.player.snapshot();
                 if !state.eof {
                     return Ok(false);
@@ -516,133 +672,113 @@ impl Flow {
                             .current_card()
                             .is_some_and(|card| (card.start - 1.).abs() < 0.0001
                                 && (card.end - 2.2).abs() < 0.0001),
-                    "replayed clip overran saved end or used whole file: position={},duration={}",
+                    "played clip overran saved end or used whole file: position={},duration={}",
                     state.position,
                     state.duration
                 );
                 self.same_replay_card(app)?;
                 self.replay_note(
-                    "replayed clip reaches EOF within its saved range before whole-file EOF",
+                    "played clip reaches EOF within its saved range before whole-file EOF",
                     app,
                 );
                 self.replay_revision = state.load_revision;
-                Self::keys(window, cx, &["r"]);
+                Self::keys(window, cx, &["space"]);
             }
-            21 => {
+            20 => {
                 if !self.at_replay_start(app) {
                     return Ok(false);
                 }
                 self.same_replay_card(app)?;
-                self.replay_note("R restarts an ended clip from its saved start", app);
-                app.media.player.set("pause", "yes");
+                self.replay_note("Space replays an ended clip from its saved start", app);
+                app.handle(
+                    Action::CardPlayMode(
+                        clarora_gpui::flashcard_play_mode::FlashcardPlayMode::BlindThenReveal {
+                            blind: 2,
+                            reveal: 2,
+                        },
+                    ),
+                    window,
+                    cx,
+                );
+            }
+            21 => {
+                if !self.settled() {
+                    return Ok(false);
+                }
+                let card = app.current_card().context("blind fixture lost the card")?;
+                ensure!(
+                    app.card_play_mode
+                        == clarora_gpui::flashcard_play_mode::FlashcardPlayMode::BlindThenReveal {
+                            blind: 2,
+                            reveal: 2
+                        }
+                        && app
+                            .card_playback
+                            .progress_for(&clarora_gpui::flashcard_play_mode::target_key(
+                                &card.kind, &card.id
+                            ))
+                            .pass()
+                            == 1
+                        && app.card_blind_active_for(&card),
+                    "blind mode did not start on pass 1 with the text masked"
+                );
+                self.note("BlindThenReveal starts masked on the first pass");
+                Self::keys(window, cx, &["enter"]);
             }
             22 => {
-                let state = app.media.player.snapshot();
-                if !state.paused {
+                if !self.settled() {
                     return Ok(false);
                 }
-                self.paused_position = state.position;
+                let card = app.current_card().context("blind fixture lost the card")?;
+                let target = clarora_gpui::flashcard_play_mode::target_key(&card.kind, &card.id);
+                ensure!(
+                    app.card_playback.progress_for(&target).manual_reveal()
+                        && !app.card_blind_active_for(&card)
+                        && !app.revealed,
+                    "Enter during blind listening flipped the back or left the text hidden"
+                );
+                self.note("Enter lifts the blind mask without revealing the back");
+                self.restore(app, window, cx)?;
             }
             23 => {
-                if !self.settled() {
-                    return Ok(false);
-                }
-                let state = app.media.player.snapshot();
-                if !state.paused {
-                    return Ok(false);
-                }
-                // Paused audio may report the last decoded PTS rather than the
-                // exact seek target. Preserve its actual settled position; replay
-                // correctness is independently proved by a fresh file load.
-                self.paused_position = state.position;
-                self.replay_revision = state.load_revision;
-                Self::keys(window, cx, &["shift-r", "alt-r", "ctrl-r", "cmd-r"]);
-            }
-            24 => {
-                if !self.settled() {
-                    return Ok(false);
-                }
-                let state = app.media.player.snapshot();
-                ensure!(
-                    state.load_revision == self.replay_revision
-                        && state.paused
-                        && (state.position - self.paused_position).abs() < 0.1,
-                    "modified R restarted paused media"
-                );
-                let held = KeyDownEvent {
-                    keystroke: Keystroke::parse("r").expect("probe held R"),
-                    is_held: true,
-                };
-                let _ = app.handle_card_study_key(&held, window, cx);
-                if !app.assistant_open {
-                    app.handle(Action::Assistant, window, cx);
-                }
-                app.set(crate::InputKey::Question, "", window, cx);
-                app.inputs[crate::InputKey::Question]
-                    .update(cx, |input, cx| input.focus(window, cx));
-                Self::draw(window, cx);
-            }
-            25 => Self::keys(window, cx, &["r"]),
-            26 => {
-                if !self.settled() {
-                    return Ok(false);
-                }
-                let state = app.media.player.snapshot();
-                ensure!(
-                    app.value(crate::InputKey::Question, cx) == "r"
-                        && state.load_revision == self.replay_revision
-                        && state.paused
-                        && (state.position - self.paused_position).abs() < 0.1,
-                    "typed or held R restarted background media instead of typing"
-                );
-                self.same_replay_card(app)?;
-                self.replay_note(
-                    "R typing, modifiers and held repeat leave paused media unchanged",
-                    app,
-                );
-                app.handle(Action::Filter("sentence".into()), window, cx);
-            }
-            27 => {
                 if !app.cards_ready() || app.current_card().is_none() {
                     return Ok(false);
                 }
                 let card = app.current_card().unwrap();
                 ensure!(
-                    card.media.is_empty(),
-                    "no-audio fixture unexpectedly has media"
+                    card.media.is_empty() && !app.revealed,
+                    "text-only fixture unexpectedly has media or opened revealed"
                 );
-                self.replay_card = card.id;
-                self.replay_index = app.index;
-                self.replay_revealed = app.revealed;
-                let state = app.media.player.snapshot();
-                ensure!(
-                    state.path == self.replay_path.to_string_lossy()
-                        && state.paused
-                        && (state.position - self.paused_position).abs() < 0.1,
-                    "stale shared media fixture changed before no-audio R"
-                );
-                self.replay_revision = state.load_revision;
-                Self::keys(window, cx, &["r"]);
+                Self::keys(window, cx, &["enter"]);
             }
-            28 => {
+            24 => {
                 if !self.settled() {
                     return Ok(false);
                 }
-                let state = app.media.player.snapshot();
-                ensure!(
-                    state.load_revision == self.replay_revision
-                        && state.paused
-                        && (state.position - self.paused_position).abs() < 0.1,
-                    "R on card without audio restarted stale media"
-                );
-                self.same_replay_card(app)?;
-                self.replay_note(
-                    "R on a card without audio does not restart stale shared media",
-                    app,
-                );
-                self.restore(app, window, cx)?;
+                ensure!(app.revealed, "Enter did not flip a text-only flashcard");
+                self.note("Enter flips a text-only flashcard");
+                Self::keys(window, cx, &["enter"]);
             }
-            29 => {
+            25 => {
+                if !self.settled() {
+                    return Ok(false);
+                }
+                ensure!(!app.revealed, "second Enter did not hide the answer");
+                self.note("Enter toggles the answer with exactly one flip per key");
+                Self::keys(window, cx, &["space"]);
+            }
+            26 => {
+                if !self.settled() {
+                    return Ok(false);
+                }
+                ensure!(
+                    app.revealed,
+                    "Space did not degrade to flipping a text-only card"
+                );
+                self.note("Space degrades to flip when the card has no audio");
+                Self::keys(window, cx, &["space"]);
+            }
+            27 => {
                 if !app.cards_ready() || app.current_card().is_none() {
                     return Ok(false);
                 }
@@ -669,7 +805,7 @@ impl Flow {
                     "chat_context":app.chat.context,
                     "requested_context":app.chat.requested_context()
                 }));
-                // Card note input must own Space/R/digits/arrows while the
+                // Card note input must own Space/Enter/digits/arrows while the
                 // panel is open, then return those shortcuts after collapse.
                 let card = app.current_card().unwrap();
                 self.replay_card = card.id.clone();
@@ -698,16 +834,20 @@ impl Flow {
                     .read(cx)
                     .focus_handle(cx);
                 window.focus(&focus);
-                Self::keys(window, cx, &["space", "r", "1", "2", "3", "left", "right"]);
+                Self::keys(
+                    window,
+                    cx,
+                    &["space", "enter", "1", "2", "3", "left", "right"],
+                );
             }
-            30 => {
+            28 => {
                 if !self.settled() {
                     return Ok(false);
                 }
                 let typed = app.value(crate::InputKey::CardNote, cx);
                 let state = app.media.player.snapshot();
                 ensure!(
-                    typed == " r123"
+                    typed == " \n123"
                         && app
                             .current_card()
                             .is_some_and(|card| card.id == self.replay_card)
@@ -716,17 +856,21 @@ impl Flow {
                         && app.cards.len() == self.note_cards
                         && state.load_revision == self.replay_revision
                         && (state.position - self.paused_position).abs() < 0.1,
-                    "Space/R/digits/arrows in the note input flipped, graded or replayed"
+                    "Space/Enter/digits/arrows in the note input flipped, graded or replayed: typed={typed:?}, revealed={}, index={}, cards={}, revision={}",
+                    app.revealed,
+                    app.index,
+                    app.cards.len(),
+                    state.load_revision
                 );
-                self.note("note input keeps Space, R, digits and arrows as text without flipping or grading");
+                self.note("note input keeps Space, Enter, digits and arrows as text without flipping or grading");
                 // The typed draft is not saved yet; only its input text changed.
                 ensure!(
-                    app.card_notes.note != " r123",
+                    app.card_notes.note != " \n123",
                     "typing in the note input mutated the saved note"
                 );
                 Self::keys(window, cx, &["cmd-enter"]);
             }
-            31 => {
+            29 => {
                 if !self.settled() {
                     return Ok(false);
                 }
@@ -734,8 +878,8 @@ impl Flow {
                 let stored =
                     clarora_gpui::annotations::load_card_note(&app.lib, &card.kind, &card.id)?;
                 ensure!(
-                    app.card_notes.note == "r123"
-                        && stored == "r123"
+                    app.card_notes.note == "123"
+                        && stored == "123"
                         && app.assistant_open == self.assistant_open,
                     "Cmd+Enter in the note input did not save the trimmed note or opened the assistant: cache={:?}, stored={:?}, assistant={}",
                     app.card_notes.note,
@@ -765,7 +909,7 @@ impl Flow {
                 self.note("collapsing the note panel returns keyboard to the flashcard");
                 Self::keys(window, cx, &["space"]);
             }
-            32 => {
+            30 => {
                 if !self.settled() {
                     return Ok(false);
                 }
@@ -779,7 +923,7 @@ impl Flow {
                 );
                 self.note("Space flips again after notes close");
                 self.report(true, None)?;
-                self.stage = 33;
+                self.stage = 31;
                 return Ok(true);
             }
             _ => return Ok(true),

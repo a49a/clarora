@@ -354,15 +354,29 @@ impl AppView {
             );
         }
         if self.focus_notes.len() > RECENT_POPOVER_NOTES {
+            let total = self.focus_notes.len();
             notes = notes.child(
                 div()
-                    .text_xs()
-                    .text_color(cx.theme().muted_foreground)
-                    .child(format!(
-                        "仅显示最近 {} 条，全部 {} 条可在「统计 → 专注训练」查看",
-                        RECENT_POPOVER_NOTES,
-                        self.focus_notes.len()
-                    )),
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(cx.theme().muted_foreground)
+                            .child(format!("仅显示最近 {RECENT_POPOVER_NOTES} 条")),
+                    )
+                    .child(
+                        self.button(
+                            "focus-notes-view-all",
+                            format!("查看全部 {total} 条 →"),
+                            Action::FocusNotesAll,
+                            cx,
+                        )
+                        .ghost()
+                        .small(),
+                    ),
             );
         }
         let body = self.value(crate::InputKey::FocusNote, cx);
@@ -440,7 +454,7 @@ impl AppView {
                         div()
                             .text_xs()
                             .text_color(cx.theme().muted_foreground)
-                            .child("最多 4 张图片，单张不超过 15 MB；保存后可在「统计 → 专注训练」查看"),
+                            .child("最多 4 张图片，单张不超过 15 MB；保存后可在「冥想放松 → 专注想法」查看"),
                     ),
             )
             .when(!self.focus_notes.is_empty(), |view| {

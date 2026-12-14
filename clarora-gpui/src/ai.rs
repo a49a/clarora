@@ -113,6 +113,10 @@ pub struct Config {
     /// chat address, model and credential.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub asr_credential_id: String,
+    /// Optional `reasoning_effort` for OpenAI-compatible chat APIs. Empty keeps
+    /// third-party services that do not support it fully compatible.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub reasoning_effort: String,
 }
 
 pub const PROVIDER_CUSTOM: &str = "custom";
@@ -120,6 +124,21 @@ pub const PROVIDER_OPENCODE_GO: &str = "opencode_go";
 pub const PROVIDER_DEEPSEEK: &str = "deepseek";
 pub const OPENCODE_GO_BASE_URL: &str = "https://opencode.ai/inference/go/openai/v1";
 pub const DEEPSEEK_BASE_URL: &str = "https://api.deepseek.com";
+
+/// Reasoning levels understood by the common OpenAI-compatible chat APIs. The
+/// custom service only forwards a level the user explicitly chose.
+pub const REASONING_EFFORTS: &[&str] =
+    &["none", "minimal", "low", "medium", "high", "xhigh", "max"];
+
+/// Validate a chosen level. Empty keeps the provider default.
+pub fn normalize_reasoning_effort(value: &str) -> Result<String> {
+    let value = value.trim();
+    ensure!(
+        value.is_empty() || REASONING_EFFORTS.contains(&value),
+        "不支持的思考强度"
+    );
+    Ok(value.to_string())
+}
 
 pub fn provider_label(provider: &str) -> &'static str {
     match provider {

@@ -92,6 +92,7 @@ impl AppView {
             .map(|row| text(row, "name"))
             .context("练习组已不存在")?;
         let removed = self.lib.delete_practice(group)?;
+        self.card_notes.loaded_target = None;
         let mut remaining = self.lib.list("listening_practices")?;
         remaining.sort_by(|left, right| {
             text(left, "name")

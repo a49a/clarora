@@ -77,6 +77,256 @@ fn transcript_runs(
 }
 
 impl AppView {
+    /// Inline note editor for one subtitle sentence. Rendered inside the video
+    /// study column, so it never needs absolute positioning over the player.
+    pub(super) fn video_annotation_editor(&self, cx: &Context<Self>) -> Option<AnyElement> {
+        let editor = self.video.annotation_editor.as_ref()?;
+        let ui = self.ui_lang;
+        let accent = design::annotation_accent(cx);
+        let quote = self.value(crate::InputKey::VideoAnnotationQuote, cx);
+        Some(
+            panel(cx)
+                .id("video-annotation-editor")
+                .border_color(accent.opacity(0.5))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .text_xs()
+                        .text_color(cx.theme().muted_foreground)
+                        .child(
+                            div()
+                                .px_1()
+                                .rounded_sm()
+                                .bg(accent.opacity(0.14))
+                                .text_color(accent)
+                                .child(clarora_gpui::annotations::clock(editor.anchor.start)),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .text_color(cx.theme().foreground)
+                                .child(if quote.trim().is_empty() {
+                                    ui.text("新批注", "Nueva nota").to_string()
+                                } else {
+                                    quote.trim().to_string()
+                                }),
+                        ),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap_1()
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(cx.theme().muted_foreground)
+                                .child(ui.text("目标短语 / 单词", "Frase o palabra objetivo")),
+                        )
+                        .child(Input::new(&self.inputs[crate::InputKey::VideoAnnotationQuote]).small())
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(cx.theme().muted_foreground)
+                                .child(ui.text(
+                                    "默认填入整句；可删改成要重点记忆的词或短语，原文中会以琥珀色下划线标出。",
+                                    "Se rellena con la frase completa; recorta una palabra o expresión para subrayarla en el original.",
+                                )),
+                        ),
+                )
+                .child(Input::new(&self.inputs[crate::InputKey::VideoAnnotation]).small())
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_end()
+                        .gap_2()
+                        .child(
+                            self.button(
+                                "video-annotation-cancel",
+                                ui.text("取消", "Cancelar"),
+                                Action::VideoAnnotationCancel,
+                                cx,
+                            )
+                            .ghost()
+                            .small(),
+                        )
+                        .child(
+                            self.button(
+                                "video-annotation-save",
+                                ui.text("保存批注", "Guardar nota"),
+                                Action::VideoAnnotationSave,
+                                cx,
+                            )
+                            .primary()
+                            .small(),
+                        ),
+                )
+                .into_any_element(),
+        )
+    }
+
+    /// Compact annotation chips for one subtitle sentence, with inline edit and
+    /// delete. Clicking the chip body keeps the row's seek behaviour.
+    pub(super) fn video_cue_annotations(
+        &self,
+        index: usize,
+        cx: &Context<Self>,
+    ) -> Option<AnyElement> {
+        let indices = self.video.annotation_cues.get(&index)?;
+        let ui = self.ui_lang;
+        let accent = design::annotation_accent(cx);
+        let mut row = div().flex().flex_wrap().items_center().gap_1();
+        for annotation_index in indices {
+            let Some(annotation) = self.video.annotations.get(*annotation_index) else {
+                continue;
+            };
+            let note = annotation.note.trim().to_string();
+            row = row.child(
+                div()
+                    .id(SharedString::from(format!(
+                        "video-cue-annotation-{}",
+                        annotation.id
+                    )))
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .pl_2()
+                    .pr_1()
+                    .py_0p5()
+                    .rounded_full()
+                    .bg(accent.opacity(0.12))
+                    .text_xs()
+                    .text_color(accent)
+                    .child(
+                        div()
+                            .max_w(px(170.))
+                            .truncate()
+                            .child(annotation.quote.clone()),
+                    )
+                    .when(!note.is_empty(), |chip| {
+                        chip.tooltip(move |window, cx| Tooltip::new(note.clone()).build(window, cx))
+                    })
+                    .child(
+                        self.button(
+                            format!("video-annotation-edit-{}", annotation.id),
+                            ui.text("编辑", "Editar"),
+                            Action::VideoAnnotationEdit(annotation.id.clone()),
+                            cx,
+                        )
+                        .ghost()
+                        .xsmall()
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()),
+                    )
+                    .child(
+                        self.button(
+                            format!("video-annotation-delete-{}", annotation.id),
+                            ui.text("删除", "Eliminar"),
+                            Action::VideoAnnotationDelete(annotation.id.clone()),
+                            cx,
+                        )
+                        .ghost()
+                        .xsmall()
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()),
+                    ),
+            );
+        }
+        Some(row.into_any_element())
+    }
+
+    /// Render one video cue's original text with inline amber underlines for
+    /// annotated phrases. Cues without a matching annotation keep the shared
+    /// saved-clip renderer byte-for-byte, so existing styles and selection
+    /// probes never change.
+    pub(super) fn video_cue_text(
+        &self,
+        index: usize,
+        cue: &Cue,
+        font: f32,
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        let Some(marks) = self
+            .video
+            .annotation_placements
+            .get(&index)
+            .filter(|marks| !marks.is_empty())
+        else {
+            return self.marked_cue(false, index, cue, font, false, cx);
+        };
+        let original = clarora_gpui::annotations::cue_original(cue);
+        let word_spans = clarora_gpui::annotations::word_char_spans(&original);
+        let accent = design::annotation_accent(cx);
+        let mut line = div()
+            .w_full()
+            .min_w_0()
+            .flex()
+            .flex_wrap()
+            .gap_x_1()
+            .gap_y_1();
+        for (j, word) in subtitles::words(cue).into_iter().enumerate() {
+            let annotation = word_spans
+                .get(j)
+                .and_then(|span| {
+                    marks
+                        .iter()
+                        .find(|(range, _)| span.start < range.end && span.end > range.start)
+                })
+                .and_then(|(_, annotation_index)| self.video.annotations.get(*annotation_index));
+            let annotation_id = annotation.map(|annotation| annotation.id.clone());
+            let note = annotation
+                .map(|annotation| annotation.note.trim().to_string())
+                .filter(|note| !note.is_empty());
+            let saved = self.saved_at(false, word.start, word.end);
+            let is_saved = !saved.is_empty();
+            let cell = div()
+                .id(("video-saved-word", index * 100000 + j))
+                .relative()
+                .text_size(px(font))
+                .child(self.subtitle_fragment(subtitle_text_ui::Surface::Video, index, Some(j), cx))
+                .when(annotation_id.is_some(), |cell| {
+                    cell.border_b_2()
+                        .border_color(accent)
+                        .cursor_pointer()
+                        .when_some(note, |cell, note| {
+                            cell.tooltip(move |window, cx| {
+                                Tooltip::new(note.clone()).build(window, cx)
+                            })
+                        })
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            cx.stop_propagation();
+                            if this.subtitle_dragged() {
+                                return;
+                            }
+                            if let Some(id) = annotation_id.clone() {
+                                this.handle(Action::VideoAnnotationEdit(id), window, cx);
+                            }
+                        }))
+                })
+                .when(is_saved, |cell| {
+                    cell.underline()
+                        .cursor_pointer()
+                        .text_color(cx.theme().primary)
+                        .tooltip(|window, cx| {
+                            Tooltip::new("已加入闪卡 · 右键管理收藏复习").build(window, cx)
+                        })
+                        .on_mouse_down(
+                            MouseButton::Right,
+                            cx.listener(move |this, _, window, cx| {
+                                cx.stop_propagation();
+                                this.handle(Action::SavedClips(saved.clone()), window, cx);
+                            }),
+                        )
+                });
+            line = line.child(cell);
+        }
+        line.into_any_element()
+    }
+
     pub(super) fn video_subtitle_toolbar(&self, cx: &Context<Self>) -> AnyElement {
         let ui = self.ui_lang;
         let busy = self.tasks.foreground.is_running() || self.tasks.video_job.is_some();

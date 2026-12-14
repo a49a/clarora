@@ -12,6 +12,14 @@ impl AppView {
             let mut rows = vec![
                 ("学习助手", format!("{modifier} + J")),
                 ("展开或收起导航", format!("{modifier} + B")),
+                (
+                    "返回上一页",
+                    if cfg!(target_os = "macos") {
+                        "⌘ + [".into()
+                    } else {
+                        "Alt + ←".into()
+                    },
+                ),
                 ("选区问 AI", format!("{modifier} + Shift + L")),
                 ("发送问题", format!("{modifier} + Enter")),
                 ("导入 / 悬浮窗", format!("{modifier} + Shift + I")),
@@ -19,7 +27,8 @@ impl AppView {
                 ("视频全屏 / 退出", "F11".into()),
                 ("视频快退 / 快进 2 秒", "← / →".into()),
                 ("视频上一句 / 下一句", "Shift + ← / →".into()),
-                ("播放 / 暂停", "Space".into()),
+                ("播放 / 暂停 / 播完重播（纯文字闪卡为翻面）", "Space".into()),
+                ("闪卡翻面 / 显示答案（盲听时先显示文字）", "Enter".into()),
                 ("闪卡评分：忘了 / 模糊 / 认识", "1 / 2 / 3".into()),
             ];
             if cfg!(target_os = "macos") {

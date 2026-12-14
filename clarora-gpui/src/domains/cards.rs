@@ -3,6 +3,8 @@ use super::*;
 pub(super) enum Command {
     Flip,
     ReplayCard,
+    CardRevealText,
+    CardPlayMode(clarora_gpui::flashcard_play_mode::FlashcardPlayMode),
     Next,
     Previous,
     Grade(String),
@@ -21,10 +23,15 @@ pub(super) enum Command {
     CardNoteSave,
     CardNoteCopy,
     CardAnnotationAdd,
+    CardAnnotationFromSelection(String),
     CardAnnotationEdit(String),
     CardAnnotationCancel,
     CardAnnotationSave,
     CardAnnotationDelete(String),
+    CardDeletePrompt,
+    CardDeleteCancel,
+    CardDeleteConfirm,
+    JumpCardSource,
 }
 impl Command {
     pub(super) fn effects(&self, app: &AppView) -> Effects {
@@ -34,6 +41,8 @@ impl Command {
                     self,
                     Command::Flip
                         | Command::ReplayCard
+                        | Command::CardRevealText
+                        | Command::CardPlayMode(..)
                         | Command::Next
                         | Command::Previous
                         | Command::Grade(..)
@@ -50,6 +59,10 @@ impl Command {
                         | Command::CardAnnotationCancel
                         | Command::CardAnnotationSave
                         | Command::CardAnnotationDelete(..)
+                        | Command::CardDeletePrompt
+                        | Command::CardDeleteCancel
+                        | Command::CardDeleteConfirm
+                        | Command::JumpCardSource
                 )),
             ..Effects::default()
         }
@@ -91,6 +104,7 @@ impl Command {
                     // Re-selecting the current mode must not discard a draft.
                     return Ok(());
                 }
+                app.card_delete_confirm = false;
                 app.save_flashcard_position()?;
                 app.pending_card_focus = None;
                 app.due = due;
@@ -128,6 +142,7 @@ impl Command {
             Command::ReviewAll => {
                 // Explicit "review everything" starts browsing from the top;
                 // keep the old scope's place, then ignore it for this action.
+                app.card_delete_confirm = false;
                 app.save_flashcard_position()?;
                 app.due = false;
                 app.card_filter = "all".into();
@@ -150,6 +165,7 @@ impl Command {
                 if app.card_filter == filter {
                     return Ok(());
                 }
+                app.card_delete_confirm = false;
                 app.save_flashcard_position()?;
                 app.pending_card_focus = None;
                 app.card_filter = filter.clone();
@@ -176,6 +192,29 @@ impl Command {
 
             Command::Flip => app.revealed = !app.revealed,
 
+            Command::CardRevealText => {
+                let card = app.current_card().context("当前没有闪卡")?;
+                ensure!(!card.media.is_empty(), "这张闪卡没有音频");
+                let target = clarora_gpui::flashcard_play_mode::target_key(&card.kind, &card.id);
+                if app.card_playback.target != target {
+                    app.card_playback.begin(target, app.card_play_mode);
+                    app.card_playback.repeat_pending = false;
+                }
+                app.card_playback.progress.reveal_text();
+            }
+
+            Command::CardPlayMode(mode) => {
+                ensure!(
+                    matches!(app.page.as_str(), "flashcard" | "discover"),
+                    "请先打开闪卡"
+                );
+                app.card_play_mode = mode;
+                app.lib
+                    .set_setting("flashcard_play_mode", &mode.serialize())?;
+                app.revealed = false;
+                app.play_card();
+            }
+
             Command::ReplayCard => {
                 ensure!(
                     matches!(app.page.as_str(), "flashcard" | "discover"),
@@ -193,6 +232,7 @@ impl Command {
             }
 
             Command::Next => {
+                app.card_delete_confirm = false;
                 if !app.cards.is_empty() {
                     app.history.push(app.index);
                     if app.page == "discover" {
@@ -230,6 +270,7 @@ impl Command {
             }
 
             Command::Previous => {
+                app.card_delete_confirm = false;
                 app.index = app.history.pop().unwrap_or_else(|| {
                     if app.review_loop && app.index == 0 && !app.cards.is_empty() {
                         app.cards.len() - 1
@@ -421,7 +462,91 @@ impl Command {
                 app.card_notes.adding_annotation = true;
                 app.card_notes.editing_annotation = None;
                 app.clear_card_annotation_form(window, cx);
-                let focus = app.inputs[crate::InputKey::CardAnnotationQuote]
+                // Prefer a live selection on the card front; fall back to a
+                // copied fragment of this card's front so the user doesn't
+                // have to retype the phrase.
+                let selected = app
+                    .subtitle_text
+                    .borrow()
+                    .card_selection()
+                    .or_else(|| {
+                        cx.read_from_clipboard()
+                            .and_then(|item| item.text())
+                            .map(|text| text.trim().to_string())
+                    })
+                    .filter(|text| !text.is_empty() && text.chars().count() <= 200)
+                    .and_then(|text| {
+                        clarora_gpui::annotations::quote_byte_range(&card.front, &text)
+                            .map(|range| card.front[range].to_string())
+                    });
+                let focus = match &selected {
+                    Some(quote) => {
+                        app.set(
+                            crate::InputKey::CardAnnotationQuote,
+                            quote.clone(),
+                            window,
+                            cx,
+                        );
+                        app.inputs[crate::InputKey::CardAnnotationNote]
+                            .read(cx)
+                            .focus_handle(cx)
+                    }
+                    None => app.inputs[crate::InputKey::CardAnnotationQuote]
+                        .read(cx)
+                        .focus_handle(cx),
+                };
+                window.focus(&focus);
+            }
+
+            Command::CardAnnotationFromSelection(raw) => {
+                let card = app.current_card().context("当前没有闪卡")?;
+                let target = clarora_gpui::annotations::card_target_id(&card.kind, &card.id);
+                if app.card_notes.loaded_target.as_deref() != Some(target.as_str()) {
+                    app.sync_card_notes(window, cx);
+                }
+                app.assistant.offer = None;
+                app.subtitle_text.borrow_mut().clear();
+                let trimmed = raw.trim();
+                let quote = clarora_gpui::annotations::quote_byte_range(&card.front, trimmed)
+                    .map(|range| card.front[range].to_string())
+                    .unwrap_or_else(|| trimmed.to_string());
+                ensure!(!quote.is_empty(), "请先选中要批注的单词或短语");
+                app.card_notes.open = true;
+                app.card_notes.adding_annotation = true;
+                let existing = app
+                    .card_notes
+                    .annotations
+                    .iter()
+                    .find(|annotation| annotation.quote.trim().eq_ignore_ascii_case(&quote))
+                    .cloned();
+                match existing {
+                    Some(annotation) => {
+                        app.card_notes.editing_annotation = Some(annotation.id);
+                        app.set(
+                            crate::InputKey::CardAnnotationQuote,
+                            annotation.quote,
+                            window,
+                            cx,
+                        );
+                        app.set(
+                            crate::InputKey::CardAnnotationNote,
+                            annotation.note,
+                            window,
+                            cx,
+                        );
+                    }
+                    None => {
+                        app.card_notes.editing_annotation = None;
+                        app.set(crate::InputKey::CardAnnotationQuote, quote, window, cx);
+                        app.set(
+                            crate::InputKey::CardAnnotationNote,
+                            String::new(),
+                            window,
+                            cx,
+                        );
+                    }
+                }
+                let focus = app.inputs[crate::InputKey::CardAnnotationNote]
                     .read(cx)
                     .focus_handle(cx);
                 window.focus(&focus);
@@ -486,33 +611,79 @@ impl Command {
                 ensure!(!quote.is_empty(), "请填写重点短语或词块");
                 ensure!(!note.is_empty(), "请填写这条短语的批注");
                 let mut annotation = match app.card_notes.editing_annotation.clone() {
-                    Some(id) => app
-                        .card_notes
-                        .annotations
-                        .iter()
-                        .find(|annotation| annotation.id == id)
-                        .cloned()
-                        .context("批注已不存在；请重新添加")?,
-                    None => clarora_gpui::annotations::Annotation::new(
-                        clarora_gpui::annotations::CARD,
-                        &target,
-                        &clarora_gpui::annotations::Anchor {
-                            start: 0.,
-                            end: 0.,
-                            quote: quote.clone(),
-                            cue_text: card.front.trim().into(),
-                        },
-                        &note,
-                    ),
+                    Some(id) => {
+                        // Editing keeps the row's original target and timeline
+                        // anchor: a legacy card note merged into a linked card
+                        // stays card-scoped, and a media note stays on media.
+                        let mut annotation = app
+                            .card_notes
+                            .annotations
+                            .iter()
+                            .find(|annotation| annotation.id == id)
+                            .cloned()
+                            .context("批注已不存在；请重新添加")?;
+                        // The source may have disappeared since this row was
+                        // cached (restore or external cleanup). Keep the note
+                        // by falling back to the card target instead of
+                        // recreating an invisible media annotation.
+                        if annotation.target_kind != clarora_gpui::annotations::CARD
+                            && !matches!(
+                                clarora_gpui::annotations::resolve_card_target(
+                                    &app.lib, &card.kind, &card.id,
+                                )?,
+                                clarora_gpui::annotations::CardAnnotationTarget::LinkedMedia { .. }
+                            )
+                        {
+                            annotation.target_kind = clarora_gpui::annotations::CARD.into();
+                            annotation.target_id = target.clone();
+                            annotation.start = 0.;
+                            annotation.end = 0.;
+                        }
+                        annotation.quote = quote;
+                        annotation.note = note;
+                        annotation.updated_at = clarora_gpui::data::now();
+                        annotation
+                    }
+                    None => {
+                        let annotation = match clarora_gpui::annotations::resolve_card_target(
+                            &app.lib, &card.kind, &card.id,
+                        )? {
+                            clarora_gpui::annotations::CardAnnotationTarget::LinkedMedia {
+                                target_kind,
+                                target_id,
+                                start,
+                                end,
+                            } => clarora_gpui::annotations::Annotation::new(
+                                &target_kind,
+                                &target_id,
+                                &clarora_gpui::annotations::Anchor {
+                                    start,
+                                    end,
+                                    quote: quote.clone(),
+                                    cue_text: card.front.trim().into(),
+                                },
+                                &note,
+                            ),
+                            clarora_gpui::annotations::CardAnnotationTarget::CardOnly {
+                                ..
+                            } => clarora_gpui::annotations::Annotation::new(
+                                clarora_gpui::annotations::CARD,
+                                &target,
+                                &clarora_gpui::annotations::Anchor {
+                                    start: 0.,
+                                    end: 0.,
+                                    quote: quote.clone(),
+                                    cue_text: card.front.trim().into(),
+                                },
+                                &note,
+                            ),
+                        };
+                        annotation
+                    }
                 };
-                annotation.target_kind = clarora_gpui::annotations::CARD.into();
-                annotation.target_id = target;
-                annotation.start = 0.;
-                annotation.end = 0.;
-                annotation.quote = quote;
-                annotation.note = note;
                 annotation.updated_at = clarora_gpui::data::now();
                 clarora_gpui::annotations::save(&app.lib, &annotation)?;
+                refresh_media_annotation_cache(app, &annotation.target_kind, &annotation.target_id);
                 app.card_notes.adding_annotation = false;
                 app.card_notes.editing_annotation = None;
                 app.clear_card_annotation_form(window, cx);
@@ -522,7 +693,20 @@ impl Command {
             }
 
             Command::CardAnnotationDelete(id) => {
+                let deleted = app
+                    .card_notes
+                    .annotations
+                    .iter()
+                    .find(|annotation| annotation.id == id)
+                    .cloned();
                 clarora_gpui::annotations::delete(&app.lib, &id)?;
+                if let Some(annotation) = deleted {
+                    refresh_media_annotation_cache(
+                        app,
+                        &annotation.target_kind,
+                        &annotation.target_id,
+                    );
+                }
                 if app.card_notes.editing_annotation.as_deref() == Some(id.as_str()) {
                     app.card_notes.adding_annotation = false;
                     app.card_notes.editing_annotation = None;
@@ -533,10 +717,131 @@ impl Command {
                 app.report_status(FeedbackKind::Info, "短语批注已删除".into());
             }
 
+            Command::CardDeletePrompt => {
+                ensure!(app.current_card().is_some(), "当前没有闪卡");
+                ensure!(app.page != "discover", "随便学学中不能删除闪卡");
+                app.card_delete_confirm = true;
+            }
+
+            Command::CardDeleteCancel => {
+                app.card_delete_confirm = false;
+            }
+
+            Command::CardDeleteConfirm => {
+                let card = app.current_card().context("当前没有闪卡")?;
+                app.card_delete_confirm = false;
+                // Stop the card clip before removing the row and exported file.
+                app.card_playback.clear();
+                app.media.release();
+                app.lib.delete_card(&card)?;
+                app.clip_catalog = clip_marks::Catalog::load(&app.lib)?;
+                app.refresh_saved_ranges();
+                let removed = app.index;
+                if removed < app.cards.len() {
+                    app.cards.remove(removed);
+                }
+                app.history.retain(|index| *index != removed);
+                for index in &mut app.history {
+                    if *index > removed {
+                        *index -= 1;
+                    }
+                }
+                if app.cards.is_empty() {
+                    app.index = 0;
+                } else if app.index >= app.cards.len() {
+                    app.index = app.cards.len() - 1;
+                }
+                app.revealed = false;
+                app.editing = None;
+                app.card_context = app_state::CardContextState::default();
+                app.reset_card_notes(window, cx);
+                app.save_flashcard_position()?;
+                app.loads.play_pending = true;
+                app.refresh();
+                app.play_card();
+                app.sync_card_notes(window, cx);
+                app.report_status(FeedbackKind::Info, "已删除闪卡并取消收藏".into());
+            }
+
+            Command::JumpCardSource => {
+                let source = app
+                    .card_context
+                    .source
+                    .clone()
+                    .context("这张闪卡没有可跳转的原文")?;
+                let from_delete_confirm = app.card_delete_confirm;
+                app.card_delete_confirm = false;
+                match source {
+                    app_state::CardSourceLink::Audio {
+                        audio_id,
+                        practice_id,
+                        start,
+                    } => {
+                        let rows = app.lib.rows(
+                            "SELECT id,practice_id,audio_uri FROM listening_audios WHERE id=?",
+                            &[audio_id.clone().into()],
+                        )?;
+                        let Some(row) = rows.first().cloned() else {
+                            app.report_status(
+                                FeedbackKind::Error,
+                                "原音频已不在音频库中，无法跳转原文".into(),
+                            );
+                            return Ok(());
+                        };
+                        let path = PathBuf::from(text(&row, "audio_uri"));
+                        if !path.is_file() {
+                            app.report_status(
+                                FeedbackKind::Error,
+                                "原音频文件已不存在，无法跳转原文".into(),
+                            );
+                            return Ok(());
+                        }
+                        app.lib.set_setting("library_group", &practice_id)?;
+                        app.audio.practice_id = practice_id;
+                        app.handle(Action::Page("listening".into()), window, cx);
+                        stamp_jump_history_confirm(app, from_delete_confirm);
+                        app.open_audio(&row);
+                        app.audio.pending_repeat_pause = Some(true);
+                        app.audio.pending_repeat_position = Some(start);
+                        app.media.player.set("pause", "yes");
+                        app.media.player.command([
+                            "seek".into(),
+                            start.to_string(),
+                            "absolute+exact".into(),
+                        ]);
+                        app.report_status(FeedbackKind::Info, "已定位到原文音频片段".into());
+                    }
+                    app_state::CardSourceLink::Video { path, start } => {
+                        let videos = video_library::Collection::load_read_only(&app.lib)?;
+                        let Some(path) = videos.resolve_media_path(&path) else {
+                            app.report_status(
+                                FeedbackKind::Error,
+                                "原视频已不在视频库中，无法跳转原文".into(),
+                            );
+                            return Ok(());
+                        };
+                        if !path.is_file() {
+                            app.report_status(
+                                FeedbackKind::Error,
+                                "原视频文件已不存在，无法跳转原文".into(),
+                            );
+                            return Ok(());
+                        }
+                        app.handle(Action::Page("video".into()), window, cx);
+                        stamp_jump_history_confirm(app, from_delete_confirm);
+                        if app.open_at(path, start, true) {
+                            app.video.tools_open = false;
+                            app.report_status(FeedbackKind::Info, "已定位到原文视频片段".into());
+                        }
+                    }
+                }
+            }
+
             Command::Suspend(suspend) => {
                 let card = app.current_card().context("当前没有卡片")?;
                 app.save_flashcard_position()?;
                 app.lib.db()?.execute("INSERT INTO review_schedule(card_kind,card_id,suspended) VALUES(?,?,?) ON CONFLICT(card_kind,card_id) DO UPDATE SET suspended=excluded.suspended",rusqlite::params![card.kind,card.id,i32::from(suspend)])?;
+                app.card_context.suspended = suspend;
                 app.refresh();
                 app.report_status(
                     FeedbackKind::Info,
@@ -550,6 +855,30 @@ impl Command {
             }
         }
         Ok(())
+    }
+}
+
+/// `JumpCardSource` dismisses the delete panel before navigating. The history
+/// entry is created inside `navigate`, so stamp the pre-jump state afterwards;
+/// coming back then restores the card and its open confirmation.
+fn stamp_jump_history_confirm(app: &mut AppView, from_delete_confirm: bool) {
+    if let Some(entry) = app
+        .nav_history
+        .last_mut()
+        .filter(|entry| entry.page == "flashcard")
+    {
+        entry.card_delete_confirm = from_delete_confirm;
+    }
+}
+
+/// Keep an open audio/video note cache in step with a card-side edit.
+fn refresh_media_annotation_cache(app: &mut AppView, target_kind: &str, target_id: &str) {
+    if target_kind == clarora_gpui::annotations::AUDIO && app.audio.current_id == target_id {
+        app.reload_annotations();
+    }
+    if target_kind == clarora_gpui::annotations::VIDEO && app.video.annotation_instance == target_id
+    {
+        app.refresh_video_annotations();
     }
 }
 

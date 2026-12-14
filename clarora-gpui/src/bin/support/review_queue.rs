@@ -1,8 +1,12 @@
 use anyhow::{Context, Result, ensure};
-use clarora_gpui::data::{Card, Library, text};
+use clarora_gpui::{
+    annotations::{self, AUDIO, Anchor, Annotation, CARD},
+    clip_marks,
+    data::{Card, Library, now, text},
+};
 use rusqlite::params;
 use serde_json::{Value, json};
-use std::{collections::BTreeSet, fs};
+use std::{collections::BTreeSet, fs, path::Path};
 
 const KINDS: [&str; 5] = ["word", "sentence", "ai", "clip", "video"];
 
@@ -42,6 +46,182 @@ fn introduced(lib: &Library) -> Result<usize> {
         [],
         |row| row.get(0),
     )?)
+}
+
+fn deletion(root: &Path, results: &mut Vec<Value>) -> Result<()> {
+    let lib = Library::open(root.join("card-deletion"))?;
+    fs::create_dir_all(lib.root.join("media"))?;
+    let clip_id = "delete-clip";
+    let clip_file = lib.root.join("media/delete-clip.mp4");
+    fs::write(&clip_file, b"clip fixture")?;
+    lib.put(
+        "clip_cards",
+        json!({"id":clip_id,"en_text":"Delete me","zh_text":"删除我","audio_uri":clip_file.to_string_lossy(),"start_ms":0,"end_ms":2000}),
+    )?;
+    lib.put(
+        "ai_records",
+        json!({"id":format!("clip-origin:clip:{clip_id}"),"kind":"clip_origin","payload":json!({"source":{"page":"listening","key":"source-audio"},"start":12.5,"end":15.75}).to_string(),"created_at":now()}),
+    )?;
+    let origin = clip_marks::origin_for_card(&lib, "clip", clip_id)?.context("片段闪卡缺少溯源")?;
+    ensure!(
+        origin.source.page == "listening"
+            && origin.source.key == "source-audio"
+            && (origin.start - 12.5).abs() < 1e-9
+            && (origin.end - 15.75).abs() < 1e-9,
+        "origin_for_card 返回错误溯源：{origin:?}"
+    );
+    ensure!(
+        clip_marks::origin_for_card(&lib, "word", "no-origin")?.is_none(),
+        "非片段卡返回了溯源"
+    );
+    lib.put(
+        "discover_favorites",
+        json!({"key":format!("clip:{clip_id}"),"payload":"{}"}),
+    )?;
+    lib.put(
+        "review_schedule",
+        json!({"card_kind":"clip","card_id":clip_id,"reps":2,"created_at":now()}),
+    )?;
+    annotations::save_card_note(&lib, "clip", clip_id, "整卡笔记")?;
+    annotations::save(
+        &lib,
+        &Annotation::new(
+            CARD,
+            &annotations::card_target_id("clip", clip_id),
+            &Anchor {
+                start: 0.,
+                end: 0.,
+                quote: "Delete".into(),
+                cue_text: "Delete me".into(),
+            },
+            "卡片批注",
+        ),
+    )?;
+    annotations::save(
+        &lib,
+        &Annotation::new(
+            AUDIO,
+            "source-audio",
+            &Anchor {
+                start: 1.,
+                end: 2.,
+                quote: "source".into(),
+                cue_text: "source audio".into(),
+            },
+            "原音频批注",
+        ),
+    )?;
+    let clip = lib
+        .cards(false)?
+        .into_iter()
+        .find(|card| card.kind == "clip" && card.id == clip_id)
+        .context("删除测试片段卡不存在")?;
+
+    // A failure in any later step must roll back every earlier delete.
+    lib.db()?.execute_batch(
+        "CREATE TRIGGER fail_delete_schedule BEFORE DELETE ON review_schedule BEGIN SELECT RAISE(ABORT,'blocked'); END;",
+    )?;
+    ensure!(
+        lib.delete_card(&clip).is_err(),
+        "delete_card 失败没有向上返回"
+    );
+    ensure!(
+        lib.cards(false)?
+            .iter()
+            .any(|card| card.kind == "clip" && card.id == clip_id)
+            && clip_file.is_file()
+            && !lib.list("discover_favorites")?.is_empty()
+            && !lib.list("review_schedule")?.is_empty(),
+        "delete_card 失败没有原子回滚"
+    );
+    lib.db()?
+        .execute_batch("DROP TRIGGER fail_delete_schedule;")?;
+
+    lib.delete_card(&clip)?;
+    ensure!(
+        !lib.cards(false)?
+            .iter()
+            .any(|card| card.kind == "clip" && card.id == clip_id),
+        "delete_card 未删除片段主表记录"
+    );
+    ensure!(
+        lib.list("discover_favorites")?.is_empty(),
+        "delete_card 未取消收藏"
+    );
+    ensure!(
+        lib.list("review_schedule")?.is_empty(),
+        "delete_card 未删除复习进度"
+    );
+    ensure!(
+        clip_marks::origin_for_card(&lib, "clip", clip_id)?.is_none(),
+        "delete_card 未删除片段溯源"
+    );
+    ensure!(
+        annotations::load_card_note(&lib, "clip", clip_id)?.is_empty(),
+        "delete_card 未删除整卡笔记"
+    );
+    ensure!(
+        annotations::list(&lib, CARD, &annotations::card_target_id("clip", clip_id))?.is_empty(),
+        "delete_card 未删除卡片批注"
+    );
+    ensure!(
+        annotations::list(&lib, AUDIO, "source-audio")?.len() == 1,
+        "delete_card 误删原音频批注"
+    );
+    ensure!(!clip_file.exists(), "delete_card 未清理不再引用的切片文件");
+
+    // The same atomic cleanup works for text-only cards without touching audio notes.
+    lib.put("words", json!({"word":"delete-word","meaning":"删除"}))?;
+    let word = lib
+        .cards(false)?
+        .into_iter()
+        .find(|card| card.kind == "word" && card.front == "delete-word")
+        .context("删除测试词卡不存在")?;
+    lib.put(
+        "discover_favorites",
+        json!({"key":format!("word:{}",word.id),"payload":"{}"}),
+    )?;
+    lib.put(
+        "review_schedule",
+        json!({"card_kind":"word","card_id":word.id,"reps":1,"created_at":now()}),
+    )?;
+    annotations::save_card_note(&lib, "word", &word.id, "词卡笔记")?;
+    annotations::save(
+        &lib,
+        &Annotation::new(
+            CARD,
+            &annotations::card_target_id("word", &word.id),
+            &Anchor {
+                start: 0.,
+                end: 0.,
+                quote: "delete-word".into(),
+                cue_text: "delete-word".into(),
+            },
+            "词卡批注",
+        ),
+    )?;
+    lib.delete_card(&word)?;
+    ensure!(
+        !lib.cards(false)?
+            .iter()
+            .any(|card| card.kind == "word" && card.id == word.id)
+            && lib.list("discover_favorites")?.is_empty()
+            && lib.list("review_schedule")?.is_empty()
+            && annotations::load_card_note(&lib, "word", &word.id)?.is_empty()
+            && annotations::list(&lib, CARD, &annotations::card_target_id("word", &word.id))?
+                .is_empty(),
+        "delete_card 对词卡未清理主表/收藏/进度/笔记/卡片批注"
+    );
+    ensure!(
+        annotations::list(&lib, AUDIO, "source-audio")?.len() == 1,
+        "删除词卡误删原音频批注"
+    );
+    results.push(json!({
+        "workflow":"真实 SQLite 删卡：origin_for_card 溯源 → 原子删除片段/词卡主表、收藏、片段标记、复习进度、整卡笔记与卡片批注，保留原音频批注并清理无引用切片",
+        "passed":true,
+        "database":lib.root.join("clarora.db")
+    }));
+    Ok(())
 }
 
 pub fn run(parent: &Library, results: &mut Vec<Value>) -> Result<()> {
@@ -234,6 +414,8 @@ pub fn run(parent: &Library, results: &mut Vec<Value>) -> Result<()> {
         "非计划学习被限额禁止或计划额度失效"
     );
     checks.push(json!({"case":"unscheduled_study_allowed","introduced":introduced(&free)?}));
+
+    deletion(&root, results)?;
 
     fs::write(
         root.join("review-queue-evidence.json"),

@@ -7,6 +7,7 @@ pub(super) enum Surface {
     Audio,
     Focus,
     Video,
+    Card,
 }
 #[derive(Clone)]
 struct Fragment {
@@ -19,6 +20,7 @@ pub(super) struct State {
     pub focus: FocusHandle,
     audio: Arc<Document>,
     video: Arc<Document>,
+    card: Arc<Document>,
     selection: Selection,
     pub block_click: bool,
     surface: Surface,
@@ -33,6 +35,7 @@ impl State {
             focus: cx.focus_handle(),
             audio: Arc::new(Document::new(String::new(), &[])),
             video: Arc::new(Document::new(String::new(), &[])),
+            card: Arc::new(Document::from_plain(String::new(), "")),
             selection: Default::default(),
             block_click: false,
             surface: Surface::Audio,
@@ -56,6 +59,28 @@ impl State {
         if changed_video {
             self.video = Arc::new(video);
         }
+    }
+    pub fn card_document(&mut self, card: Document) {
+        if *self.card != card {
+            if self.surface == Surface::Card {
+                self.clear();
+            }
+            self.card = Arc::new(card);
+        }
+    }
+    pub fn card_word_ranges(&self) -> Vec<Range<usize>> {
+        self.card
+            .cues
+            .first()
+            .map(|cue| cue.words.clone())
+            .unwrap_or_default()
+    }
+    pub(super) fn card_selection(&self) -> Option<String> {
+        if self.surface != Surface::Card || !self.selection.has_selection() {
+            return None;
+        }
+        let quote = self.selection.text().trim().to_string();
+        (!quote.is_empty()).then_some(quote)
     }
     pub fn clear(&mut self) {
         self.selection.clear();
@@ -86,9 +111,24 @@ impl State {
         if self.surface != Surface::Audio || !self.selection.has_selection() {
             return None;
         }
+        self.annotation_selection_in(Surface::Audio)
+    }
+
+    /// Video subtitle selection clamped to one cue, so annotating a word or
+    /// phrase starts from exactly what the user highlighted. The audio and
+    /// video documents are separate, so the surface must be checked first.
+    pub(super) fn annotation_selection_video(&self) -> Option<(usize, String, String)> {
+        if self.surface != Surface::Video || !self.selection.has_selection() {
+            return None;
+        }
+        self.annotation_selection_in(Surface::Video)
+    }
+
+    fn annotation_selection_in(&self, surface: Surface) -> Option<(usize, String, String)> {
         let range = self.selection.range();
+        let document = self.doc(surface);
         let (index, cue) =
-            self.audio.cues.iter().enumerate().find(|(_, cue)| {
+            document.cues.iter().enumerate().find(|(_, cue)| {
                 range.start < cue.original.end && range.end > cue.original.start
             })?;
         let start = range.start.max(cue.original.start);
@@ -96,13 +136,8 @@ impl State {
         if start >= end {
             return None;
         }
-        let quote = self.audio.text.get(start..end)?.trim().to_string();
-        let cue_text = self
-            .audio
-            .text
-            .get(cue.original.clone())?
-            .trim()
-            .to_string();
+        let quote = document.text.get(start..end)?.trim().to_string();
+        let cue_text = document.text.get(cue.original.clone())?.trim().to_string();
         (!quote.is_empty()).then_some((index, quote, cue_text))
     }
     #[cfg(debug_assertions)]
@@ -206,10 +241,10 @@ impl State {
         None
     }
     fn doc(&self, surface: Surface) -> Arc<Document> {
-        if surface == Surface::Video {
-            self.video.clone()
-        } else {
-            self.audio.clone()
+        match surface {
+            Surface::Video => self.video.clone(),
+            Surface::Card => self.card.clone(),
+            Surface::Audio | Surface::Focus => self.audio.clone(),
         }
     }
     fn nearest(&self, position: Point<Pixels>) -> Option<usize> {
@@ -252,7 +287,9 @@ impl State {
     /// sentence card) to the cue time used by that character offset. The text
     /// document and `words()` share the same character interpolation.
     pub(super) fn audio_time_at(&self, position: Point<Pixels>, cues: &[Cue]) -> Option<f64> {
-        let index = self.nearest_with(position, |surface| surface != Surface::Video)?;
+        let index = self.nearest_with(position, |surface| {
+            matches!(surface, Surface::Audio | Surface::Focus)
+        })?;
         let doc = self.doc(Surface::Audio);
         for (i, cue_text) in doc.cues.iter().enumerate() {
             let end = cue_text.translation.end.max(cue_text.original.end);

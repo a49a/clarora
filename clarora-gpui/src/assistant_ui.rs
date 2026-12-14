@@ -894,7 +894,7 @@ impl AppView {
         } else {
             String::new()
         };
-        if matches!(self.page.as_str(), "video" | "listening") && !selected.is_empty() {
+        if matches!(self.page.as_str(), "video" | "listening" | "cards") && !selected.is_empty() {
             self.assistant.offer_transcript = None;
             self.assistant.offer = Some((
                 Reference {
@@ -973,8 +973,24 @@ impl AppView {
     ) -> Option<AnyElement> {
         let ui = self.ui_lang;
         let (reference, position) = self.assistant.offer.as_ref()?;
-        let annotate = self.page == "listening";
-        let width = if annotate { 340. } else { 232. };
+        let annotate_action = match self.page.as_str() {
+            "listening" => Some(Action::AudioAnnotate),
+            "video" => self
+                .subtitle_text
+                .borrow()
+                .annotation_selection_video()
+                .map(|(index, ..)| Action::VideoAnnotate(index)),
+            "cards" => self
+                .current_card()
+                .is_some_and(|card| !self.card_blind_active_for(&card))
+                .then(|| Action::CardAnnotationFromSelection(reference.text.clone())),
+            _ => None,
+        };
+        let width = if annotate_action.is_some() {
+            340.
+        } else {
+            232.
+        };
         Some(
             div()
                 .absolute()
@@ -1020,12 +1036,12 @@ impl AppView {
                     .primary()
                     .flex_1(),
                 )
-                .when(annotate, |v| {
+                .when_some(annotate_action, |v, action| {
                     v.child(
                         self.assistant_button(
                             "selection-annotate",
                             ui.text("批注", "Anotar"),
-                            Action::AudioAnnotate,
+                            action,
                             cx,
                         )
                         .flex_1(),
@@ -1313,23 +1329,24 @@ impl AppView {
                     self.chatgpt
                         .snapshot
                         .current()
-                        .map(|p| match ui {
-                            UiLang::Zh => format!(
-                                "ChatGPT · {} · 设置",
-                                if p.model.is_empty() {
-                                    "请选择模型"
-                                } else {
-                                    &p.model
-                                }
-                            ),
-                            UiLang::Es => format!(
-                                "ChatGPT · {} · Ajustes",
-                                if p.model.is_empty() {
-                                    "请选择模型"
-                                } else {
-                                    &p.model
-                                }
-                            ),
+                        .map(|p| {
+                            let model = if p.model.is_empty() {
+                                ui.text("请选择模型", "Selecciona un modelo")
+                            } else {
+                                p.model.as_str()
+                            };
+                            let effort = if p.reasoning_effort.is_empty() {
+                                String::new()
+                            } else {
+                                format!(
+                                    " · {}",
+                                    crate::chatgpt_ui::reasoning_label(ui, &p.reasoning_effort)
+                                )
+                            };
+                            match ui {
+                                UiLang::Zh => format!("ChatGPT · {model}{effort} · 设置"),
+                                UiLang::Es => format!("ChatGPT · {model}{effort} · Ajustes"),
+                            }
                         })
                         .unwrap_or_else(|| {
                             ui.text(

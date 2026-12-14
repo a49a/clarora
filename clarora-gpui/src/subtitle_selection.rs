@@ -49,6 +49,28 @@ impl Document {
             cues: parts,
         }
     }
+    /// Single-cue selection document for plain text surfaces (such as a
+    /// flashcard front) so word cells support native drag and double-click
+    /// selection alongside inline underlines.
+    pub fn from_plain(key: String, original: &str) -> Self {
+        let mut cursor = 0;
+        let mut words = vec![];
+        for word in original.split_whitespace() {
+            let i = original[cursor..].find(word).unwrap() + cursor;
+            words.push(i..i + word.len());
+            cursor = i + word.len();
+        }
+        let end = original.len();
+        Self {
+            key,
+            text: original.to_string(),
+            cues: vec![CueText {
+                original: 0..end,
+                translation: end..end,
+                words,
+            }],
+        }
+    }
     fn boundary(&self, mut index: usize) -> usize {
         index = index.min(self.text.len());
         while !self.text.is_char_boundary(index) {

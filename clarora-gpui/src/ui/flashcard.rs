@@ -2,11 +2,81 @@
 use crate::*;
 
 impl AppView {
+    /// Resolve review/source context for the visible card. This runs only when
+    /// the card changes (never from `render`) so the menu can show suspension
+    /// state and an original-media jump without querying SQLite per frame.
+    pub(crate) fn sync_card_context(&mut self) {
+        let Some(card) = self.current_card() else {
+            self.card_context.loaded = None;
+            self.card_context.suspended = false;
+            self.card_context.source = None;
+            self.card_delete_confirm = false;
+            return;
+        };
+        let target = format!("{}:{}", card.kind, card.id);
+        if self.card_context.loaded.as_deref() == Some(target.as_str()) {
+            return;
+        }
+        self.card_context.loaded = Some(target);
+        self.card_delete_confirm = false;
+        self.card_context.suspended = self
+            .lib
+            .rows(
+                "SELECT suspended FROM review_schedule WHERE card_kind=? AND card_id=?",
+                &[card.kind.clone().into(), card.id.clone().into()],
+            )
+            .ok()
+            .and_then(|rows| rows.first().cloned())
+            .is_some_and(|row| text(&row, "suspended") != "0");
+        self.card_context.source =
+            match clip_marks::origin_for_card(&self.lib, &card.kind, &card.id) {
+                Ok(origin) => origin
+                    .as_ref()
+                    .and_then(|origin| self.card_source_link(origin)),
+                Err(error) => {
+                    eprintln!("无法读取闪卡原文来源：{error:#}");
+                    None
+                }
+            };
+    }
+
+    fn card_source_link(&self, origin: &clip_marks::Origin) -> Option<app_state::CardSourceLink> {
+        if !origin.start.is_finite() || origin.start < 0. {
+            return None;
+        }
+        match origin.source.page.as_str() {
+            "listening" => {
+                let rows = self
+                    .lib
+                    .rows(
+                        "SELECT practice_id FROM listening_audios WHERE id=?",
+                        &[origin.source.key.clone().into()],
+                    )
+                    .ok()?;
+                let row = rows.first()?;
+                Some(app_state::CardSourceLink::Audio {
+                    audio_id: origin.source.key.clone(),
+                    practice_id: text(row, "practice_id"),
+                    start: origin.start,
+                })
+            }
+            "video" => {
+                let (path, start) =
+                    clarora_gpui::annotations::resolve_card_video_source(&self.lib, origin)
+                        .ok()??;
+                Some(app_state::CardSourceLink::Video { path, start })
+            }
+            _ => None,
+        }
+    }
+
     /// Load notes only when the visible card changed. Periodic snapshot
     /// accepts for the same card keep the current draft untouched.
     pub(crate) fn sync_card_notes(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.sync_card_context();
         let Some(card) = self.current_card() else {
             self.card_notes.loaded_target = None;
+            self.card_notes.linked_target = None;
             self.card_notes.note.clear();
             self.card_notes.annotations.clear();
             self.card_notes.adding_annotation = false;
@@ -37,18 +107,21 @@ impl AppView {
                 String::new()
             }
         };
-        let annotations = match clarora_gpui::annotations::list(
-            &self.lib,
-            clarora_gpui::annotations::CARD,
-            target,
-        ) {
-            Ok(annotations) => annotations,
-            Err(error) => {
-                eprintln!("无法读取闪卡批注：{error:#}");
-                Vec::new()
-            }
-        };
+        let (linked, annotations) =
+            match clarora_gpui::annotations::list_for_card(&self.lib, &card.kind, &card.id) {
+                Ok(resolved) => resolved,
+                Err(error) => {
+                    eprintln!("无法读取闪卡批注：{error:#}");
+                    (
+                        clarora_gpui::annotations::CardAnnotationTarget::CardOnly {
+                            target_id: target.to_string(),
+                        },
+                        Vec::new(),
+                    )
+                }
+            };
         self.card_notes.loaded_target = Some(target.to_string());
+        self.card_notes.linked_target = Some(linked);
         self.card_notes.note = note.clone();
         self.card_notes.annotations = annotations;
         self.card_notes.adding_annotation = false;
@@ -84,6 +157,7 @@ impl AppView {
     /// even one intermediate frame cannot show notes for another card.
     pub(crate) fn reset_card_notes(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.card_notes.loaded_target = None;
+        self.card_notes.linked_target = None;
         self.card_notes.note.clear();
         self.card_notes.annotations.clear();
         self.card_notes.adding_annotation = false;
@@ -92,24 +166,39 @@ impl AppView {
         self.clear_card_annotation_form(window, cx);
     }
 
+    /// Drop the cached card annotations when another page changed the same
+    /// source media, so the next snapshot re-reads the shared rows.
+    pub(crate) fn invalidate_card_notes_for_media(&mut self, target_kind: &str, target_id: &str) {
+        if matches!(
+            &self.card_notes.linked_target,
+            Some(clarora_gpui::annotations::CardAnnotationTarget::LinkedMedia {
+                target_kind: kind,
+                target_id: id,
+                ..
+            }) if kind == target_kind && id == target_id
+        ) {
+            self.card_notes.loaded_target = None;
+        }
+    }
+
     /// Refresh the phrase list without touching an unsaved note draft.
     pub(crate) fn reload_card_annotations(&mut self) {
         let Some(card) = self.current_card() else {
             self.card_notes.annotations.clear();
+            self.card_notes.linked_target = None;
             return;
         };
         let target = clarora_gpui::annotations::card_target_id(&card.kind, &card.id);
-        self.card_notes.annotations = match clarora_gpui::annotations::list(
-            &self.lib,
-            clarora_gpui::annotations::CARD,
-            &target,
-        ) {
-            Ok(annotations) => annotations,
+        match clarora_gpui::annotations::list_for_card(&self.lib, &card.kind, &card.id) {
+            Ok((linked, annotations)) => {
+                self.card_notes.linked_target = Some(linked);
+                self.card_notes.annotations = annotations;
+            }
             Err(error) => {
                 eprintln!("无法读取闪卡批注：{error:#}");
-                Vec::new()
+                self.card_notes.annotations.clear();
             }
-        };
+        }
         self.card_notes.loaded_target = Some(target);
     }
 
@@ -255,6 +344,78 @@ impl AppView {
         Some(preview.into_any_element())
     }
 
+    /// Card front rendered with native word-cell selection (`Surface::Card`)
+    /// and inline amber underlines for stored phrase notes, so users can drag
+    /// or double-click any word/phrase to annotate or ask AI directly.
+    fn card_front_view(
+        &self,
+        card: &Card,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let doc_key = format!("{}:{}", card.kind, card.id);
+        self.subtitle_text.borrow_mut().card_document(
+            clarora_gpui::subtitle_selection::Document::from_plain(doc_key, &card.front),
+        );
+        let words = self.subtitle_text.borrow().card_word_ranges();
+        if words.is_empty() {
+            return TextView::markdown("card-front", card.front.clone(), window, cx)
+                .selectable(true)
+                .into_any_element();
+        }
+        let spans =
+            clarora_gpui::annotations::quote_byte_spans(&card.front, &self.card_notes.annotations);
+        let accent = design::annotation_accent(cx);
+        let mut line = div()
+            .w_full()
+            .flex()
+            .flex_wrap()
+            .items_start()
+            .gap_x_1()
+            .gap_y_1();
+        for (word_index, word) in words.into_iter().enumerate() {
+            let annotation = spans
+                .iter()
+                .find(|(range, _)| word.start < range.end && word.end > range.start)
+                .and_then(|(_, index)| self.card_notes.annotations.get(*index));
+            let annotation_id = annotation.map(|annotation| annotation.id.clone());
+            let note = annotation
+                .map(|annotation| annotation.note.trim().to_string())
+                .filter(|note| !note.is_empty());
+            // Keep a transparent bottom border on plain words so every word
+            // cell shares identical height and baseline with underlined words.
+            let mut cell = div()
+                .id(("card-front-word", word_index))
+                .border_b_2()
+                .border_color(gpui::transparent_black())
+                .child(self.subtitle_fragment(
+                    subtitle_text_ui::Surface::Card,
+                    0,
+                    Some(word_index),
+                    cx,
+                ));
+            if let Some(id) = annotation_id {
+                cell = cell
+                    .border_color(accent)
+                    .cursor_pointer()
+                    .when_some(note, |cell, note| {
+                        cell.tooltip(move |window, cx| Tooltip::new(note.clone()).build(window, cx))
+                    })
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        // Dragging across an underlined word to select a phrase
+                        // must stay a text selection, not open the editor.
+                        if this.subtitle_dragged() {
+                            return;
+                        }
+                        cx.stop_propagation();
+                        this.handle(Action::CardAnnotationEdit(id.clone()), window, cx);
+                    }));
+            }
+            line = line.child(cell);
+        }
+        line.into_any_element()
+    }
+
     /// Expanded editor below the card: one whole-card note plus phrase notes.
     fn card_notes_panel(&self, cx: &Context<Self>) -> AnyElement {
         let ui = self.ui_lang;
@@ -271,8 +432,8 @@ impl AppView {
                     .text_xs()
                     .text_color(cx.theme().muted_foreground)
                     .child(ui.text(
-                        "还没有短语批注。可记下重点短语、搭配或易错用法。",
-                        "Aún no hay notas de expresiones. Anota frases clave o errores frecuentes.",
+                        "还没有短语批注。在卡片上划选或双击词句即可直接批注。",
+                        "Aún no hay notas de expresiones. Selecciona o haz doble clic en una frase para anotar.",
                     )),
             );
         }
@@ -376,6 +537,59 @@ impl AppView {
                             ),
                     ),
             )
+            .when_some(self.card_notes.linked_target.clone(), |panel, target| {
+                use clarora_gpui::annotations::CardAnnotationTarget;
+                let (label, plain_label) = match (&target, ui) {
+                    (CardAnnotationTarget::LinkedMedia { target_kind, .. }, UiLang::Zh)
+                        if target_kind == clarora_gpui::annotations::VIDEO =>
+                    {
+                        ("🔗 已与原视频联动 · 查看原文", "已与原视频联动")
+                    }
+                    (CardAnnotationTarget::LinkedMedia { .. }, UiLang::Zh) => {
+                        ("🔗 已与原音频联动 · 查看原文", "已与原音频联动")
+                    }
+                    (CardAnnotationTarget::LinkedMedia { target_kind, .. }, UiLang::Es)
+                        if target_kind == clarora_gpui::annotations::VIDEO =>
+                    {
+                        (
+                            "🔗 Vinculada al vídeo original · Ver original",
+                            "Vinculada al vídeo original",
+                        )
+                    }
+                    (CardAnnotationTarget::LinkedMedia { .. }, UiLang::Es) => (
+                        "🔗 Vinculada al audio original · Ver original",
+                        "Vinculada al audio original",
+                    ),
+                    (CardAnnotationTarget::CardOnly { .. }, _) => return panel,
+                };
+                if self.card_context.source.is_none() {
+                    return panel.child(
+                        div()
+                            .id("card-notes-linked")
+                            .flex()
+                            .items_center()
+                            .gap_1()
+                            .text_xs()
+                            .text_color(accent)
+                            .child(plain_label),
+                    );
+                }
+                panel.child(
+                    div()
+                        .id("card-notes-linked")
+                        .flex()
+                        .items_center()
+                        .gap_1()
+                        .cursor_pointer()
+                        .text_xs()
+                        .text_color(accent)
+                        .hover(|style| style.opacity(0.75))
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.handle(Action::JumpCardSource, window, cx);
+                        }))
+                        .child(label),
+                )
+            })
             .child(
                 div()
                     .flex()
@@ -523,6 +737,55 @@ impl AppView {
         panel.into_any_element()
     }
 
+    pub(crate) fn card_progress_for(
+        &self,
+        card: &Card,
+    ) -> clarora_gpui::flashcard_play_mode::FlashcardProgress {
+        self.card_playback
+            .progress_for(&clarora_gpui::flashcard_play_mode::target_key(
+                &card.kind, &card.id,
+            ))
+    }
+
+    pub(crate) fn card_blind_active_for(&self, card: &Card) -> bool {
+        self.card_progress_for(card)
+            .blind_active(self.card_play_mode, !card.media.is_empty())
+    }
+
+    pub(crate) fn card_phase_for(
+        &self,
+        card: &Card,
+    ) -> Option<clarora_gpui::flashcard_play_mode::FlashcardPhase> {
+        self.card_progress_for(card)
+            .phase(self.card_play_mode, !card.media.is_empty())
+    }
+
+    fn card_phase_badge(
+        &self,
+        phase: clarora_gpui::flashcard_play_mode::FlashcardPhase,
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        use clarora_gpui::flashcard_play_mode::FlashcardPhase;
+        let (label, current, total) = match phase {
+            FlashcardPhase::Blind { current, total } => {
+                (self.ui_lang.text("盲听", "A ciegas"), current, total)
+            }
+            FlashcardPhase::Reveal { current, total } => {
+                (self.ui_lang.text("显字", "Con texto"), current, total)
+            }
+        };
+        div()
+            .rounded_full()
+            .px_2p5()
+            .py_1()
+            .text_xs()
+            .font_family("ui-monospace")
+            .bg(cx.theme().accent)
+            .text_color(cx.theme().primary)
+            .child(format!("{label} {current}/{total}"))
+            .into_any_element()
+    }
+
     pub(crate) fn handle_card_study_key(
         &mut self,
         event: &KeyDownEvent,
@@ -564,7 +827,7 @@ impl AppView {
             }
         }
         if !matches!(self.page.as_str(), "flashcard" | "discover")
-            || !matches!(event.keystroke.key.as_str(), "space" | "r")
+            || !matches!(event.keystroke.key.as_str(), "space" | "enter")
             || modifiers.control
             || modifiers.platform
             || modifiers.alt
@@ -581,18 +844,24 @@ impl AppView {
         {
             return false;
         }
-        // A held key must not flood flips/reloads. Empty/loading cards never act
+        // A held key must not flood flips/playback. Empty/loading cards never act
         // on a previous card's media or acquire a hidden back face.
-        if !event.is_held && self.cards_ready() && self.current_card().is_some() {
-            self.handle(
-                if event.keystroke.key == "r" {
-                    Action::ReplayCard
-                } else {
-                    Action::Flip
-                },
-                window,
-                cx,
-            );
+        if !event.is_held
+            && self.cards_ready()
+            && let Some(card) = self.current_card()
+        {
+            let action = match event.keystroke.key.as_str() {
+                // Space is the global play/pause/replay key; text-only cards
+                // degrade to flipping because they have no audio to control.
+                "space" if card.media.is_empty() => Action::Flip,
+                "space" => Action::Play,
+                // Enter always reveals answers; during blind listening it only
+                // lifts the mask first so the back remains a manual choice.
+                "enter" if self.card_blind_active_for(&card) => Action::CardRevealText,
+                "enter" => Action::Flip,
+                _ => return false,
+            };
+            self.handle(action, window, cx);
         }
         true
     }
@@ -653,6 +922,74 @@ impl AppView {
                             .text_xs()
                             .text_color(cx.theme().muted_foreground)
                             .child("只填原文也可以保存；保存后可在闪卡中继续补充翻译。"),
+                    ),
+            )
+            .into_any_element()
+    }
+
+    fn card_delete_confirm_panel(&self, card: &Card, cx: &Context<Self>) -> AnyElement {
+        let ui = self.ui_lang;
+        panel(cx)
+            .id("card-delete-confirm")
+            .border_color(cx.theme().danger.opacity(0.5))
+            .child(
+                div()
+                    .text_lg()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(cx.theme().danger)
+                    .child(ui.text("删除这张闪卡？", "¿Eliminar esta tarjeta?")),
+            )
+            .child(
+                div()
+                    .text_sm()
+                    .whitespace_normal()
+                    .text_color(cx.theme().foreground)
+                    .child(card.front.trim().to_string()),
+            )
+            .child(
+                div()
+                    .text_xs()
+                    .whitespace_normal()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(ui.text(
+                        "将同时删除闪卡与复习进度、取消收藏并移除音视频片段标记；源音频/视频中的批注将保留",
+                        "Se eliminarán la tarjeta, el progreso y la marca del clip; las notas del audio/vídeo original se conservan.",
+                    )),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .flex_wrap()
+                    .when(self.card_context.source.is_some(), |row| {
+                        row.child(
+                            self.button(
+                                "card-delete-jump",
+                                ui.text("跳转原文确认", "Ver original"),
+                                Action::JumpCardSource,
+                                cx,
+                            )
+                            .outline(),
+                        )
+                    })
+                    .child(
+                        self.button(
+                            "card-delete-cancel",
+                            ui.text("取消", "Cancelar"),
+                            Action::CardDeleteCancel,
+                            cx,
+                        )
+                        .outline(),
+                    )
+                    .child(
+                        self.button(
+                            "card-delete-confirm",
+                            ui.text("确认删除", "Eliminar"),
+                            Action::CardDeleteConfirm,
+                            cx,
+                        )
+                        .danger(),
                     ),
             )
             .into_any_element()
@@ -1174,19 +1511,35 @@ impl AppView {
                     .child(self.button("discover-saved", "我的收藏", Action::Saved(true), cx)),
             );
         }
+        if !discover
+            && self.card_delete_confirm
+            && let Some(card) = self.current_card()
+        {
+            content = content.child(self.card_delete_confirm_panel(&card, cx));
+        }
         if let Some(card) = self.current_card() {
-            let back = if self.revealed {
+            let has_audio = !card.media.is_empty();
+            let blind = self.card_blind_active_for(&card);
+            let phase = self.card_phase_for(&card);
+            let back = if blind {
+                self.ui_lang
+                    .text(
+                        "先盲听音频，再核对文字。",
+                        "Escucha el audio y luego comprueba el texto.",
+                    )
+                    .into()
+            } else if self.revealed {
                 if card.back.trim().is_empty() {
                     "暂无翻译 · 点击「编辑此卡」可随时补充".into()
                 } else {
                     card.back.clone()
                 }
             } else {
-                "按空格键翻面查看释义".into()
+                "按回车键翻面查看释义".into()
             };
             // Notes stay hidden before the answer is revealed, then appear as a
             // quiet recap that never pushes the card content aside.
-            let notes_preview = (self.revealed && !self.card_notes.open)
+            let notes_preview = (self.revealed && !self.card_notes.open && !blind)
                 .then(|| self.card_notes_preview(cx))
                 .flatten();
             content = content.child(
@@ -1233,34 +1586,163 @@ impl AppView {
                             )
                             .child(
                                 div()
-                                    .text_xs()
-                                    .text_color(cx.theme().muted_foreground)
-                                    .child(format!(
-                                        "{:02}  /  {:02}",
-                                        self.index + 1,
-                                        self.cards.len()
-                                    )),
+                                    .flex()
+                                    .items_center()
+                                    .gap_3()
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .text_color(cx.theme().muted_foreground)
+                                            .child(format!(
+                                                "{:02}  /  {:02}",
+                                                self.index + 1,
+                                                self.cards.len()
+                                            )),
+                                    )
+                                    .when(!discover, |row| {
+                                        let suspended = self.card_context.suspended;
+                                        let mut options = vec![
+                                            ("编辑此卡".to_string(), Action::EditCard, false, false),
+                                            (
+                                                if suspended {
+                                                    "恢复此卡复习"
+                                                } else {
+                                                    "暂停此卡复习"
+                                                }
+                                                .to_string(),
+                                                Action::Suspend(!suspended),
+                                                false,
+                                                false,
+                                            ),
+                                        ];
+                                        if self.card_context.source.is_some() {
+                                            options.push((
+                                                "跳转原文".to_string(),
+                                                Action::JumpCardSource,
+                                                false,
+                                                false,
+                                            ));
+                                        }
+                                        options.push((
+                                            "删除此卡…".to_string(),
+                                            Action::CardDeletePrompt,
+                                            false,
+                                            false,
+                                        ));
+                                        row.child(self.surface_menu(
+                                            "card-more-menu",
+                                            "更多 ▾".to_string(),
+                                            options,
+                                            cx,
+                                        ))
+                                    }),
                             ),
                     )
                     .child({
-                        let front = div()
-                            .relative()
-                            .py_4()
-                            .text_size(px(if card.kind == "word" { 36. } else { 23. }))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child(
-                                TextView::markdown("card-front", card.front.clone(), window, cx)
-                                    .selectable(true),
-                            );
+                        let front = if blind {
+                            div()
+                                .relative()
+                                .py_4()
+                                .flex()
+                                .flex_col()
+                                .gap_3()
+                                .child(
+                                    div()
+                                        .text_sm()
+                                        .text_color(cx.theme().muted_foreground)
+                                        .child(self.ui_lang.text(
+                                            "先听声音，再核对文字。",
+                                            "Escucha primero y luego comprueba el texto.",
+                                        )),
+                                )
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .gap_2()
+                                        .flex_wrap()
+                                        .when_some(phase, |row, phase| {
+                                            row.child(self.card_phase_badge(phase, cx))
+                                        })
+                                        .child(
+                                            self.button(
+                                                "card-reveal-text",
+                                                self.ui_lang.text(
+                                                    "提前显示文字（回车）",
+                                                    "Mostrar texto (Intro)",
+                                                ),
+                                                Action::CardRevealText,
+                                                cx,
+                                            )
+                                            .outline()
+                                            .small(),
+                                        ),
+                                )
+                        } else {
+                            div()
+                                .relative()
+                                .py_4()
+                                .text_size(px(if card.kind == "word" { 36. } else { 23. }))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .child(self.card_front_view(&card, window, cx))
+                        };
                         #[cfg(debug_assertions)]
-                        let front = front.children(flashcard_shortcut_probe::front_probe());
-                        front
+                        let front = if blind {
+                            front
+                        } else {
+                            front.children(flashcard_shortcut_probe::front_probe())
+                        };
+                        div()
+                            .id("card-face")
+                            .flex()
+                            .flex_col()
+                            .gap_6()
+                            .cursor_pointer()
+                            .on_click(cx.listener(|this, event: &ClickEvent, window, cx| {
+                                if window.has_active_dialog(cx)
+                                    || window.context_stack().iter().any(|context| {
+                                        context.contains("Input")
+                                            || context.contains("PopupMenu")
+                                    })
+                                {
+                                    return;
+                                }
+                                let ClickEvent::Mouse(click) = event else {
+                                    return;
+                                };
+                                // Dragging to select card text or double-clicking a
+                                // word must stay a text gesture, not a flip.
+                                if click.up.button != MouseButton::Left
+                                    || click.up.click_count != 1
+                                    || (click.up.position - click.down.position).magnitude() > 4.
+                                    || this.subtitle_dragged()
+                                {
+                                    return;
+                                }
+                                let blind = this
+                                    .current_card()
+                                    .is_some_and(|card| this.card_blind_active_for(&card));
+                                if blind {
+                                    this.handle(Action::CardRevealText, window, cx);
+                                } else {
+                                    this.handle(Action::Flip, window, cx);
+                                }
+                            }))
+                            .when(!blind, |face| {
+                                face.when_some(phase, |face, phase| {
+                                    face.child(div().flex().items_center().gap_2().child(
+                                        self.card_phase_badge(phase, cx),
+                                    ))
+                                })
+                            })
+                            .child(front)
+                            .child(
+                                div().text_color(cx.theme().muted_foreground).child(
+                                    TextView::markdown("card-back", back, window, cx)
+                                        .selectable(true),
+                                ),
+                            )
                     })
-                    .child(
-                        div().text_color(cx.theme().muted_foreground).child(
-                            TextView::markdown("card-back", back, window, cx).selectable(true),
-                        ),
-                    )
                     .when_some(notes_preview, |card_view, preview| {
                         card_view.child(preview)
                     })
@@ -1280,14 +1762,17 @@ impl AppView {
                                     .gap_1()
                                     .text_xs()
                                     .text_color(cx.theme().muted_foreground)
-                                    .child(if self.revealed {
-                                        "空格键：收起答案"
+                                    .child(if blind {
+                                        "回车键：提前显示文字"
+                                    } else if self.revealed {
+                                        "回车键：收起答案"
                                     } else {
-                                        "空格键：查看答案"
+                                        "回车键：查看答案"
                                     })
-                                    .when(!card.media.is_empty(), |hint| {
-                                        hint.child("R 键：重播本卡音频")
-                                    }),
+                                    .when(has_audio, |hint| {
+                                        hint.child("空格键：播放 / 暂停 / 播完重播")
+                                    })
+                                    .when(!has_audio, |hint| hint.child("空格键：翻面")),
                             )
                             .child(
                                 div()
@@ -1323,7 +1808,19 @@ impl AppView {
                                         .tooltip("引用本张闪卡原文并打开学习助手提问")
                                     })
                                     .child(self.card_notes_toggle_button(cx))
-                                    .child(
+                                    .child(if blind {
+                                        self.button(
+                                            "card-reveal-footer",
+                                            self.ui_lang.text(
+                                                "提前显示文字",
+                                                "Mostrar texto",
+                                            ),
+                                            Action::CardRevealText,
+                                            cx,
+                                        )
+                                        .primary()
+                                        .tooltip("回车键：提前显示文字")
+                                    } else {
                                         self.button(
                                             "flip",
                                             if self.revealed {
@@ -1335,8 +1832,8 @@ impl AppView {
                                             cx,
                                         )
                                         .primary()
-                                        .tooltip("空格键：查看或收起答案"),
-                                    ),
+                                        .tooltip("回车键：查看或收起答案")
+                                    }),
                             ),
                     ),
             );
@@ -1484,17 +1981,6 @@ impl AppView {
                 ))
                 .child(self.button("import-anki", "Anki 导入", Action::Pick("anki".into()), cx)),
         );
-        if !discover {
-            content = content.child(
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .gap_2()
-                    .child(self.button("edit-card", "编辑此卡", Action::EditCard, cx))
-                    .child(self.button("suspend-card", "暂停此卡复习", Action::Suspend(true), cx))
-                    .child(self.button("resume-card", "恢复此卡复习", Action::Suspend(false), cx)),
-            );
-        }
         content
     }
 }

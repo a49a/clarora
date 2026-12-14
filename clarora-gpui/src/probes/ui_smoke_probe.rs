@@ -399,6 +399,84 @@ impl Probe {
                 self.note("focus note preview keeps its path and closes", app)?;
                 self.advance();
             }
+            10 => {
+                // Controlled hops after the previous stages already filled the
+                // stack. Back must be a silent no-op when nothing is recorded.
+                app.nav_history.clear();
+                let origin = app.page.clone();
+                app.handle(Action::NavigateBack, window, cx);
+                ensure!(
+                    app.page == origin && app.nav_history.is_empty(),
+                    "back with an empty history must not change the page"
+                );
+
+                // Re-selecting the current page is not a hop.
+                app.handle(Action::Page(origin.clone()), window, cx);
+                ensure!(
+                    app.nav_history.is_empty(),
+                    "same-page navigation pushed a history entry"
+                );
+
+                let first = if origin == "settings" {
+                    "stats"
+                } else {
+                    "settings"
+                };
+                let second = if origin == "plan" || first == "plan" {
+                    "stats"
+                } else {
+                    "plan"
+                };
+                app.handle(Action::Page(first.into()), window, cx);
+                ensure!(
+                    app.page == first
+                        && app.nav_history.len() == 1
+                        && app.nav_history[0].page == origin,
+                    "leaving a page did not push it: {:?}",
+                    app.nav_history
+                );
+                // Staying on the same page never duplicates the entry.
+                app.handle(Action::Page(first.into()), window, cx);
+                ensure!(
+                    app.nav_history.len() == 1,
+                    "navigating to the current page duplicated history"
+                );
+                app.handle(Action::Page(second.into()), window, cx);
+                ensure!(
+                    app.page == second
+                        && app.nav_history.len() == 2
+                        && app.nav_history[0].page == origin
+                        && app.nav_history[1].page == first,
+                    "multi-hop history is out of order: {:?}",
+                    app.nav_history
+                );
+
+                // Going back pops the entry instead of recording a new hop.
+                app.handle(Action::NavigateBack, window, cx);
+                ensure!(
+                    app.page == first
+                        && app.nav_history.len() == 1
+                        && app.nav_history[0].page == origin,
+                    "back did not return to the previous page or re-pushed it: {:?}",
+                    app.nav_history
+                );
+                app.handle(Action::NavigateBack, window, cx);
+                ensure!(
+                    app.page == origin && app.nav_history.is_empty(),
+                    "second back did not reach the origin page"
+                );
+                app.handle(Action::NavigateBack, window, cx);
+                ensure!(
+                    app.page == origin && app.nav_history.is_empty(),
+                    "back exhausted the history unexpectedly"
+                );
+
+                self.note(
+                    "global back stack records hops, ignores same-page, and never re-pushes",
+                    app,
+                )?;
+                self.advance();
+            }
             _ => {
                 self.report(Some(true), None)?;
                 self.finished = true;

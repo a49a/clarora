@@ -46,6 +46,8 @@ impl AppView {
             &action,
             Action::Flip
                 | Action::ReplayCard
+                | Action::CardRevealText
+                | Action::CardPlayMode(..)
                 | Action::Next
                 | Action::Previous
                 | Action::Grade(_)
@@ -58,6 +60,9 @@ impl AppView {
                 | Action::CardAnnotationEdit(_)
                 | Action::CardAnnotationSave
                 | Action::CardAnnotationDelete(_)
+                | Action::CardDeletePrompt
+                | Action::CardDeleteConfirm
+                | Action::JumpCardSource
         ) && matches!(self.page.as_str(), "discover" | "flashcard")
             && !self.cards_ready()
         {

@@ -57,6 +57,21 @@ impl Default for Collection {
 fn normalized(path: &Path) -> PathBuf {
     path.canonicalize().unwrap_or_else(|_| path.to_path_buf())
 }
+fn media_path_matches(stored: &Path, path: &Path) -> bool {
+    video_progress::same_media_path(stored, path) || normalized(stored) == normalized(path)
+}
+/// Concrete location currently bound to one media instance, if the typed graph
+/// still knows where it lives.
+fn instance_location(lib: &Library, instance_id: &str) -> Option<PathBuf> {
+    lib.rows(
+        "SELECT device_path FROM video_locations WHERE instance_id=? ORDER BY available DESC, verified DESC, updated_ms DESC LIMIT 1",
+        &[instance_id.to_string().into()],
+    )
+    .ok()?
+    .first()
+    .map(|row| PathBuf::from(crate::data::text(row, "device_path")))
+    .filter(|path| !path.as_os_str().is_empty())
+}
 fn usable_media(path: &Path) -> bool {
     path.is_file() && std::fs::metadata(path).is_ok_and(|meta| meta.len() > 0)
 }
@@ -1319,6 +1334,40 @@ pub fn matches_group(video: &Video, filter: &str) -> bool {
         video.group.is_empty()
     } else {
         video.group == filter
+    }
+}
+impl Collection {
+    /// Resolve the concrete library file behind a stored source path.
+    ///
+    /// Checks the favorite's active file first, then every downloaded series
+    /// part. A flashcard cut from P2 must reopen P2 even when P1 is the
+    /// favorite's current file, so returning the matched part is intentional.
+    pub fn resolve_media_path(&self, path: &Path) -> Option<PathBuf> {
+        self.items.iter().find_map(|video| {
+            if !video.path.as_os_str().is_empty() && media_path_matches(&video.path, path) {
+                return Some(video.path.clone());
+            }
+            video.series.as_ref()?.parts.iter().find_map(|part| {
+                part.path
+                    .as_deref()
+                    .filter(|part_path| media_path_matches(part_path, path))
+                    .map(Path::to_path_buf)
+            })
+        })
+    }
+
+    /// Resolve a source path with a concrete MediaInstance fallback for stale
+    /// paths, then map that location back to the favorite part that owns it.
+    pub fn resolve_media_path_for(
+        &self,
+        lib: &Library,
+        path: &Path,
+        instance_id: Option<&str>,
+    ) -> Option<PathBuf> {
+        self.resolve_media_path(path).or_else(|| {
+            let location = instance_location(lib, instance_id?)?;
+            self.resolve_media_path(&location)
+        })
     }
 }
 impl Video {

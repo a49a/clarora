@@ -18,6 +18,13 @@ const DIRECT: &str = "chatgpt.tokens.use.direct";
 pub struct Model {
     pub slug: String,
     pub display_name: String,
+    /// Levels offered by the server (`supported_reasoning_levels`), in server
+    /// order. Older cached catalogs simply leave this empty.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub reasoning_levels: Vec<String>,
+    /// Server default effort. Empty means the server decides.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub default_reasoning_level: String,
 }
 #[derive(Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
@@ -32,6 +39,9 @@ pub struct Profile {
     pub models: Vec<Model>,
     #[serde(default)]
     pub models_updated_at: i64,
+    /// Selected reasoning effort; empty means "default (follow the model)".
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub reasoning_effort: String,
 }
 impl Profile {
     pub fn label(&self) -> String {
@@ -43,6 +53,25 @@ impl Profile {
             self.email.clone()
         };
         format!("{} · {}", email, self.id.get(..6).unwrap_or(&self.id))
+    }
+}
+/// Drop an effort the selected model no longer offers, so switching models can
+/// never send an unsupported level (HTTP 400). A catalog without levels keeps
+/// the saved value: older cached states carry no per-model information.
+fn sync_reasoning_effort(p: &mut Profile) {
+    if p.reasoning_effort.is_empty() {
+        return;
+    }
+    let levels = p
+        .models
+        .iter()
+        .find(|m| m.slug == p.model)
+        .map(|m| &m.reasoning_levels);
+    if let Some(levels) = levels
+        && !levels.is_empty()
+        && !levels.iter().any(|level| level == &p.reasoning_effort)
+    {
+        p.reasoning_effort.clear();
     }
 }
 #[derive(Clone, Default, Serialize, Deserialize)]
@@ -181,6 +210,43 @@ impl Client {
             "请选择当前账户提供的模型"
         );
         p.model = model.into();
+        sync_reasoning_effort(p);
+        storage::save(&self.lib, &state)?;
+        Ok(state)
+    }
+    /// Persist the reasoning effort for the active account. An empty value keeps
+    /// the model default; a non-empty value must be offered by the current model.
+    pub fn select_reasoning_effort(&self, effort: &str) -> Result<Snapshot> {
+        let effort = effort.trim();
+        ensure!(effort.len() <= 40, "思考强度参数无效");
+        let _lock = storage::lock_blocking(&self.lib)?;
+        let mut state = snapshot(&self.lib)?;
+        let id = state.active.clone();
+        let p = state
+            .profiles
+            .iter_mut()
+            .find(|p| p.id == id)
+            .context("请先登录 ChatGPT")?;
+        if !effort.is_empty() {
+            match p
+                .models
+                .iter()
+                .find(|m| m.slug == p.model)
+                .map(|m| &m.reasoning_levels)
+            {
+                // A fresh catalog is authoritative: never send a level the model
+                // does not list, or the server answers 400 for every turn.
+                Some(levels) if !levels.is_empty() => ensure!(
+                    levels.iter().any(|level| level == effort),
+                    "当前模型不支持该思考强度"
+                ),
+                _ => ensure!(
+                    crate::ai::REASONING_EFFORTS.contains(&effort),
+                    "不支持的思考强度"
+                ),
+            }
+        }
+        p.reasoning_effort = effort.into();
         storage::save(&self.lib, &state)?;
         Ok(state)
     }

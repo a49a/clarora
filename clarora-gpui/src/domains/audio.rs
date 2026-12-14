@@ -608,6 +608,8 @@ impl Command {
                 }
                 app.audio.annotation_editor = None;
                 app.reload_annotations();
+                let audio_id = app.audio.current_id.clone();
+                app.invalidate_card_notes_for_media(clarora_gpui::annotations::AUDIO, &audio_id);
                 app.subtitle_text.borrow_mut().clear();
                 app.report_status(FeedbackKind::Info, "批注已保存".into());
             }
@@ -639,6 +641,8 @@ impl Command {
                     app.audio.annotation_bubble = None;
                 }
                 app.reload_annotations();
+                let audio_id = app.audio.current_id.clone();
+                app.invalidate_card_notes_for_media(clarora_gpui::annotations::AUDIO, &audio_id);
                 app.report_status(FeedbackKind::Info, "批注已删除".into());
             }
 
@@ -661,9 +665,10 @@ impl Command {
                         .map(|row| text(row, "note"))
                         .unwrap_or_default()
                 };
-                let body = clarora_gpui::annotations::markdown(
+                let body = clarora_gpui::annotations::markdown_with_cards(
                     &summary,
                     &app.audio.annotations,
+                    &app.audio.linked_card_notes,
                     app.ui_lang,
                 );
                 cx.write_to_clipboard(ClipboardItem::new_string(body));

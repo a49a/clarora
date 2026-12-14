@@ -910,6 +910,23 @@ impl AppView {
             cx.stop_propagation();
             return;
         }
+        let navigate_back = if cfg!(target_os = "macos") {
+            event.keystroke.modifiers.platform && event.keystroke.key == "["
+        } else {
+            event.keystroke.modifiers.alt && event.keystroke.key == "left"
+        };
+        if navigate_back
+            && !self.nav_history.is_empty()
+            && !window.has_active_dialog(cx)
+            && !window
+                .context_stack()
+                .iter()
+                .any(|context| context.contains("Input") || context.contains("PopupMenu"))
+        {
+            self.handle(Action::NavigateBack, window, cx);
+            cx.stop_propagation();
+            return;
+        }
         if self.page == "listening"
             && event.keystroke.key == "escape"
             && (self.audio.annotation_editor.is_some() || self.audio.annotation_bubble.is_some())
@@ -1074,6 +1091,41 @@ impl AppView {
                                             .items_center()
                                             .gap_3()
                                             .flex_wrap()
+                                            .when(!self.nav_history.is_empty(), |row| {
+                                                let target = self
+                                                    .nav_history
+                                                    .last()
+                                                    .map(|entry| entry.page.as_str())
+                                                    .unwrap_or("");
+                                                let (name, _) = ui.page(target);
+                                                let shortcut = if cfg!(target_os = "macos") {
+                                                    "⌘["
+                                                } else {
+                                                    "Alt+←"
+                                                };
+                                                let tip = match ui {
+                                                    UiLang::Zh => {
+                                                        format!("返回 {name} ({shortcut})")
+                                                    }
+                                                    UiLang::Es => {
+                                                        format!("Volver a {name} ({shortcut})")
+                                                    }
+                                                };
+                                                row.child(
+                                                    self.button(
+                                                        "nav-back",
+                                                        "←",
+                                                        Action::NavigateBack,
+                                                        cx,
+                                                    )
+                                                    .outline()
+                                                    .small()
+                                                    .h(px(36.))
+                                                    .px_3()
+                                                    .cursor_pointer()
+                                                    .tooltip(tip),
+                                                )
+                                            })
                                             .child(
                                                 self.button(
                                                     "navigation-toggle",

@@ -830,11 +830,7 @@ impl AppView {
                             )
                         },
                     )
-                    .child(self.study_speed_menu(
-                        "video-speed",
-                        &[0.6, 0.7, 0.8, 0.9, 1., 1.25, 1.5, 2.],
-                        cx,
-                    ))
+                    .child(self.study_speed_menu("video-speed", cx))
                     .child(self.study_volume_control(
                         "video-mute",
                         match ui {

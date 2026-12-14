@@ -59,6 +59,7 @@ impl AppView {
         self.audio.note_open = false;
         self.audio.annotation_audio_id.clear();
         self.audio.annotations.clear();
+        self.audio.linked_card_notes.clear();
         self.audio.annotation_editor = None;
         self.audio.annotation_bubble = None;
         self.audio.annotation_cards.clear();

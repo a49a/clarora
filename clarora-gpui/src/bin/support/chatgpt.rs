@@ -423,6 +423,23 @@ impl Fixture {
                             {"id":"fixture-data-model"},
                             {"id":"fixture-data-extra","display_name":"Second data model"}
                         ]}),
+                        "models-reasoning" => json!({"models":[
+                            {"slug":"fixture-reasoning","display_name":"Fixture reasoning","visibility":"list",
+                             "supported_reasoning_levels":[
+                                {"effort":"low"},
+                                "high",
+                                {"effort":"low"},
+                                "",
+                                "   ",
+                                "a-reasoning-level-name-far-too-long-to-be-real",
+                                {"effort":"medium"}
+                             ],
+                             "default_reasoning_level":"medium"},
+                            {"slug":"fixture-no-high","display_name":"Fixture limited","visibility":"list",
+                             "supported_reasoning_levels":["minimal","low"],
+                             "default_reasoning_level":"low"},
+                            {"slug":"fixture-plain","display_name":"Fixture plain","visibility":"list"}
+                        ]}),
                         _ => {
                             json!({"models":[{"slug":"fixture-model","display_name":"Fixture model","visibility":"list"},{"slug":"hidden","visibility":"hide"}]})
                         }
@@ -1174,6 +1191,127 @@ fn model_catalog(
     Ok(())
 }
 
+/// Reasoning effort: catalog parsing, request-body forwarding and the safe
+/// fallback when a newly selected model does not offer the saved level.
+fn reasoning_effort(
+    lib: &Library,
+    server: &Fixture,
+    client: &chatgpt::Client,
+    cancel: &process::Cancel,
+    cases: &mut Vec<Value>,
+) -> Result<()> {
+    let state_path = lib.root.join("chatgpt/state.json");
+    server.state.lock().unwrap().case = "models-reasoning".into();
+    let catalog = client.refresh_models(cancel)?;
+    let p = catalog.current().context("reasoning catalog")?;
+    let model = |slug: &str| p.models.iter().find(|m| m.slug == slug);
+    let levels = model("fixture-reasoning")
+        .context("reasoning model")?
+        .reasoning_levels
+        .clone();
+    ensure!(
+        levels.iter().map(String::as_str).collect::<Vec<_>>() == ["low", "high", "medium"],
+        "supported_reasoning_levels was not parsed in order: {levels:?}"
+    );
+    ensure!(
+        model("fixture-reasoning")
+            .context("reasoning model")?
+            .default_reasoning_level
+            == "medium",
+        "default_reasoning_level was not parsed"
+    );
+    ensure!(
+        model("fixture-plain")
+            .context("plain model")?
+            .reasoning_levels
+            .is_empty(),
+        "model without levels gained a level list"
+    );
+    cases.push(json!({"case":"model catalog parses reasoning levels in order (objects, strings, duplicates, empty and oversized entries) and the default level","passed":true,"levels":levels}));
+
+    client.select_model("fixture-reasoning")?;
+    let selected = client.select_reasoning_effort("high")?;
+    ensure!(
+        selected
+            .current()
+            .is_some_and(|p| p.reasoning_effort == "high"),
+        "selected reasoning effort was not stored"
+    );
+    let saved: Value = serde_json::from_slice(&fs::read(&state_path)?)?;
+    let persisted = saved["profiles"]
+        .as_array()
+        .and_then(|profiles| {
+            profiles
+                .iter()
+                .find(|p| p["id"] == selected.active.as_str())
+        })
+        .and_then(|p| p["reasoning_effort"].as_str());
+    ensure!(
+        persisted == Some("high"),
+        "reasoning effort was not persisted: {saved}"
+    );
+    ensure!(
+        client.select_reasoning_effort("max").is_err(),
+        "accepted a level the model does not offer"
+    );
+    let before = server.state.lock().unwrap().requests.len();
+    ensure!(
+        ai::chat_stream(lib, "effort", "", &[], cancel, |_| {})?.answer == "你好 🌱",
+        "chat with a reasoning effort failed"
+    );
+    let requests = server.state.lock().unwrap().requests[before..].to_vec();
+    ensure!(
+        requests.len() == 1
+            && requests[0]["reasoning"] == json!({"effort": "high"})
+            && requests[0]["model"] == "fixture-reasoning",
+        "reasoning effort was not forwarded: {}",
+        requests.first().cloned().unwrap_or(Value::Null)
+    );
+    cases.push(json!({"case":"selected reasoning effort is persisted and sent as reasoning.effort","passed":true,"request":requests[0].clone()}));
+
+    let switched = client.select_model("fixture-no-high")?;
+    ensure!(
+        switched
+            .current()
+            .is_some_and(|p| p.model == "fixture-no-high" && p.reasoning_effort.is_empty()),
+        "unsupported reasoning effort did not fall back to the model default"
+    );
+    let saved: Value = serde_json::from_slice(&fs::read(&state_path)?)?;
+    ensure!(
+        saved["profiles"]
+            .as_array()
+            .and_then(|profiles| {
+                profiles
+                    .iter()
+                    .find(|p| p["id"] == switched.active.as_str())
+            })
+            .is_some_and(|p| !p.as_object().unwrap().contains_key("reasoning_effort")),
+        "cleared reasoning effort was still serialized"
+    );
+    let before = server.state.lock().unwrap().requests.len();
+    ensure!(
+        ai::chat_stream(lib, "default effort", "", &[], cancel, |_| {})?.answer == "你好 🌱",
+        "chat without a reasoning effort failed"
+    );
+    let requests = server.state.lock().unwrap().requests[before..].to_vec();
+    ensure!(
+        requests.len() == 1 && requests[0].get("reasoning").is_none(),
+        "cleared reasoning effort was still forwarded: {}",
+        requests.first().cloned().unwrap_or(Value::Null)
+    );
+    cases.push(json!({"case":"switching to a model without the saved level resets to default and omits reasoning","passed":true,"request":requests[0].clone()}));
+
+    server.state.lock().unwrap().case.clear();
+    let restored = client.refresh_models(cancel)?;
+    ensure!(
+        restored
+            .current()
+            .is_some_and(|p| p.model == "fixture-model" && p.reasoning_effort.is_empty()),
+        "default catalog was not restored after reasoning checks"
+    );
+    Ok(())
+}
+
 pub fn run(lib: &Library, results: &mut Vec<Value>) -> Result<()> {
     let lib = Library::open(lib.root.join("chatgpt-fixture"))?;
     let mut server = Fixture::new()?;
@@ -1364,6 +1502,7 @@ pub fn run(lib: &Library, results: &mut Vec<Value>) -> Result<()> {
         json!({"case":"signed OAuth to model discovery to actual assistant stream","passed":true}),
     );
     model_catalog(&lib, &server, &client, &cancel, &mut cases)?;
+    reasoning_effort(&lib, &server, &client, &cancel, &mut cases)?;
     response_protocol(&lib, &server, &cancel, &mut cases)?;
     for case in ["failed", "incomplete", "truncated"] {
         server.state.lock().unwrap().case = case.into();

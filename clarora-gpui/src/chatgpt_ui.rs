@@ -12,6 +12,7 @@ pub(super) enum Command {
     ToggleAdvanced,
     Profile(String),
     Model(String),
+    ReasoningEffort(String),
     Refresh,
     SignOut,
     ImportLegacy,
@@ -81,6 +82,29 @@ impl Drop for State {
         }
     }
 }
+/// Friendly reasoning-level labels shared by both AI service panels. Unknown
+/// values pass through so a server-provided level is never hidden.
+pub(super) fn reasoning_label(ui: UiLang, effort: &str) -> String {
+    match (ui, effort) {
+        (_, "") => ui.text("默认", "Predeterminado").into(),
+        (UiLang::Zh, "none") => "关闭 (none)".into(),
+        (UiLang::Es, "none") => "Desactivado (none)".into(),
+        (UiLang::Zh, "minimal") => "极低 (minimal)".into(),
+        (UiLang::Es, "minimal") => "Mínimo (minimal)".into(),
+        (UiLang::Zh, "low") => "低 (low)".into(),
+        (UiLang::Es, "low") => "Bajo (low)".into(),
+        (UiLang::Zh, "medium") => "中 (medium)".into(),
+        (UiLang::Es, "medium") => "Medio (medium)".into(),
+        (UiLang::Zh, "high") => "高 (high)".into(),
+        (UiLang::Es, "high") => "Alto (high)".into(),
+        (UiLang::Zh, "xhigh") => "极高 (xhigh)".into(),
+        (UiLang::Es, "xhigh") => "Muy alto (xhigh)".into(),
+        (UiLang::Zh, "max") => "最高 (max)".into(),
+        (UiLang::Es, "max") => "Máximo (max)".into(),
+        _ => effort.to_string(),
+    }
+}
+
 impl AppView {
     fn cancel_auto_refresh(&mut self) {
         if let Some(auto) = self.chatgpt.auto.take() {
@@ -281,6 +305,18 @@ impl AppView {
                     }
                     Command::Model(model) => {
                         (client.select_model(&model)?, "已更新 ChatGPT 模型".into())
+                    }
+                    Command::ReasoningEffort(effort) => {
+                        let state = client.select_reasoning_effort(&effort)?;
+                        (
+                            state,
+                            if effort.is_empty() {
+                                "已使用模型默认思考强度"
+                            } else {
+                                "已更新 ChatGPT 思考强度"
+                            }
+                            .into(),
+                        )
                     }
                     Command::Refresh => (
                         client.refresh_models(&token)?,
@@ -532,6 +568,44 @@ impl AppView {
                             UiLang::Es => format!("Modelo: {model} ▾"),
                         }
                     };
+                    // Old cached catalogs have no levels; keep the menu usable
+                    // with the common set instead of hiding the setting.
+                    let mut effort_levels = p
+                        .models
+                        .iter()
+                        .find(|m| m.slug == p.model)
+                        .map(|m| m.reasoning_levels.clone())
+                        .filter(|levels| !levels.is_empty())
+                        .unwrap_or_else(|| {
+                            ["low", "medium", "high", "xhigh"]
+                                .iter()
+                                .map(|level| level.to_string())
+                                .collect()
+                        });
+                    if !p.reasoning_effort.is_empty()
+                        && !effort_levels.iter().any(|l| l == &p.reasoning_effort)
+                    {
+                        effort_levels.push(p.reasoning_effort.clone());
+                    }
+                    let mut efforts = vec![(
+                        ui.text("默认", "Predeterminado").to_string(),
+                        action(Command::ReasoningEffort(String::new())),
+                        p.reasoning_effort.is_empty(),
+                        locked || !p.connected,
+                    )];
+                    efforts.extend(effort_levels.iter().map(|level| {
+                        (
+                            reasoning_label(ui, level),
+                            action(Command::ReasoningEffort(level.clone())),
+                            p.reasoning_effort == *level,
+                            locked || !p.connected,
+                        )
+                    }));
+                    let effort_label = reasoning_label(ui, &p.reasoning_effort);
+                    let effort_menu_label = match ui {
+                        UiLang::Zh => format!("思考强度：{effort_label} ▾"),
+                        UiLang::Es => format!("Intensidad: {effort_label} ▾"),
+                    };
                     let mut accounts: Vec<(String, Action, bool, bool)> = vec![];
                     if state.profiles.len() > 1 {
                         accounts.extend(state.profiles.iter().map(|profile| {
@@ -583,6 +657,12 @@ impl AppView {
                             .gap_2()
                             .flex_wrap()
                             .child(self.surface_menu("chatgpt-model", model_label, models, cx))
+                            .child(self.surface_menu(
+                                "chatgpt-reasoning",
+                                effort_menu_label,
+                                efforts,
+                                cx,
+                            ))
                             .child(
                                 self.button(
                                     "chatgpt-refresh",
@@ -726,40 +806,61 @@ impl AppView {
             };
             // Metadata-only: rendering must never reach the keychain.
             let saved_key = ai::key_status(self.data.saved_ai.as_ref(), &provider, &base_url);
-            let controls =
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .flex_wrap()
-                    .child(self.surface_menu(
-                        "ai-provider",
-                        match ui {
-                            UiLang::Zh => format!("服务类型：{} ▾", ai::provider_label(selected)),
-                            UiLang::Es => format!("Proveedor: {} ▾", ai::provider_label(selected)),
-                        },
-                        vec![
-                            (
-                                ai::provider_label(ai::PROVIDER_CUSTOM).into(),
-                                Action::SelectAiProvider(ai::PROVIDER_CUSTOM.into()),
-                                selected == ai::PROVIDER_CUSTOM,
-                                locked,
-                            ),
-                            (
-                                ai::provider_label(ai::PROVIDER_OPENCODE_GO).into(),
-                                Action::SelectAiProvider(ai::PROVIDER_OPENCODE_GO.into()),
-                                selected == ai::PROVIDER_OPENCODE_GO,
-                                locked,
-                            ),
-                            (
-                                ai::provider_label(ai::PROVIDER_DEEPSEEK).into(),
-                                Action::SelectAiProvider(ai::PROVIDER_DEEPSEEK.into()),
-                                selected == ai::PROVIDER_DEEPSEEK,
-                                locked,
-                            ),
-                        ],
-                        cx,
-                    ));
+            // Empty means the provider default, which keeps every compatible
+            // third-party API working without an extra parameter.
+            let reasoning = self.value(crate::InputKey::AiReasoningEffort, cx);
+            let mut efforts = vec![(
+                ui.text("默认", "Predeterminado").to_string(),
+                Action::AiReasoningEffort(String::new()),
+                reasoning.is_empty(),
+                locked,
+            )];
+            for level in ["low", "medium", "high", "xhigh", "max"] {
+                efforts.push((
+                    reasoning_label(ui, level),
+                    Action::AiReasoningEffort(level.into()),
+                    reasoning == level,
+                    locked,
+                ));
+            }
+            let reasoning_menu_label = match ui {
+                UiLang::Zh => format!("思考强度：{} ▾", reasoning_label(ui, &reasoning)),
+                UiLang::Es => format!("Intensidad: {} ▾", reasoning_label(ui, &reasoning)),
+            };
+            let controls = div()
+                .flex()
+                .items_center()
+                .gap_2()
+                .flex_wrap()
+                .child(self.surface_menu(
+                    "ai-provider",
+                    match ui {
+                        UiLang::Zh => format!("服务类型：{} ▾", ai::provider_label(selected)),
+                        UiLang::Es => format!("Proveedor: {} ▾", ai::provider_label(selected)),
+                    },
+                    vec![
+                        (
+                            ai::provider_label(ai::PROVIDER_CUSTOM).into(),
+                            Action::SelectAiProvider(ai::PROVIDER_CUSTOM.into()),
+                            selected == ai::PROVIDER_CUSTOM,
+                            locked,
+                        ),
+                        (
+                            ai::provider_label(ai::PROVIDER_OPENCODE_GO).into(),
+                            Action::SelectAiProvider(ai::PROVIDER_OPENCODE_GO.into()),
+                            selected == ai::PROVIDER_OPENCODE_GO,
+                            locked,
+                        ),
+                        (
+                            ai::provider_label(ai::PROVIDER_DEEPSEEK).into(),
+                            Action::SelectAiProvider(ai::PROVIDER_DEEPSEEK.into()),
+                            selected == ai::PROVIDER_DEEPSEEK,
+                            locked,
+                        ),
+                    ],
+                    cx,
+                ))
+                .child(self.surface_menu("ai-reasoning-effort", reasoning_menu_label, efforts, cx));
             if !self.data.ai_profiles.is_empty() {
                 let count = self.data.ai_profiles.len();
                 let mut chips = div().flex().items_center().gap_2().flex_wrap();

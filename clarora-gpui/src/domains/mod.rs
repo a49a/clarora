@@ -22,6 +22,7 @@ pub(super) enum Action {
     Sentence(sentence_search_ui::Command),
     StudyPlan(study_plan_ui::Command),
     Page(String),
+    NavigateBack,
     Pick(String),
     Audio(String),
     Practice(String),
@@ -85,6 +86,8 @@ pub(super) enum Action {
     LibraryStudy(bool),
     Flip,
     ReplayCard,
+    CardRevealText,
+    CardPlayMode(clarora_gpui::flashcard_play_mode::FlashcardPlayMode),
     Next,
     Previous,
     Grade(String),
@@ -101,10 +104,15 @@ pub(super) enum Action {
     CardNoteSave,
     CardNoteCopy,
     CardAnnotationAdd,
+    CardAnnotationFromSelection(String),
     CardAnnotationEdit(String),
     CardAnnotationCancel,
     CardAnnotationSave,
     CardAnnotationDelete(String),
+    CardDeletePrompt,
+    CardDeleteCancel,
+    CardDeleteConfirm,
+    JumpCardSource,
     Play,
     Seek(f64),
     SeekTo(f64),
@@ -192,6 +200,11 @@ pub(super) enum Action {
     VideoTranscriptMode(bool),
     VideoCopyTranscript,
     VideoAskTranscript,
+    VideoAnnotate(usize),
+    VideoAnnotationEdit(String),
+    VideoAnnotationSave,
+    VideoAnnotationCancel,
+    VideoAnnotationDelete(String),
     VideoSelect(String),
     VideoSelectFromStart(String),
     VideoRelink(String),
@@ -229,6 +242,7 @@ pub(super) enum Action {
     FocusNotePreview(String),
     FocusNotePreviewClose,
     FocusNoteCopyImage(String),
+    FocusNotesAll,
     Shortcuts,
     SaveAi,
     SaveAiProfile,
@@ -239,6 +253,7 @@ pub(super) enum Action {
     UiLanguage(String),
     SelectAiProfile(String),
     SelectAiProvider(String),
+    AiReasoningEffort(String),
     CredentialMode(bool),
     ImportLegacyCredentials,
     SaveStorage,
@@ -312,6 +327,7 @@ impl From<Action> for Command {
             Action::Sentence(v0) => Routed::Sentences(sentences::Command::Sentence(v0)),
             Action::StudyPlan(v0) => Routed::StudyPlan(study_plan::Command::Ui(v0)),
             Action::Page(v0) => Routed::Shell(shell::Command::Page(v0)),
+            Action::NavigateBack => Routed::Shell(shell::Command::NavigateBack),
             Action::Pick(v0) => Routed::Shell(shell::Command::Pick(v0)),
             Action::Audio(v0) => Routed::Audio(audio::Command::Audio(v0)),
             Action::Practice(v0) => Routed::Library(library::Command::Practice(v0)),
@@ -397,6 +413,8 @@ impl From<Action> for Command {
             Action::LibraryStudy(v0) => Routed::Library(library::Command::LibraryStudy(v0)),
             Action::Flip => Routed::Cards(cards::Command::Flip),
             Action::ReplayCard => Routed::Cards(cards::Command::ReplayCard),
+            Action::CardRevealText => Routed::Cards(cards::Command::CardRevealText),
+            Action::CardPlayMode(mode) => Routed::Cards(cards::Command::CardPlayMode(mode)),
             Action::Next => Routed::Cards(cards::Command::Next),
             Action::Previous => Routed::Cards(cards::Command::Previous),
             Action::Grade(v0) => Routed::Cards(cards::Command::Grade(v0)),
@@ -413,12 +431,19 @@ impl From<Action> for Command {
             Action::CardNoteSave => Routed::Cards(cards::Command::CardNoteSave),
             Action::CardNoteCopy => Routed::Cards(cards::Command::CardNoteCopy),
             Action::CardAnnotationAdd => Routed::Cards(cards::Command::CardAnnotationAdd),
+            Action::CardAnnotationFromSelection(v0) => {
+                Routed::Cards(cards::Command::CardAnnotationFromSelection(v0))
+            }
             Action::CardAnnotationEdit(v0) => Routed::Cards(cards::Command::CardAnnotationEdit(v0)),
             Action::CardAnnotationCancel => Routed::Cards(cards::Command::CardAnnotationCancel),
             Action::CardAnnotationSave => Routed::Cards(cards::Command::CardAnnotationSave),
             Action::CardAnnotationDelete(v0) => {
                 Routed::Cards(cards::Command::CardAnnotationDelete(v0))
             }
+            Action::CardDeletePrompt => Routed::Cards(cards::Command::CardDeletePrompt),
+            Action::CardDeleteCancel => Routed::Cards(cards::Command::CardDeleteCancel),
+            Action::CardDeleteConfirm => Routed::Cards(cards::Command::CardDeleteConfirm),
+            Action::JumpCardSource => Routed::Cards(cards::Command::JumpCardSource),
             Action::Play => Routed::Media(media::Command::Play),
             Action::Seek(v0) => Routed::Media(media::Command::Seek(v0)),
             Action::SeekTo(v0) => Routed::Media(media::Command::SeekTo(v0)),
@@ -529,6 +554,15 @@ impl From<Action> for Command {
             }
             Action::VideoCopyTranscript => Routed::Video(video::Command::VideoCopyTranscript),
             Action::VideoAskTranscript => Routed::Video(video::Command::VideoAskTranscript),
+            Action::VideoAnnotate(v0) => Routed::Video(video::Command::VideoAnnotate(v0)),
+            Action::VideoAnnotationEdit(v0) => {
+                Routed::Video(video::Command::VideoAnnotationEdit(v0))
+            }
+            Action::VideoAnnotationSave => Routed::Video(video::Command::VideoAnnotationSave),
+            Action::VideoAnnotationCancel => Routed::Video(video::Command::VideoAnnotationCancel),
+            Action::VideoAnnotationDelete(v0) => {
+                Routed::Video(video::Command::VideoAnnotationDelete(v0))
+            }
             Action::VideoSelect(v0) => Routed::Video(video::Command::VideoSelect(v0)),
             Action::VideoRelink(v0) => Routed::Video(video::Command::VideoRelink(v0)),
             Action::VideoSelectFromStart(v0) => {
@@ -574,6 +608,7 @@ impl From<Action> for Command {
             Action::FocusNoteCopyImage(path) => {
                 Routed::Focus(focus::Command::FocusNoteCopyImage(path))
             }
+            Action::FocusNotesAll => Routed::Shell(shell::Command::FocusNotesAll),
             Action::Shortcuts => Routed::Shell(shell::Command::Shortcuts),
             Action::SaveAi => Routed::Settings(settings::Command::SaveAi),
             Action::SaveTranscription => Routed::Settings(settings::Command::SaveTranscription),
@@ -587,6 +622,9 @@ impl From<Action> for Command {
             Action::SelectAiProfile(v0) => Routed::Settings(settings::Command::SelectAiProfile(v0)),
             Action::SelectAiProvider(v0) => {
                 Routed::Settings(settings::Command::SelectAiProvider(v0))
+            }
+            Action::AiReasoningEffort(v0) => {
+                Routed::Settings(settings::Command::SelectAiReasoningEffort(v0))
             }
             Action::CredentialMode(v0) => Routed::Settings(settings::Command::CredentialMode(v0)),
             Action::ImportLegacyCredentials => {

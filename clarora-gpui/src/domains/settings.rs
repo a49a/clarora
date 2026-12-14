@@ -11,6 +11,7 @@ pub(super) enum Command {
     UiLanguage(String),
     SelectAiProfile(String),
     SelectAiProvider(String),
+    SelectAiReasoningEffort(String),
     CredentialMode(bool),
     ImportLegacyCredentials,
     SaveStorage,
@@ -153,6 +154,12 @@ impl Command {
                 }
             }
 
+            Command::SelectAiReasoningEffort(effort) => {
+                let effort = ai::normalize_reasoning_effort(&effort)?;
+                app.set(crate::InputKey::AiReasoningEffort, effort, window, cx);
+                cx.notify();
+            }
+
             Command::CredentialMode(enabled) => {
                 ensure!(
                     !app.tasks.foreground.is_running()
@@ -208,6 +215,9 @@ impl Command {
                     provider.as_str()
                 };
                 let same_service = old_provider == provider_key && old.base_url == base_url;
+                let reasoning_effort = ai::normalize_reasoning_effort(
+                    &app.value(crate::InputKey::AiReasoningEffort, cx),
+                )?;
                 let config = ai::Config {
                     provider: provider.clone(),
                     base_url,
@@ -217,6 +227,7 @@ impl Command {
                     engine: old.engine,
                     asr_base_url: old.asr_base_url,
                     asr_model: old.asr_model,
+                    reasoning_effort,
                     ..Default::default()
                 };
                 let key = app.value(crate::InputKey::ChatKey, cx);
@@ -354,6 +365,9 @@ impl Command {
                 ensure!(!name.trim().is_empty(), "请先填写配置名称");
                 let provider = app.value(crate::InputKey::AiProvider, cx);
                 let old = ai::load_config(&app.lib).unwrap_or_default();
+                let reasoning_effort = ai::normalize_reasoning_effort(
+                    &app.value(crate::InputKey::AiReasoningEffort, cx),
+                )?;
                 let config = ai::Config {
                     provider: provider.clone(),
                     base_url: app.value(crate::InputKey::BaseUrl, cx),
@@ -363,6 +377,7 @@ impl Command {
                     engine: old.engine,
                     asr_base_url: old.asr_base_url,
                     asr_model: old.asr_model,
+                    reasoning_effort,
                     ..Default::default()
                 };
                 let key = app.value(crate::InputKey::ChatKey, cx);

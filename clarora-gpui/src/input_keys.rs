@@ -14,6 +14,8 @@ pub(crate) enum InputKey {
     LibraryName,
     AudioNote,
     AudioAnnotation,
+    VideoAnnotation,
+    VideoAnnotationQuote,
     CardNote,
     CardAnnotationQuote,
     CardAnnotationNote,
@@ -38,6 +40,7 @@ pub(crate) enum InputKey {
     VisionModel,
     ChatKey,
     AiProvider,
+    AiReasoningEffort,
     AiProfileName,
     StorageProfileName,
     LocalModel,
@@ -59,13 +62,15 @@ pub(crate) enum InputKey {
 }
 
 impl InputKey {
-    const ALL: [Self; 48] = [
+    const ALL: [Self; 51] = [
         Self::Search,
         Self::LibrarySearch,
         Self::LibraryGroups,
         Self::LibraryName,
         Self::AudioNote,
         Self::AudioAnnotation,
+        Self::VideoAnnotation,
+        Self::VideoAnnotationQuote,
         Self::CardNote,
         Self::CardAnnotationQuote,
         Self::CardAnnotationNote,
@@ -90,6 +95,7 @@ impl InputKey {
         Self::VisionModel,
         Self::ChatKey,
         Self::AiProvider,
+        Self::AiReasoningEffort,
         Self::AiProfileName,
         Self::StorageProfileName,
         Self::LocalModel,
@@ -138,6 +144,22 @@ impl InputKey {
                 false,
                 false,
             ),
+            Self::VideoAnnotation => (
+                ui.text(
+                    "写下这句字幕的批注，Enter 保存",
+                    "Escribe una nota para esta frase. Intro para guardar",
+                ),
+                false,
+                false,
+            ),
+            Self::VideoAnnotationQuote => (
+                ui.text(
+                    "目标短语或单词（如 flooring、returning an item）",
+                    "Frase o palabra objetivo (p. ej., flooring)",
+                ),
+                false,
+                false,
+            ),
             Self::CardNote => (
                 ui.text(
                     "记下助记法、用法、例句或易错点…",
@@ -148,8 +170,8 @@ impl InputKey {
             ),
             Self::CardAnnotationQuote => (
                 ui.text(
-                    "重点短语或词块（如 take for granted）",
-                    "Frase o expresión clave…",
+                    "输入或粘贴原文中的单词/短语（如 take for granted）",
+                    "Escribe o pega una palabra o frase del texto original…",
                 ),
                 false,
                 false,
@@ -256,6 +278,7 @@ impl InputKey {
             Self::VisionModel => (ui.text("视觉模型", "Modelo visual"), false, false),
             Self::ChatKey => (ui.text("共用 API Key", "Clave API compartida"), false, true),
             Self::AiProvider => ("custom / opencode_go", false, false),
+            Self::AiReasoningEffort => ("default / low / high", false, false),
             Self::AiProfileName => (
                 ui.text(
                     "例如：DeepSeek、公司代理",

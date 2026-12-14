@@ -56,7 +56,8 @@ fn chatgpt_layouts_ok(layouts: &Value) -> bool {
 
 /// Flashcard keys run independently from video timing and external services.
 pub fn flashcard(root: &Path, results: &mut Vec<Value>) -> Result<()> {
-    let workflow = "闪卡空格翻面/R 重播范围/文字焦点/笔记输入隔离与随便学学";
+    let workflow =
+        "闪卡空格播放暂停重播或纯文字翻面/回车翻面与盲听显字/文字焦点/笔记输入隔离与随便学学";
     if !fixtures::require_macos_gui(workflow, results) {
         return Ok(());
     }

@@ -35,6 +35,7 @@ impl AppView {
             cx.notify();
         }
         let playback_changed = self.media.poll();
+        let card_playback_changed = self.poll_card_playback();
         // Windows shutdown/restart does not always run the normal close hook.
         // Checkpoint the current media position periodically so at most a few
         // seconds are lost even when the process is terminated by the OS.
@@ -119,6 +120,7 @@ impl AppView {
             || subtitle_changed
             || blind_changed
             || playback_changed
+            || card_playback_changed
             || data_changed
             || chat_changed;
         let stats_snapshot = self.media.snapshot.clone();
@@ -263,6 +265,85 @@ impl AppView {
         if changed {
             cx.notify();
         }
+    }
+
+    /// Install bounded/infinite card repeats after the shared player has loaded
+    /// the card's range, then mirror the player's pass count into UI state.
+    fn poll_card_playback(&mut self) -> bool {
+        if !matches!(self.page.as_str(), "flashcard" | "discover") {
+            return false;
+        }
+        let Some(card) = self.current_card().filter(|card| !card.media.is_empty()) else {
+            return false;
+        };
+        let target = clarora_gpui::flashcard_play_mode::target_key(&card.kind, &card.id);
+        if self.card_playback.target != target {
+            return false;
+        }
+        let active = matches!(
+            self.media.session.owner(),
+            Some(PlaybackOwner::Card { kind, id })
+                if card.kind == kind.as_str() && card.id == id.as_str()
+        ) && self.media.session.path.as_deref() == Some(Path::new(&card.media));
+        if !active {
+            return false;
+        }
+        let mode = self.card_playback.mode;
+        if !mode.repeats() {
+            return false;
+        }
+        let snapshot = self.media.snapshot.clone();
+        if !self.card_playback.repeat_armed {
+            if !self.card_playback.repeat_pending
+                || snapshot.duration <= 0.
+                || snapshot.path != card.media
+            {
+                return false;
+            }
+            let start = card.start.max(0.);
+            let end = if card.end > card.start {
+                card.end.min(snapshot.duration)
+            } else {
+                snapshot.duration
+            };
+            if end <= start + 0.001 {
+                return false;
+            }
+            match self.media.player.repeat_sentence(
+                Path::new(&card.media),
+                start,
+                end,
+                mode.total_passes(),
+            ) {
+                Ok(_) => {
+                    self.card_playback.repeat_pending = false;
+                    self.card_playback.repeat_armed = true;
+                }
+                Err(error) => {
+                    self.card_playback.repeat_pending = false;
+                    self.report_status(
+                        FeedbackKind::Error,
+                        format!("闪卡重复播放启动失败：{error:#}"),
+                    );
+                }
+            }
+            return true;
+        }
+        let Some(repeat) = snapshot.sentence_repeat else {
+            return false;
+        };
+        let mut changed = false;
+        if repeat.current_play != self.card_playback.progress.pass() {
+            self.card_playback
+                .progress
+                .sync_pass(mode, repeat.current_play);
+            changed = true;
+        }
+        if repeat.finished && !self.card_playback.progress.finished() {
+            self.card_playback.progress.finish(mode);
+            changed = true;
+        }
+        changed
     }
 
     fn settle_media_stats(&mut self, snapshot: &Playback, active: bool) -> bool {

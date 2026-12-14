@@ -334,6 +334,9 @@ impl Command {
                 ensure!(!app.tasks.foreground.is_running(), "请等待当前任务完成");
                 let ids = app.audio.library.pending_delete.clone();
                 app.lib.delete_audio_records(&group, &ids)?;
+                // A card linked to a deleted source falls back to card-scoped
+                // annotations; re-resolve instead of keeping the media target.
+                app.card_notes.loaded_target = None;
                 app.audio.checked.clear();
                 app.audio.library.pending_delete.clear();
                 app.audio.library.tool.clear();

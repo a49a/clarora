@@ -385,7 +385,37 @@ fn model_entry(item: &Value, key: &str) -> Option<Model> {
             .chars()
             .take(200)
             .collect(),
+        reasoning_levels: reasoning_levels(item),
+        default_reasoning_level: reasoning_default(item),
     })
+}
+/// Server order is preserved; duplicates, empty strings and oversized anomalies
+/// are dropped. Entries may be plain strings or `{"effort": "high"}` objects.
+fn reasoning_levels(item: &Value) -> Vec<String> {
+    let mut levels: Vec<String> = vec![];
+    let Some(entries) = item["supported_reasoning_levels"].as_array() else {
+        return levels;
+    };
+    for entry in entries.iter().take(64) {
+        let effort = entry
+            .as_str()
+            .or_else(|| entry["effort"].as_str())
+            .unwrap_or("")
+            .trim();
+        if effort.is_empty() || effort.len() > 32 || levels.iter().any(|level| level == effort) {
+            continue;
+        }
+        levels.push(effort.to_string());
+    }
+    levels
+}
+fn reasoning_default(item: &Value) -> String {
+    item["default_reasoning_level"]
+        .as_str()
+        .map(str::trim)
+        .filter(|v| !v.is_empty() && v.len() <= 32)
+        .unwrap_or("")
+        .into()
 }
 fn model_catalog(value: &Value) -> Result<Vec<Model>> {
     let mut models = Vec::new();
@@ -462,6 +492,7 @@ pub(super) async fn models(client: &Client, cancel: &Cancel) -> Result<Snapshot>
         p.model = models.first().map(|m| m.slug.clone()).unwrap_or_default();
     }
     p.models = models;
+    sync_reasoning_effort(p);
     p.models_updated_at = current_unix_secs();
     state.models_added = added;
     storage::save(&client.lib, &state)?;
@@ -547,7 +578,10 @@ pub(super) async fn image_ocr(
             {"type": "input_image", "image_url": image_url}
         ]
     }]);
-    let body = json!({"model":profile.model,"input":input,"store":false,"stream":true});
+    let mut body = json!({"model":profile.model,"input":input,"store":false,"stream":true});
+    if !profile.reasoning_effort.is_empty() {
+        body["reasoning"] = json!({"effort": profile.reasoning_effort});
+    }
     let response = crate::ai_chat::request(
         cancel,
         http(client)?
@@ -590,7 +624,10 @@ pub(super) async fn stream(
         }
     }
     ensure!(!input.is_empty(), "请先输入问题");
-    let body = json!({"model":profile.model,"instructions":instructions,"input":input,"store":false,"stream":true});
+    let mut body = json!({"model":profile.model,"instructions":instructions,"input":input,"store":false,"stream":true});
+    if !profile.reasoning_effort.is_empty() {
+        body["reasoning"] = json!({"effort": profile.reasoning_effort});
+    }
     let response = crate::ai_chat::request(
         cancel,
         http(client)?

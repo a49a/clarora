@@ -496,7 +496,45 @@ impl AppView {
             }
         }
     }
+    /// Re-read the current video's annotations from its MediaInstance. Called
+    /// when the video (and therefore the instance) changes and after an
+    /// explicit annotation edit; rendering only reads the cached vectors.
+    pub(super) fn refresh_video_annotations(&mut self) {
+        let instance = self
+            .video
+            .path
+            .as_ref()
+            .and_then(|path| {
+                clarora_gpui::video_model::instance_for_path(&self.lib, path)
+                    .ok()
+                    .flatten()
+            })
+            .unwrap_or_default();
+        let changed = instance != self.video.annotation_instance;
+        if changed {
+            self.video.annotation_editor = None;
+        }
+        self.video.annotation_instance = instance;
+        self.video.annotations = if self.video.annotation_instance.is_empty() {
+            Vec::new()
+        } else {
+            match clarora_gpui::annotations::list(
+                &self.lib,
+                clarora_gpui::annotations::VIDEO,
+                &self.video.annotation_instance,
+            ) {
+                Ok(annotations) => annotations,
+                Err(error) => {
+                    eprintln!("无法读取视频批注：{error:#}");
+                    Vec::new()
+                }
+            }
+        };
+        self.video.rebuild_annotation_cues();
+    }
+
     pub(super) fn load_video_subtitles(&mut self, path: &std::path::Path) {
+        self.refresh_video_annotations();
         let selected_time = self
             .video
             .pending_start
