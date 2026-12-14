@@ -898,6 +898,9 @@ impl AppView {
         if this.page == "listening" {
             this.restore_listening();
         }
+        if this.chatgpt.snapshot.enabled {
+            this.maybe_refresh_chatgpt_models();
+        }
         if let Ok(saved) = this.lib.setting("pdf_current")
             && let Ok(value) = serde_json::from_str::<Value>(&saved)
         {

@@ -187,6 +187,9 @@ fn navigate(
     }
     app.lib.set_setting("last_page", &app.page)?;
     app.refresh();
+    if app.page == "settings" {
+        app.maybe_refresh_chatgpt_models();
+    }
     if app.page != "flashcard" {
         cards::enter(app);
     }

@@ -17,12 +17,21 @@ enum Event {
     Open(String),
     Done(std::result::Result<(chatgpt::Snapshot, String), String>),
 }
+/// Silent model refresh kept separate from manual account work so it never
+/// occupies the `busy()` lock or blocks settings buttons.
+struct AutoRefresh {
+    cancel: Cancel,
+    events: mpsc::Receiver<std::result::Result<chatgpt::Snapshot, String>>,
+}
+const AUTO_REFRESH_INTERVAL: i64 = 6 * 3600;
 pub(super) struct State {
     pub snapshot: chatgpt::Snapshot,
     pub status: String,
     pub error: String,
     cancel: Option<Cancel>,
     events: Option<mpsc::Receiver<Event>>,
+    auto: Option<AutoRefresh>,
+    auto_refreshed_profile: Option<String>,
 }
 impl State {
     pub(super) fn busy(&self) -> bool {
@@ -36,6 +45,8 @@ impl State {
             error: result.err().map(|e| e.to_string()).unwrap_or_default(),
             cancel: None,
             events: None,
+            auto: None,
+            auto_refreshed_profile: None,
         }
     }
 }
@@ -44,9 +55,84 @@ impl Drop for State {
         if let Some(c) = &self.cancel {
             c.store(true, Ordering::SeqCst);
         }
+        if let Some(auto) = &self.auto {
+            auto.cancel.store(true, Ordering::SeqCst);
+        }
     }
 }
 impl AppView {
+    fn cancel_auto_refresh(&mut self) {
+        if let Some(auto) = self.chatgpt.auto.take() {
+            auto.cancel.store(true, Ordering::SeqCst);
+        }
+    }
+    /// Refresh a stale model catalog quietly at startup and when opening settings.
+    /// At most one automatic attempt per profile per session; failures keep the
+    /// cached catalog and never surface an error.
+    pub(super) fn maybe_refresh_chatgpt_models(&mut self) {
+        if self.chatgpt.busy() || self.chatgpt.auto.is_some() {
+            return;
+        }
+        if self.chat.running
+            || self.tasks.foreground.is_running()
+            || self.tasks.audio_subtitles.lane.is_running()
+            || self.tasks.video_job.is_some()
+        {
+            return;
+        }
+        let now = chatgpt::current_unix_secs();
+        let Some(p) = self.chatgpt.snapshot.current() else {
+            return;
+        };
+        if !(p.connected && p.sharing) {
+            return;
+        }
+        if self.chatgpt.auto_refreshed_profile.as_deref() == Some(p.id.as_str()) {
+            return;
+        }
+        if !p.models.is_empty() && now.saturating_sub(p.models_updated_at) < AUTO_REFRESH_INTERVAL {
+            return;
+        }
+        let profile = p.id.clone();
+        let client = chatgpt::Client::new(&self.lib);
+        let cancel = process::cancel_token();
+        let token = cancel.clone();
+        let (tx, rx) = mpsc::channel();
+        self.chatgpt.auto_refreshed_profile = Some(profile);
+        self.chatgpt.auto = Some(AutoRefresh { cancel, events: rx });
+        std::thread::spawn(move || {
+            let result = client
+                .refresh_models(&token)
+                .map_err(|error| format!("{error:#}"));
+            let _ = tx.send(result);
+        });
+    }
+    fn poll_chatgpt_auto(&mut self) -> bool {
+        let finished = match self.chatgpt.auto.as_ref() {
+            Some(auto) => match auto.events.try_recv() {
+                Ok(result) => Some(result),
+                Err(mpsc::TryRecvError::Empty) => None,
+                Err(mpsc::TryRecvError::Disconnected) => Some(Err(String::new())),
+            },
+            None => None,
+        };
+        let Some(result) = finished else {
+            return false;
+        };
+        self.chatgpt.auto = None;
+        match result {
+            Ok(state) => {
+                let added = state.models_added;
+                self.chatgpt.snapshot = state;
+                if added > 0 {
+                    self.chatgpt.status = format!("已同步最新 ChatGPT 模型（新增 {added} 个）");
+                }
+                true
+            }
+            // Offline/proxy failures stay silent; the cached catalog remains usable.
+            Err(_) => false,
+        }
+    }
     pub(super) fn handle_chatgpt(
         &mut self,
         command: Command,
@@ -55,6 +141,11 @@ impl AppView {
         if matches!(command, Command::Usage) {
             cx.open_url("https://chatgpt.com/#settings");
             return Ok(());
+        }
+        // A manual command always takes priority over a silent refresh.
+        self.cancel_auto_refresh();
+        if matches!(command, Command::Login(_) | Command::Profile(_)) {
+            self.chatgpt.auto_refreshed_profile = None;
         }
         if matches!(command, Command::Cancel) {
             if let Some(c) = &self.chatgpt.cancel {
@@ -164,13 +255,15 @@ impl AppView {
         Ok(())
     }
     pub(super) fn poll_chatgpt(&mut self, cx: &mut Context<Self>) -> bool {
+        let auto_changed = self.poll_chatgpt_auto();
         let events = self
             .chatgpt
             .events
             .as_ref()
             .map(|r| r.try_iter().collect::<Vec<_>>())
             .unwrap_or_default();
-        let changed = !events.is_empty();
+        let mut changed = !events.is_empty();
+        changed |= auto_changed;
         for event in events {
             match event {
                 Event::Open(address) => {

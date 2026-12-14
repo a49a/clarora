@@ -792,6 +792,7 @@ impl Probe {
                                 slug: "fixture-model".into(),
                                 display_name: "Fixture model".into(),
                             }],
+                            models_updated_at: 0,
                         };
                         app.chatgpt.snapshot = if case == "signed-out" {
                             Snapshot::default()

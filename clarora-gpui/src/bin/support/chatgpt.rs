@@ -407,7 +407,27 @@ impl Fixture {
                             .is_some_and(|v| v.starts_with("Bearer fake-access-")),
                         "models missing token"
                     );
-                    response(&mut socket,200,"application/json",&json!({"models":[{"slug":"fixture-model","display_name":"Fixture model","visibility":"list"},{"slug":"hidden","visibility":"hide"}]}).to_string())?;
+                    let catalog = match s.case.as_str() {
+                        "models-new" => json!({"models":[
+                            {"slug":"fixture-model","display_name":"Fixture model","visibility":"list"},
+                            {"slug":"fixture-model-new","display_name":"Fixture model new","visibility":"list"},
+                            {"slug":"default-visibility","display_name":"Default visibility"},
+                            {"slug":"hidden","visibility":"hide"},
+                            {"slug":"none","visibility":"none"}
+                        ]}),
+                        "models-removed" => json!({"models":[
+                            {"slug":"fixture-model-new","display_name":"Fixture model new","visibility":"list"},
+                            {"slug":"hidden","visibility":"hide"}
+                        ]}),
+                        "models-data" => json!({"data":[
+                            {"id":"fixture-data-model"},
+                            {"id":"fixture-data-extra","display_name":"Second data model"}
+                        ]}),
+                        _ => {
+                            json!({"models":[{"slug":"fixture-model","display_name":"Fixture model","visibility":"list"},{"slug":"hidden","visibility":"hide"}]})
+                        }
+                    };
+                    response(&mut socket, 200, "application/json", &catalog.to_string())?;
                 } else if path == "/v1/responses" {
                     let payload: Value = serde_json::from_slice(&body)?;
                     s.requests.push(payload.clone());
@@ -1019,6 +1039,141 @@ fn storage_opt_in(root: &Library, vault: &Vault, cases: &mut Vec<Value>) -> Resu
     )?;
     Ok(())
 }
+/// Model catalog refresh: timestamp persistence, new/removed models, and the
+/// standard OpenAI `data[].id` response fallback.
+fn model_catalog(
+    lib: &Library,
+    server: &Fixture,
+    client: &chatgpt::Client,
+    cancel: &process::Cancel,
+    cases: &mut Vec<Value>,
+) -> Result<()> {
+    let state_path = lib.root.join("chatgpt/state.json");
+    let initial = chatgpt::snapshot(lib)?;
+    let profile_id = initial.active.clone();
+    let before = initial
+        .current()
+        .context("model catalog profile")?
+        .models_updated_at;
+    ensure!(before > 0, "login did not record a model refresh time");
+    let saved: Value = serde_json::from_slice(&fs::read(&state_path)?)?;
+    let saved_stamp = saved["profiles"]
+        .as_array()
+        .and_then(|profiles| profiles.iter().find(|p| p["id"] == profile_id.as_str()))
+        .and_then(|p| p["models_updated_at"].as_i64());
+    ensure!(
+        saved_stamp == Some(before),
+        "models_updated_at was not persisted"
+    );
+    cases.push(json!({"case":"model refresh timestamp persisted","passed":true}));
+
+    // Older state files have no models_updated_at and must remain readable.
+    let mut legacy = saved.clone();
+    for p in legacy["profiles"].as_array_mut().context("profiles")? {
+        p.as_object_mut()
+            .context("profile object")?
+            .remove("models_updated_at");
+    }
+    fs::write(&state_path, serde_json::to_vec(&legacy)?)?;
+    ensure!(
+        chatgpt::snapshot(lib)?
+            .current()
+            .context("legacy profile")?
+            .models_updated_at
+            == 0,
+        "legacy state without models_updated_at did not default to 0"
+    );
+    let migrated = client.refresh_models(cancel)?;
+    let stamp = migrated
+        .current()
+        .context("migrated profile")?
+        .models_updated_at;
+    ensure!(stamp > 0, "refresh did not restore the timestamp");
+    let saved: Value = serde_json::from_slice(&fs::read(&state_path)?)?;
+    ensure!(
+        saved["profiles"]
+            .as_array()
+            .and_then(|profiles| profiles.iter().find(|p| p["id"] == profile_id.as_str()))
+            .and_then(|p| p["models_updated_at"].as_i64())
+            == Some(stamp),
+        "refreshed timestamp was not persisted"
+    );
+    cases.push(
+        json!({"case":"legacy state defaults to 0 and refresh persists timestamp","passed":true}),
+    );
+
+    server.state.lock().unwrap().case = "models-new".into();
+    let updated = client.refresh_models(cancel)?;
+    let p = updated.current().context("updated profile")?;
+    let mut slugs = p.models.iter().map(|m| m.slug.as_str()).collect::<Vec<_>>();
+    slugs.sort_unstable();
+    ensure!(
+        slugs == ["default-visibility", "fixture-model", "fixture-model-new"],
+        "new catalog or missing visibility handling changed: {slugs:?}"
+    );
+    ensure!(
+        !slugs.contains(&"hidden") && !slugs.contains(&"none"),
+        "hidden or none models were not filtered"
+    );
+    ensure!(
+        p.model == "fixture-model",
+        "still-available selection was not preserved"
+    );
+    ensure!(
+        updated.models_added == 2,
+        "new model count was not detected"
+    );
+    ensure!(p.models_updated_at > 0, "refresh timestamp missing");
+    client.select_model("fixture-model-new")?;
+    client.select_model("default-visibility")?;
+    cases.push(json!({"case":"new models become selectable and hidden models stay filtered","passed":true}));
+
+    server.state.lock().unwrap().case = "models-removed".into();
+    let removed = client.refresh_models(cancel)?;
+    let p = removed.current().context("removed profile")?;
+    ensure!(
+        p.models.iter().map(|m| m.slug.as_str()).collect::<Vec<_>>() == ["fixture-model-new"],
+        "removed catalog was not applied"
+    );
+    ensure!(
+        p.model == "fixture-model-new",
+        "removed selection did not switch to the first available model"
+    );
+    cases.push(
+        json!({"case":"removed selection falls back to the first available model","passed":true}),
+    );
+
+    server.state.lock().unwrap().case = "models-data".into();
+    let data = client.refresh_models(cancel)?;
+    let p = data.current().context("data catalog profile")?;
+    ensure!(
+        p.models
+            .iter()
+            .map(|m| (m.slug.as_str(), m.display_name.as_str()))
+            .collect::<Vec<_>>()
+            == [
+                ("fixture-data-model", "fixture-data-model"),
+                ("fixture-data-extra", "Second data model")
+            ],
+        "standard data[].id catalog was not parsed"
+    );
+    ensure!(
+        p.model == "fixture-data-model",
+        "data[] catalog did not fall back to its first model"
+    );
+    cases.push(json!({"case":"standard OpenAI data[].id catalog is accepted","passed":true}));
+
+    server.state.lock().unwrap().case.clear();
+    let restored = client.refresh_models(cancel)?;
+    ensure!(
+        restored
+            .current()
+            .is_some_and(|p| p.model == "fixture-model" && p.models.len() == 1),
+        "default catalog was not restored for later checks"
+    );
+    Ok(())
+}
+
 pub fn run(lib: &Library, results: &mut Vec<Value>) -> Result<()> {
     let lib = Library::open(lib.root.join("chatgpt-fixture"))?;
     let mut server = Fixture::new()?;
@@ -1208,6 +1363,7 @@ pub fn run(lib: &Library, results: &mut Vec<Value>) -> Result<()> {
     cases.push(
         json!({"case":"signed OAuth to model discovery to actual assistant stream","passed":true}),
     );
+    model_catalog(&lib, &server, &client, &cancel, &mut cases)?;
     response_protocol(&lib, &server, &cancel, &mut cases)?;
     for case in ["failed", "incomplete", "truncated"] {
         server.state.lock().unwrap().case = case.into();

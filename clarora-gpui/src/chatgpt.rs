@@ -30,6 +30,8 @@ pub struct Profile {
     pub sharing: bool,
     pub model: String,
     pub models: Vec<Model>,
+    #[serde(default)]
+    pub models_updated_at: i64,
 }
 impl Profile {
     pub fn label(&self) -> String {
@@ -52,6 +54,9 @@ pub struct Snapshot {
     pub profiles: Vec<Profile>,
     #[serde(skip)]
     pub needs_legacy_import: bool,
+    /// Newly discovered slugs from the most recent model refresh; not persisted.
+    #[serde(skip)]
+    pub models_added: usize,
 }
 impl Snapshot {
     pub fn current(&self) -> Option<&Profile> {
@@ -81,6 +86,9 @@ pub struct Client {
     lib: Library,
     auth: String,
     api: String,
+}
+pub fn current_unix_secs() -> i64 {
+    chrono::Utc::now().timestamp()
 }
 pub fn snapshot(lib: &Library) -> Result<Snapshot> {
     storage::load(lib)

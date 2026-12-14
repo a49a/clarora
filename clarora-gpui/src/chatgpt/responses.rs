@@ -373,6 +373,46 @@ async fn receive(
     ensure!(!cancel.load(Ordering::SeqCst), "已取消");
     Ok(reply)
 }
+fn model_entry(item: &Value, key: &str) -> Option<Model> {
+    let slug = item[key]
+        .as_str()
+        .filter(|s| !s.is_empty() && s.len() <= 512)?;
+    Some(Model {
+        slug: slug.into(),
+        display_name: item["display_name"]
+            .as_str()
+            .unwrap_or(slug)
+            .chars()
+            .take(200)
+            .collect(),
+    })
+}
+fn model_catalog(value: &Value) -> Result<Vec<Model>> {
+    let mut models = Vec::new();
+    if let Some(items) = value["models"].as_array() {
+        // Official Sign in with ChatGPT catalog: `visibility` is normally "list",
+        // but tolerate entries that omit it while still hiding explicit opt-outs.
+        for item in items.iter().take(1000) {
+            if matches!(item["visibility"].as_str(), Some("hide" | "none")) {
+                continue;
+            }
+            if let Some(model) = model_entry(item, "slug") {
+                models.push(model);
+            }
+        }
+    } else if let Some(items) = value["data"].as_array() {
+        // Standard OpenAI list format fallback in case the endpoint changes shape.
+        for item in items.iter().take(1000) {
+            if let Some(model) = model_entry(item, "id") {
+                models.push(model);
+            }
+        }
+    } else {
+        anyhow::bail!("ChatGPT 没有返回模型目录");
+    }
+    Ok(models)
+}
+
 pub(super) async fn models(client: &Client, cancel: &Cancel) -> Result<Snapshot> {
     let (profile, access) = client.access(cancel).await?;
     let response = crate::ai_chat::request(
@@ -396,27 +436,7 @@ pub(super) async fn models(client: &Client, cancel: &Cancel) -> Result<Snapshot>
         "{}",
         failure(status, &value, &id)
     );
-    let models = value["models"]
-        .as_array()
-        .context("ChatGPT 没有返回模型目录")?
-        .iter()
-        .filter(|v| v["visibility"] == "list")
-        .take(1000)
-        .filter_map(|v| {
-            let slug = v["slug"]
-                .as_str()
-                .filter(|s| !s.is_empty() && s.len() <= 512)?;
-            Some(Model {
-                slug: slug.into(),
-                display_name: v["display_name"]
-                    .as_str()
-                    .unwrap_or(slug)
-                    .chars()
-                    .take(200)
-                    .collect(),
-            })
-        })
-        .collect::<Vec<_>>();
+    let models = model_catalog(&value)?;
     let _lock = storage::lock(&client.lib, cancel).await?;
     let mut state = snapshot(&client.lib)?;
     ensure!(
@@ -429,10 +449,21 @@ pub(super) async fn models(client: &Client, cancel: &Cancel) -> Result<Snapshot>
         .find(|p| p.id == profile.id)
         .context("ChatGPT 账户不存在")?;
     ensure!(p.connected, "ChatGPT 已退出登录");
+    let previous = p
+        .models
+        .iter()
+        .map(|m| m.slug.as_str())
+        .collect::<std::collections::BTreeSet<_>>();
+    let added = models
+        .iter()
+        .filter(|m| !previous.contains(m.slug.as_str()))
+        .count();
     if !models.iter().any(|m| m.slug == p.model) {
         p.model = models.first().map(|m| m.slug.clone()).unwrap_or_default();
     }
     p.models = models;
+    p.models_updated_at = current_unix_secs();
+    state.models_added = added;
     storage::save(&client.lib, &state)?;
     Ok(state)
 }
