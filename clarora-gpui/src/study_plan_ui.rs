@@ -72,6 +72,8 @@ struct RouteNode {
     chapter: usize,
     station: usize,
     day: usize,
+    capstone: bool,
+    done: bool,
     x: f32,
     y: f32,
 }
@@ -103,13 +105,13 @@ struct AtlasPalette {
 impl AtlasPalette {
     fn new() -> Self {
         Self {
-            bg: rgb(0x10292f).into(),
-            future: rgb(0x19383e).into(),
-            border: rgb(0x52727a).into(),
-            ink: rgb(0xe3f2ef).into(),
-            muted: rgb(0xa0c1c0).into(),
-            jade: rgb(0x6ed9b4).into(),
-            gold: rgb(0xffcb6e).into(),
+            bg: rgb(0x0b1729).into(),
+            future: rgb(0x182e45).into(),
+            border: rgb(0x47647d).into(),
+            ink: rgb(0xcddfec).into(),
+            muted: rgb(0x99b5c9).into(),
+            jade: rgb(0x6ce4c1).into(),
+            gold: rgb(0xffd078).into(),
         }
     }
 }
@@ -130,9 +132,9 @@ fn layer_pattern(stations: usize) -> Vec<usize> {
 
 fn build_route_map(plan: &StudyPlan) -> RouteMap {
     let row_count = plan.chapters.len().max(1);
-    let row_height = 104.0_f32;
+    let row_height = 101.0_f32;
     let top = 58.0_f32;
-    let bottom = 54.0_f32;
+    let bottom = 51.0_f32;
     let height = top + (row_count.saturating_sub(1) as f32) * row_height + bottom;
     let x_lo = 0.24_f32;
     let x_hi = 0.91_f32;
@@ -176,10 +178,13 @@ fn build_route_map(plan: &StudyPlan) -> RouteMap {
                     (slot as f32 - (*count as f32 - 1.0) / 2.0) * 26.0
                 };
                 let index = nodes.len();
+                let station = &plan.chapters[chapter_idx].stations[station_idx];
                 nodes.push(RouteNode {
                     chapter: chapter_idx,
                     station: station_idx,
                     day,
+                    capstone: station.is_capstone,
+                    done: station.is_done(),
                     x,
                     y: (y + offset) / height,
                 });
@@ -291,8 +296,8 @@ fn paint_route_map(
     if bounds.size.width <= px(0.) || bounds.size.height <= px(0.) {
         return;
     }
-    let texture = palette.muted.opacity(0.55);
-    for index in 0..22 {
+    let texture = palette.ink.opacity(0.32);
+    for index in 0..36 {
         let fx = (index as f32 * 0.618_034) % 1.0;
         let fy = (index as f32 * 0.743_129 + 0.17) % 1.0;
         let x = bounds.left() + bounds.size.width * (0.035 + fx * 0.93);
@@ -318,17 +323,57 @@ fn paint_route_map(
         }
     }
 
-    if nodes.len() < 2 {
-        return;
-    }
     if let Some(path) = build_route_path(&bounds, nodes, edges, px(1.5), None) {
-        window.paint_path(path, palette.muted.opacity(0.46));
+        window.paint_path(path, palette.border);
     }
     if let Some(path) = build_route_path(&bounds, nodes, edges, px(7.), Some(prefix_done)) {
-        window.paint_path(path, palette.jade.opacity(0.16));
+        window.paint_path(path, palette.jade.opacity(0.12));
     }
     if let Some(path) = build_route_path(&bounds, nodes, edges, px(2.4), Some(prefix_done)) {
         window.paint_path(path, palette.jade);
+    }
+
+    // Only mark the handoff between rows. A short legacy chapter may exit diagonally.
+    for &(from, to) in edges {
+        let (a, b) = (nodes[from], nodes[to]);
+        if a.chapter == b.chapter || (a.x - b.x).abs() > f32::EPSILON {
+            continue;
+        }
+        let mid = route_point(&bounds, a.x, (a.y + b.y) * 0.5);
+        let mut arrow = PathBuilder::stroke(px(2.));
+        arrow.move_to(mid + point(px(-4.), px(-3.)));
+        arrow.line_to(mid + point(px(0.), px(1.)));
+        arrow.line_to(mid + point(px(4.), px(-3.)));
+        if let Ok(path) = arrow.build() {
+            window.paint_path(
+                path,
+                if to <= prefix_done {
+                    palette.jade
+                } else {
+                    palette.muted
+                },
+            );
+        }
+    }
+    for node in nodes.iter().filter(|node| node.capstone) {
+        let center = route_point(&bounds, node.x, node.y);
+        let mut frame = PathBuilder::stroke(px(1.4));
+        let radius = px(24.);
+        frame.move_to(center - point(px(0.), radius));
+        frame.line_to(center + point(radius, px(0.)));
+        frame.line_to(center + point(px(0.), radius));
+        frame.line_to(center - point(radius, px(0.)));
+        frame.close();
+        if let Ok(path) = frame.build() {
+            window.paint_path(
+                path,
+                if node.done {
+                    palette.jade
+                } else {
+                    palette.gold.opacity(0.8)
+                },
+            );
+        }
     }
 }
 
@@ -482,19 +527,7 @@ impl AppView {
             .child(div().flex().items_center().gap_1().child(more_button));
 
         let route = build_route_map(&plan);
-        let mut prefix_done = 0usize;
-        for node in &route.nodes {
-            let done = plan
-                .chapters
-                .get(node.chapter)
-                .and_then(|chapter| chapter.stations.get(node.station))
-                .is_some_and(PlanStation::is_done);
-            if done {
-                prefix_done += 1;
-            } else {
-                break;
-            }
-        }
+        let prefix_done = route.nodes.iter().take_while(|node| node.done).count();
         let overall_done = plan.done_stations();
         let overall_total = plan.total_stations();
         let current_day = plan
@@ -534,16 +567,28 @@ impl AppView {
         } else {
             ui.text("✧ 章末复盘", "✧ Repaso final")
         };
+        let progress = overall_done as f32 / overall_total.max(1) as f32;
         let map_header = div()
             .flex()
-            .items_end()
+            .items_center()
             .justify_between()
             .gap_3()
             .child(
                 div()
-                    .text_sm()
+                    .flex()
+                    .items_center()
+                    .flex_wrap()
+                    .gap_2()
+                    .text_xs()
                     .font_semibold()
-                    .text_color(atlas.jade)
+                    .text_color(atlas.ink)
+                    .child(
+                        div()
+                            .text_size(px(17.))
+                            .font_weight(FontWeight::BOLD)
+                            .text_color(atlas.jade)
+                            .child(format!("{}%", overall_done * 100 / overall_total.max(1))),
+                    )
                     .child(done_label),
             )
             .child(
@@ -557,6 +602,15 @@ impl AppView {
                     .child(div().text_color(atlas.muted).child(legend))
                     .child(
                         div()
+                            .rounded_full()
+                            .px_2()
+                            .py_0p5()
+                            .bg(if plan_complete {
+                                atlas.jade
+                            } else {
+                                atlas.gold
+                            }
+                            .opacity(0.10))
                             .font_semibold()
                             .text_color(if plan_complete {
                                 atlas.jade
@@ -594,7 +648,7 @@ impl AppView {
             let Some(node_station) = node_chapter.stations.get(node.station) else {
                 continue;
             };
-            let done = node_station.is_done();
+            let done = node.done;
             let node_number = if timed_v2 { node.day } else { node.station + 1 };
             let is_current = !plan_complete
                 && node.chapter == active_chapter_idx
@@ -642,11 +696,11 @@ impl AppView {
             };
             let (bg, fg, border, hover, active) = if done {
                 (
+                    rgb(0x10443f).into(),
                     atlas.jade,
-                    atlas.bg,
                     atlas.jade,
-                    atlas.jade.opacity(0.90),
-                    atlas.jade.opacity(0.82),
+                    rgb(0x196357).into(),
+                    rgb(0x143934).into(),
                 )
             } else if is_current {
                 (
@@ -660,17 +714,17 @@ impl AppView {
                 (
                     atlas.future,
                     atlas.gold,
-                    atlas.gold.opacity(0.62),
-                    atlas.future,
-                    atlas.future,
+                    atlas.gold.opacity(0.78),
+                    rgb(0x294961).into(),
+                    rgb(0x203d57).into(),
                 )
             } else {
                 (
                     atlas.future,
                     atlas.ink,
                     atlas.border,
-                    atlas.future,
-                    atlas.future,
+                    rgb(0x294961).into(),
+                    rgb(0x203d57).into(),
                 )
             };
             let glyph: AnyElement = if done {
@@ -686,7 +740,7 @@ impl AppView {
                     .into_any_element()
             } else {
                 div()
-                    .text_size(px(13.))
+                    .text_size(px(if is_current { 16. } else { 12. }))
                     .font_semibold()
                     .text_color(fg)
                     .child(format!("{}", node_number))
@@ -702,7 +756,7 @@ impl AppView {
             .p_0()
             .rounded_full()
             .border_1()
-            .when(is_current, |button| button.border_2())
+            .when(is_current || done, |button| button.border_2())
             .child(glyph)
             .custom(
                 ButtonCustomVariant::new(cx)
@@ -740,6 +794,13 @@ impl AppView {
                             .size(px(60.))
                             .rounded_full()
                             .border_1()
+                            .bg(atlas.gold.opacity(0.07))
+                            .shadow(vec![BoxShadow {
+                                color: atlas.gold.opacity(0.24),
+                                offset: point(px(0.), px(0.)),
+                                blur_radius: px(22.),
+                                spread_radius: px(-4.),
+                            }])
                             .border_color(atlas.gold.opacity(0.22)),
                     )
                     .child(
@@ -750,7 +811,8 @@ impl AppView {
                             .size(px(48.))
                             .rounded_full()
                             .border_2()
-                            .border_color(atlas.gold.opacity(0.45)),
+                            .bg(atlas.bg)
+                            .border_color(atlas.gold.opacity(0.76)),
                     );
                 let beads = if timed_v2 {
                     node_station.items.len().clamp(1, 8)
@@ -821,7 +883,7 @@ impl AppView {
                             div()
                                 .absolute()
                                 .left(px(-44.))
-                                .top(px(if is_current { 34.0 } else { 23.0 }))
+                                .top(px(if is_current { 32.0 } else { 26.0 }))
                                 .w(px(88.))
                                 .text_center()
                                 .text_size(px(9.))
@@ -844,6 +906,13 @@ impl AppView {
                 continue;
             };
             let (heading, count) = row_progress_label(ui, row_chapter, timed_v2);
+            let tone = if row_chapter.is_done() {
+                atlas.jade
+            } else if row.chapter == active_chapter_idx {
+                atlas.gold
+            } else {
+                atlas.muted
+            };
             map_inner = map_inner.child(
                 div()
                     .absolute()
@@ -854,13 +923,25 @@ impl AppView {
                     .flex()
                     .flex_col()
                     .justify_center()
-                    .text_size(px(10.))
+                    .border_l_2()
+                    .border_color(tone.opacity(if row.chapter == active_chapter_idx {
+                        1.
+                    } else {
+                        0.38
+                    }))
+                    .pl_2()
+                    .text_size(px(11.))
                     .font_semibold()
-                    .text_color(atlas.ink)
+                    .text_color(tone)
                     .whitespace_nowrap()
                     .overflow_hidden()
                     .child(div().child(heading))
-                    .child(div().text_color(atlas.muted).child(count)),
+                    .child(
+                        div()
+                            .text_size(px(10.))
+                            .text_color(atlas.muted)
+                            .child(count),
+                    ),
             );
         }
         for element in node_elements {
@@ -870,14 +951,34 @@ impl AppView {
         let map_panel = div()
             .flex()
             .flex_col()
-            .gap_3()
-            .p_4()
+            .gap(px(6.))
+            .px_4()
+            .pt_3()
+            .pb_1()
             .rounded_2xl()
             .border_1()
             .border_color(atlas.border)
-            .bg(atlas.bg)
+            .bg(linear_gradient(
+                145.,
+                linear_color_stop(rgb(0x103843), 0.),
+                linear_color_stop(atlas.bg, 0.86),
+            ))
             .overflow_hidden()
             .child(map_header)
+            .child(
+                div()
+                    .w_full()
+                    .h(px(3.))
+                    .rounded_full()
+                    .bg(atlas.muted.opacity(0.18))
+                    .child(
+                        div()
+                            .h_full()
+                            .w(relative(progress))
+                            .rounded_full()
+                            .bg(atlas.jade),
+                    ),
+            )
             .child(
                 div()
                     .w_full()
