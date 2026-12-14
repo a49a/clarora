@@ -13,12 +13,159 @@ pub struct ChatReply {
 const MAX_REPLY_BYTES: usize = 4 * 1024 * 1024;
 // Two bounded fields, including JSON's worst-case six-byte character escapes.
 const MAX_JSON_BYTES: usize = 12 * MAX_REPLY_BYTES + 64 * 1024;
+const MAX_ERROR_BODY_BYTES: usize = 8 * 1024;
+const MAX_ERROR_DETAIL_CHARS: usize = 160;
+
+fn starts_with_ignore_ascii_case(text: &str, prefix: &str) -> bool {
+    text.as_bytes()
+        .get(..prefix.len())
+        .is_some_and(|head| head.eq_ignore_ascii_case(prefix.as_bytes()))
+}
+
+fn has_secret_fragment(token: &str) -> bool {
+    let lower = token.to_ascii_lowercase();
+    lower.starts_with("sk-")
+        || lower
+            .match_indices("sk-")
+            .any(|(index, _)| index > 0 && token.as_bytes()[index - 1].is_ascii_punctuation())
+}
+
+/// Collapse whitespace, redact common secret shapes and bound the visible text.
+fn finish_detail(text: &str) -> Option<String> {
+    let mut output = Vec::new();
+    let mut redact_next = false;
+    for token in text.split_whitespace() {
+        if redact_next {
+            output.push("[redacted]".to_string());
+            redact_next = false;
+            continue;
+        }
+        let core = token.trim_matches(|c: char| {
+            matches!(
+                c,
+                '"' | '\'' | '`' | ',' | ';' | ':' | '=' | '(' | ')' | '[' | ']' | '{' | '}'
+            )
+        });
+        if core.eq_ignore_ascii_case("bearer") {
+            output.push(token.to_string());
+            redact_next = true;
+        } else if core
+            .split_once('=')
+            .is_some_and(|(head, _)| head.trim().eq_ignore_ascii_case("bearer"))
+        {
+            output.push("[redacted]".to_string());
+        } else if has_secret_fragment(core) {
+            output.push("[redacted]".to_string());
+        } else {
+            output.push(token.to_string());
+        }
+    }
+    let text = output.join(" ");
+    if text.is_empty() {
+        return None;
+    }
+    if text.chars().count() <= MAX_ERROR_DETAIL_CHARS {
+        return Some(text);
+    }
+    let mut truncated: String = text.chars().take(MAX_ERROR_DETAIL_CHARS - 1).collect();
+    truncated.push('…');
+    Some(truncated)
+}
+
+fn json_string(value: &Value, key: &str) -> Option<String> {
+    value
+        .get(key)
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|text| !text.is_empty())
+        .map(str::to_string)
+}
+
+/// Extract a human-readable reason from a JSON error payload. Preserves the
+/// conventional `error.message` priority and appends structured error metadata.
+pub fn extract_json_error(value: &Value) -> Option<String> {
+    let error = value.get("error");
+    let message = error
+        .and_then(|error| error.get("message"))
+        .and_then(Value::as_str)
+        .filter(|text| !text.trim().is_empty())
+        .or_else(|| {
+            error
+                .and_then(Value::as_str)
+                .filter(|text| !text.trim().is_empty())
+        })
+        .or_else(|| {
+            value
+                .get("message")
+                .and_then(Value::as_str)
+                .filter(|text| !text.trim().is_empty())
+        })
+        .or_else(|| {
+            value
+                .get("detail")
+                .and_then(Value::as_str)
+                .filter(|text| !text.trim().is_empty())
+        })
+        .map(str::trim);
+    let mut metadata = Vec::new();
+    if let Some(code) = error.and_then(|error| json_string(error, "code")) {
+        metadata.push(format!("code: {code}"));
+    }
+    if let Some(kind) = error.and_then(|error| json_string(error, "type")) {
+        metadata.push(format!("type: {kind}"));
+    }
+    let raw = match (message, metadata.is_empty()) {
+        (Some(message), true) => message.to_string(),
+        (Some(message), false) => format!("{message}（{}）", metadata.join(", ")),
+        (None, false) => metadata.join(", "),
+        (None, true) => return None,
+    };
+    finish_detail(&raw)
+}
+
+/// Read a bounded, sanitized error reason from an HTTP response body.
+pub fn extract_error_detail(body: &[u8]) -> Option<String> {
+    if let Ok(value) = serde_json::from_slice::<Value>(body) {
+        return extract_json_error(&value);
+    }
+    let text = std::str::from_utf8(body).ok()?;
+    let trimmed = text.trim_start();
+    if starts_with_ignore_ascii_case(trimmed, "<!doctype")
+        || starts_with_ignore_ascii_case(trimmed, "<html")
+    {
+        return None;
+    }
+    finish_detail(text)
+}
+
+pub(crate) async fn format_http_error(
+    cancel: &Cancel,
+    mut response: reqwest::Response,
+) -> Result<anyhow::Error> {
+    let status = response.status();
+    let mut body = Vec::new();
+    while body.len() < MAX_ERROR_BODY_BYTES {
+        let Some(chunk) = request(cancel, response.chunk()).await? else {
+            break;
+        };
+        let remaining = MAX_ERROR_BODY_BYTES - body.len();
+        body.extend_from_slice(&chunk[..chunk.len().min(remaining)]);
+    }
+    let detail = extract_error_detail(&body);
+    Ok(anyhow::anyhow!(match detail {
+        Some(detail) =>
+            format!("AI 服务请求失败（HTTP {status}：{detail}），请检查地址、模型和密钥"),
+        None => format!("AI 服务请求失败（HTTP {status}），请检查地址、模型和密钥"),
+    }))
+}
 
 fn check_error(value: &Value) -> Result<()> {
-    ensure!(
-        value.get("error").is_none(),
-        "模型返回错误，请检查服务配置或稍后重试"
-    );
+    if value.get("error").is_some_and(|error| !error.is_null()) {
+        if let Some(detail) = extract_json_error(value) {
+            bail!("模型返回错误：{detail}");
+        }
+        bail!("模型返回错误，请检查服务配置或稍后重试");
+    }
     Ok(())
 }
 fn finished(choice: &Value) -> Result<bool> {
@@ -83,11 +230,9 @@ where
                 result=create(client)=>result?,
             };
             let response = request(cancel, builder.send()).await?;
-            ensure!(
-                response.status().is_success(),
-                "AI 服务请求失败（HTTP {}），请检查地址、模型和密钥",
-                response.status()
-            );
+            if !response.status().is_success() {
+                return Err(format_http_error(cancel, response).await?);
+            }
             request(cancel, response.json()).await
         })
 }
@@ -257,11 +402,9 @@ pub(crate) fn chat_messages(
                 if streaming && [404, 405].contains(&response.status().as_u16()) {
                     continue;
                 }
-                ensure!(
-                    response.status().is_success(),
-                    "AI 服务请求失败（HTTP {}），请检查地址、模型和密钥",
-                    response.status()
-                );
+                if !response.status().is_success() {
+                    return Err(format_http_error(cancel, response).await?);
+                }
                 let sse = response
                     .headers()
                     .get("content-type")

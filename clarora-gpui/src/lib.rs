@@ -1,5 +1,6 @@
 pub mod ai;
 mod ai_chat;
+pub use ai_chat::extract_error_detail;
 pub mod annotations;
 pub mod assistant;
 pub mod audio_tools;
