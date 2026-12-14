@@ -232,6 +232,7 @@ pub(super) enum Action {
     Shortcuts,
     SaveAi,
     SaveAiProfile,
+    ToggleSaveAiProfile(bool),
     SaveTranscription,
     SaveDailyLimit,
     TranslationLang(String),
@@ -580,6 +581,9 @@ impl From<Action> for Command {
             Action::TranslationLang(v0) => Routed::Settings(settings::Command::TranslationLang(v0)),
             Action::UiLanguage(v0) => Routed::Settings(settings::Command::UiLanguage(v0)),
             Action::SaveAiProfile => Routed::Settings(settings::Command::SaveAiProfile),
+            Action::ToggleSaveAiProfile(v0) => {
+                Routed::Settings(settings::Command::ToggleSaveAiProfile(v0))
+            }
             Action::SelectAiProfile(v0) => Routed::Settings(settings::Command::SelectAiProfile(v0)),
             Action::SelectAiProvider(v0) => {
                 Routed::Settings(settings::Command::SelectAiProvider(v0))
@@ -764,6 +768,9 @@ pub(super) fn complete(
     match outcome {
         Outcome::CredentialMode(v0) => {
             settings::Completed::CredentialMode(v0).apply(app, context, window, cx)
+        }
+        Outcome::AiSaved(v0, v1) => {
+            settings::Completed::AiSaved(v0, v1).apply(app, context, window, cx)
         }
         Outcome::LibraryRestored(v0, v1) => {
             cloud::Completed::LibraryRestored(v0, v1).apply(app, context, window, cx)

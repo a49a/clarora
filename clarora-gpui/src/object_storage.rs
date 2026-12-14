@@ -213,6 +213,30 @@ pub struct StorageProfile {
     pub config: StorageConfig,
 }
 
+/// Human-readable name for a saved storage configuration. The synthetic legacy
+/// profile keeps the persisted default name, so promote the real provider and
+/// bucket instead of rendering "当前存储：当前存储".
+pub fn display_profile_name(profile: &StorageProfile) -> String {
+    let name = profile.name.trim();
+    if !name.is_empty() && name != DEFAULT_PROFILE_NAME {
+        return profile.name.clone();
+    }
+    let provider = profile.config.provider.trim();
+    let kind = if provider.eq_ignore_ascii_case("oss") {
+        "OSS"
+    } else {
+        "S3"
+    };
+    let bucket = profile.config.bucket.trim();
+    if !bucket.is_empty() {
+        format!("{kind} · {bucket}")
+    } else if provider.is_empty() {
+        "默认存储".to_string()
+    } else {
+        format!("{kind} 默认存储")
+    }
+}
+
 const PROFILES_KEY: &str = "storage_profiles";
 const ACTIVE_PROFILE_KEY: &str = "storage_active_profile";
 const DEFAULT_PROFILE_NAME: &str = "当前存储";

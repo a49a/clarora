@@ -101,8 +101,8 @@ pub fn estimates(lib: &Library) -> Result<(BackupEstimate, BackupEstimate)> {
 }
 
 pub use crate::object_storage::{
-    Storage, StorageConfig, StorageProfile, UploadProgress, UploadStage, list_profiles, profiles,
-    select_profile,
+    Storage, StorageConfig, StorageProfile, UploadProgress, UploadStage,
+    display_profile_name as display_storage_profile_name, list_profiles, profiles, select_profile,
 };
 pub use archive::{
     export_local, export_local_cancellable, export_local_scope, import_local,

@@ -818,18 +818,46 @@ fn run(output: &Path, results: &mut Vec<Value>) -> Result<()> {
     let preferences = Library::open(lib.root.join("ai-preferences-without-keychain"))?;
     let mut metadata = config.clone();
     metadata.credential_id = "e2e-unread-credential".into();
+    metadata.key_hint = "…5678".into();
     preferences.set_setting("ai_config", &serde_json::to_string(&metadata)?)?;
     ensure!(
         ai::load_config(&preferences)?.credential_id == metadata.credential_id,
         "仅配置加载丢失凭证引用"
+    );
+    ensure!(
+        ai::key_hint("sk-live-12345678") == "…5678"
+            && ai::key_hint("  sk-live-12345678  ") == "…5678"
+            && ai::key_hint("sk-1234").is_empty()
+            && ai::key_hint("   ").is_empty(),
+        "API Key 脱敏尾号未按长度阈值生成或空串未降级"
     );
     let mut draft = metadata.clone();
     draft.local_model = "tiny.en".into();
     ai::save_preferences(&preferences, draft, "")?;
     let retained = ai::load_config(&preferences)?;
     ensure!(
-        retained.credential_id == metadata.credential_id && retained.local_model == "tiny.en",
-        "空密钥保存丢失原凭证或本地模型"
+        retained.credential_id == metadata.credential_id
+            && retained.local_model == "tiny.en"
+            && retained.key_hint == "…5678",
+        "空密钥保存丢失原凭证、本地模型或脱敏尾号"
+    );
+    ensure!(
+        ai::key_status(Some(&retained), "", &metadata.base_url)
+            == ai::KeyStatus::Configured {
+                hint: "…5678".into()
+            }
+            && ai::key_status(Some(&retained), "", "https://switched.example.invalid/v1")
+                == ai::KeyStatus::NeedsReentry
+            && ai::key_status(None, "", &metadata.base_url) == ai::KeyStatus::Missing,
+        "API Key 配置状态未按服务地址区分已配置/需重填/未配置"
+    );
+    let mut switched = metadata.clone();
+    switched.base_url = "https://switched.example.invalid/v1".into();
+    ai::save_preferences(&preferences, switched, "")?;
+    let cleared = ai::load_config(&preferences)?;
+    ensure!(
+        cleared.credential_id.is_empty() && cleared.key_hint.is_empty(),
+        "更换服务地址后未清空旧凭证引用或脱敏尾号"
     );
     let mut split = metadata.clone();
     split.model = "chat-only-model".into();
@@ -875,8 +903,9 @@ fn run(output: &Path, results: &mut Vec<Value>) -> Result<()> {
             && routed.asr_model == "old-asr-model"
             && routed.asr_credential_id == old_id
             && chat_key == "new-chat-key"
-            && asr_key == "old-asr-key",
-        "独立转写连接没有保留自己的地址和凭证"
+            && asr_key == "old-asr-key"
+            && routed.key_hint == "…-key",
+        "独立转写连接没有保留自己的地址和凭证，或未更新脱敏尾号"
     );
     let shared = Library::open(lib.root.join("ai-routing-shared"))?;
     ai::save(

@@ -138,9 +138,9 @@ cd clarora-gpui
 
 ## 使用 ChatGPT 会员
 
-设置页顶部的“AI 服务设置”集中放置 ChatGPT 账户授权和自定义 AI 服务的地址、模型、API Key、视觉模型。使用 ChatGPT 时也可配置自定义服务，供远端语音转写与图转文字使用。“语音转写与本地模型”区域管理转写引擎和本地模型；两处“保存 AI 与学习设置”都统一保存本页配置。
+设置页顶部的“AI 服务”面板用互斥标签切换 **ChatGPT 会员** 与 **自定义 API 服务**，右侧徽章标明当前生效的服务；切换标签不会因为未登录而报错。ChatGPT 面板显示登录引导、账户与模型，低频操作收进“账户管理”菜单；自定义面板配置服务类型、地址、模型、API Key，视觉模型收进独立的“视觉模型（OCR，可选）”折叠项；“另存为新配置”会原地展开内联保存条，并按服务商与模型自动预填不重名的配置名称，确认或取消后收起。使用 ChatGPT 时也可配置自定义服务，供远端语音转写与图转文字使用。“语音转写与本地模型”区域管理转写引擎和本地模型；两处“保存 AI 与学习设置”都统一保存本页配置。
 
-打开“设置 → AI 服务设置”，点击 **Continue with ChatGPT**，在系统浏览器登录并授权 Clarora 使用会员额度，完成后返回应用。浏览器回调页面仅确认已收到回调，最终登录结果以应用为准。登录成功后自动选择 ChatGPT 服务并读取当前账户可见模型；可切换模型、刷新目录、重新授权、添加或选择其他账户，以及退出当前账户。Continue with ChatGPT 优先复用所选账户或上次未完成的注册；“添加其他账户”单独启动新注册。助手问题框上方的服务按钮显示当前选择：`ChatGPT · 模型名 · 设置` 表示使用 ChatGPT，`自定义 AI 服务 · 设置` 表示使用原有 API Base URL 配置；点击按钮可进入设置切换。
+打开“设置 → AI 服务”的“ChatGPT 会员”标签，点击 **Continue with ChatGPT**，在系统浏览器登录并授权 Clarora 使用会员额度，完成后返回应用。浏览器回调页面仅确认已收到回调，最终登录结果以应用为准。登录成功后自动选择 ChatGPT 服务并读取当前账户可见模型；可切换模型、刷新目录、重新授权、添加或选择其他账户，以及退出当前账户。Continue with ChatGPT 优先复用所选账户或上次未完成的注册；“添加其他账户”单独启动新注册。助手问题框上方的服务按钮显示当前选择：`ChatGPT · 模型名 · 设置` 表示使用 ChatGPT，`自定义 AI 服务 · 设置` 表示使用原有 API Base URL 配置；点击按钮可进入设置切换。
 
 登录凭证交换或续期失败时，应用显示失败阶段与相应处理建议。“复制错误详情”包含 HTTP 状态、服务端错误码、响应结构和请求编号，不包含授权码、令牌或原始响应正文。403 不能仅凭状态码认定为密码或 API Base URL 配置错误；地区限制、应用注册权限和网络防护页面按实际返回区分，无法确认时明确提示待排查。失败保留已有注册与原有效会话，不自动循环重试。
 
@@ -156,7 +156,7 @@ HTTP 请求读取系统 HTTP/HTTPS 代理及代理环境变量；系统浏览器
 
 `chatgpt/` 目录在 Unix 上为 0700，登录文件为 0600。刷新及切换密钥存储使用同一跨进程文件锁，避免轮换续期期间切换存储导致令牌丢失。退出时尝试撤销续期会话，然后清除本机令牌并保留账户注册。远端撤销无法确认时会提示用户在 ChatGPT 设置中断开授权。默认 ChatGPT E2E 使用模拟系统凭证库的调用计数验证默认流程不访问钥匙串，不读取用户真实凭证。
 
-默认调试版 E2E 收集此流程，可用 `cargo run --manifest-path clarora-gpui/Cargo.toml --locked --bin e2e -- /absolute/evidence --chatgpt-only` 复验。使用本机 HTTP、真实签名 JWT、模拟系统凭证库和隔离磁盘，输出 `chatgpt-report.json`；测试不会登录真实账号或读取 Codex/ChatGPT 的登录凭证。启用 `CLARORA_GUI_MEMORY_CHECK=1` 后，`--chatgpt-only` 同时执行独立的原生设置区验收，覆盖 42 种账户状态、宽度和深浅主题布局，包括注册未完成、403 提示及旧钥匙串登录导入入口，以及登录取消与切栏目；`--ui-controller-only` 也收集这组布局。默认 E2E 还包含 `--network-proxy-only`：独立子进程设置不可达代理与空 NO_PROXY，复验本机 AI、模型下载和 OAuth 始终直连，保留 JSON。测试通过不代表真实 OpenAI 账号授权、会员准入或 Windows 已实测。
+默认调试版 E2E 收集此流程，可用 `cargo run --manifest-path clarora-gpui/Cargo.toml --locked --bin e2e -- /absolute/evidence --chatgpt-only` 复验。使用本机 HTTP、真实签名 JWT、模拟系统凭证库和隔离磁盘，输出 `chatgpt-report.json`；测试不会登录真实账号或读取 Codex/ChatGPT 的登录凭证。启用 `CLARORA_GUI_MEMORY_CHECK=1` 后，`--chatgpt-only` 同时执行独立的原生设置区验收，覆盖 168 种账户状态、宽度、深浅主题与「ChatGPT 会员 / 自定义 API 服务」互斥面板布局（含自定义表单展开视觉模型与内联另存条），包括注册未完成、403 提示及旧钥匙串登录导入入口，以及登录取消与切栏目；`--ui-controller-only` 也收集这组布局。默认 E2E 还包含 `--network-proxy-only`：独立子进程设置不可达代理与空 NO_PROXY，复验本机 AI、模型下载和 OAuth 始终直连，保留 JSON。测试通过不代表真实 OpenAI 账号授权、会员准入或 Windows 已实测。
 
 官方协议：[登录与注册](https://developers.openai.com/siwc/token-sharing-open-source/sign-in)、[账户与会话](https://developers.openai.com/siwc/token-sharing-open-source/profiles-and-sessions)、[模型与请求](https://developers.openai.com/siwc/token-sharing-open-source/models-and-inference)、[预览限制](https://developers.openai.com/siwc/token-sharing-open-source/preview-limitations)。
 

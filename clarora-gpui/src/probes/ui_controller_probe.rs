@@ -16,6 +16,93 @@ fn context(audio: &str) -> String {
     hex::encode(Sha256::digest(format!("listening:{audio}").as_bytes()))
 }
 
+fn check_ai_error_and_model_helpers() -> Result<()> {
+    use clarora_gpui::ai;
+    ensure!(
+        clarora_gpui::extract_error_detail(br#"{"error":{"message":"Invalid API  key\n"}}"#)
+            == Some("Invalid API key".into()),
+        "JSON error.message 未折叠空白或按优先级提取"
+    );
+    ensure!(
+        clarora_gpui::extract_error_detail(
+            br#"{"error":{"message":"Model not found","code":"model_not_found","type":"invalid_request_error"}}"#
+        ) == Some(
+            "Model not found（code: model_not_found, type: invalid_request_error）".into()
+        ),
+        "JSON error.code/error.type 未附加到错误原因"
+    );
+    ensure!(
+        clarora_gpui::extract_error_detail(br#"{"error":"rate limited"}"#)
+            == Some("rate limited".into())
+            && clarora_gpui::extract_error_detail(br#"{"detail":"upstream timeout"}"#)
+                == Some("upstream timeout".into()),
+        "JSON error 字符串或 detail 未提取"
+    );
+    ensure!(
+        clarora_gpui::extract_error_detail(b"upstream exploded\n  please retry")
+            == Some("upstream exploded please retry".into())
+            && clarora_gpui::extract_error_detail(b" \n\t ").is_none()
+            && clarora_gpui::extract_error_detail(br#"{"error":{"message":"  "}}"#).is_none(),
+        "纯文本错误未折叠换行与连续空白，或空串未返回 None"
+    );
+    ensure!(
+        clarora_gpui::extract_error_detail(b"<!DOCTYPE html><html>denied</html>").is_none()
+            && clarora_gpui::extract_error_detail(b"  <HTML><body>denied</body></HTML>").is_none(),
+        "HTML 错误页未被忽略"
+    );
+    let long = [b'a'; 200];
+    let long_detail = clarora_gpui::extract_error_detail(&long)
+        .ok_or_else(|| anyhow::anyhow!("超长纯文本错误未提取"))?;
+    ensure!(
+        long_detail.chars().count() == 160 && long_detail.ends_with('…'),
+        "超长错误未按字符数截断至 160 字"
+    );
+    let secret = clarora_gpui::extract_error_detail(
+        br#"{"error":{"message":"bad Bearer abc123, bearer=xyz789 and key=sk-live-987654321"}}"#,
+    )
+    .ok_or_else(|| anyhow::anyhow!("含密钥错误未提取"))?;
+    ensure!(
+        secret.contains("[redacted]")
+            && !secret.contains("abc123")
+            && !secret.contains("xyz789")
+            && !secret.contains("sk-live-987654321")
+            && secret.contains("Bearer"),
+        "错误原因回显了 Bearer 或 sk- 密钥片段"
+    );
+    const GO: &str = ai::PROVIDER_OPENCODE_GO;
+    const DEEPSEEK: &str = ai::PROVIDER_DEEPSEEK;
+    const CUSTOM: &str = ai::PROVIDER_CUSTOM;
+    ensure!(
+        ai::sync_provider_model(CUSTOM, GO, "gpt-4o") == Some("deepseek-v4.1-flash")
+            && ai::sync_provider_model(CUSTOM, GO, "") == Some("deepseek-v4.1-flash")
+            && ai::sync_provider_model(CUSTOM, GO, "deepseek-chat") == Some("deepseek-v4.1-flash"),
+        "切到 OpenCode Go 未同步推荐模型"
+    );
+    ensure!(
+        ai::sync_provider_model(GO, GO, "glm-5.3").is_none()
+            && ai::sync_provider_model(GO, GO, "kimi-k3").is_none()
+            && ai::sync_provider_model(GO, GO, "deepseek-v4.1-flash").is_none()
+            && ai::sync_provider_model(GO, GO, "  ") == Some("deepseek-v4.1-flash")
+            && ai::sync_provider_model(GO, GO, "deepseek-reasoner") == Some("deepseek-v4.1-flash"),
+        "OpenCode Go 自定义模型被覆盖或空模型未回退"
+    );
+    ensure!(
+        ai::sync_provider_model(CUSTOM, DEEPSEEK, "gpt-4o") == Some("deepseek-flash")
+            && ai::sync_provider_model(GO, DEEPSEEK, "glm-5.3") == Some("deepseek-flash")
+            && ai::sync_provider_model(DEEPSEEK, DEEPSEEK, "deepseek-v4-pro").is_none()
+            && ai::sync_provider_model(DEEPSEEK, DEEPSEEK, "deepseek-v4.1-flash")
+                == Some("deepseek-flash")
+            && ai::sync_provider_model(DEEPSEEK, DEEPSEEK, " ") == Some("deepseek-flash"),
+        "切到 DeepSeek 未同步推荐模型或覆盖自定义模型"
+    );
+    ensure!(
+        ai::sync_provider_model(GO, CUSTOM, "glm-5.3").is_none()
+            && ai::sync_provider_model(DEEPSEEK, CUSTOM, "deepseek-flash").is_none(),
+        "切到自定义服务不应改写模型"
+    );
+    Ok(())
+}
+
 pub(crate) fn prepare(out: &Path) -> Result<Library> {
     assistant_history_ui::check_table_parser()?;
     fs::create_dir_all(out)?;
@@ -687,14 +774,42 @@ impl Probe {
                 if !self.chatgpt_only {
                     self.note("选区延迟回调在切页后安全失效", app)?;
                 }
+                // Signed-out users must be able to inspect either panel; switching
+                // tabs is view state and never an error, even with no account.
+                let saved_snapshot = app.chatgpt.snapshot.clone();
+                let saved_tab = app.chatgpt.view_tab_chatgpt;
+                let saved_error = app.chatgpt.error.clone();
+                let saved_status = app.chatgpt.status.clone();
+                app.chatgpt.snapshot = clarora_gpui::chatgpt::Snapshot::default();
+                app.chatgpt.view_tab_chatgpt = false;
+                app.chatgpt.error.clear();
+                app.handle(
+                    Action::ChatGpt(chatgpt_ui::Command::SelectTab(true)),
+                    window,
+                    cx,
+                );
+                ensure!(
+                    app.chatgpt.view_tab_chatgpt && app.chatgpt.error.is_empty(),
+                    "未登录切到 ChatGPT 会员面板时误报错误或未切换"
+                );
+                app.handle(
+                    Action::ChatGpt(chatgpt_ui::Command::SelectTab(false)),
+                    window,
+                    cx,
+                );
+                ensure!(!app.chatgpt.view_tab_chatgpt, "切回自定义 API 面板失败");
+                app.chatgpt.snapshot = saved_snapshot;
+                app.chatgpt.view_tab_chatgpt = saved_tab;
+                app.chatgpt.error = saved_error;
+                app.chatgpt.status = saved_status;
                 fs::write(
                     self.out.join("chatgpt-settings-layouts.json"),
                     serde_json::to_vec_pretty(
-                        &json!({"passed":true,"layouts":layouts,"real_oauth_verified":false}),
+                        &json!({"passed":true,"layouts":layouts,"signed_out_tab_switch":true,"real_oauth_verified":false}),
                     )?,
                 )?;
                 self.note(
-                    "ChatGPT设置：账户/模型/未授权/等待/错误的深浅色窄宽布局",
+                    "ChatGPT设置：两面板互斥/未登录切标签/账户/模型/未授权/等待/错误的深浅色窄宽布局",
                     app,
                 )?;
                 if self.chatgpt_only {
@@ -757,16 +872,162 @@ impl Probe {
     ) -> Result<Vec<Value>> {
         use clarora_gpui::chatgpt::{Model, Profile, Snapshot};
         let saved = app.chatgpt.snapshot.clone();
+        let saved_ai = app.data.saved_ai.clone();
+        let saved_ai_profiles = app.data.ai_profiles.clone();
+        let saved_active_ai_profile = app.data.active_ai_profile.clone();
         let status = app.chatgpt.status.clone();
         let error = app.chatgpt.error.clone();
+        let view_tab = app.chatgpt.view_tab_chatgpt;
+        let advanced_open = app.chatgpt.custom_advanced_open;
+        let save_as_open = app.chatgpt.save_as_open;
         let theme = cx.theme().mode;
         let result = (|| -> Result<Vec<Value>> {
+            check_ai_error_and_model_helpers()?;
+            ensure!(
+                clarora_gpui::ai::key_hint("sk-live-12345678") == "…5678"
+                    && clarora_gpui::ai::key_hint("  sk-live-12345678  ") == "…5678"
+                    && clarora_gpui::ai::key_hint("sk-1234").is_empty()
+                    && clarora_gpui::ai::key_hint("   ").is_empty(),
+                "API Key 脱敏尾号未按长度阈值生成"
+            );
+            let named = |name: &str| clarora_gpui::ai::Profile {
+                id: name.into(),
+                name: name.into(),
+                config: Default::default(),
+            };
+            let deepseek_base = "DeepSeek · deepseek-flash";
+            ensure!(
+                clarora_gpui::ai::suggest_profile_name(
+                    clarora_gpui::ai::PROVIDER_CUSTOM,
+                    "gpt-4o",
+                    &[]
+                ) == "自定义 OpenAI 兼容 · gpt-4o"
+                    && clarora_gpui::ai::suggest_profile_name(
+                        clarora_gpui::ai::PROVIDER_OPENCODE_GO,
+                        "   ",
+                        &[]
+                    ) == "OpenCode Go"
+                    && clarora_gpui::ai::suggest_profile_name(
+                        clarora_gpui::ai::PROVIDER_DEEPSEEK,
+                        " deepseek-flash ",
+                        &[]
+                    ) == deepseek_base
+                    && clarora_gpui::ai::suggest_profile_name(
+                        clarora_gpui::ai::PROVIDER_DEEPSEEK,
+                        "deepseek-flash",
+                        &[named(deepseek_base)]
+                    ) == "DeepSeek · deepseek-flash 2"
+                    && clarora_gpui::ai::suggest_profile_name(
+                        clarora_gpui::ai::PROVIDER_DEEPSEEK,
+                        "deepseek-flash",
+                        &[
+                            named("DeepSeek · deepseek-flash"),
+                            named("deepseek · DEEPSEEK-FLASH 2"),
+                        ]
+                    ) == "DeepSeek · deepseek-flash 3",
+                "配置名称建议未按默认拼接、空模型降级或重名递增生成"
+            );
+            let readable =
+                |id: &str, name: &str, provider: &str, model: &str| clarora_gpui::ai::Profile {
+                    id: id.into(),
+                    name: name.into(),
+                    config: clarora_gpui::ai::Config {
+                        provider: provider.into(),
+                        model: model.into(),
+                        ..Default::default()
+                    },
+                };
+            ensure!(
+                clarora_gpui::ai::display_profile_name(&readable(
+                    "deepseek-default",
+                    "当前配置",
+                    clarora_gpui::ai::PROVIDER_DEEPSEEK,
+                    " deepseek-flash "
+                )) == "DeepSeek · deepseek-flash"
+                    && clarora_gpui::ai::display_profile_name(&readable(
+                        "opencode-default",
+                        "当前配置",
+                        clarora_gpui::ai::PROVIDER_OPENCODE_GO,
+                        "   "
+                    )) == "OpenCode Go"
+                    && clarora_gpui::ai::display_profile_name(&readable(
+                        "blank-name",
+                        "  ",
+                        clarora_gpui::ai::PROVIDER_CUSTOM,
+                        ""
+                    )) == "自定义 OpenAI 兼容"
+                    && clarora_gpui::ai::display_profile_name(&readable(
+                        "custom-name",
+                        "我的工作配置",
+                        clarora_gpui::ai::PROVIDER_DEEPSEEK,
+                        "deepseek-flash"
+                    )) == "我的工作配置",
+                "默认配置名未按服务商与模型转换为可读名称，或自定义名称被改写"
+            );
+            let storage =
+                |name: &str, provider: &str, bucket: &str| clarora_gpui::backup::StorageProfile {
+                    id: name.into(),
+                    name: name.into(),
+                    config: clarora_gpui::backup::StorageConfig {
+                        provider: provider.into(),
+                        bucket: bucket.into(),
+                        ..Default::default()
+                    },
+                };
+            ensure!(
+                clarora_gpui::backup::display_storage_profile_name(&storage(
+                    "当前存储",
+                    "oss",
+                    " clarora-backups "
+                )) == "OSS · clarora-backups"
+                    && clarora_gpui::backup::display_storage_profile_name(&storage(
+                        "当前存储",
+                        "s3",
+                        ""
+                    )) == "S3 默认存储"
+                    && clarora_gpui::backup::display_storage_profile_name(&storage(
+                        "当前存储",
+                        "",
+                        ""
+                    )) == "默认存储"
+                    && clarora_gpui::backup::display_storage_profile_name(&storage(
+                        "家庭备份",
+                        "s3",
+                        "clarora-backups"
+                    )) == "家庭备份",
+                "默认存储名未按存储类型与 Bucket 转换为可读名称，或自定义名称被改写"
+            );
             let mut layouts = vec![];
+            let mut key_statuses = std::collections::BTreeSet::new();
+            // Render the saved-profile chips in every layout case: two legacy
+            // default names plus a custom name, so 340px wrapping and the
+            // custom-name passthrough are measured together.
+            app.data.ai_profiles = vec![
+                readable(
+                    "ai-fixture-default",
+                    "当前配置",
+                    clarora_gpui::ai::PROVIDER_OPENCODE_GO,
+                    "deepseek-v4.1-flash",
+                ),
+                readable(
+                    "ai-fixture-custom",
+                    "家庭多语言学习配置",
+                    clarora_gpui::ai::PROVIDER_DEEPSEEK,
+                    "deepseek-flash",
+                ),
+                readable(
+                    "ai-fixture-default-2",
+                    "当前配置",
+                    clarora_gpui::ai::PROVIDER_CUSTOM,
+                    "gpt-4o-mini-with-a-rather-long-model-identifier",
+                ),
+            ];
+            app.data.active_ai_profile = "ai-fixture-default".into();
             for mode in [ThemeMode::Light, ThemeMode::Dark] {
                 Theme::change(mode, None, cx);
                 design::apply(cx);
                 for width in [340., 620., 1000.] {
-                    for case in [
+                    for (case_index, case) in [
                         "signed-out",
                         "connected",
                         "permission-required",
@@ -774,7 +1035,10 @@ impl Probe {
                         "pending-registration",
                         "exchange-forbidden",
                         "legacy-keychain",
-                    ] {
+                    ]
+                    .into_iter()
+                    .enumerate()
+                    {
                         let pending = matches!(case, "pending-registration" | "exchange-forbidden");
                         let profile = Profile {
                             id: uuid::Uuid::new_v4().to_string(),
@@ -821,30 +1085,102 @@ impl Probe {
                         } else {
                             String::new()
                         };
-                        let mut panel = app.chatgpt_settings(cx);
-                        let measured = panel.layout_as_root(
-                            size(
-                                AvailableSpace::Definite(px(width)),
-                                AvailableSpace::MaxContent,
+                        // Both mutually exclusive panels must fit, and the custom
+                        // form must not overflow when the visual-model field or
+                        // the inline save-as card unfolds. The API Key badge is
+                        // exercised in all three states so the 340px measurement
+                        // covers the masked-tail, re-entry and unconfigured labels.
+                        let draft_provider = app.value(crate::InputKey::AiProvider, cx);
+                        let draft_url = app.value(crate::InputKey::BaseUrl, cx);
+                        let fixture = |base_url: String| clarora_gpui::ai::Config {
+                            provider: draft_provider.clone(),
+                            base_url,
+                            model: "fixture-model".into(),
+                            credential_id: "fixture-credential".into(),
+                            key_hint: "…9f2c".into(),
+                            ..Default::default()
+                        };
+                        let (saved_ai, expected_key) = match case_index % 3 {
+                            0 => (
+                                Some(fixture(draft_url.clone())),
+                                clarora_gpui::ai::KeyStatus::Configured {
+                                    hint: "…9f2c".into(),
+                                },
                             ),
-                            window,
-                            cx,
+                            1 => (
+                                Some(fixture(format!(
+                                    "{}/switched",
+                                    draft_url.trim_end_matches('/')
+                                ))),
+                                clarora_gpui::ai::KeyStatus::NeedsReentry,
+                            ),
+                            _ => (None, clarora_gpui::ai::KeyStatus::Missing),
+                        };
+                        let key_status = clarora_gpui::ai::key_status(
+                            saved_ai.as_ref(),
+                            &draft_provider,
+                            &draft_url,
                         );
                         ensure!(
-                            f32::from(measured.width) <= width + 1.
-                                && f32::from(measured.height) > 100.
-                                && f32::from(measured.height) < 2000.,
-                            "ChatGPT settings layout overflow: {case}, {mode:?}, {width}, {measured:?}"
+                            key_status == expected_key,
+                            "API Key 状态与草稿不匹配：{case}，{key_status:?} != {expected_key:?}"
                         );
-                        layouts.push(json!({"case":case,"theme":format!("{mode:?}"),"width":width,"measured_width":f32::from(measured.width),"height":f32::from(measured.height)}));
+                        let key_label = match key_status {
+                            clarora_gpui::ai::KeyStatus::Configured { .. } => "configured",
+                            clarora_gpui::ai::KeyStatus::NeedsReentry => "needs-reentry",
+                            clarora_gpui::ai::KeyStatus::Missing => "missing",
+                        };
+                        app.data.saved_ai = saved_ai;
+                        for (tab, advanced, save_as) in [
+                            (true, false, false),
+                            (false, false, false),
+                            (false, true, false),
+                            (false, false, true),
+                        ] {
+                            app.chatgpt.view_tab_chatgpt = tab;
+                            app.chatgpt.custom_advanced_open = advanced;
+                            app.chatgpt.save_as_open = save_as;
+                            let mut panel = app.chatgpt_settings(cx);
+                            let measured = panel.layout_as_root(
+                                size(
+                                    AvailableSpace::Definite(px(width)),
+                                    AvailableSpace::MaxContent,
+                                ),
+                                window,
+                                cx,
+                            );
+                            ensure!(
+                                f32::from(measured.width) <= width + 1.
+                                    && f32::from(measured.height) > 100.
+                                    && f32::from(measured.height) < 2000.,
+                                "ChatGPT settings layout overflow: {case}, {mode:?}, {width}, tab={tab}, advanced={advanced}, save_as={save_as}, {measured:?}"
+                            );
+                            if !tab {
+                                key_statuses.insert(key_label);
+                            }
+                            layouts.push(json!({"case":case,"theme":format!("{mode:?}"),"width":width,"tab":if tab {"chatgpt"} else {"custom"},"advanced":advanced,"save_as_open":save_as,"key_status":key_label,"measured_width":f32::from(measured.width),"height":f32::from(measured.height)}));
+                        }
                     }
                 }
             }
+            ensure!(
+                ["configured", "needs-reentry", "missing"]
+                    .iter()
+                    .all(|label| key_statuses.contains(label)),
+                "API Key 三种状态未全部进入布局检查：{key_statuses:?}"
+            );
             Ok(layouts)
         })();
         app.chatgpt.snapshot = saved;
+        app.data.saved_ai = saved_ai;
+        app.data.ai_profiles = saved_ai_profiles;
+        app.data.active_ai_profile = saved_active_ai_profile;
         app.chatgpt.status = status;
         app.chatgpt.error = error;
+        app.chatgpt.view_tab_chatgpt = view_tab;
+        app.chatgpt.custom_advanced_open = advanced_open;
+        app.chatgpt.save_as_open = save_as_open;
+        cx.notify();
         Theme::change(theme, None, cx);
         design::apply(cx);
         result

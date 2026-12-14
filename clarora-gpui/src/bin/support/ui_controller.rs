@@ -9,6 +9,51 @@ use std::{
     time::{Duration, Instant},
 };
 
+/// 7 account states × 3 widths × 2 themes × (ChatGPT panel, custom form,
+/// custom form with the visual-model field unfolded, custom form with the
+/// inline save-as bar open).
+const CHATGPT_LAYOUT_COUNT: usize = 168;
+
+/// Both mutually exclusive AI-service panels and the three legacy fixtures must
+/// be present in the settings layout report.
+fn chatgpt_layouts_ok(layouts: &Value) -> bool {
+    layouts["passed"] == true
+        && layouts["signed_out_tab_switch"] == true
+        && layouts["layouts"].as_array().is_some_and(|v| {
+            v.len() == CHATGPT_LAYOUT_COUNT
+                && [
+                    "pending-registration",
+                    "exchange-forbidden",
+                    "legacy-keychain",
+                ]
+                .iter()
+                .all(|name| v.iter().any(|r| r["case"] == *name))
+                && ["chatgpt", "custom"]
+                    .iter()
+                    .all(|tab| v.iter().any(|r| r["tab"] == *tab))
+                && v.iter()
+                    .any(|r| r["tab"] == "custom" && r["advanced"] == true)
+                // The inline save-as card must fit at 340px in both themes.
+                && ["Light", "Dark"].iter().all(|theme| {
+                    v.iter().any(|r| {
+                        r["tab"] == "custom"
+                            && r["save_as_open"] == true
+                            && r["theme"] == *theme
+                            && r["width"].as_f64() == Some(340.)
+                    })
+                })
+                // The masked-tail badge, the needs-re-entry badge and the
+                // unconfigured badge must all be measured at 340px.
+                && ["configured", "needs-reentry", "missing"].iter().all(|key| {
+                    v.iter().any(|r| {
+                        r["tab"] == "custom"
+                            && r["key_status"] == *key
+                            && r["width"].as_f64() == Some(340.)
+                    })
+                })
+        })
+}
+
 /// Flashcard keys run independently from video timing and external services.
 pub fn flashcard(root: &Path, results: &mut Vec<Value>) -> Result<()> {
     let workflow = "闪卡空格翻面/R 重播范围/文字焦点/笔记输入隔离与随便学学";
@@ -67,17 +112,7 @@ pub fn chatgpt(root: &Path, results: &mut Vec<Value>) -> Result<()> {
     let layouts: Value =
         serde_json::from_slice(&fs::read(out.join("chatgpt-settings-layouts.json"))?)?;
     ensure!(
-        run.status.success()
-            && run.report["passed"] == true
-            && layouts["passed"] == true
-            && layouts["layouts"].as_array().is_some_and(|v| v.len() == 42
-                && [
-                    "pending-registration",
-                    "exchange-forbidden",
-                    "legacy-keychain"
-                ]
-                .iter()
-                .all(|name| v.iter().any(|r| r["case"] == *name))),
+        run.status.success() && run.report["passed"] == true && chatgpt_layouts_ok(&layouts),
         "ChatGPT settings diagnostic failed: {}",
         out.display()
     );
@@ -132,17 +167,7 @@ pub fn run(root: &Path, results: &mut Vec<Value>) -> Result<()> {
         let chatgpt_layouts: Value =
             serde_json::from_slice(&fs::read(out.join("chatgpt-settings-layouts.json"))?)?;
         ensure!(
-            chatgpt_layouts["passed"] == true
-                && chatgpt_layouts["layouts"]
-                    .as_array()
-                    .is_some_and(|v| v.len() == 42
-                        && [
-                            "pending-registration",
-                            "exchange-forbidden",
-                            "legacy-keychain"
-                        ]
-                        .iter()
-                        .all(|name| v.iter().any(|r| r["case"] == *name))),
+            chatgpt_layouts_ok(&chatgpt_layouts),
             "ChatGPT settings layouts missing or failed"
         );
         let video_report_path = out.join("video-resume-report.json");

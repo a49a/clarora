@@ -104,6 +104,10 @@ pub struct Config {
     pub local_model: String,
     pub engine: String,
     pub credential_id: String,
+    /// Masked tail of the saved key. Never the key itself; shown in settings so
+    /// users can tell a configured service from one that needs re-entry.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub key_hint: String,
     pub shared_key_source: Option<CredentialSource>,
     /// Independent legacy transcription connection. Empty means it shares the
     /// chat address, model and credential.
@@ -125,12 +129,107 @@ pub fn provider_label(provider: &str) -> &'static str {
     }
 }
 
+/// Pick a preset model when the user switches provider types. A custom model
+/// already chosen for the new provider is preserved; models that belong to the
+/// previous preset provider are replaced so settings never mix them.
+pub fn sync_provider_model(
+    previous_provider: &str,
+    new_provider: &str,
+    current_model: &str,
+) -> Option<&'static str> {
+    const OPENCODE_GO_MODEL: &str = "deepseek-v4.1-flash";
+    const DEEPSEEK_MODEL: &str = "deepseek-flash";
+    const DEEPSEEK_MODELS: &[&str] = &[
+        "deepseek-flash",
+        "deepseek-v4-pro",
+        "deepseek-chat",
+        "deepseek-reasoner",
+    ];
+    const OPENCODE_GO_MODELS: &[&str] = &["deepseek-v4.1-flash", "glm-5.3", "kimi-k3"];
+    let current = current_model.trim();
+    match new_provider {
+        PROVIDER_OPENCODE_GO
+            if previous_provider != PROVIDER_OPENCODE_GO
+                || current.is_empty()
+                || DEEPSEEK_MODELS.contains(&current) =>
+        {
+            Some(OPENCODE_GO_MODEL)
+        }
+        PROVIDER_DEEPSEEK
+            if previous_provider != PROVIDER_DEEPSEEK
+                || current.is_empty()
+                || OPENCODE_GO_MODELS.contains(&current) =>
+        {
+            Some(DEEPSEEK_MODEL)
+        }
+        _ => None,
+    }
+}
+
+/// Mask a saved key down to its last four characters. Short or empty keys
+/// return nothing so a test key cannot be reconstructed from the hint.
+pub fn key_hint(key: &str) -> String {
+    let key = key.trim();
+    let chars: Vec<char> = key.chars().collect();
+    if chars.len() < 8 {
+        return String::new();
+    }
+    let suffix: String = chars[chars.len() - 4..].iter().collect();
+    format!("…{suffix}")
+}
+
 /// A named, reusable custom AI configuration. Secrets stay in credential storage.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Profile {
     pub id: String,
     pub name: String,
     pub config: Config,
+}
+
+/// Build a starting name for a new saved configuration. Uses the provider label
+/// plus the draft model, then appends an increasing suffix so saving twice never
+/// reuses an existing name (comparison ignores ASCII case).
+pub fn suggest_profile_name(provider: &str, model: &str, existing: &[Profile]) -> String {
+    let provider_name = provider_label(provider);
+    let model = model.trim();
+    let base = if model.is_empty() {
+        provider_name.to_string()
+    } else {
+        format!("{provider_name} · {model}")
+    };
+    let taken = |name: &str| {
+        existing
+            .iter()
+            .any(|profile| profile.name.eq_ignore_ascii_case(name))
+    };
+    if !taken(&base) {
+        return base;
+    }
+    let mut n = 2;
+    loop {
+        let candidate = format!("{base} {n}");
+        if !taken(&candidate) {
+            return candidate;
+        }
+        n += 1;
+    }
+}
+
+/// Human-readable name for a saved configuration. Profiles created before
+/// custom names existed keep the persisted default name, so showing it verbatim
+/// would produce "当前配置：当前配置". Fall back to the provider and model.
+pub fn display_profile_name(profile: &Profile) -> String {
+    let name = profile.name.trim();
+    if !name.is_empty() && name != DEFAULT_PROFILE_NAME {
+        return profile.name.clone();
+    }
+    let provider = provider_label(&profile.config.provider);
+    let model = profile.config.model.trim();
+    if model.is_empty() {
+        provider.to_string()
+    } else {
+        format!("{provider} · {model}")
+    }
 }
 
 const PROFILES_KEY: &str = "ai_profiles";
@@ -463,9 +562,11 @@ pub fn save_preferences(lib: &Library, config: Config, key: &str) -> Result<()> 
         || (old.base_url.trim().is_empty() && old.asr_base_url == config.base_url);
     if old_provider == config.provider && same_endpoint {
         config.credential_id = old.credential_id;
+        config.key_hint = old.key_hint;
         config.shared_key_source = Some(source);
     } else {
         config.credential_id.clear();
+        config.key_hint.clear();
         config.shared_key_source = None;
     }
     lib.set_setting("ai_config", &serde_json::to_string(&config)?)
@@ -488,6 +589,38 @@ fn same_chat_service(old: &Config, config: &Config) -> bool {
         config.provider.as_str()
     };
     old_provider == provider && old.base_url == config.base_url
+}
+
+/// Whether the saved secret still belongs to the draft service in the form.
+/// Reads only non-sensitive metadata: never opens the keychain, so rendering
+/// settings cannot trigger a system credential prompt.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum KeyStatus {
+    Configured { hint: String },
+    NeedsReentry,
+    Missing,
+}
+
+pub fn key_status(saved: Option<&Config>, provider: &str, base_url: &str) -> KeyStatus {
+    let Some(saved) = saved else {
+        return KeyStatus::Missing;
+    };
+    if saved.credential_id.is_empty() {
+        return KeyStatus::Missing;
+    }
+    let draft = Config {
+        provider: provider.into(),
+        base_url: base_url.into(),
+        ..Default::default()
+    }
+    .shared_api();
+    if same_chat_service(saved, &draft) {
+        KeyStatus::Configured {
+            hint: saved.key_hint.clone(),
+        }
+    } else {
+        KeyStatus::NeedsReentry
+    }
 }
 
 fn prepare_chat_config(
@@ -525,9 +658,11 @@ fn prepare_chat_config(
             "更换服务类型或地址后请重新输入 API Key"
         );
         config.credential_id = old.credential_id;
+        config.key_hint = old.key_hint;
         return Ok((config, Vec::new()));
     }
     config.credential_id = id();
+    config.key_hint = key_hint(key);
     let entries = vec![
         (format!("chat-{}", config.credential_id), key.into()),
         (format!("asr-{}", config.credential_id), key.into()),
@@ -566,6 +701,7 @@ pub fn save(lib: &Library, mut config: Config, chat: &str, asr: &str) -> Result<
         }
     }
     config.credential_id = id();
+    config.key_hint = key_hint(chat);
     crate::credentials::store_config(
         lib,
         "ai_config",

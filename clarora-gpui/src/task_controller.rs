@@ -2,6 +2,9 @@
 use super::*;
 pub(super) enum Outcome {
     CredentialMode(bool),
+    /// Chat service metadata after a successful save so the settings badge can
+    /// reflect the new credential without waiting for a page reload.
+    AiSaved(Box<ai::Config>, String),
     LibraryRestored(usize, video_library::Collection),
     Message(String),
     StudyPlanCreated(Box<clarora_gpui::study_plan::StudyPlan>),

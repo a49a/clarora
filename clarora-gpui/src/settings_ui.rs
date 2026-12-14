@@ -520,42 +520,78 @@ impl AppView {
                     ),
                 )
                 .when(!self.data.storage_profiles.is_empty(), |panel| {
-                    let active_profile = self
-                        .data
-                        .storage_profiles
-                        .iter()
-                        .find(|profile| profile.id == self.data.active_storage_profile);
-                    let active = active_profile
-                        .map(|profile| profile.name.as_str())
-                        .unwrap_or(ui.text("未选择", "Sin selección"));
                     let busy = self.tasks.foreground.is_running() || self.tasks.cloud.is_running();
-                    let mut options: Vec<_> = self
+                    let count = self.data.storage_profiles.len();
+                    let mut chips = div().flex().items_center().gap_2().flex_wrap();
+                    for profile in &self.data.storage_profiles {
+                        let active = profile.id == self.data.active_storage_profile;
+                        let name = backup::display_storage_profile_name(profile);
+                        chips = chips.child(
+                            self.button(
+                                format!("storage-profile-{}", profile.id),
+                                format!(
+                                    "{}{}",
+                                    if active { "✓ " } else { "" },
+                                    crate::ui::chip_label(&name)
+                                ),
+                                Action::SelectStorageProfile(profile.id.clone()),
+                                cx,
+                            )
+                            .tooltip(name)
+                            .outline()
+                            .small()
+                            .selected(active)
+                            .disabled(busy),
+                        );
+                    }
+                    let title = match ui {
+                        UiLang::Zh if count > 1 => format!("已保存存储（{count}）"),
+                        UiLang::Zh => "已保存存储".into(),
+                        UiLang::Es if count > 1 => format!("Almacenamiento guardado ({count})"),
+                        UiLang::Es => "Almacenamiento guardado".into(),
+                    };
+                    let mut header = div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap_2()
+                        .flex_wrap()
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(cx.theme().muted_foreground)
+                                .child(title),
+                        );
+                    if let Some(profile) = self
                         .data
                         .storage_profiles
                         .iter()
-                        .map(|profile| {
-                            (
-                                profile.name.clone(),
-                                Action::SelectStorageProfile(profile.id.clone()),
-                                profile.id == self.data.active_storage_profile,
+                        .find(|profile| profile.id == self.data.active_storage_profile)
+                    {
+                        let display_name = backup::display_storage_profile_name(profile);
+                        header = header.child(self.surface_menu(
+                            "storage-profile-manage",
+                            ui.text("管理 ▾", "Gestionar ▾").into(),
+                            vec![(
+                                match ui {
+                                    UiLang::Zh => format!("删除“{display_name}”…"),
+                                    UiLang::Es => format!("Eliminar «{display_name}»…"),
+                                },
+                                Action::DeleteStorageProfile(profile.id.clone()),
+                                false,
                                 busy,
-                            )
-                        })
-                        .collect();
-                    if let Some(profile) = active_profile {
-                        options.push((
-                            match ui { UiLang::Zh => format!("删除“{}”…", profile.name), UiLang::Es => format!("Eliminar «{}»…", profile.name) },
-                            Action::DeleteStorageProfile(profile.id.clone()),
-                            false,
-                            busy,
+                            )],
+                            cx,
                         ));
                     }
-                    panel.child(self.surface_menu(
-                        "storage-profile",
-                        match ui { UiLang::Zh => format!("当前存储：{active} ▾"), UiLang::Es => format!("Almacenamiento actual: {active} ▾") },
-                        options,
-                        cx,
-                    ))
+                    panel.child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap_2()
+                            .child(header)
+                            .child(chips),
+                    )
                 })
                 .child(self.field(crate::InputKey::StorageProfileName, ui.text("配置名称（重命名或另存为时使用）", "Nombre para renombrar o guardar como nueva configuración")))
                 .child(self.field(crate::InputKey::Provider, ui.text("存储类型 s3 / oss", "Tipo de almacenamiento (s3 u oss)")))

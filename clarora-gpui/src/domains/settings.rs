@@ -4,6 +4,7 @@ pub(super) enum Command {
     ChatGpt(chatgpt_ui::Command),
     SaveAi,
     SaveAiProfile,
+    ToggleSaveAiProfile(bool),
     SaveTranscription,
     SaveDailyLimit,
     TranslationLang(String),
@@ -121,7 +122,11 @@ impl Command {
                     ai::PROVIDER_DEEPSEEK => ai::PROVIDER_DEEPSEEK,
                     _ => ai::PROVIDER_CUSTOM,
                 };
+                let current_model = app.value(crate::InputKey::Model, cx);
                 app.set(crate::InputKey::AiProvider, provider, window, cx);
+                if let Some(model) = ai::sync_provider_model(&previous, provider, &current_model) {
+                    app.set(crate::InputKey::Model, model, window, cx);
+                }
                 match provider {
                     ai::PROVIDER_OPENCODE_GO => {
                         app.set(
@@ -130,9 +135,6 @@ impl Command {
                             window,
                             cx,
                         );
-                        if previous != provider {
-                            app.set(crate::InputKey::Model, "deepseek-v4.1-flash", window, cx);
-                        }
                         app.report_status(
                             FeedbackKind::Info,
                             "已选择 OpenCode Go：保存时会使用官方 Base URL，并自动发送会话标识与 Clarora User-Agent".into(),
@@ -140,9 +142,6 @@ impl Command {
                     }
                     ai::PROVIDER_DEEPSEEK => {
                         app.set(crate::InputKey::BaseUrl, ai::DEEPSEEK_BASE_URL, window, cx);
-                        if previous != provider {
-                            app.set(crate::InputKey::Model, "deepseek-flash", window, cx);
-                        }
                         app.report_status(
                             FeedbackKind::Info,
                             "已选择 DeepSeek：保存时会使用官方 Base URL，模型可用 deepseek-flash 或 deepseek-v4-pro".into(),
@@ -228,14 +227,16 @@ impl Command {
                 );
                 app.begin("正在保存 AI 服务…", move |lib, _, _| {
                     ai::save_chat_preferences(&lib, config, &key)?;
+                    let config = ai::load_config(&lib)?;
                     let location = if credentials::secure_mode(&lib)? {
                         "系统凭证库"
                     } else {
                         "本机 SQLite"
                     };
-                    Ok(Outcome::Message(format!(
-                        "AI 服务设置已保存，聊天与远端转写共用配置，密钥保存在{location}"
-                    )))
+                    Ok(Outcome::AiSaved(
+                        Box::new(config),
+                        format!("AI 服务设置已保存，聊天与远端转写共用配置，密钥保存在{location}"),
+                    ))
                 });
             }
 
@@ -334,6 +335,19 @@ impl Command {
                 app.report_status(FeedbackKind::Info, format!("每日新卡上限已保存为 {limit}"));
             }
 
+            Command::ToggleSaveAiProfile(open) => {
+                // Pure UI: expanding never touches the active service or keychain.
+                app.chatgpt.save_as_open = open;
+                if open {
+                    let provider = app.value(crate::InputKey::AiProvider, cx);
+                    let model = app.value(crate::InputKey::Model, cx);
+                    let suggested =
+                        ai::suggest_profile_name(&provider, &model, &app.data.ai_profiles);
+                    app.set(crate::InputKey::AiProfileName, suggested, window, cx);
+                }
+                cx.notify();
+            }
+
             Command::SaveAiProfile => {
                 ensure_ai_idle(app)?;
                 let name = app.value(crate::InputKey::AiProfileName, cx);
@@ -360,10 +374,8 @@ impl Command {
                     } else {
                         "本机 SQLite"
                     };
-                    Ok(Outcome::Message(format!(
-                        "已保存并切换到“{}”，密钥保存在{location}",
-                        profile.name
-                    )))
+                    let message = format!("已保存并切换到“{}”，密钥保存在{location}", profile.name);
+                    Ok(Outcome::AiSaved(Box::new(profile.config), message))
                 });
             }
 
@@ -375,6 +387,7 @@ impl Command {
                     .map(|profile| profile.name)
                     .unwrap_or_default();
                 let config = ai::select_profile(&app.lib, &id)?;
+                app.data.saved_ai = Some(config.clone());
                 app.apply_ai_config(&config, window, cx);
                 app.set(crate::InputKey::AiProfileName, name.clone(), window, cx);
                 app.report_status(
@@ -726,6 +739,7 @@ fn require_preset_key(app: &AppView, provider: &str, key: &str) -> Result<()> {
 // Completion policy belongs to this domain: cancellation may race a durable commit.
 pub(super) enum Completed {
     CredentialMode(bool),
+    AiSaved(Box<ai::Config>, String),
     BackupEstimated(
         clarora_gpui::backup::BackupEstimate,
         clarora_gpui::backup::BackupEstimate,
@@ -737,8 +751,8 @@ impl Completed {
         self,
         app: &mut AppView,
         context: &mut Completion,
-        _window: &mut Window,
-        _cx: &mut Context<AppView>,
+        window: &mut Window,
+        cx: &mut Context<AppView>,
     ) {
         match self {
             Completed::BackupEstimateFailed(error) => {
@@ -767,6 +781,17 @@ impl Completed {
                     }
                     .into(),
                 );
+            }
+            Completed::AiSaved(config, message) => {
+                // Saving ends the inline "save as" flow, whichever button started it.
+                app.chatgpt.save_as_open = false;
+                // The badge reads saved metadata only. Refresh both the local
+                // snapshot and the form so a just-saved key immediately shows
+                // its masked tail instead of the previous service state.
+                app.apply_ai_config(&config, window, cx);
+                app.data.saved_ai = Some(*config);
+                app.refresh_view_data();
+                app.report_status(FeedbackKind::Info, message);
             }
         }
     }
