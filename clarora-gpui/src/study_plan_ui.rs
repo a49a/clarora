@@ -1,15 +1,18 @@
 //! Daily study roadmap view (`"plan"` page).
 use super::*;
 use clarora_gpui::study_plan::{
-    MaterialRef, NextTarget, PlanChapter, PlanGoal, PlanItem, PlanStation, StudyPlan, display_title,
+    MaterialRef, NextTarget, PlanChapter, PlanGoal, PlanItem, PlanStation, StudyPlan,
+    display_title, format_daily_hours, parse_daily_hours,
 };
 use gpui_component::StyledExt;
+use std::ops::Range;
 
 #[derive(Clone, Debug)]
 pub(crate) enum Command {
     SelectPlan(String),
     SelectChapter(usize),
     SelectStation(usize),
+    SelectDay(usize, usize),
     ToggleItem(String),
     EditStation(bool),
     SetBudget(u16),
@@ -32,17 +35,10 @@ fn truncate_chars(text: &str, max: usize) -> String {
     }
 }
 
-fn chapter_label(ui: UiLang, chapter: &PlanChapter, _index: usize) -> String {
-    let done = chapter.done_stations();
-    let total = chapter.stations.len();
-    let title = truncate_chars(&chapter.title, 14);
-    match ui {
-        UiLang::Zh => format!("{title} · {done}/{total} 站"),
-        UiLang::Es => format!("{title} · {done}/{total} est."),
+fn station_title(ui: UiLang, station: &PlanStation, timed_v2: bool) -> String {
+    if timed_v2 {
+        return station.title.clone();
     }
-}
-
-fn station_title(ui: UiLang, station: &PlanStation) -> String {
     let title = station.title.trim();
     if station.is_capstone
         && (title.contains("灯塔") || title.to_ascii_lowercase().contains("faro"))
@@ -71,23 +67,268 @@ fn station_status(ui: UiLang, station: &PlanStation, active: bool) -> String {
     }
 }
 
-fn primary_label(ui: UiLang, item: &PlanItem) -> String {
-    let title = truncate_chars(&item.title, 28);
-    match ui {
-        UiLang::Zh => {
-            if item.material_ref.is_some() {
-                format!("打开下一项 · {title}")
-            } else {
-                format!("标记完成 · {title}")
-            }
+#[derive(Clone, Copy)]
+struct RouteNode {
+    chapter: usize,
+    station: usize,
+    day: usize,
+    x: f32,
+    y: f32,
+}
+
+#[derive(Clone, Copy)]
+struct RouteRow {
+    chapter: usize,
+    label_y: f32,
+}
+
+struct RouteMap {
+    rows: Vec<RouteRow>,
+    nodes: Vec<RouteNode>,
+    edges: Vec<(usize, usize)>,
+    height: f32,
+}
+
+#[derive(Clone, Copy)]
+struct AtlasPalette {
+    bg: Hsla,
+    future: Hsla,
+    border: Hsla,
+    ink: Hsla,
+    muted: Hsla,
+    jade: Hsla,
+    gold: Hsla,
+}
+
+impl AtlasPalette {
+    fn new() -> Self {
+        Self {
+            bg: rgb(0x10292f).into(),
+            future: rgb(0x19383e).into(),
+            border: rgb(0x52727a).into(),
+            ink: rgb(0xe3f2ef).into(),
+            muted: rgb(0xa0c1c0).into(),
+            jade: rgb(0x6ed9b4).into(),
+            gold: rgb(0xffcb6e).into(),
         }
-        UiLang::Es => {
-            if item.material_ref.is_some() {
-                format!("Abrir siguiente · {title}")
-            } else {
-                format!("Marcar completada · {title}")
+    }
+}
+
+fn layer_pattern(stations: usize) -> Vec<usize> {
+    match stations {
+        0 => Vec::new(),
+        1 => vec![1],
+        2 => vec![1, 1],
+        3 => vec![1, 1, 1],
+        4 => vec![1, 2, 1],
+        5 => vec![1, 2, 1, 1],
+        6 => vec![1, 2, 1, 1, 1],
+        7 => vec![1, 2, 1, 2, 1],
+        count => vec![1; count],
+    }
+}
+
+fn build_route_map(plan: &StudyPlan) -> RouteMap {
+    let row_count = plan.chapters.len().max(1);
+    let row_height = 104.0_f32;
+    let top = 58.0_f32;
+    let bottom = 54.0_f32;
+    let height = top + (row_count.saturating_sub(1) as f32) * row_height + bottom;
+    let x_lo = 0.24_f32;
+    let x_hi = 0.91_f32;
+    let patterns: Vec<Vec<usize>> = plan
+        .chapters
+        .iter()
+        .map(|chapter| layer_pattern(chapter.stations.len()))
+        .collect();
+    let max_columns = patterns.iter().map(Vec::len).max().unwrap_or(1).max(1);
+    let step = if max_columns > 1 {
+        (x_hi - x_lo) / (max_columns - 1) as f32
+    } else {
+        0.0
+    };
+    let mut rows = Vec::with_capacity(plan.chapters.len());
+    let mut nodes = Vec::new();
+    let mut edges = Vec::new();
+    let mut day = 0usize;
+    let mut previous_last: Option<usize> = None;
+    for (chapter_idx, pattern) in patterns.iter().enumerate() {
+        let dir = if chapter_idx % 2 == 0 { 1.0 } else { -1.0 };
+        let y = top + chapter_idx as f32 * row_height;
+        rows.push(RouteRow {
+            chapter: chapter_idx,
+            label_y: (y - 14.0).max(2.0) / height,
+        });
+        let start_x = if dir > 0.0 { x_lo } else { x_hi };
+        let mut first_node: Option<usize> = None;
+        let mut previous_layer: Range<usize> = 0..0;
+        let mut station_idx = 0usize;
+        for (layer_idx, count) in pattern.iter().enumerate() {
+            let x = start_x + dir * layer_idx as f32 * step;
+            let layer_start = nodes.len();
+            for slot in 0..*count {
+                day += 1;
+                let offset = if *count <= 1 {
+                    0.0
+                } else if *count == 2 {
+                    if slot == 0 { -26.0 } else { 26.0 }
+                } else {
+                    (slot as f32 - (*count as f32 - 1.0) / 2.0) * 26.0
+                };
+                let index = nodes.len();
+                nodes.push(RouteNode {
+                    chapter: chapter_idx,
+                    station: station_idx,
+                    day,
+                    x,
+                    y: (y + offset) / height,
+                });
+                first_node.get_or_insert(index);
+                station_idx += 1;
             }
+            let layer = layer_start..nodes.len();
+            for from in previous_layer.clone() {
+                for to in layer.clone() {
+                    edges.push((from, to));
+                }
+            }
+            previous_layer = layer;
         }
+        if let (Some(from), Some(to)) = (previous_last, first_node) {
+            edges.push((from, to));
+        }
+        previous_last = previous_layer.next_back().or(previous_last);
+    }
+    RouteMap {
+        rows,
+        nodes,
+        edges,
+        height,
+    }
+}
+
+fn row_progress_label(ui: UiLang, chapter: &PlanChapter, timed_v2: bool) -> (String, String) {
+    let done = chapter.done_stations();
+    let total = chapter.stations.len();
+    let stamp = if chapter.is_done() { " ✓" } else { "" };
+    let heading = match (ui, timed_v2) {
+        (UiLang::Zh, true) => format!("第 {} 周", chapter.index),
+        (UiLang::Es, true) => format!("Sem. {}", chapter.index),
+        (UiLang::Zh, false) => format!("第 {} 章", chapter.index),
+        (UiLang::Es, false) => format!("Cap. {}", chapter.index),
+    };
+    (heading, format!("{done}/{total}{stamp}"))
+}
+
+fn focus_text(chapter: &PlanChapter) -> Option<String> {
+    let focus = chapter.focus.trim();
+    if focus.is_empty() {
+        return None;
+    }
+    let n = chapter.stations.len();
+    let m = chapter.total_minutes();
+    let zh_suffix = format!("。{n} 天 · 预计 {m} 分钟 · 最后一天为周复盘。");
+    if let Some(theme) = focus
+        .strip_prefix("本周目标：")
+        .and_then(|rest| rest.strip_suffix(zh_suffix.as_str()))
+    {
+        return Some(theme.to_string());
+    }
+    let es_suffix = format!(". {n} días · ~{m} min estimados · el último día es repaso semanal.");
+    if let Some(theme) = focus
+        .strip_prefix("Objetivo semanal: ")
+        .and_then(|rest| rest.strip_suffix(es_suffix.as_str()))
+    {
+        return Some(theme.to_string());
+    }
+    Some(focus.to_string())
+}
+
+fn route_point(bounds: &Bounds<Pixels>, x: f32, y: f32) -> Point<Pixels> {
+    point(
+        bounds.left() + bounds.size.width * x,
+        bounds.top() + bounds.size.height * y,
+    )
+}
+
+fn build_route_path(
+    bounds: &Bounds<Pixels>,
+    nodes: &[RouteNode],
+    edges: &[(usize, usize)],
+    width: Pixels,
+    lit_through: Option<usize>,
+) -> Option<gpui::Path<Pixels>> {
+    if edges.is_empty() {
+        return None;
+    }
+    let mut builder = PathBuilder::stroke(width);
+    let mut drew = false;
+    for &(from, to) in edges {
+        if lit_through.is_some_and(|limit| to > limit) {
+            continue;
+        }
+        let (Some(a), Some(b)) = (nodes.get(from), nodes.get(to)) else {
+            continue;
+        };
+        builder.move_to(route_point(bounds, a.x, a.y));
+        builder.line_to(route_point(bounds, b.x, b.y));
+        drew = true;
+    }
+    if !drew {
+        return None;
+    }
+    builder.build().ok()
+}
+
+fn paint_route_map(
+    window: &mut Window,
+    bounds: Bounds<Pixels>,
+    nodes: &[RouteNode],
+    edges: &[(usize, usize)],
+    prefix_done: usize,
+    palette: &AtlasPalette,
+) {
+    if bounds.size.width <= px(0.) || bounds.size.height <= px(0.) {
+        return;
+    }
+    let texture = palette.muted.opacity(0.55);
+    for index in 0..22 {
+        let fx = (index as f32 * 0.618_034) % 1.0;
+        let fy = (index as f32 * 0.743_129 + 0.17) % 1.0;
+        let x = bounds.left() + bounds.size.width * (0.035 + fx * 0.93);
+        let y = bounds.top() + bounds.size.height * (0.06 + fy * 0.88);
+        let diameter = if index % 9 == 0 { 1.8 } else { 1.0 };
+        window.paint_quad(
+            fill(
+                Bounds::new(point(x, y), size(px(diameter), px(diameter))),
+                texture,
+            )
+            .corner_radii(px(diameter / 2.)),
+        );
+        if index % 7 == 0 {
+            let glint = palette.ink.opacity(0.30);
+            window.paint_quad(fill(
+                Bounds::new(point(x - px(2.6), y), size(px(6.2), px(0.7))),
+                glint,
+            ));
+            window.paint_quad(fill(
+                Bounds::new(point(x, y - px(2.6)), size(px(0.7), px(6.2))),
+                glint,
+            ));
+        }
+    }
+
+    if nodes.len() < 2 {
+        return;
+    }
+    if let Some(path) = build_route_path(&bounds, nodes, edges, px(1.5), None) {
+        window.paint_path(path, palette.muted.opacity(0.46));
+    }
+    if let Some(path) = build_route_path(&bounds, nodes, edges, px(7.), Some(prefix_done)) {
+        window.paint_path(path, palette.jade.opacity(0.16));
+    }
+    if let Some(path) = build_route_path(&bounds, nodes, edges, px(2.4), Some(prefix_done)) {
+        window.paint_path(path, palette.jade);
     }
 }
 
@@ -110,6 +351,7 @@ impl AppView {
         };
 
         let plan_complete = plan.is_complete();
+        let timed_v2 = plan.is_timed_v2();
         let active_chapter_idx = plan.active_chapter_index();
         let active_station_idx = plan.active_station_in_chapter(active_chapter_idx);
         let chapter_idx = self
@@ -127,12 +369,19 @@ impl AppView {
             return self.study_plan_create_view(window, cx);
         };
 
-        let budget = plan.visual.daily_budget.clamp(15, 120);
+        let budget = if timed_v2 {
+            plan.goal.daily_minutes.clamp(15, 360)
+        } else {
+            plan.visual.daily_budget.clamp(15, 120)
+        };
         let base_budget = plan.goal.daily_minutes.max(15);
-        let current_station = plan
-            .chapters
-            .get(active_chapter_idx)
-            .and_then(|ch| ch.stations.get(active_station_idx));
+        let display_minutes = |item: &PlanItem| {
+            if timed_v2 {
+                item.est_minutes
+            } else {
+                item.scaled_minutes(base_budget, budget)
+            }
+        };
         let selected_is_active = !plan_complete
             && chapter_idx == active_chapter_idx
             && selected_station_idx == active_station_idx;
@@ -143,17 +392,11 @@ impl AppView {
         let can_edit_completed = station.is_done() && (just_completed || editing);
 
         let plan_name = display_title(&plan.title);
-        let summary = if plan.summary.is_empty() {
-            ui.text(
-                "每天完成当前站的一小步，进度会自动保存",
-                "Completa un paso de la estación actual; el progreso se guarda solo",
-            )
-            .to_string()
-        } else {
-            plan.summary.clone()
-        };
         let ink = cx.theme().foreground;
         let muted = cx.theme().muted_foreground;
+        let amber = design::star_accent(cx);
+        let amber_ink: Hsla = rgb(0x2b2113).into();
+        let atlas = AtlasPalette::new();
 
         let route_menu_options: Vec<(String, Action, bool, bool)> = self
             .study_plan
@@ -180,30 +423,31 @@ impl AppView {
             div().into_any_element()
         };
 
-        let more_options = std::iter::once((
+        let mut more_options: Vec<(String, Action, bool, bool)> = vec![(
             ui.text("+ 新建路线", "+ Nueva ruta").to_string(),
             Action::StudyPlan(Command::ToggleCreate(true)),
             false,
             false,
-        ))
-        .chain([15u16, 30, 45, 60].into_iter().map(|mins| {
-            (
-                match ui {
-                    UiLang::Zh => format!("每日预算 {mins} 分钟"),
-                    UiLang::Es => format!("Tiempo diario {mins} min"),
-                },
-                Action::StudyPlan(Command::SetBudget(mins)),
-                budget == mins,
-                false,
-            )
-        }))
-        .chain(std::iter::once((
+        )];
+        if !timed_v2 {
+            more_options.extend([15u16, 30, 45, 60].into_iter().map(|mins| {
+                (
+                    match ui {
+                        UiLang::Zh => format!("每日预算 {mins} 分钟"),
+                        UiLang::Es => format!("Tiempo diario {mins} min"),
+                    },
+                    Action::StudyPlan(Command::SetBudget(mins)),
+                    budget == mins,
+                    false,
+                )
+            }));
+        }
+        more_options.push((
             ui.text("删除当前路线", "Eliminar ruta actual").to_string(),
             Action::StudyPlan(Command::DeleteActive),
             false,
             false,
-        )))
-        .collect::<Vec<_>>();
+        ));
         let more_button = self.button_menu(
             "plan-more-menu",
             ui.text("更多", "Más").to_string(),
@@ -216,649 +460,922 @@ impl AppView {
             .flex_wrap()
             .items_center()
             .justify_between()
+            .gap_2()
+            .child(
+                div()
+                    .flex()
+                    .flex_1()
+                    .items_center()
+                    .gap_2()
+                    .min_w_0()
+                    .child(
+                        div()
+                            .text_base()
+                            .font_semibold()
+                            .text_color(ink)
+                            .min_w_0()
+                            .truncate()
+                            .child(plan_name),
+                    )
+                    .child(route_button),
+            )
+            .child(div().flex().items_center().gap_1().child(more_button));
+
+        let route = build_route_map(&plan);
+        let mut prefix_done = 0usize;
+        for node in &route.nodes {
+            let done = plan
+                .chapters
+                .get(node.chapter)
+                .and_then(|chapter| chapter.stations.get(node.station))
+                .is_some_and(PlanStation::is_done);
+            if done {
+                prefix_done += 1;
+            } else {
+                break;
+            }
+        }
+        let overall_done = plan.done_stations();
+        let overall_total = plan.total_stations();
+        let current_day = plan
+            .chapters
+            .iter()
+            .take(active_chapter_idx)
+            .map(|chapter| chapter.stations.len())
+            .sum::<usize>()
+            + active_station_idx
+            + 1;
+        let current_number = if timed_v2 {
+            current_day
+        } else {
+            active_station_idx + 1
+        };
+        let current_label = if plan_complete {
+            ui.text("路线已完成", "Ruta completa").to_string()
+        } else if timed_v2 {
+            match ui {
+                UiLang::Zh => format!("当前 · 第 {current_number} 天"),
+                UiLang::Es => format!("Actual · día {current_number}"),
+            }
+        } else {
+            match ui {
+                UiLang::Zh => format!("当前 · 第 {current_number} 站"),
+                UiLang::Es => format!("Actual · est. {current_number}"),
+            }
+        };
+        let done_label = match (ui, timed_v2) {
+            (UiLang::Zh, true) => format!("已完成 {overall_done}/{overall_total} 天"),
+            (UiLang::Es, true) => format!("{overall_done}/{overall_total} días completados"),
+            (UiLang::Zh, false) => format!("已完成 {overall_done}/{overall_total} 站"),
+            (UiLang::Es, false) => format!("{overall_done}/{overall_total} estaciones completadas"),
+        };
+        let legend = if timed_v2 {
+            ui.text("✧ 周复盘", "✧ Repaso semanal")
+        } else {
+            ui.text("✧ 章末复盘", "✧ Repaso final")
+        };
+        let map_header = div()
+            .flex()
+            .items_end()
+            .justify_between()
             .gap_3()
+            .child(
+                div()
+                    .text_sm()
+                    .font_semibold()
+                    .text_color(atlas.jade)
+                    .child(done_label),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .justify_end()
+                    .gap_2()
+                    .text_xs()
+                    .child(div().text_color(atlas.muted).child(legend))
+                    .child(
+                        div()
+                            .font_semibold()
+                            .text_color(if plan_complete {
+                                atlas.jade
+                            } else {
+                                atlas.gold
+                            })
+                            .child(current_label),
+                    ),
+            );
+
+        let paint_nodes = route.nodes.clone();
+        let paint_edges = route.edges;
+        let paint_palette = atlas;
+        let canvas_layer = canvas(
+            |_, _, _| {},
+            move |bounds, _, window, _| {
+                paint_route_map(
+                    window,
+                    bounds,
+                    &paint_nodes,
+                    &paint_edges,
+                    prefix_done,
+                    &paint_palette,
+                );
+            },
+        )
+        .absolute()
+        .inset_0();
+
+        let mut node_elements: Vec<AnyElement> = Vec::new();
+        for (node_index, node) in route.nodes.iter().enumerate() {
+            let Some(node_chapter) = plan.chapters.get(node.chapter) else {
+                continue;
+            };
+            let Some(node_station) = node_chapter.stations.get(node.station) else {
+                continue;
+            };
+            let done = node_station.is_done();
+            let node_number = if timed_v2 { node.day } else { node.station + 1 };
+            let is_current = !plan_complete
+                && node.chapter == active_chapter_idx
+                && node.station == active_station_idx;
+            let selected = node.chapter == chapter_idx && node.station == selected_station_idx;
+            let preview = selected && !is_current;
+            let is_terminal = node_index + 1 == route.nodes.len();
+            let core = if is_current { 38.0 } else { 32.0 };
+            let wrap = if is_current {
+                62.0
+            } else if preview {
+                core + 16.0
+            } else {
+                core + 10.0
+            };
+            let tip = match (ui, timed_v2) {
+                (UiLang::Zh, true) => format!(
+                    "第 {} 天 · {} · {}/{} 项",
+                    node_number,
+                    truncate_chars(&node_station.title, 36),
+                    node_station.done_count(),
+                    node_station.items.len()
+                ),
+                (UiLang::Es, true) => format!(
+                    "Día {} · {} · {}/{} pasos",
+                    node_number,
+                    truncate_chars(&node_station.title, 36),
+                    node_station.done_count(),
+                    node_station.items.len()
+                ),
+                (UiLang::Zh, false) => format!(
+                    "第 {} 站 · {} · {}/{} 项",
+                    node_number,
+                    truncate_chars(&node_station.title, 36),
+                    node_station.done_count(),
+                    node_station.items.len()
+                ),
+                (UiLang::Es, false) => format!(
+                    "Estación {} · {} · {}/{} pasos",
+                    node_number,
+                    truncate_chars(&node_station.title, 36),
+                    node_station.done_count(),
+                    node_station.items.len()
+                ),
+            };
+            let (bg, fg, border, hover, active) = if done {
+                (
+                    atlas.jade,
+                    atlas.bg,
+                    atlas.jade,
+                    atlas.jade.opacity(0.90),
+                    atlas.jade.opacity(0.82),
+                )
+            } else if is_current {
+                (
+                    atlas.gold,
+                    atlas.bg,
+                    atlas.gold,
+                    atlas.gold.opacity(0.92),
+                    atlas.gold.opacity(0.84),
+                )
+            } else if node_station.is_capstone {
+                (
+                    atlas.future,
+                    atlas.gold,
+                    atlas.gold.opacity(0.62),
+                    atlas.future,
+                    atlas.future,
+                )
+            } else {
+                (
+                    atlas.future,
+                    atlas.ink,
+                    atlas.border,
+                    atlas.future,
+                    atlas.future,
+                )
+            };
+            let glyph: AnyElement = if done {
+                div()
+                    .text_size(px(15.))
+                    .font_weight(FontWeight::BOLD)
+                    .text_color(fg)
+                    .child("✓")
+                    .into_any_element()
+            } else if node_station.is_capstone {
+                design::icon("discover", fg)
+                    .size(px(15.))
+                    .into_any_element()
+            } else {
+                div()
+                    .text_size(px(13.))
+                    .font_semibold()
+                    .text_color(fg)
+                    .child(format!("{}", node_number))
+                    .into_any_element()
+            };
+            let node_chapter_idx = node.chapter;
+            let node_station_idx = node.station;
+            let button = Button::new(ElementId::Name(SharedString::from(format!(
+                "plan-day-{}-{}",
+                node_chapter_idx, node_station_idx
+            ))))
+            .size(px(core))
+            .p_0()
+            .rounded_full()
+            .border_1()
+            .when(is_current, |button| button.border_2())
+            .child(glyph)
+            .custom(
+                ButtonCustomVariant::new(cx)
+                    .color(bg)
+                    .foreground(fg)
+                    .border(border)
+                    .hover(hover)
+                    .active(active),
+            )
+            .tooltip(tip)
+            .on_click(cx.listener(move |this, _, window, cx| {
+                this.handle(
+                    Action::StudyPlan(Command::SelectDay(node_chapter_idx, node_station_idx)),
+                    window,
+                    cx,
+                );
+            }));
+
+            let mut visual = div()
+                .absolute()
+                .left(px(-wrap / 2.))
+                .top(px(-wrap / 2.))
+                .w(px(wrap))
+                .h(px(wrap))
+                .flex()
+                .items_center()
+                .justify_center();
+            if is_current {
+                visual = visual
+                    .child(
+                        div()
+                            .absolute()
+                            .left(px((wrap - 60.0) / 2.))
+                            .top(px((wrap - 60.0) / 2.))
+                            .size(px(60.))
+                            .rounded_full()
+                            .border_1()
+                            .border_color(atlas.gold.opacity(0.22)),
+                    )
+                    .child(
+                        div()
+                            .absolute()
+                            .left(px((wrap - 48.0) / 2.))
+                            .top(px((wrap - 48.0) / 2.))
+                            .size(px(48.))
+                            .rounded_full()
+                            .border_2()
+                            .border_color(atlas.gold.opacity(0.45)),
+                    );
+                let beads = if timed_v2 {
+                    node_station.items.len().clamp(1, 8)
+                } else {
+                    node_station.items.len().clamp(1, 6)
+                };
+                let bead_done = node_station.done_count();
+                for bead in 0..beads {
+                    let angle = -std::f32::consts::FRAC_PI_2
+                        + bead as f32 * std::f32::consts::TAU / beads as f32;
+                    let bead_x = 0.5 + angle.cos() * 0.40;
+                    let bead_y = 0.5 + angle.sin() * 0.40;
+                    visual = visual.child(
+                        div()
+                            .absolute()
+                            .left(relative(bead_x))
+                            .top(relative(bead_y))
+                            .size(px(4.))
+                            .ml(px(-2.))
+                            .mt(px(-2.))
+                            .rounded_full()
+                            .bg(if bead < bead_done {
+                                atlas.gold
+                            } else {
+                                atlas.future
+                            })
+                            .border_1()
+                            .border_color(atlas.gold.opacity(if bead < bead_done {
+                                0.95
+                            } else {
+                                0.45
+                            })),
+                    );
+                }
+            }
+            if preview {
+                visual = visual.child(
+                    div()
+                        .absolute()
+                        .left(px((wrap - (core + 12.0)) / 2.))
+                        .top(px((wrap - (core + 12.0)) / 2.))
+                        .size(px(core + 12.0))
+                        .rounded_full()
+                        .border_2()
+                        .border_color(atlas.ink.opacity(0.55)),
+                );
+            }
+            visual = visual.child(button);
+            node_elements.push(
+                div()
+                    .absolute()
+                    .left(relative(node.x))
+                    .top(relative(node.y))
+                    .w(px(0.))
+                    .h(px(0.))
+                    .child(visual)
+                    .into_any_element(),
+            );
+            if is_terminal {
+                node_elements.push(
+                    div()
+                        .absolute()
+                        .left(relative(node.x))
+                        .top(relative(node.y))
+                        .w(px(0.))
+                        .h(px(0.))
+                        .child(
+                            div()
+                                .absolute()
+                                .left(px(-44.))
+                                .top(px(if is_current { 34.0 } else { 23.0 }))
+                                .w(px(88.))
+                                .text_center()
+                                .text_size(px(9.))
+                                .text_color(atlas.muted)
+                                .child(ui.text("终点", "Fin")),
+                        )
+                        .into_any_element(),
+                );
+            }
+        }
+
+        let mut map_inner = div()
+            .relative()
+            .w_full()
+            .min_w(px(390.))
+            .h(px(route.height))
+            .child(canvas_layer);
+        for row in &route.rows {
+            let Some(row_chapter) = plan.chapters.get(row.chapter) else {
+                continue;
+            };
+            let (heading, count) = row_progress_label(ui, row_chapter, timed_v2);
+            map_inner = map_inner.child(
+                div()
+                    .absolute()
+                    .left(px(0.))
+                    .top(relative(row.label_y))
+                    .w(relative(0.15))
+                    .h(px(28.))
+                    .flex()
+                    .flex_col()
+                    .justify_center()
+                    .text_size(px(10.))
+                    .font_semibold()
+                    .text_color(atlas.ink)
+                    .whitespace_nowrap()
+                    .overflow_hidden()
+                    .child(div().child(heading))
+                    .child(div().text_color(atlas.muted).child(count)),
+            );
+        }
+        for element in node_elements {
+            map_inner = map_inner.child(element);
+        }
+
+        let map_panel = div()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .p_4()
+            .rounded_2xl()
+            .border_1()
+            .border_color(atlas.border)
+            .bg(atlas.bg)
+            .overflow_hidden()
+            .child(map_header)
+            .child(
+                div()
+                    .w_full()
+                    .min_w_0()
+                    .id("plan-constellation-scroll")
+                    .overflow_x_scroll()
+                    .child(map_inner),
+            );
+
+        let station_done = station.is_done();
+        let status = station_status(ui, station, selected_is_active);
+        let day_meta = match (ui, timed_v2) {
+            (UiLang::Zh, true) => format!(
+                "第 {} 天 / 共 {} 天 · 预计 {} 分钟 · {status}",
+                station.station_index,
+                plan.total_stations(),
+                station.total_minutes()
+            ),
+            (UiLang::Es, true) => format!(
+                "Día {} / {} · ~{} min · {status}",
+                station.station_index,
+                plan.total_stations(),
+                station.total_minutes()
+            ),
+            (UiLang::Zh, false) => format!(
+                "第 {} 站 / 共 {} 站 · {status}",
+                station.station_index,
+                chapter.stations.len()
+            ),
+            (UiLang::Es, false) => format!(
+                "Estación {} / {} · {status}",
+                station.station_index,
+                chapter.stations.len()
+            ),
+        };
+        let chapter_minutes: u16 = chapter
+            .stations
+            .iter()
+            .flat_map(|station| station.items.iter())
+            .map(display_minutes)
+            .sum();
+        let week_meta = if timed_v2 {
+            match ui {
+                UiLang::Zh => format!(
+                    "第 {} 周 · 本周预计 {} 分钟",
+                    chapter.index,
+                    chapter.total_minutes()
+                ),
+                UiLang::Es => format!(
+                    "Semana {} · ~{} min esta semana",
+                    chapter.index,
+                    chapter.total_minutes()
+                ),
+            }
+        } else {
+            match ui {
+                UiLang::Zh => format!("第 {} 章 · 本章预计 {chapter_minutes} 分钟", chapter.index),
+                UiLang::Es => format!("Capítulo {} · ~{chapter_minutes} min", chapter.index),
+            }
+        };
+        let status_tone = if station_done {
+            cx.theme().primary
+        } else if selected_is_active {
+            amber
+        } else {
+            cx.theme().border
+        };
+        let indicator = div()
+            .size(px(28.))
+            .flex_none()
+            .rounded_full()
+            .flex()
+            .items_center()
+            .justify_center()
+            .border_1()
+            .border_color(status_tone)
+            .bg(if station_done {
+                cx.theme().primary
+            } else if selected_is_active {
+                amber
+            } else {
+                cx.theme().background
+            })
+            .text_size(px(11.))
+            .font_semibold()
+            .text_color(if station_done {
+                cx.theme().primary_foreground
+            } else if selected_is_active {
+                amber_ink
+            } else {
+                muted
+            })
+            .child(if station_done {
+                "✓".to_string()
+            } else {
+                format!("{}", station.station_index)
+            });
+
+        let detail_header = div()
+            .flex()
+            .items_start()
+            .gap_2()
+            .child(indicator)
             .child(
                 div()
                     .flex()
                     .flex_col()
-                    .gap_1()
                     .flex_1()
                     .min_w_0()
+                    .gap_1()
                     .child(
                         div()
-                            .flex()
-                            .items_center()
-                            .gap_2()
-                            .min_w_0()
-                            .child(
-                                div()
-                                    .text_base()
-                                    .font_semibold()
-                                    .text_color(ink)
-                                    .min_w_0()
-                                    .truncate()
-                                    .child(plan_name),
-                            )
-                            .child(route_button),
+                            .text_base()
+                            .font_semibold()
+                            .text_color(ink)
+                            .child(station_title(ui, station, timed_v2)),
                     )
-                    .child(div().text_xs().text_color(muted).child(summary)),
+                    .child(div().text_xs().text_color(muted).child(day_meta)),
             )
-            .child(div().flex().items_center().gap_1().child(more_button));
-
-        let overall_done = plan.done_stations();
-        let overall_total = plan.total_stations();
-        let chapter_row = div()
-            .flex()
-            .flex_wrap()
-            .items_center()
-            .gap_1()
-            .child(
-                div()
-                    .text_xs()
-                    .font_semibold()
-                    .text_color(muted)
-                    .mr_1()
-                    .child(ui.text("章节", "Capítulos")),
-            )
-            .children(plan.chapters.iter().enumerate().map(|(ci, ch)| {
-                let marker = if ch.is_done() {
-                    "✓ "
-                } else if ci == active_chapter_idx {
-                    "● "
-                } else {
-                    ""
-                };
-                self.button(
-                    format!("plan-chapter-{ci}"),
-                    format!("{marker}{}", chapter_label(ui, ch, ci)),
-                    Action::StudyPlan(Command::SelectChapter(ci)),
-                    cx,
-                )
-                .xsmall()
-                .selected(ci == chapter_idx)
-            }))
-            .child(
-                div()
-                    .ml_auto()
-                    .px_2()
-                    .py_1()
-                    .rounded_md()
-                    .bg(cx.theme().secondary)
-                    .text_xs()
-                    .text_color(muted)
-                    .child(format!(
-                        "{} {overall_done}/{overall_total}",
-                        ui.text("总进度", "Progreso")
-                    )),
-            );
-
-        let locator = if plan_complete {
-            div()
-                .flex()
-                .flex_wrap()
-                .items_center()
-                .gap_2()
-                .px_3()
-                .py_2()
-                .rounded_lg()
-                .bg(cx.theme().secondary)
-                .text_xs()
-                .text_color(ink)
-                .child(
-                    div()
-                        .font_semibold()
-                        .child(ui.text("🎉 全部路线已完成", "🎉 Ruta completa")),
-                )
-                .child(div().text_color(muted).child(ui.text(
-                    "可以从终点重新回看，也可以开启一条新路线。",
-                    "Puedes revisar el final o empezar una ruta nueva.",
-                )))
-                .into_any_element()
-        } else if chapter_idx == active_chapter_idx && selected_station_idx == active_station_idx {
-            div().into_any_element()
-        } else if let Some(current) = current_station {
-            let same_chapter = chapter_idx == active_chapter_idx;
-            let same_station = same_chapter && selected_station_idx == active_station_idx;
-            div()
-                .flex()
-                .flex_wrap()
-                .items_center()
-                .gap_2()
-                .px_3()
-                .py_2()
-                .rounded_lg()
-                .bg(cx.theme().secondary)
-                .text_xs()
-                .text_color(ink)
-                .child(div().font_semibold().child(ui.text("当前学习", "En curso")))
-                .child(div().text_color(muted).child(match ui {
-                    UiLang::Zh => format!(
-                        "第 {} 章 · 第 {} 站 · {}（{}/{} 项）",
-                        active_chapter_idx + 1,
-                        active_station_idx + 1,
-                        truncate_chars(&current.title, 26),
-                        current.done_count(),
-                        current.items.len()
-                    ),
-                    UiLang::Es => format!(
-                        "Cap. {} · Est. {} · {} ({}/{} pasos)",
-                        active_chapter_idx + 1,
-                        active_station_idx + 1,
-                        truncate_chars(&current.title, 26),
-                        current.done_count(),
-                        current.items.len()
-                    ),
-                }))
-                .when(!same_station, |v| {
-                    v.child(
-                        self.button(
-                            if same_chapter {
-                                "plan-return-current"
+            .when(station_done && !can_edit_completed, |view| {
+                view.child(
+                    self.button(
+                        "plan-edit-station",
+                        ui.text(
+                            if timed_v2 {
+                                "更正标记"
                             } else {
-                                "plan-return-current-chapter"
+                                "更正本站标记"
                             },
-                            if same_chapter {
-                                ui.text("回到当前站", "Volver a la estación actual")
+                            if timed_v2 {
+                                "Corregir marcas"
                             } else {
-                                ui.text("回到当前章", "Volver al capítulo actual")
+                                "Corregir esta estación"
                             },
-                            if same_chapter {
-                                Action::StudyPlan(Command::SelectStation(active_station_idx))
-                            } else {
-                                Action::StudyPlan(Command::SelectChapter(active_chapter_idx))
-                            },
-                            cx,
-                        )
-                        .xsmall()
-                        .outline(),
-                    )
-                })
-                .into_any_element()
-        } else {
-            div().into_any_element()
-        };
-
-        let mut route = div()
-            .flex()
-            .flex_col()
-            .gap_2()
-            .pl_3()
-            .border_l_2()
-            .border_color(cx.theme().border);
-        let station_count = chapter.stations.len();
-        for (si, st) in chapter.stations.iter().enumerate() {
-            let selected = si == selected_station_idx;
-            let is_active =
-                !plan_complete && chapter_idx == active_chapter_idx && si == active_station_idx;
-            let done = st.is_done();
-            let indicator = || {
-                div()
-                    .size(px(24.))
-                    .flex_none()
-                    .rounded_full()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .border_1()
-                    .border_color(if done || is_active {
-                        cx.theme().primary
-                    } else {
-                        cx.theme().border
-                    })
-                    .bg(if done {
-                        cx.theme().primary
-                    } else if is_active {
-                        cx.theme().primary.opacity(0.12)
-                    } else {
-                        cx.theme().secondary
-                    })
-                    .text_xs()
-                    .font_semibold()
-                    .text_color(if done {
-                        cx.theme().primary_foreground
-                    } else if is_active {
-                        cx.theme().primary
-                    } else {
-                        muted
-                    })
-                    .child(if done {
-                        "✓".to_string()
-                    } else if is_active {
-                        "●".to_string()
-                    } else {
-                        "○".to_string()
-                    })
-            };
-
-            if !selected {
-                let title = truncate_chars(&station_title(ui, st), 42);
-                let meta = match ui {
-                    UiLang::Zh => format!(
-                        "{} · {}/{} 项",
-                        station_status(ui, st, is_active),
-                        st.done_count(),
-                        st.items.len()
-                    ),
-                    UiLang::Es => format!(
-                        "{} · {}/{} pasos",
-                        station_status(ui, st, is_active),
-                        st.done_count(),
-                        st.items.len()
-                    ),
-                };
-                route = route.child(
-                    div()
-                        .id(SharedString::from(format!("plan-station-{si}")))
-                        .flex()
-                        .items_center()
-                        .gap_2()
-                        .w_full()
-                        .px_2()
-                        .py_2()
-                        .rounded_lg()
-                        .cursor_pointer()
-                        .when(is_active, |v| v.bg(cx.theme().secondary))
-                        .hover(|v| v.bg(cx.theme().accent))
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            this.handle(Action::StudyPlan(Command::SelectStation(si)), window, cx);
-                        }))
-                        .child(indicator())
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .truncate()
-                                .text_sm()
-                                .text_color(if done { muted } else { ink })
-                                .child(format!("{}. {title}", st.station_index)),
-                        )
-                        .child(div().flex_none().text_xs().text_color(muted).child(meta)),
-                );
-                continue;
-            }
-
-            let station_done = st.is_done();
-            let status = station_status(ui, st, is_active);
-            let remaining_next = st
-                .next_undone()
-                .map(|item| item.scaled_minutes(base_budget, budget));
-            let remaining_total: u16 = st
-                .items
-                .iter()
-                .filter(|item| !item.done)
-                .map(|item| item.scaled_minutes(base_budget, budget))
-                .sum();
-            let mut tasks = div().flex().flex_col().gap_2();
-            for (ii, item) in st.items.iter().enumerate() {
-                let item_id = item.id.clone();
-                let mins = item.scaled_minutes(base_budget, budget);
-                let is_next_manual = !item.done
-                    && item.material_ref.is_none()
-                    && st.next_undone().is_some_and(|next| next.id == item.id);
-                let mut row = div()
-                    .flex()
-                    .flex_wrap()
-                    .items_center()
-                    .gap_2()
-                    .w_full()
-                    .px_3()
-                    .py_2()
-                    .rounded_md()
-                    .border_1()
-                    .border_color(if item.done {
-                        cx.theme().primary.opacity(0.45)
-                    } else {
-                        cx.theme().border
-                    })
-                    .bg(if item.done {
-                        cx.theme().secondary
-                    } else {
-                        cx.theme().background
-                    });
-                if can_change || can_edit_completed {
-                    let check = self
-                        .button(
-                            format!("plan-task-check-{ii}"),
-                            if item.done {
-                                ui.text("✓ 已完成", "✓ Hecha")
-                            } else {
-                                ui.text("标记完成", "Marcar hecha")
-                            },
-                            Action::StudyPlan(Command::ToggleItem(item_id)),
-                            cx,
-                        )
-                        .xsmall();
-                    row = row.child(if is_next_manual {
-                        check.primary()
-                    } else {
-                        check.selected(item.done)
-                    });
-                } else {
-                    row = row.child(
-                        div()
-                            .flex_none()
-                            .min_w(px(52.))
-                            .text_xs()
-                            .text_color(if item.done { cx.theme().primary } else { muted })
-                            .child(if item.done {
-                                ui.text("✓ 已完成", "✓ Hecha")
-                            } else {
-                                ui.text("待完成", "Pendiente")
-                            }),
-                    );
-                }
-                row = row
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w(px(150.))
-                            .text_sm()
-                            .text_color(if item.done { muted } else { ink })
-                            .child(item.title.clone()),
-                    )
-                    .child(div().flex_none().text_xs().text_color(muted).child(format!(
-                        "{} {mins} {}",
-                        ui.text("约", "aprox."),
-                        ui.text("分钟", "min")
-                    )));
-                if let Some(mref) = &item.material_ref {
-                    let jump_label = match ui {
-                        UiLang::Zh => format!("↗ {}", mref.short_label_zh()),
-                        UiLang::Es => format!("↗ {}", mref.short_label_es()),
-                    };
-                    row = row.child(
-                        self.button(
-                            format!("plan-task-open-{ii}"),
-                            jump_label,
-                            Action::StudyPlan(Command::OpenRef(mref.clone())),
-                            cx,
-                        )
-                        .xsmall()
-                        .outline(),
-                    );
-                }
-                tasks = tasks.child(row);
-            }
-
-            let next_target = plan.next_target_after(chapter_idx, selected_station_idx);
-            let next_cta: Option<(String, Action)> =
-                if !station_done && (can_change || can_edit_completed) {
-                    st.next_undone().and_then(|item| {
-                        item.material_ref.as_ref().map(|mref| {
-                            (
-                                primary_label(ui, item),
-                                Action::StudyPlan(Command::OpenRef(mref.clone())),
-                            )
-                        })
-                    })
-                } else if station_done
-                    && (just_completed
-                        || editing
-                        || (chapter_idx == active_chapter_idx && chapter.is_done()))
-                {
-                    Some(match next_target {
-                        NextTarget::Station(next) => {
-                            let name = chapter
-                                .stations
-                                .get(next)
-                                .map(|s| truncate_chars(&s.title, 24))
-                                .unwrap_or_default();
-                            (
-                                match ui {
-                                    UiLang::Zh => format!("进入下一站 · {name}"),
-                                    UiLang::Es => format!("Ir a la siguiente estación · {name}"),
-                                },
-                                Action::StudyPlan(Command::SelectStation(next)),
-                            )
-                        }
-                        NextTarget::Chapter(next) => {
-                            let name = plan
-                                .chapters
-                                .get(next)
-                                .map(|c| truncate_chars(&c.title, 24))
-                                .unwrap_or_default();
-                            (
-                                match ui {
-                                    UiLang::Zh => format!("进入下一章 · {name}"),
-                                    UiLang::Es => format!("Ir al siguiente capítulo · {name}"),
-                                },
-                                Action::StudyPlan(Command::SelectChapter(next)),
-                            )
-                        }
-                        NextTarget::NewRoute => (
-                            ui.text("🎉 路线完成 · 开启新路线", "🎉 Ruta completa · Nueva ruta")
-                                .to_string(),
-                            Action::StudyPlan(Command::ToggleCreate(true)),
                         ),
+                        Action::StudyPlan(Command::EditStation(true)),
+                        cx,
+                    )
+                    .xsmall()
+                    .ghost(),
+                )
+            })
+            .when(can_edit_completed && editing, |view| {
+                view.child(
+                    self.button(
+                        "plan-finish-edit",
+                        ui.text("完成更正", "Terminar corrección"),
+                        Action::StudyPlan(Command::EditStation(false)),
+                        cx,
+                    )
+                    .xsmall()
+                    .ghost(),
+                )
+            });
+
+        let mut week_header = div().flex().flex_wrap().items_center().gap_2().child(
+            div()
+                .text_xs()
+                .font_semibold()
+                .text_color(ink)
+                .child(week_meta),
+        );
+        if chapter.is_done() {
+            week_header = week_header.child(
+                div()
+                    .text_xs()
+                    .font_semibold()
+                    .text_color(cx.theme().primary)
+                    .child(if timed_v2 {
+                        ui.text("✓ 本周已完成", "✓ Semana completada")
+                    } else {
+                        ui.text("✓ 本章已完成", "✓ Capítulo completado")
+                    }),
+            );
+        }
+        let mut week_block = div().flex().flex_col().gap_0p5().child(week_header);
+        if let Some(focus) = focus_text(chapter) {
+            week_block =
+                week_block.child(div().text_xs().text_color(muted).line_clamp(3).child(focus));
+        }
+        if chapter.is_done() {
+            let stamps = chapter
+                .stations
+                .iter()
+                .map(|station| station.stamp_label.trim())
+                .filter(|label| !label.is_empty())
+                .collect::<Vec<_>>();
+            if !stamps.is_empty() {
+                week_block = week_block.child(
+                    div()
+                        .w_full()
+                        .min_w_0()
+                        .text_xs()
+                        .text_color(cx.theme().primary)
+                        .child(stamps.join(" · ")),
+                );
+            }
+        }
+
+        let next_target = plan.next_target_after(chapter_idx, selected_station_idx);
+        let next_cta: Option<(String, Action)> =
+            if !station_done && (can_change || can_edit_completed) {
+                station.next_undone().and_then(|item| {
+                    item.material_ref.as_ref().map(|mref| {
+                        (
+                            ui.text("打开下一项", "Abrir siguiente").to_string(),
+                            Action::StudyPlan(Command::OpenRef(mref.clone())),
+                        )
                     })
-                } else if plan_complete {
+                })
+            } else if station_done
+                && (just_completed
+                    || editing
+                    || (chapter_idx == active_chapter_idx && chapter.is_done()))
+            {
+                Some(match next_target {
+                    NextTarget::Station(next) => (
+                        if timed_v2 {
+                            ui.text("进入下一天", "Ir al día siguiente")
+                        } else {
+                            ui.text("进入下一站", "Ir a la estación siguiente")
+                        }
+                        .to_string(),
+                        Action::StudyPlan(Command::SelectStation(next)),
+                    ),
+                    NextTarget::Chapter(next) => (
+                        if timed_v2 {
+                            ui.text("进入下一周", "Ir a la semana siguiente")
+                        } else {
+                            ui.text("进入下一章", "Ir al siguiente capítulo")
+                        }
+                        .to_string(),
+                        Action::StudyPlan(Command::SelectChapter(next)),
+                    ),
+                    NextTarget::NewRoute => (
+                        ui.text("开启新路线", "Nueva ruta").to_string(),
+                        Action::StudyPlan(Command::ToggleCreate(true)),
+                    ),
+                })
+            } else if plan_complete {
+                let last_chapter = plan.chapters.len().saturating_sub(1);
+                let last_station = plan
+                    .chapters
+                    .get(last_chapter)
+                    .map(|chapter| chapter.stations.len().saturating_sub(1))
+                    .unwrap_or(0);
+                if chapter_idx == last_chapter && selected_station_idx == last_station {
                     Some((
-                        ui.text("查看路线终点", "Ver el final de la ruta")
-                            .to_string(),
-                        Action::StudyPlan(Command::SelectChapter(plan.chapters.len() - 1)),
+                        ui.text("开启新路线", "Nueva ruta").to_string(),
+                        Action::StudyPlan(Command::ToggleCreate(true)),
                     ))
                 } else {
-                    Some(if chapter_idx == active_chapter_idx {
-                        (
-                            ui.text("回到当前站", "Volver a la estación actual")
-                                .to_string(),
-                            Action::StudyPlan(Command::SelectStation(active_station_idx)),
-                        )
+                    Some((
+                        ui.text("查看路线终点", "Ver el final").to_string(),
+                        Action::StudyPlan(Command::SelectDay(last_chapter, last_station)),
+                    ))
+                }
+            } else if selected_is_active {
+                None
+            } else {
+                Some((
+                    if timed_v2 {
+                        ui.text("回到当前天", "Volver al día actual")
                     } else {
-                        (
-                            ui.text("回到当前章", "Volver al capítulo actual")
-                                .to_string(),
-                            Action::StudyPlan(Command::SelectChapter(active_chapter_idx)),
-                        )
-                    })
-                };
+                        ui.text("回到当前站", "Volver a la estación actual")
+                    }
+                    .to_string(),
+                    Action::StudyPlan(Command::SelectDay(active_chapter_idx, active_station_idx)),
+                ))
+            };
+        let cta = next_cta.map(|(label, action)| {
+            self.button("plan-primary-cta", label, action, cx)
+                .primary()
+                .into_any_element()
+        });
+        let notice = (!self.study_plan.notice.is_empty()).then(|| {
+            div()
+                .text_xs()
+                .text_color(muted)
+                .child(self.study_plan.notice.clone())
+                .into_any_element()
+        });
 
-            let cta = next_cta.map(|(label, action)| {
-                self.button("plan-primary-cta", label, action, cx)
-                    .primary()
-                    .into_any_element()
-            });
-            let notice = (!self.study_plan.notice.is_empty()).then(|| {
-                div()
-                    .text_xs()
-                    .text_color(muted)
-                    .child(self.study_plan.notice.clone())
-                    .into_any_element()
+        let remaining_next = station.next_undone().map(display_minutes);
+        let remaining_total: u16 = station
+            .items
+            .iter()
+            .filter(|item| !item.done)
+            .map(display_minutes)
+            .sum();
+        let meta = div()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .w_full()
+            .min_w_0()
+            .text_xs()
+            .text_color(muted)
+            .child(div().w_full().min_w_0().child(station.goal.clone()))
+            .child({
+                let done = station.done_count();
+                let total = station.items.len();
+                if remaining_next.is_some() {
+                    format!(
+                        "{} {done}/{total} {} · {} {remaining_total} {}",
+                        ui.text("已完成", "Completado"),
+                        ui.text("项", "pasos"),
+                        ui.text("还需", "faltan"),
+                        ui.text("分钟", "min")
+                    )
+                } else {
+                    format!(
+                        "{} {done}/{total} {}",
+                        ui.text("已完成", "Completado"),
+                        ui.text("项", "pasos")
+                    )
+                }
             });
 
-            let mut detail = div()
+        let mut tasks = div().flex().flex_col().gap_2();
+        for (ii, item) in station.items.iter().enumerate() {
+            let item_id = item.id.clone();
+            let mins = display_minutes(item);
+            let is_next_manual = !item.done
+                && item.material_ref.is_none()
+                && station.next_undone().is_some_and(|next| next.id == item.id);
+            let primary_row = is_next_manual && selected_is_active;
+            let mut row = div()
                 .flex()
                 .flex_col()
-                .gap_3()
-                .p_3()
+                .gap_2()
+                .w_full()
+                .px_3()
+                .py_2()
                 .rounded_lg()
                 .border_1()
-                .border_color(if is_active || just_completed {
-                    cx.theme().primary.opacity(0.55)
+                .border_color(if item.done {
+                    cx.theme().primary.opacity(0.35)
+                } else if primary_row {
+                    cx.theme().primary.opacity(0.30)
                 } else {
                     cx.theme().border
                 })
-                .bg(cx.theme().background)
+                .bg(if item.done {
+                    cx.theme().secondary
+                } else {
+                    cx.theme().background
+                })
                 .child(
                     div()
                         .flex()
-                        .items_center()
+                        .items_start()
                         .gap_2()
-                        .px_2()
-                        .py_1()
-                        .rounded_md()
-                        .bg(if is_active || just_completed {
-                            cx.theme().secondary
-                        } else {
-                            cx.theme().background
-                        })
-                        .child(indicator())
                         .child(
                             div()
-                                .flex_col()
                                 .flex_1()
                                 .min_w_0()
-                                .gap_0p5()
-                                .child(
-                                    div()
-                                        .text_base()
-                                        .font_semibold()
-                                        .text_color(ink)
-                                        .child(station_title(ui, st)),
-                                )
-                                .child(div().text_xs().text_color(muted).child(match ui {
-                                    UiLang::Zh => format!(
-                                        "第 {} 站 / 共 {} 站 · {status}",
-                                        st.station_index, station_count
-                                    ),
-                                    UiLang::Es => format!(
-                                        "Estación {} / {} · {status}",
-                                        st.station_index, station_count
-                                    ),
-                                })),
+                                .text_sm()
+                                .text_color(if item.done { muted } else { ink })
+                                .child(item.title.clone()),
                         )
-                        .when(station_done && !can_edit_completed, |v| {
-                            v.child(
-                                self.button(
-                                    "plan-edit-station",
-                                    ui.text("更正本站标记", "Corregir esta estación"),
-                                    Action::StudyPlan(Command::EditStation(true)),
-                                    cx,
-                                )
-                                .xsmall()
-                                .ghost(),
-                            )
-                        })
-                        .when(can_edit_completed && editing, |v| {
-                            v.child(
-                                self.button(
-                                    "plan-finish-edit",
-                                    ui.text("完成更正", "Terminar corrección"),
-                                    Action::StudyPlan(Command::EditStation(false)),
-                                    cx,
-                                )
-                                .xsmall()
-                                .ghost(),
-                            )
-                        }),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .flex_wrap()
-                        .items_center()
-                        .gap_3()
-                        .text_xs()
-                        .text_color(muted)
-                        .child(format!(
-                            "{}：{} · {} {}/{}",
-                            ui.text("目标", "Meta"),
-                            st.goal,
-                            ui.text("任务", "Pasos"),
-                            st.done_count(),
-                            st.items.len()
-                        ))
-                        .when_some(remaining_next, |v, mins| {
-                            v.child(format!(
-                                "{} {mins} {}",
-                                ui.text("下一步约", "Siguiente aprox."),
-                                ui.text("分钟", "min")
-                            ))
-                        })
-                        .when(remaining_next.is_some(), |v| {
-                            v.child(format!(
-                                "{} {remaining_total} {}",
-                                ui.text("本站剩余", "Quedan"),
-                                ui.text("分钟", "min")
-                            ))
-                        }),
-                )
-                .when_some(cta, |v, cta| v.child(cta))
-                .when_some(notice, |v, notice| v.child(notice))
-                .child(tasks);
-            if !st.reason.is_empty() {
-                detail = detail.child(
-                    div()
-                        .px_3()
-                        .py_2()
-                        .rounded_md()
-                        .bg(cx.theme().secondary)
-                        .text_xs()
-                        .text_color(muted)
-                        .child(st.reason.clone()),
+                        .child(
+                            div()
+                                .flex_none()
+                                .text_xs()
+                                .text_color(muted)
+                                .child(format!("{mins} {}", ui.text("分钟", "min"))),
+                        ),
                 );
-            }
-            if editing && !can_change {
-                detail = detail.child(
-                    div()
-                        .px_3()
-                        .py_2()
-                        .rounded_md()
-                        .border_1()
-                        .border_color(cx.theme().primary.opacity(0.35))
-                        .text_xs()
-                        .text_color(ink)
-                        .child(ui.text(
-                            "更正模式：这里的改动会立即保存，完成后可回到当前学习位置。",
-                            "Modo corrección: los cambios se guardan al instante. Puedes volver a tu estación actual al terminar.",
-                        )),
-                );
-            }
-            route = route.child(
-                div()
-                    .flex()
-                    .items_start()
-                    .gap_1()
-                    .w_full()
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .items_center()
-                            .w(px(28.))
-                            .flex_none()
-                            .pt_1()
-                            .child(indicator()),
+            let mut actions = div().flex().flex_wrap().items_center().gap_1();
+            if can_change || can_edit_completed {
+                let check = self
+                    .button(
+                        format!("plan-task-check-{ii}"),
+                        if item.done {
+                            ui.text("✓ 已完成", "✓ Hecha")
+                        } else {
+                            ui.text("标记完成", "Marcar hecha")
+                        },
+                        Action::StudyPlan(Command::ToggleItem(item_id)),
+                        cx,
                     )
-                    .child(div().flex_1().min_w_0().child(detail)),
-            );
+                    .xsmall()
+                    .selected(item.done)
+                    .when(primary_row, |button| button.primary());
+                actions = actions.child(check);
+            } else {
+                actions = actions.child(
+                    div()
+                        .text_xs()
+                        .text_color(if item.done { cx.theme().primary } else { muted })
+                        .child(if item.done {
+                            ui.text("✓ 已完成", "✓ Hecha")
+                        } else {
+                            ui.text("待完成", "Pendiente")
+                        }),
+                );
+            }
+            if let Some(mref) = &item.material_ref {
+                let jump_label = match ui {
+                    UiLang::Zh => format!("↗ {}", mref.short_label_zh()),
+                    UiLang::Es => format!("↗ {}", mref.short_label_es()),
+                };
+                actions = actions.child(
+                    self.button(
+                        format!("plan-task-open-{ii}"),
+                        jump_label,
+                        Action::StudyPlan(Command::OpenRef(mref.clone())),
+                        cx,
+                    )
+                    .xsmall()
+                    .outline(),
+                );
+            }
+            row = row.child(actions);
+            tasks = tasks.child(row);
         }
 
-        let chapter_reward = if chapter.is_done() {
-            Some(
+        let mut detail = div()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .p_3()
+            .rounded_2xl()
+            .border_1()
+            .border_color(if selected_is_active && !plan_complete {
+                amber.opacity(0.55)
+            } else {
+                cx.theme().border
+            })
+            .bg(cx.theme().background)
+            .child(detail_header)
+            .child(week_block)
+            .when_some(cta, |view, cta| view.child(cta))
+            .when_some(notice, |view, notice| view.child(notice))
+            .child(meta)
+            .child(tasks);
+        if !station.reason.is_empty()
+            && !(timed_v2
+                && matches!(
+                    station.reason.as_str(),
+                    "每日预算已拆成 10–45 分钟的任务块，并轮换使用本机真实材料。"
+                        | "Presupuesto diario dividido en bloques de 10–45 min y materiales reales rotados de tu biblioteca."
+                ))
+        {
+            detail = detail.child(
                 div()
-                    .flex()
-                    .flex_wrap()
-                    .items_center()
-                    .gap_2()
                     .px_3()
                     .py_2()
                     .rounded_lg()
                     .bg(cx.theme().secondary)
                     .text_xs()
                     .text_color(muted)
-                    .child(format!(
-                        "🏅 {} · {} {}/{}",
-                        ui.text("本章奖励", "Recompensa del capítulo"),
-                        ui.text("已完成", "Completadas"),
-                        chapter.done_stations(),
-                        chapter.stations.len()
-                    ))
-                    .child(
-                        div().text_color(ink).child(
-                            chapter
-                                .stations
-                                .iter()
-                                .filter(|s| s.is_done())
-                                .map(|s| s.stamp_label.clone())
-                                .collect::<Vec<_>>()
-                                .join(" · "),
-                        ),
-                    )
-                    .into_any_element(),
-            )
+                    .child(station.reason.clone()),
+            );
+        }
+        if editing && !can_change {
+            detail = detail.child(
+                div()
+                    .px_3()
+                    .py_2()
+                    .rounded_lg()
+                    .border_1()
+                    .border_color(cx.theme().primary.opacity(0.35))
+                    .text_xs()
+                    .text_color(ink)
+                    .child(ui.text(
+                        "更正模式：这里的改动会立即保存，完成后可回到当前学习位置。",
+                        "Modo corrección: los cambios se guardan al instante. Puedes volver a tu día actual al terminar.",
+                    )),
+            );
+        }
+
+        let available = (f32::from(window.viewport_size().width)
+            - 224. * self.navigation_progress()
+            - if self.assistant_embedded {
+                self.assistant_width
+            } else {
+                0.
+            }
+            - 64.)
+            .max(0.);
+        let detail_width = (available * 0.36).clamp(350., 390.);
+        let two_column = available >= 880.;
+        let body = if two_column {
+            div()
+                .flex()
+                .items_start()
+                .gap_4()
+                .child(div().flex_1().min_w_0().child(map_panel))
+                .child(div().w(px(detail_width)).flex_none().child(detail))
         } else {
-            None
+            div()
+                .flex()
+                .flex_col()
+                .gap_3()
+                .child(map_panel)
+                .child(detail)
         };
 
         div()
@@ -871,10 +1388,7 @@ impl AppView {
             .border_color(cx.theme().border)
             .bg(cx.theme().background)
             .child(top_bar)
-            .child(chapter_row)
-            .child(locator)
-            .child(route)
-            .children(chapter_reward)
+            .child(body)
             .into_any_element()
     }
 
@@ -887,6 +1401,24 @@ impl AppView {
         let draft = &self.study_plan.draft;
         let running = self.tasks.foreground.is_running();
         let has_existing = !self.study_plan.plans.is_empty();
+        let hours_raw = self.value(InputKey::PlanHours, cx);
+        let days_raw = self.value(InputKey::PlanDays, cx);
+        let input_error = if !hours_raw.trim().is_empty() {
+            parse_daily_hours(&hours_raw).err().map(|_| match ui {
+                UiLang::Zh => "每日学习时间请输入 0.25–6 之间的小时数（如 1.5，或逗号 1,5），范围 15–360 分钟。".to_string(),
+                UiLang::Es => "Introduce entre 0,25 y 6 horas diarias (p. ej., 1,5); rango de 15 a 360 minutos.".to_string(),
+            })
+        } else if !days_raw.trim().is_empty() {
+            match days_raw.trim().parse::<u16>() {
+                Ok(days) if (5..=30).contains(&days) => None,
+                _ => Some(match ui {
+                    UiLang::Zh => "计划天数需为 5–30 的整数。".to_string(),
+                    UiLang::Es => "Los días deben ser un entero entre 5 y 30.".to_string(),
+                }),
+            }
+        } else {
+            None
+        };
 
         let templates = [
             ui.text("托福听说冲刺", "Sprint TOEFL escucha y habla"),
@@ -921,8 +1453,8 @@ impl AppView {
                             )))
                             .child(div().text_xs().text_color(cx.theme().muted_foreground).child(
                                 ui.text(
-                                    "按本机资料排成 5 站一章的每日路线：听懂真实材料、复习闪卡、开口复述并完成写作或阅读产出。支持离线秒开或 AI 智能规划。",
-                                    "Organiza tus materiales en capítulos de 5 estaciones: escucha real, repaso de tarjetas, expresión oral y una salida de escritura o lectura. Offline o con IA.",
+                                    "按每周 7 天排布每日路线：输入每日小时数，周内最后一天固定复盘。保留目标、天数与本机资料选择，支持离线秒开或 AI 智能规划。",
+                                    "Organiza una ruta diaria por semanas de 7 días: indica las horas diarias y el último día de cada semana es repaso. Conserva meta, duración y materiales locales; offline o con IA.",
                                 ),
                             )),
                     )
@@ -987,26 +1519,67 @@ impl AppView {
             .child(
                 div()
                     .flex()
-                    .flex_wrap()
-                    .items_center()
+                    .flex_col()
                     .gap_2()
                     .child(
                         div()
-                            .text_xs()
-                            .font_semibold()
-                            .text_color(cx.theme().muted_foreground)
-                            .child(ui.text("3. 每日时长：", "3. Tiempo diario:")),
+                            .flex()
+                            .flex_wrap()
+                            .items_center()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .font_semibold()
+                                    .text_color(cx.theme().muted_foreground)
+                                    .child(ui.text(
+                                        "3. 每日学习小时数：",
+                                        "3. Horas de estudio diarias:",
+                                    )),
+                            )
+                            .child(
+                                div()
+                                    .w(px(190.))
+                                    .child(Input::new(&self.inputs[InputKey::PlanHours])),
+                            )
+                            .children([30u16, 60, 90, 180].into_iter().map(|mins| {
+                                let label = match ui {
+                                    UiLang::Zh => {
+                                        format!("{} 小时", format_daily_hours(mins, false))
+                                    }
+                                    UiLang::Es => {
+                                        format!("{} h", format_daily_hours(mins, true))
+                                    }
+                                };
+                                self.button(
+                                    format!("plan-draft-min-{mins}"),
+                                    label,
+                                    Action::StudyPlan(Command::SetDraftMinutes(mins)),
+                                    cx,
+                                )
+                                .small()
+                                .selected(draft.daily_minutes == mins)
+                            })),
                     )
-                    .children([15u16, 30, 45, 60].into_iter().map(|mins| {
-                        self.button(
-                            format!("plan-draft-min-{mins}"),
-                            format!("{mins} {}", ui.text("分钟", "min")),
-                            Action::StudyPlan(Command::SetDraftMinutes(mins)),
-                            cx,
+                    .child(div().text_xs().text_color(cx.theme().muted_foreground).child(
+                        ui.text(
+                            "范围 0.25–6 小时（15–360 分钟），支持小数逗号；默认 30 分钟。",
+                            "Rango 0,25–6 h (15–360 min), admite coma decimal; por defecto 30 min.",
+                        ),
+                    ))
+                    .when_some(input_error, |v, error| {
+                        v.child(
+                            div()
+                                .px_3()
+                                .py_2()
+                                .rounded_md()
+                                .border_1()
+                                .border_color(cx.theme().danger)
+                                .text_xs()
+                                .text_color(cx.theme().danger)
+                                .child(error),
                         )
-                        .small()
-                        .selected(draft.daily_minutes == mins)
-                    })),
+                    }),
             )
             .child(
                 div()
@@ -1064,6 +1637,14 @@ impl AppView {
                         .disabled(running),
                     ),
             )
+            .when(!self.study_plan.notice.is_empty(), |v| {
+                v.child(
+                    div()
+                        .text_xs()
+                        .text_color(cx.theme().muted_foreground)
+                        .child(self.study_plan.notice.clone()),
+                )
+            })
             .into_any_element()
     }
 
@@ -1097,19 +1678,48 @@ impl AppView {
         }
     }
 
-    pub(super) fn draft_goal(&self, cx: &Context<Self>) -> PlanGoal {
+    pub(super) fn draft_goal(&self, cx: &Context<Self>) -> std::result::Result<PlanGoal, String> {
         let mut goal = self.study_plan.draft.clone();
         let desc = self.value(InputKey::PlanGoal, cx).trim().to_string();
         if !desc.is_empty() {
             goal.description = desc;
         }
-        let days = self
-            .value(InputKey::PlanDays, cx)
-            .trim()
-            .parse::<u16>()
-            .unwrap_or(goal.days)
-            .clamp(5, 30);
-        goal.days = days;
-        goal
+        let days_raw = self.value(InputKey::PlanDays, cx);
+        if days_raw.trim().is_empty() {
+            goal.days = goal.days.clamp(5, 30);
+        } else {
+            let days = days_raw.trim().parse::<u16>().map_err(|_| {
+                self.ui_lang
+                    .text(
+                        "计划天数需为 5–30 的整数。",
+                        "Los días deben ser un entero entre 5 y 30.",
+                    )
+                    .to_string()
+            })?;
+            if !(5..=30).contains(&days) {
+                return Err(self
+                    .ui_lang
+                    .text(
+                        "计划天数需为 5–30 的整数。",
+                        "Los días deben ser un entero entre 5 y 30.",
+                    )
+                    .to_string());
+            }
+            goal.days = days;
+        }
+        let hours_raw = self.value(InputKey::PlanHours, cx);
+        if hours_raw.trim().is_empty() {
+            goal.daily_minutes = goal.daily_minutes.clamp(15, 360);
+        } else {
+            goal.daily_minutes = parse_daily_hours(&hours_raw).map_err(|_| {
+                self.ui_lang
+                    .text(
+                        "每日学习时间请输入 0.25–6 之间的小时数（如 1.5，或逗号 1,5），范围 15–360 分钟。",
+                        "Introduce entre 0,25 y 6 horas diarias (p. ej., 1,5); rango de 15 a 360 minutos.",
+                    )
+                    .to_string()
+            })?;
+        }
+        Ok(goal)
     }
 }

@@ -13,7 +13,7 @@ pub fn run(output: &Path, results: &mut Vec<Value>) -> Result<()> {
     let root = output.join(format!("study-plan-{}", data::id()));
     let lib = Library::open(root.join("lib"))?;
 
-    // 1. Empty library offline roadmap must not fail and creates 5-station chapter.
+    // 1. Empty library offline roadmap must not fail and creates valid weekly chapters.
     let goal = PlanGoal {
         template: "托福听说冲刺".into(),
         description: "每日精听与口语复述".into(),
@@ -23,13 +23,81 @@ pub fn run(output: &Path, results: &mut Vec<Value>) -> Result<()> {
     };
     let empty_plan = study_plan::build_offline_plan(&lib, &goal)?;
     ensure!(
-        empty_plan.chapters.len() == 2 && empty_plan.chapters.iter().all(|c| c.stations.len() == 5),
-        "空资料库离线路线应生成 2 章 × 5 站"
+        empty_plan.chapters.len() == 2
+            && empty_plan
+                .chapters
+                .iter()
+                .map(|c| c.stations.len())
+                .collect::<Vec<_>>()
+                == vec![7, 3]
+            && empty_plan.total_stations() == 10,
+        "10 天离线路线应生成 7 + 3 天的两个周章节，而不是旧的 2 × 5 站"
     );
     ensure!(
-        !empty_plan.title.contains("像素") && empty_plan.summary.contains("复述"),
-        "新建离线路线不应沿用旧像素标题，并应写明可开口复述等具体产出"
+        empty_plan.chapters.iter().all(|c| c
+            .stations
+            .iter()
+            .all(|s| s.items.len() == 2 && s.total_minutes() == 30)),
+        "默认 30 分钟的一天应拆成 2 个 15 分钟任务，且总时长恰好 30 分钟"
     );
+    ensure!(
+        !empty_plan.title.contains("像素") && empty_plan.summary.contains("每周最后一天固定复盘"),
+        "新建离线路线不应沿用旧像素标题，并应写明每周最后一天固定复盘"
+    );
+    ensure!(
+        empty_plan.chapters[0].stations[0]
+            .reason
+            .contains("所选资料类型暂无匹配素材")
+            && !empty_plan.chapters[0].stations[0]
+                .reason
+                .contains("资料库为空"),
+        "空资料库回退不得声称资料库为空以外的虚构来源"
+    );
+    let plan_15 = study_plan::build_offline_plan(
+        &lib,
+        &PlanGoal {
+            daily_minutes: 15,
+            ..goal.clone()
+        },
+    )?;
+    ensure!(
+        plan_15
+            .chapters
+            .iter()
+            .all(|c| c.stations.iter().all(|s| s.items.len() == 1
+                && s.items[0].est_minutes == 15
+                && s.total_minutes() == 15)),
+        "15 分钟的一天应恰好拆成 1 个 15 分钟任务"
+    );
+    let plan_3h = study_plan::build_offline_plan(
+        &lib,
+        &PlanGoal {
+            daily_minutes: 180,
+            ..goal.clone()
+        },
+    )?;
+    ensure!(
+        plan_3h.total_stations() == empty_plan.total_stations()
+            && plan_3h.chapters.iter().all(|c| c
+                .stations
+                .iter()
+                .all(|s| s.items.len() == 4 && s.total_minutes() == 180))
+            && plan_3h.chapters[0].stations[0].total_minutes()
+                == empty_plan.chapters[0].stations[0].total_minutes() * 6,
+        "3 小时的一天应拆成 4 个 45 分钟任务，且恰为 30 分钟布局的 6 倍"
+    );
+    ensure!(
+        study_plan::parse_daily_hours("0.25")? == 15
+            && study_plan::parse_daily_hours("0,25")? == 15
+            && study_plan::parse_daily_hours("6")? == 360,
+        "每日时长端点 0.25 / 6 小时应分别解析为 15 / 360 分钟"
+    );
+    for invalid in ["0", "0.2", "6.01", "-1", "abc", "NaN", "inf"] {
+        ensure!(
+            study_plan::parse_daily_hours(invalid).is_err(),
+            "非法每日时长「{invalid}」必须被明确拒绝"
+        );
+    }
     ensure!(
         study_plan::display_title("托福冲刺 · 像素学习路线") == "托福冲刺 · 学习路线"
             && study_plan::display_title("我的自定义像素计划") == "我的自定义像素计划",
@@ -40,11 +108,11 @@ pub fn run(output: &Path, results: &mut Vec<Value>) -> Result<()> {
         item.done = index > 0;
     }
     ensure!(
-        out_of_order.items.len() >= 3
+        out_of_order.items.len() >= 2
             && out_of_order
                 .next_undone()
                 .is_some_and(|item| item.id == out_of_order.items[0].id),
-        "[false,true,true] 旧进度仍应把第一个未完成任务作为下一项"
+        "[false,true] 旧进度仍应把第一个未完成任务作为下一项"
     );
     let mut skipped = empty_plan.clone();
     for station in &mut skipped.chapters[0].stations {
@@ -194,6 +262,104 @@ pub fn run(output: &Path, results: &mut Vec<Value>) -> Result<()> {
         "AI 幻觉引用未清洗或跨站重复音频未自动去重"
     );
 
+    // 5b. Bounded v2 patch: zero index, invalid ref, and type-mismatched ref
+    // must apply nothing, even when the same task also carries a new title.
+    let mut patch_target = plan.clone();
+    let before = patch_target.chapters[0].stations[0].items.clone();
+    let invalid_patch = json!({
+        "title": "不应生效的标题",
+        "summary": "不应生效的总结",
+        "weeks": [{
+            "week": 1,
+            "days": [{
+                "day": 1,
+                "tasks": [
+                    {"index": 0, "title": "零点索引不应生效"},
+                    {"index": 1, "title": "无效引用不应生效", "material_ref": "audio:does_not_exist"},
+                    {"index": 2, "title": "类型错配不应生效", "skill": "speaking", "material_ref": "audio:a-new"}
+                ]
+            }]
+        }]
+    })
+    .to_string();
+    ensure!(
+        study_plan::apply_ai_plan_patch(&mut patch_target, &invalid_patch, &allowed_refs).is_err(),
+        "非法索引或引用不应产生任何 AI 计划修改"
+    );
+    ensure!(
+        patch_target.chapters[0].stations[0].items == before
+            && patch_target.title == plan.title
+            && patch_target.summary == plan.summary,
+        "非法索引或引用不得改动任务，也不得提前写入路线标题/总结"
+    );
+
+    // 5c. A valid patch may change titles/refs but must preserve all times.
+    let times_before: Vec<Vec<Vec<u16>>> = plan
+        .chapters
+        .iter()
+        .map(|c| {
+            c.stations
+                .iter()
+                .map(|s| s.items.iter().map(|i| i.est_minutes).collect())
+                .collect()
+        })
+        .collect();
+    let mut valid_target = plan.clone();
+    let valid_patch = json!({
+        "weeks": [{
+            "week": 1,
+            "days": [{
+                "day": 1,
+                "tasks": [
+                    {"index": 1, "title": "更新后的精听任务", "skill": "listening", "material_ref": "audio:a-new"},
+                    {"index": 2, "title": "更新后的口语任务", "skill": "speaking", "material_ref": sp_ref}
+                ]
+            }]
+        }]
+    })
+    .to_string();
+    ensure!(
+        study_plan::apply_ai_plan_patch(&mut valid_target, &valid_patch, &allowed_refs).is_ok(),
+        "合法 AI 任务补丁应被接受"
+    );
+    let times_after: Vec<Vec<Vec<u16>>> = valid_target
+        .chapters
+        .iter()
+        .map(|c| {
+            c.stations
+                .iter()
+                .map(|s| s.items.iter().map(|i| i.est_minutes).collect())
+                .collect()
+        })
+        .collect();
+    ensure!(
+        times_before == times_after
+            && valid_target.chapters[0].stations[0].items[0].title == "更新后的精听任务"
+            && valid_target.chapters[0].stations[0].items[1].title == "更新后的口语任务",
+        "合法 AI 补丁应更新标题，但分钟数、天数与任务数量必须保持不变"
+    );
+
+    // 5d. Swapping to a valid but differently typed ref without a new title
+    // must be rejected atomically, leaving the old title/ref pair intact.
+    let mut ref_only_target = plan.clone();
+    let ref_only_before = ref_only_target.chapters[0].stations[0].items.clone();
+    let ref_only_patch = json!({
+        "weeks": [{
+            "week": 1,
+            "days": [{
+                "day": 1,
+                "tasks": [{"index": 1, "material_ref": doc_ref}]
+            }]
+        }]
+    })
+    .to_string();
+    ensure!(
+        study_plan::apply_ai_plan_patch(&mut ref_only_target, &ref_only_patch, &allowed_refs)
+            .is_err()
+            && ref_only_target.chapters[0].stations[0].items == ref_only_before,
+        "仅替换材料类型而缺少兼容标题时必须整项拒绝，不得留下旧标题配新材料"
+    );
+
     // 6. Topic pixel-art SVG generation parser, XSS sanitizer, SQLite persistence & backup.
     let sample_svg_reply = r##"```json
     {"caption":"校园图书馆还书","keywords":[{"en":"return bin","zh":"还书箱"},{"en":"due date","zh":"到期日"}],"svg":"<svg viewBox=\"0 0 64 48\" xmlns=\"http://www.w3.org/2000/svg\"><rect x=\"0\" y=\"0\" width=\"64\" height=\"48\" fill=\"#d9ecde\"/><rect x=\"0\" y=\"34\" width=\"64\" height=\"14\" fill=\"#b99974\"/><rect x=\"18\" y=\"16\" width=\"28\" height=\"18\" fill=\"#2d6a4f\"/><circle cx=\"52\" cy=\"10\" r=\"4\" fill=\"#f4c15d\"/></svg>"}
@@ -257,6 +423,7 @@ pub fn run(output: &Path, results: &mut Vec<Value>) -> Result<()> {
                 "station-progress-and-next-cta-order",
                 "visual-theme-and-budget-persist",
                 "ai-json-anti-hallucination-ref",
+                "ai-v2-index-and-ref-guard",
                 "zip-backup-restore-roundtrip"
             ]
         }))?,
@@ -264,7 +431,7 @@ pub fn run(output: &Path, results: &mut Vec<Value>) -> Result<()> {
     results.push(json!({
         "workflow": "学习路线：离线/AI规划、进度与下一站、标题显示清理、备份恢复",
         "passed": true,
-        "checks": 8,
+        "checks": 9,
         "evidence": evidence.to_string_lossy()
     }));
     Ok(())

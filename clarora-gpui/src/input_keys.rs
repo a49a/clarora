@@ -52,10 +52,11 @@ pub(crate) enum InputKey {
     DocumentUrl,
     PlanGoal,
     PlanDays,
+    PlanHours,
 }
 
 impl InputKey {
-    const ALL: [Self; 44] = [
+    const ALL: [Self; 45] = [
         Self::Search,
         Self::LibrarySearch,
         Self::LibraryGroups,
@@ -100,6 +101,7 @@ impl InputKey {
         Self::DocumentUrl,
         Self::PlanGoal,
         Self::PlanDays,
+        Self::PlanHours,
     ];
 
     /// Exhaustive spec mapping: adding a new `InputKey` variant fails to compile
@@ -279,7 +281,15 @@ impl InputKey {
                 false,
                 false,
             ),
-            Self::PlanDays => (ui.text("天数（如 15）", "Días (p. ej., 15)"), false, false),
+            Self::PlanDays => (ui.text("天数（5–30）", "Días (5–30)"), false, false),
+            Self::PlanHours => (
+                ui.text(
+                    "每日小时数（0.25–6，如 1.5）",
+                    "Horas diarias (0,25–6; p. ej., 1,5)",
+                ),
+                false,
+                false,
+            ),
         }
     }
 }

@@ -237,7 +237,7 @@ pub fn collect_inventory(lib: &Library, goal: &PlanGoal) -> Result<MaterialInven
 }
 
 /// Remove path-like prefixes and control chars so no local absolute path leaks.
-fn sanitize_title(raw: &str) -> String {
+pub(crate) fn sanitize_title(raw: &str) -> String {
     let cleaned = raw
         .replace(['\r', '\n', '\t'], " ")
         .trim()
