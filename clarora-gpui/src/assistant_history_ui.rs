@@ -388,6 +388,75 @@ fn answer_blocks(source: &str) -> Vec<AnswerBlock> {
     blocks
 }
 
+fn selectable_answer_markdown(answer: &str) -> String {
+    let blocks = answer_blocks(answer);
+    let mut sections = Vec::with_capacity(blocks.len());
+    for block in blocks {
+        match block {
+            AnswerBlock::Markdown(text) if !text.trim().is_empty() => sections.push(text),
+            AnswerBlock::Markdown(_) => {}
+            AnswerBlock::Table { headers, rows } => {
+                let mut lines = Vec::new();
+                let non_empty_headers: Vec<&str> = headers
+                    .iter()
+                    .map(|h| h.trim())
+                    .filter(|h| !h.is_empty())
+                    .collect();
+                if !non_empty_headers.is_empty() {
+                    let sep = if non_empty_headers.len() == 2 {
+                        " → "
+                    } else {
+                        " · "
+                    };
+                    lines.push(format!("> **{}**", non_empty_headers.join(sep)));
+                }
+                for row in &rows {
+                    let line = if headers.len() == 2 {
+                        let left = row.first().map(|s| s.trim()).unwrap_or("");
+                        let right = row.get(1).map(|s| s.trim()).unwrap_or("");
+                        match (left.is_empty(), right.is_empty()) {
+                            (false, false) => format!("- {left} — {right}"),
+                            (false, true) => format!("- {left}"),
+                            (true, false) => format!("- {right}"),
+                            (true, true) => continue,
+                        }
+                    } else {
+                        let parts: Vec<String> = row
+                            .iter()
+                            .enumerate()
+                            .filter_map(|(col, cell)| {
+                                let cell = cell.trim();
+                                if cell.is_empty() {
+                                    return None;
+                                }
+                                let header = headers.get(col).map(|h| h.trim()).unwrap_or("");
+                                if col == 0 || header.is_empty() {
+                                    Some(cell.to_string())
+                                } else {
+                                    Some(format!("{header}：{cell}"))
+                                }
+                            })
+                            .collect();
+                        if parts.is_empty() {
+                            continue;
+                        }
+                        format!("- {}", parts.join(" · "))
+                    };
+                    lines.push(line);
+                }
+                if !lines.is_empty() {
+                    sections.push(lines.join("\n"));
+                }
+            }
+        }
+    }
+    if sections.is_empty() {
+        answer.to_string()
+    } else {
+        sections.join("\n\n")
+    }
+}
+
 #[cfg(debug_assertions)]
 pub(super) fn check_table_parser() -> Result<()> {
     let fenced =
@@ -600,139 +669,21 @@ impl HistoryView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let blocks = answer_blocks(answer);
-        let mut column = div()
-            .w_full()
-            .min_w_0()
-            .flex_shrink_0()
-            .flex()
-            .flex_col()
-            .gap_3();
-        for (block_index, block) in blocks.into_iter().enumerate() {
-            match block {
-                AnswerBlock::Markdown(text) if !text.is_empty() => {
-                    column = column.child(
-                        TextView::markdown(
-                            SharedString::from(format!("assistant-answer-{index}-{block_index}")),
-                            text,
-                            window,
-                            cx,
-                        )
-                        .w_full()
-                        .min_w_0()
-                        .selectable(true),
-                    );
-                }
-                AnswerBlock::Markdown(_) => {}
-                AnswerBlock::Table { headers, rows } => {
-                    let columns = headers.len().max(1);
-                    let table_markdown = {
-                        let format_row = |cells: &[String]| {
-                            let mut out = String::from("|");
-                            for i in 0..columns {
-                                let cell = cells
-                                    .get(i)
-                                    .map(|s| {
-                                        s.replace('|', "\\|")
-                                            .replace("\r\n", "<br>")
-                                            .replace(['\n', '\r'], "<br>")
-                                    })
-                                    .unwrap_or_default();
-                                out.push(' ');
-                                out.push_str(&cell);
-                                out.push_str(" |");
-                            }
-                            out
-                        };
-                        let mut lines = Vec::with_capacity(rows.len() + 2);
-                        lines.push(format_row(&headers));
-                        lines.push(format!(
-                            "|{}|",
-                            (0..columns).map(|_| " --- ").collect::<Vec<_>>().join("|")
-                        ));
-                        for row in &rows {
-                            lines.push(format_row(row));
-                        }
-                        lines.join("\n")
-                    };
-                    let mut table = div()
-                        .id(("assistant-answer-table", index * 1000 + block_index))
-                        .w_full()
-                        .min_w_0()
-                        .flex_shrink_0()
-                        .overflow_hidden()
-                        .border_1()
-                        .rounded_lg()
-                        .border_color(cx.theme().border);
-                    for (row_index, row) in std::iter::once(&headers).chain(rows.iter()).enumerate()
-                    {
-                        let header = row_index == 0;
-                        let mut cells = div()
-                            .flex()
-                            .flex_row()
-                            .w_full()
-                            .min_w_0()
-                            .flex_shrink_0()
-                            .when(header, |row| row.bg(cx.theme().muted))
-                            .border_b_1()
-                            .border_color(cx.theme().border);
-                        for column_index in 0..columns {
-                            let cell_text = row.get(column_index).cloned().unwrap_or_default();
-                            let cell_content: AnyElement = if cell_text.is_empty() {
-                                div().text_sm().into_any_element()
-                            } else {
-                                TextView::markdown(
-                                    SharedString::from(format!(
-                                        "assistant-table-cell-{index}-{block_index}-{row_index}-{column_index}"
-                                    )),
-                                    cell_text,
-                                    window,
-                                    cx,
-                                )
-                                .w_full()
-                                .min_w_0()
-                                .text_sm()
-                                .when(header, |text| text.font_weight(FontWeight::SEMIBOLD))
-                                .selectable(true)
-                                .into_any_element()
-                            };
-                            cells = cells.child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .px_2()
-                                    .py_1()
-                                    .when(column_index + 1 < columns, |cell| {
-                                        cell.border_r_1().border_color(cx.theme().border)
-                                    })
-                                    .child(cell_content),
-                            );
-                        }
-                        table = table.child(cells);
-                    }
-                    table = table.child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .justify_end()
-                            .px_2()
-                            .py_1()
-                            .bg(cx.theme().muted)
-                            .child(
-                                self.button(
-                                    format!("copy-table-{index}-{block_index}"),
-                                    "复制表格",
-                                    Action::AssistantCopy(table_markdown),
-                                    cx,
-                                )
-                                .xsmall(),
-                            ),
-                    );
-                    column = column.child(table);
-                }
-            }
-        }
-        column.into_any_element()
+        // gpui-component 0.5.1 does not support drag-selection across Markdown
+        // table nodes. Converting pipe tables into structured list items inside
+        // one unified TextView keeps the entire answer seamlessly selectable.
+        let unified = selectable_answer_markdown(answer);
+        TextView::markdown(
+            SharedString::from(format!("assistant-answer-{index}")),
+            unified,
+            window,
+            cx,
+        )
+        .w_full()
+        .min_w_0()
+        .flex_shrink_0()
+        .selectable(true)
+        .into_any_element()
     }
 
     fn view_button(&self, conversation: bool, cx: &mut Context<Self>) -> Button {
