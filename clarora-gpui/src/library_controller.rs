@@ -32,6 +32,14 @@ pub struct Key {
     pub video_path: String,
 }
 
+/// Counts that explain why the due queue is shorter than the whole scope.
+/// Loaded with the page snapshot so rendering never queries SQLite.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct CardQueueSummary {
+    pub total_in_scope: usize,
+    pub new_cards_limit: usize,
+}
+
 pub struct Snapshot {
     pub key: Key,
     pub practice_id: String,
@@ -40,6 +48,7 @@ pub struct Snapshot {
     pub audios: Vec<Row>,
     /// Other pages do not scan and allocate the entire card collection.
     pub cards: Option<Vec<Card>>,
+    pub card_summary: Option<CardQueueSummary>,
     pub cues: Option<Vec<Cue>>,
     pub audio_key_points: Option<Vec<ai::KeyPoint>>,
     pub restore_audio: Option<(String, f64)>,
@@ -185,8 +194,24 @@ pub fn load(lib: &Library, key: &Key, include_runtime: bool) -> Result<Snapshot>
     } else {
         &key.card_filter
     };
+    let mut card_summary = None;
     let cards = if key.page == "flashcard" {
-        Some(lib.cards_for_kind(key.due, filter)?)
+        let cards = lib.cards_for_kind(key.due, filter)?;
+        // The due queue applies today's new-card limit; the hint compares it
+        // with the whole current filter scope.
+        let total_in_scope = if key.due {
+            lib.cards_for_kind(false, filter)?.len()
+        } else {
+            cards.len()
+        };
+        card_summary = Some(CardQueueSummary {
+            total_in_scope,
+            new_cards_limit: lib
+                .setting("new_cards_per_day")?
+                .parse::<usize>()
+                .unwrap_or(20),
+        });
+        Some(cards)
     } else if key.page == "saved" {
         Some(lib.cards_for_kind(false, filter)?)
     } else if key.page == "discover" {
@@ -257,6 +282,7 @@ pub fn load(lib: &Library, key: &Key, include_runtime: bool) -> Result<Snapshot>
         practices,
         audios,
         cards,
+        card_summary,
         cues,
         audio_key_points,
         restore_audio,

@@ -901,6 +901,29 @@ impl AppView {
         cx: &mut Context<Self>,
     ) -> Div {
         let discover = self.page == "discover";
+        // Explain why the due queue can be shorter than the whole scope. The
+        // counts arrive with the snapshot; the render path never reads SQLite.
+        let queue_hint = if self.due && !discover {
+            self.card_summary
+                .as_ref()
+                .filter(|summary| summary.total_in_scope > 0)
+                .map(|summary| match self.ui_lang {
+                    UiLang::Zh => format!(
+                        "今日待复习 {}（含新卡上限 {}）· 共 {} 张",
+                        self.cards.len(),
+                        summary.new_cards_limit,
+                        summary.total_in_scope
+                    ),
+                    UiLang::Es => format!(
+                        "Pendientes hoy: {} (límite nuevas: {}) · Total: {}",
+                        self.cards.len(),
+                        summary.new_cards_limit,
+                        summary.total_in_scope
+                    ),
+                })
+        } else {
+            None
+        };
         content = content.child(
                     div()
                         .p_6()
@@ -935,6 +958,14 @@ impl AppView {
                                             .text_sm()
                                             .text_color(cx.theme().muted_foreground)
                                             .child("从已导入的资料中随机抽取句子、片段和 AI 问答卡，打开就开始。"),
+                                    )
+                                })
+                                .when_some(queue_hint, |hero, hint| {
+                                    hero.child(
+                                        div()
+                                            .text_xs()
+                                            .text_color(cx.theme().muted_foreground)
+                                            .child(hint),
                                     )
                                 }),
                         )

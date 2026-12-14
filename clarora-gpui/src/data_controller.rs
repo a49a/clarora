@@ -216,6 +216,9 @@ impl AppView {
                 restored_position = true;
             }
         }
+        if let Some(summary) = snapshot.card_summary {
+            self.card_summary = Some(summary);
+        }
         // Card identity is final here; refresh notes for the visible card so a
         // draft from the previous card can never appear on this one.
         self.sync_card_notes(window, cx);

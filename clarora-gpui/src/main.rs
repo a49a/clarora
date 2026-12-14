@@ -228,6 +228,8 @@ struct AppView {
     status: String,
     feedback: feedback_ui::FeedbackState,
     cards: Vec<Card>,
+    /// Queue totals loaded with the flashcard snapshot; never queried in render.
+    card_summary: Option<clarora_gpui::library_controller::CardQueueSummary>,
     subtitle_text: std::rc::Rc<std::cell::RefCell<subtitle_text_ui::State>>,
     clip_catalog: clip_marks::Catalog,
     audio_saved: Vec<clip_marks::Range>,
@@ -380,6 +382,7 @@ impl AppView {
             status: String::new(),
             feedback: Default::default(),
             cards: vec![],
+            card_summary: None,
             subtitle_text: std::rc::Rc::new(std::cell::RefCell::new(subtitle_text_ui::State::new(
                 cx,
             ))),

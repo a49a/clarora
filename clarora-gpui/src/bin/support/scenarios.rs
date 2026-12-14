@@ -53,6 +53,12 @@ ui_controller::flashcard(output, results)
     "--flashcard-resume-only",0,0 => {
 flashcard_resume::run(output, results)
     },
+    "--flashcard-only",0,0 => {
+Library::open(output.join("flashcard-review"))
+            .and_then(|lib| review_queue::run(&lib, results))?;
+        flashcard_resume::run(output, results)?;
+        ui_controller::flashcard(output, results)
+    },
     "--subtitle-workbench-only",0,0 => {
 Library::open(output.join("subtitle-workbench-source")).and_then(|lib| {
             transcript::run(&lib, results)?;
