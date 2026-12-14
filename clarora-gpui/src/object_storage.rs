@@ -1157,7 +1157,7 @@ impl Storage {
         });
         storage_error_message(status, code.as_deref())
     }
-    pub(crate) fn config(&self) -> &StorageConfig {
+    pub fn config(&self) -> &StorageConfig {
         &self.config
     }
 }

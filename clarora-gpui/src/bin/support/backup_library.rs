@@ -425,6 +425,10 @@ pub fn run(parent: &Library, fixture: &Path, results: &mut Vec<Value>) -> Result
         requested: 1,
         current: Some(1),
     };
+    for (index, path) in [&a, &b].into_iter().enumerate() {
+        let origin = clarora_gpui::video_source::Origin::from_bilibili_series(&series, index)?;
+        clarora_gpui::video_source::stamp_path(path, &origin);
+    }
     let mut collection = video_library::Collection::default();
     let ids = collection.add(&[a.clone(), b.clone()], Some(&series))?;
     let course = collection.create_group("课程")?;

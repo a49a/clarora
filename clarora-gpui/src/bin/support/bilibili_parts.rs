@@ -80,6 +80,8 @@ pub fn run(lib: &Library, results: &mut Vec<Value>) -> Result<()> {
     let mut favorites = clarora_gpui::video_library::Collection::load(&title_lib)?;
     let mut old_series = series.clone();
     old_series.title.clear();
+    let origin = clarora_gpui::video_source::Origin::from_bilibili_series(&old_series, 0)?;
+    clarora_gpui::video_source::stamp_path(&path, &origin);
     let ids = favorites.add(std::slice::from_ref(&path), Some(&old_series))?;
     favorites.select(&ids[0])?;
     ensure!(

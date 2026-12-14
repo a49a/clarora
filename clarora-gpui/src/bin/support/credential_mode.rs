@@ -273,11 +273,15 @@ pub fn run(lib: &Library, results: &mut Vec<Value>) -> Result<()> {
     let mut legacy = saved.clone();
     legacy.region = "auto".into();
     oss.set_setting("storage_config", &serde_json::to_string(&legacy)?)?;
-    backup::Storage::load(&oss)?;
-    let migrated: backup::StorageConfig = serde_json::from_str(&oss.setting("storage_config")?)?;
+    let loaded = backup::Storage::load(&oss)?;
     ensure!(
-        migrated.provider == "oss" && migrated.region == "cn-hangzhou",
-        "legacy OSS region=auto was not normalized on load"
+        loaded.config().provider == "oss" && loaded.config().region == "cn-hangzhou",
+        "legacy OSS region=auto was not normalized in memory on load"
+    );
+    let stored: backup::StorageConfig = serde_json::from_str(&oss.setting("storage_config")?)?;
+    ensure!(
+        stored.region == "auto",
+        "Storage::load must stay read-only without mutating storage_config"
     );
     let second = backup::StorageConfig {
         endpoint: "https://lingua-clarora.oss-cn-shanghai.aliyuncs.com".into(),
