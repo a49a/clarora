@@ -191,7 +191,7 @@ impl Probe {
             app.media.session.owner(),
             app.status
         );
-        app.poll_data(cx);
+        app.poll_data(window, cx);
         app.media.poll();
         app.poll_tasks(window, cx);
         app.poll_pending_video_start();

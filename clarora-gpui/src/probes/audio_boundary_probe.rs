@@ -165,7 +165,7 @@ impl Probe {
             self.stage,
             app.status
         );
-        app.poll_data(cx);
+        app.poll_data(window, cx);
         match self.stage {
             0 => {
                 // Keep the review timing deterministic on machines with no

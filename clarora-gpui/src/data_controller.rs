@@ -110,7 +110,7 @@ impl AppView {
         }
     }
 
-    pub(super) fn poll_data(&mut self, cx: &App) -> bool {
+    pub(super) fn poll_data(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let key = self.data_key();
         if self.loads.requested.as_ref() != Some(&key) {
             self.refresh();
@@ -119,7 +119,7 @@ impl AppView {
             return false;
         };
         match result {
-            Ok(snapshot) => self.accept_data(snapshot, cx),
+            Ok(snapshot) => self.accept_data(snapshot, window, cx),
             Err(error) => {
                 self.loads.error = error.clone();
                 self.report_status(
@@ -131,7 +131,7 @@ impl AppView {
         true
     }
 
-    fn accept_data(&mut self, mut snapshot: Snapshot, cx: &App) {
+    fn accept_data(&mut self, mut snapshot: Snapshot, window: &mut Window, cx: &mut Context<Self>) {
         let snapshot_key = snapshot.key.clone();
         self.audio.practices = snapshot.practices;
         self.audio.audios = snapshot.audios;
@@ -216,6 +216,9 @@ impl AppView {
                 restored_position = true;
             }
         }
+        // Card identity is final here; refresh notes for the visible card so a
+        // draft from the previous card can never appear on this one.
+        self.sync_card_notes(window, cx);
         if let Some(cues) = snapshot.cues
             && !same_cues(&cues, &self.audio.cues)
         {

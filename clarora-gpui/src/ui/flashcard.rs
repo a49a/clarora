@@ -2,6 +2,527 @@
 use crate::*;
 
 impl AppView {
+    /// Load notes only when the visible card changed. Periodic snapshot
+    /// accepts for the same card keep the current draft untouched.
+    pub(crate) fn sync_card_notes(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(card) = self.current_card() else {
+            self.card_notes.loaded_target = None;
+            self.card_notes.note.clear();
+            self.card_notes.annotations.clear();
+            self.card_notes.adding_annotation = false;
+            self.card_notes.editing_annotation = None;
+            self.set(crate::InputKey::CardNote, String::new(), window, cx);
+            self.clear_card_annotation_form(window, cx);
+            return;
+        };
+        let target = clarora_gpui::annotations::card_target_id(&card.kind, &card.id);
+        if self.card_notes.loaded_target.as_deref() == Some(target.as_str()) {
+            return;
+        }
+        self.load_card_notes(&card, &target, window, cx);
+    }
+
+    fn load_card_notes(
+        &mut self,
+        card: &Card,
+        target: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let note = match clarora_gpui::annotations::load_card_note(&self.lib, &card.kind, &card.id)
+        {
+            Ok(note) => note,
+            Err(error) => {
+                eprintln!("无法读取整卡笔记：{error:#}");
+                String::new()
+            }
+        };
+        let annotations = match clarora_gpui::annotations::list(
+            &self.lib,
+            clarora_gpui::annotations::CARD,
+            target,
+        ) {
+            Ok(annotations) => annotations,
+            Err(error) => {
+                eprintln!("无法读取闪卡批注：{error:#}");
+                Vec::new()
+            }
+        };
+        self.card_notes.loaded_target = Some(target.to_string());
+        self.card_notes.note = note.clone();
+        self.card_notes.annotations = annotations;
+        self.card_notes.adding_annotation = false;
+        self.card_notes.editing_annotation = None;
+        // The note input always mirrors this card, never the previous draft.
+        self.set(crate::InputKey::CardNote, note, window, cx);
+        self.set(
+            crate::InputKey::CardAnnotationQuote,
+            String::new(),
+            window,
+            cx,
+        );
+        self.set(
+            crate::InputKey::CardAnnotationNote,
+            String::new(),
+            window,
+            cx,
+        );
+    }
+
+    /// Force a fresh read when the panel opens, so it always reflects the
+    /// saved card even after a restore or an external edit.
+    pub(crate) fn reload_card_notes(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(card) = self.current_card() else {
+            self.reset_card_notes(window, cx);
+            return;
+        };
+        let target = clarora_gpui::annotations::card_target_id(&card.kind, &card.id);
+        self.load_card_notes(&card, &target, window, cx);
+    }
+
+    /// Drop the previous card's notes while a new scope's list is loading, so
+    /// even one intermediate frame cannot show notes for another card.
+    pub(crate) fn reset_card_notes(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.card_notes.loaded_target = None;
+        self.card_notes.note.clear();
+        self.card_notes.annotations.clear();
+        self.card_notes.adding_annotation = false;
+        self.card_notes.editing_annotation = None;
+        self.set(crate::InputKey::CardNote, String::new(), window, cx);
+        self.clear_card_annotation_form(window, cx);
+    }
+
+    /// Refresh the phrase list without touching an unsaved note draft.
+    pub(crate) fn reload_card_annotations(&mut self) {
+        let Some(card) = self.current_card() else {
+            self.card_notes.annotations.clear();
+            return;
+        };
+        let target = clarora_gpui::annotations::card_target_id(&card.kind, &card.id);
+        self.card_notes.annotations = match clarora_gpui::annotations::list(
+            &self.lib,
+            clarora_gpui::annotations::CARD,
+            &target,
+        ) {
+            Ok(annotations) => annotations,
+            Err(error) => {
+                eprintln!("无法读取闪卡批注：{error:#}");
+                Vec::new()
+            }
+        };
+        self.card_notes.loaded_target = Some(target);
+    }
+
+    pub(crate) fn clear_card_annotation_form(&self, window: &mut Window, cx: &mut Context<Self>) {
+        self.set(
+            crate::InputKey::CardAnnotationQuote,
+            String::new(),
+            window,
+            cx,
+        );
+        self.set(
+            crate::InputKey::CardAnnotationNote,
+            String::new(),
+            window,
+            cx,
+        );
+    }
+
+    fn card_notes_toggle_button(&self, cx: &Context<Self>) -> AnyElement {
+        let count = self.card_notes.count();
+        let has_notes = count > 0;
+        let label = match (has_notes, self.ui_lang) {
+            (true, UiLang::Zh) => format!("笔记 · {count}"),
+            (true, UiLang::Es) => format!("Notas · {count}"),
+            (false, UiLang::Zh) => "笔记".to_string(),
+            (false, UiLang::Es) => "Notas".to_string(),
+        };
+        let button = self
+            .button("card-notes-toggle", label, Action::CardNoteToggle, cx)
+            .outline()
+            .selected(self.card_notes.open)
+            .tooltip(self.ui_lang.text(
+                "记录整卡笔记与短语批注；有内容时以圆点提示",
+                "Notas de la tarjeta y de expresiones; el punto indica contenido guardado",
+            ));
+        let button = if has_notes {
+            button.text_color(design::annotation_accent(cx))
+        } else {
+            button
+        };
+        div()
+            .relative()
+            .flex()
+            .items_center()
+            .child(button)
+            .when(has_notes, |row| {
+                row.child(
+                    div()
+                        .absolute()
+                        .top(px(-2.))
+                        .left(px(9.))
+                        .size(px(6.))
+                        .rounded_full()
+                        .bg(design::annotation_accent(cx)),
+                )
+            })
+            .into_any_element()
+    }
+
+    /// Read-only recap shown only after the answer is revealed, so notes never
+    /// spoil active recall.
+    fn card_notes_preview(&self, cx: &Context<Self>) -> Option<AnyElement> {
+        if self.card_notes.count() == 0 {
+            return None;
+        }
+        let accent = design::annotation_accent(cx);
+        let mut preview = div()
+            .id("card-notes-preview")
+            .flex()
+            .flex_col()
+            .gap_2()
+            .pl_3()
+            .py_2()
+            .border_l_2()
+            .border_color(accent)
+            .cursor_pointer()
+            .on_click(cx.listener(|this, _, window, cx| {
+                this.handle(Action::CardNoteToggle, window, cx);
+            }))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
+                    .child(
+                        div()
+                            .text_xs()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(accent)
+                            .child(self.ui_lang.text("本卡笔记", "Notas de esta tarjeta")),
+                    )
+                    .child(
+                        self.button(
+                            "card-notes-preview-edit",
+                            self.ui_lang.text("编辑", "Editar"),
+                            Action::CardNoteToggle,
+                            cx,
+                        )
+                        .ghost()
+                        .xsmall(),
+                    ),
+            );
+        let note = self.card_notes.note.trim();
+        if !note.is_empty() {
+            preview = preview.child(
+                div()
+                    .text_sm()
+                    .whitespace_normal()
+                    .text_color(cx.theme().foreground)
+                    .child(note.to_string()),
+            );
+        }
+        if !self.card_notes.annotations.is_empty() {
+            preview = preview.child(div().flex().flex_col().gap_1().children(
+                self.card_notes.annotations.iter().map(|annotation| {
+                    div()
+                        .flex()
+                        .items_start()
+                        .gap_2()
+                        .child(
+                            div()
+                                .flex_shrink_0()
+                                .px_2()
+                                .rounded_full()
+                                .bg(accent.opacity(0.14))
+                                .text_xs()
+                                .text_color(accent)
+                                .child(annotation.quote.clone()),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .text_sm()
+                                .whitespace_normal()
+                                .text_color(cx.theme().foreground)
+                                .child(annotation.note.clone()),
+                        )
+                }),
+            ));
+        }
+        Some(preview.into_any_element())
+    }
+
+    /// Expanded editor below the card: one whole-card note plus phrase notes.
+    fn card_notes_panel(&self, cx: &Context<Self>) -> AnyElement {
+        let ui = self.ui_lang;
+        let accent = design::annotation_accent(cx);
+        let quote = self.value(crate::InputKey::CardAnnotationQuote, cx);
+        let annotation_note = self.value(crate::InputKey::CardAnnotationNote, cx);
+        let form_open =
+            self.card_notes.adding_annotation || self.card_notes.editing_annotation.is_some();
+        let mut phrases = div().flex().flex_col().gap_1();
+        if self.card_notes.annotations.is_empty() {
+            phrases = phrases.child(
+                div()
+                    .py_1()
+                    .text_xs()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(ui.text(
+                        "还没有短语批注。可记下重点短语、搭配或易错用法。",
+                        "Aún no hay notas de expresiones. Anota frases clave o errores frecuentes.",
+                    )),
+            );
+        }
+        for annotation in &self.card_notes.annotations {
+            phrases = phrases.child(
+                div()
+                    .id(SharedString::from(format!(
+                        "card-annotation-row-{}",
+                        annotation.id
+                    )))
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .py_2()
+                    .border_b_1()
+                    .border_color(cx.theme().border)
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .px_2()
+                                    .rounded_full()
+                                    .bg(accent.opacity(0.14))
+                                    .text_xs()
+                                    .text_color(accent)
+                                    .child(annotation.quote.clone()),
+                            )
+                            .child(div().flex_1())
+                            .child(
+                                self.button(
+                                    format!("card-annotation-edit-{}", annotation.id),
+                                    ui.text("编辑", "Editar"),
+                                    Action::CardAnnotationEdit(annotation.id.clone()),
+                                    cx,
+                                )
+                                .ghost()
+                                .xsmall(),
+                            )
+                            .child(
+                                self.button(
+                                    format!("card-annotation-delete-{}", annotation.id),
+                                    ui.text("删除", "Eliminar"),
+                                    Action::CardAnnotationDelete(annotation.id.clone()),
+                                    cx,
+                                )
+                                .ghost()
+                                .xsmall(),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .text_sm()
+                            .whitespace_normal()
+                            .text_color(cx.theme().foreground)
+                            .child(annotation.note.clone()),
+                    ),
+            );
+        }
+        let panel = panel(cx)
+            .id("card-notes-panel")
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
+                    .flex_wrap()
+                    .child(
+                        div()
+                            .text_sm()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(ui.text("本卡笔记与批注", "Notas de esta tarjeta")),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_1()
+                            .child(
+                                self.button(
+                                    "card-notes-copy",
+                                    ui.text("复制笔记", "Copiar notas"),
+                                    Action::CardNoteCopy,
+                                    cx,
+                                )
+                                .outline()
+                                .xsmall(),
+                            )
+                            .child(
+                                self.button(
+                                    "card-notes-collapse",
+                                    ui.text("收起", "Cerrar"),
+                                    Action::CardNoteToggle,
+                                    cx,
+                                )
+                                .outline()
+                                .xsmall(),
+                            ),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .child(
+                        div()
+                            .text_xs()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(cx.theme().muted_foreground)
+                            .child(ui.text("整卡笔记", "Nota de la tarjeta")),
+                    )
+                    .child(
+                        div()
+                            .w_full()
+                            .child(Input::new(&self.inputs[crate::InputKey::CardNote]).h(px(88.))),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .flex_wrap()
+                            .child(
+                                self.button(
+                                    "card-note-save",
+                                    ui.text("保存笔记", "Guardar nota"),
+                                    Action::CardNoteSave,
+                                    cx,
+                                )
+                                .primary(),
+                            )
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(cx.theme().muted_foreground)
+                                    .child(ui.text(
+                                    "支持助记法、例句与易错点；自动随资料备份。",
+                                    "Admite reglas, ejemplos y errores; se incluye en las copias.",
+                                )),
+                            ),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(cx.theme().muted_foreground)
+                                    .child(format!(
+                                        "{} ({})",
+                                        ui.text("短语批注", "Notas de expresiones"),
+                                        self.card_notes.annotations.len()
+                                    )),
+                            )
+                            .child(
+                                self.button(
+                                    "card-annotation-add",
+                                    ui.text("+ 添加批注", "+ Añadir nota"),
+                                    Action::CardAnnotationAdd,
+                                    cx,
+                                )
+                                .outline()
+                                .xsmall()
+                                .selected(
+                                    self.card_notes.adding_annotation
+                                        && self.card_notes.editing_annotation.is_none(),
+                                ),
+                            ),
+                    )
+                    .child(phrases)
+                    .when(form_open, |section| {
+                        section.child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .gap_2()
+                                .p_3()
+                                .rounded_lg()
+                                .border_1()
+                                .border_color(accent.opacity(0.4))
+                                .bg(accent.opacity(0.06))
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(cx.theme().muted_foreground)
+                                        .child(ui.text("短语或词块", "Frase o expresión")),
+                                )
+                                .child(Input::new(
+                                    &self.inputs[crate::InputKey::CardAnnotationQuote],
+                                ))
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(cx.theme().muted_foreground)
+                                        .child(ui.text("批注", "Nota")),
+                                )
+                                .child(Input::new(
+                                    &self.inputs[crate::InputKey::CardAnnotationNote],
+                                ))
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .gap_2()
+                                        .justify_end()
+                                        .child(
+                                            self.button(
+                                                "card-annotation-cancel",
+                                                ui.text("取消", "Cancelar"),
+                                                Action::CardAnnotationCancel,
+                                                cx,
+                                            )
+                                            .outline()
+                                            .small(),
+                                        )
+                                        .child(
+                                            self.button(
+                                                "card-annotation-save",
+                                                ui.text("保存批注", "Guardar nota"),
+                                                Action::CardAnnotationSave,
+                                                cx,
+                                            )
+                                            .primary()
+                                            .small()
+                                            .disabled(
+                                                quote.trim().is_empty()
+                                                    || annotation_note.trim().is_empty(),
+                                            ),
+                                        ),
+                                ),
+                        )
+                    }),
+            );
+        panel.into_any_element()
+    }
+
     pub(crate) fn handle_card_study_key(
         &mut self,
         event: &KeyDownEvent,
@@ -632,6 +1153,11 @@ impl AppView {
             } else {
                 "按空格键翻面查看释义".into()
             };
+            // Notes stay hidden before the answer is revealed, then appear as a
+            // quiet recap that never pushes the card content aside.
+            let notes_preview = (self.revealed && !self.card_notes.open)
+                .then(|| self.card_notes_preview(cx))
+                .flatten();
             content = content.child(
                 div()
                     .id("study-card")
@@ -704,6 +1230,9 @@ impl AppView {
                             TextView::markdown("card-back", back, window, cx).selectable(true),
                         ),
                     )
+                    .when_some(notes_preview, |card_view, preview| {
+                        card_view.child(preview)
+                    })
                     .child(
                         div()
                             .mt_4()
@@ -762,6 +1291,7 @@ impl AppView {
                                         .disabled(card.front.trim().is_empty())
                                         .tooltip("引用本张闪卡原文并打开学习助手提问")
                                     })
+                                    .child(self.card_notes_toggle_button(cx))
                                     .child(
                                         self.button(
                                             "flip",
@@ -779,6 +1309,9 @@ impl AppView {
                             ),
                     ),
             );
+            if self.card_notes.open {
+                content = content.child(self.card_notes_panel(cx));
+            }
             if !card.media.is_empty() {
                 if card.kind == "video" {
                     content = content.child(

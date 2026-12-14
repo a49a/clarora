@@ -56,6 +56,8 @@ pub(super) struct State {
     pub slide: Option<Slide>,
     /// Progress the panel last presented. Retargeting starts from here.
     pub slide_position: f32,
+    /// Sends on Cmd/Ctrl+Enter from the question composer.
+    pub(super) question_subscription: Option<Subscription>,
 }
 /// A single smoothstep segment for the whole assistant panel. A new segment is
 /// created unarmed (`started: None`) so the frame that mounts the Markdown and
@@ -192,6 +194,7 @@ impl Default for State {
             return_focus: None,
             slide: None,
             slide_position: 0.,
+            question_subscription: None,
         }
     }
 }

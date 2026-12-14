@@ -341,5 +341,237 @@ pub fn run(output: &Path, results: &mut Vec<Value>) -> Result<()> {
     );
     results.push(json!({"workflow":"损坏批注记录容错读取与恢复","passed":true}));
 
+    // 8. Whole-card notes live in `ai_records` too, so they share backup,
+    // restore and cloud sync. A blank note deletes its row instead of leaving
+    // an empty record behind.
+    let card_note_target = annotations::card_target_id("sentence", "card-1");
+    ensure!(
+        card_note_target == "sentence:card-1"
+            && annotations::load_card_note(&lib, "sentence", "card-1")?.is_empty(),
+        "整卡笔记的初始读取应为空"
+    );
+    annotations::save_card_note(
+        &lib,
+        "sentence",
+        "card-1",
+        "助记：take for granted = 认为理所当然",
+    )?;
+    ensure!(
+        annotations::load_card_note(&lib, "sentence", "card-1")?
+            == "助记：take for granted = 认为理所当然",
+        "整卡笔记保存后读取不一致"
+    );
+    annotations::save_card_note(
+        &lib,
+        "sentence",
+        "card-1",
+        "助记：take for granted = 认为理所当然\n例句：We take clean water for granted.",
+    )?;
+    ensure!(
+        annotations::load_card_note(&lib, "sentence", "card-1")?.contains("clean water"),
+        "整卡笔记更新未落库"
+    );
+    ensure!(
+        lib.rows(
+            "SELECT id FROM ai_records WHERE kind=?1",
+            &[annotations::CARD_NOTE_KIND.to_string().into()]
+        )?
+        .len()
+            == 1,
+        "同一张卡只应保留一条整卡笔记"
+    );
+    annotations::save_card_note(&lib, "sentence", "card-1", "   \n  ")?;
+    ensure!(
+        annotations::load_card_note(&lib, "sentence", "card-1")?.is_empty()
+            && lib
+                .rows(
+                    "SELECT id FROM ai_records WHERE kind=?1",
+                    &[annotations::CARD_NOTE_KIND.to_string().into()]
+                )?
+                .is_empty(),
+        "清空整卡笔记后不应残留空记录"
+    );
+    annotations::save_card_note(&lib, "sentence", "card-1", "再次记录")?;
+    results.push(json!({"workflow":"闪卡整卡笔记保存/更新/清空删除","passed":true}));
+
+    // 9. Phrase annotations reuse `media_annotations` with a `card` target and
+    // stay isolated per (kind, id), including the same raw ID under another kind.
+    let take_phrase = Annotation::new(
+        annotations::CARD,
+        &card_note_target,
+        &Anchor {
+            start: 0.,
+            end: 0.,
+            quote: "take for granted".into(),
+            cue_text: "We take clean water for granted.".into(),
+        },
+        "把……视为理所当然",
+    );
+    let clean_phrase = Annotation::new(
+        annotations::CARD,
+        &card_note_target,
+        &Anchor {
+            start: 0.,
+            end: 0.,
+            quote: "clean water".into(),
+            cue_text: "We take clean water for granted.".into(),
+        },
+        "clean water = 干净的水",
+    );
+    annotations::save(&lib, &take_phrase)?;
+    annotations::save(&lib, &clean_phrase)?;
+    let card_annotations = annotations::list(&lib, annotations::CARD, &card_note_target)?;
+    ensure!(
+        card_annotations.len() == 2
+            && card_annotations
+                .iter()
+                .any(|annotation| annotation.quote == "take for granted"),
+        "闪卡短语批注未按卡片保存"
+    );
+    let word_target = annotations::card_target_id("word", "card-1");
+    let word_phrase = Annotation::new(
+        annotations::CARD,
+        &word_target,
+        &Anchor {
+            start: 0.,
+            end: 0.,
+            quote: "take".into(),
+            cue_text: "take".into(),
+        },
+        "同一 ID 但不同卡类型应隔离",
+    );
+    annotations::save(&lib, &word_phrase)?;
+    ensure!(
+        annotations::list(&lib, annotations::CARD, &card_note_target)?.len() == 2
+            && annotations::list(&lib, annotations::CARD, &word_target)?.len() == 1
+            && annotations::list(&lib, annotations::CARD, &word_target)?[0].id == word_phrase.id,
+        "不同闪卡的批注互相串数据"
+    );
+    let mut edited_phrase = take_phrase.clone();
+    edited_phrase.note = "把……视为理所当然；常用搭配".into();
+    edited_phrase.updated_at = data::now();
+    annotations::save(&lib, &edited_phrase)?;
+    ensure!(
+        annotations::list(&lib, annotations::CARD, &card_note_target)?
+            .iter()
+            .any(|annotation| annotation.note.contains("常用搭配")),
+        "闪卡短语批注编辑未落库"
+    );
+    annotations::delete(&lib, &clean_phrase.id)?;
+    ensure!(
+        annotations::list(&lib, annotations::CARD, &card_note_target)?.len() == 1,
+        "闪卡短语批注删除未生效"
+    );
+    results.push(json!({"workflow":"闪卡短语批注增删改与按卡隔离","passed":true}));
+
+    // 10. Corrupt rows must not hide healthy notes or abort restore.
+    {
+        let db = lib.db()?;
+        db.execute(
+            "INSERT INTO ai_records(id, kind, payload, created_at)
+             VALUES(?1, ?2, '{not json', '2026-12-10 00:00:00')",
+            rusqlite::params![
+                format!(
+                    "card-note:{}",
+                    annotations::card_target_id("sentence", "corrupt-card")
+                ),
+                annotations::CARD_NOTE_KIND
+            ],
+        )?;
+        db.execute(
+            "INSERT INTO ai_records(id, kind, payload, created_at)
+             VALUES('annotation:card-corrupt', ?1, ?2, '2026-12-10 00:00:00')",
+            rusqlite::params![
+                KIND,
+                json!({
+                    "target_kind": annotations::CARD,
+                    "target_id": card_note_target,
+                    "id": "card-corrupt",
+                })
+                .to_string()
+            ],
+        )?;
+    }
+    ensure!(
+        annotations::load_card_note(&lib, "sentence", "corrupt-card")?.is_empty(),
+        "损坏的整卡笔记不应导致崩溃或脏内容"
+    );
+    ensure!(
+        annotations::list(&lib, annotations::CARD, &card_note_target)?.len() == 1,
+        "单条损坏的闪卡批注不应连坐同卡正常批注"
+    );
+    annotations::save_card_note(&lib, "sentence", "corrupt-card", "覆盖损坏记录")?;
+    ensure!(
+        annotations::load_card_note(&lib, "sentence", "corrupt-card")? == "覆盖损坏记录",
+        "损坏的整卡笔记记录应可被正常保存覆盖"
+    );
+    results.push(json!({"workflow":"闪卡笔记与批注损坏 JSON 容错","passed":true}));
+
+    // 11. Clipboard Markdown covers front, back, whole-card note and phrases.
+    let card_markdown = annotations::export_card_markdown(
+        "We take clean water for granted.",
+        "我们把干净的水视为理所当然。",
+        "助记：take for granted = 认为理所当然",
+        &annotations::list(&lib, annotations::CARD, &card_note_target)?,
+        UiLang::Zh,
+    );
+    for expected in [
+        "# 闪卡笔记",
+        "## 原文",
+        "We take clean water for granted.",
+        "## 释义",
+        "我们把干净的水视为理所当然。",
+        "## 整卡笔记",
+        "take for granted = 认为理所当然",
+        "## 短语批注",
+        "**take for granted**",
+        "常用搭配",
+    ] {
+        ensure!(
+            card_markdown.contains(expected),
+            "闪卡 Markdown 缺少内容：{expected}"
+        );
+    }
+    let spanish_cards = annotations::export_card_markdown(
+        "We take clean water for granted.",
+        "我们把干净的水视为理所当然。",
+        "助记",
+        &annotations::list(&lib, annotations::CARD, &card_note_target)?,
+        UiLang::Es,
+    );
+    ensure!(
+        spanish_cards.contains("# Notas de la tarjeta")
+            && spanish_cards.contains("## Texto original")
+            && spanish_cards.contains("## Notas de expresiones"),
+        "西班牙语闪卡 Markdown 标题错误"
+    );
+    results.push(json!({"workflow":"闪卡笔记与批注 Markdown 导出","passed":true}));
+
+    // 12. ZIP backup + restore keeps both card notes and phrase annotations.
+    let card_archive = root.join("card-notes-backup.zip");
+    backup::export_local(&lib, &card_archive)?;
+    let card_restored = Library::open(root.join("card-notes-restored"))?;
+    backup::import_local(&card_restored, &card_archive)?;
+    ensure!(
+        annotations::load_card_note(&card_restored, "sentence", "card-1")? == "再次记录"
+            && annotations::load_card_note(&card_restored, "sentence", "corrupt-card")?
+                == "覆盖损坏记录",
+        "ZIP 恢复后整卡笔记不完整"
+    );
+    let restored_card_annotations =
+        annotations::list(&card_restored, annotations::CARD, &card_note_target)?;
+    ensure!(
+        restored_card_annotations.len() == 1
+            && restored_card_annotations[0].quote == "take for granted"
+            && restored_card_annotations[0].note.contains("常用搭配")
+            && annotations::list(&card_restored, annotations::CARD, &word_target)?.len() == 1,
+        "ZIP 恢复后闪卡短语批注不完整或串卡"
+    );
+    results.push(json!({
+        "workflow":"ZIP 备份恢复保留闪卡整卡笔记与短语批注",
+        "passed":true,
+        "archive":card_archive
+    }));
+
     Ok(())
 }

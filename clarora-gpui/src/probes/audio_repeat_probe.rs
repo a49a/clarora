@@ -593,7 +593,7 @@ impl Probe {
             self.current_card_stage,
             self.eof_stage
         );
-        app.poll_data(cx);
+        app.poll_data(window, cx);
         app.media.poll();
         app.poll_audio_sentence_repeat();
         let state = app.media.player.snapshot();

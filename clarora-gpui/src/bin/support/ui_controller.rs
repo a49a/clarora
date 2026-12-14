@@ -11,7 +11,7 @@ use std::{
 
 /// Flashcard keys run independently from video timing and external services.
 pub fn flashcard(root: &Path, results: &mut Vec<Value>) -> Result<()> {
-    let workflow = "闪卡空格翻面/R 重播范围/文字焦点/输入隔离与随便学学";
+    let workflow = "闪卡空格翻面/R 重播范围/文字焦点/笔记输入隔离与随便学学";
     if !fixtures::require_macos_gui(workflow, results) {
         return Ok(());
     }

@@ -217,6 +217,7 @@ struct AppView {
     video: app_state::VideoState,
     video_progress: video_progress::Progress,
     audio: app_state::AudioState,
+    card_notes: app_state::CardNotesState,
     sentences: sentence_search_ui::State,
     writing: Option<Entity<writing_ui::WritingView>>,
     tts: app_state::TtsState,
@@ -360,6 +361,7 @@ impl AppView {
             video: app_state::VideoState::new(cx),
             video_progress,
             audio: app_state::AudioState::new(&lib),
+            card_notes: app_state::CardNotesState::default(),
             sentences: Default::default(),
             timer_chimes: timer_chimes::Chimes::new(lib.root.join("cache/timer-chimes")),
             rendered_images: Default::default(),
@@ -492,6 +494,39 @@ impl AppView {
                     })
                 {
                     this.handle(Action::AudioAnnotationSave, window, cx);
+                }
+            },
+        ));
+        this.card_notes.subscription = Some(cx.subscribe_in(
+            &this.inputs[crate::InputKey::CardNote],
+            window,
+            |this, input, event, window, cx| {
+                if matches!(event, InputEvent::PressEnter { secondary: true })
+                    && this.card_notes.open
+                    && this.current_card().is_some()
+                    && !input.update(cx, |state, cx| {
+                        state.marked_text_range(window, cx).is_some()
+                    })
+                {
+                    this.handle(Action::CardNoteSave, window, cx);
+                }
+            },
+        ));
+        this.assistant.question_subscription = Some(cx.subscribe_in(
+            &this.inputs[crate::InputKey::Question],
+            window,
+            |this, input, event, window, cx| {
+                // Cmd/Ctrl+Enter stays "send question"; AskAi is now scoped to
+                // the Clarora context so inputs can own secondary-enter.
+                if matches!(event, InputEvent::PressEnter { secondary: true })
+                    && !input.update(cx, |state, cx| {
+                        state.marked_text_range(window, cx).is_some()
+                    })
+                {
+                    if !this.assistant.enabled {
+                        this.open_assistant(window, cx);
+                    }
+                    this.handle(Action::Chat, window, cx);
                 }
             },
         ));
@@ -1577,6 +1612,7 @@ impl AppView {
                         | Action::AudioCopySubtitle(..)
                         | Action::AudioBlindRevealCue(..)
                         | Action::AudioBlindHide
+                        | Action::CardNoteToggle
                 ) {
                     cx.stop_propagation();
                 }
@@ -2052,8 +2088,8 @@ fn main() -> Result<()> {
                 KeyBinding::new("ctrl-shift-l", QuoteSelectedText, None),
                 KeyBinding::new("cmd-shift-i", ToggleFloatingWindow, None),
                 KeyBinding::new("ctrl-shift-i", ToggleFloatingWindow, None),
-                KeyBinding::new("cmd-enter", AskAi, None),
-                KeyBinding::new("ctrl-enter", AskAi, None),
+                KeyBinding::new("cmd-enter", AskAi, Some("Clarora")),
+                KeyBinding::new("ctrl-enter", AskAi, Some("Clarora")),
                 KeyBinding::new("cmd-n", NewChat, None),
                 KeyBinding::new("ctrl-n", NewChat, None),
                 KeyBinding::new("cmd-right", Forward, None),

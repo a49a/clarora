@@ -17,6 +17,14 @@ pub(super) enum Command {
     SaveEditedCard,
     Favorite,
     Suspend(bool),
+    CardNoteToggle,
+    CardNoteSave,
+    CardNoteCopy,
+    CardAnnotationAdd,
+    CardAnnotationEdit(String),
+    CardAnnotationCancel,
+    CardAnnotationSave,
+    CardAnnotationDelete(String),
 }
 impl Command {
     pub(super) fn effects(&self, app: &AppView) -> Effects {
@@ -36,6 +44,12 @@ impl Command {
                         | Command::Filter(..)
                         | Command::Favorite
                         | Command::SaveSentence
+                        | Command::CardNoteToggle
+                        | Command::CardNoteSave
+                        | Command::CardNoteCopy
+                        | Command::CardAnnotationCancel
+                        | Command::CardAnnotationSave
+                        | Command::CardAnnotationDelete(..)
                 )),
             ..Effects::default()
         }
@@ -87,6 +101,7 @@ impl Command {
                 app.revealed = false;
                 app.editing = None;
                 app.page_scroll.set_offset(Point::default());
+                app.reset_card_notes(window, cx);
                 // The new scope's cards are not loaded yet. Resume its saved
                 // place after the matching snapshot arrives.
                 app.restore_flashcard_position = app.page == "flashcard";
@@ -123,6 +138,7 @@ impl Command {
                 app.revealed = false;
                 app.editing = None;
                 app.page_scroll.set_offset(Point::default());
+                app.reset_card_notes(window, cx);
                 app.handle(Action::Page("flashcard".into()), window, cx);
                 app.restore_flashcard_position = false;
                 app.loads.play_pending = true;
@@ -145,6 +161,7 @@ impl Command {
                 app.revealed = false;
                 app.editing = None;
                 app.page_scroll.set_offset(Point::default());
+                app.reset_card_notes(window, cx);
                 if app.page == "flashcard" {
                     // Restore this category's own place once its cards load.
                     app.restore_flashcard_position = true;
@@ -207,6 +224,8 @@ impl Command {
                     app.revealed = false;
                     app.save_flashcard_position()?;
                     app.play_card();
+                    // Notes follow the card identity, not the list position.
+                    app.sync_card_notes(window, cx);
                 }
             }
 
@@ -221,6 +240,7 @@ impl Command {
                 app.revealed = false;
                 app.save_flashcard_position()?;
                 app.play_card();
+                app.sync_card_notes(window, cx);
             }
 
             Command::Grade(grade) => {
@@ -238,6 +258,7 @@ impl Command {
                 app.revealed = false;
                 app.save_flashcard_position()?;
                 app.play_card();
+                app.sync_card_notes(window, cx);
             }
 
             Command::EditCard => {
@@ -325,6 +346,191 @@ impl Command {
                     app.media.preloaded_index = None;
                     app.report_status(FeedbackKind::Info, "已取消收藏".into());
                 }
+            }
+
+            Command::CardNoteToggle => {
+                ensure!(
+                    matches!(app.page.as_str(), "flashcard" | "discover"),
+                    "请先打开闪卡"
+                );
+                if app.card_notes.open {
+                    app.card_notes.open = false;
+                    app.card_notes.adding_annotation = false;
+                    app.card_notes.editing_annotation = None;
+                    app.clear_card_annotation_form(window, cx);
+                } else {
+                    ensure!(app.current_card().is_some(), "当前没有闪卡");
+                    app.reload_card_notes(window, cx);
+                    app.card_notes.open = true;
+                }
+            }
+
+            Command::CardNoteSave => {
+                let card = app.current_card().context("当前没有闪卡")?;
+                let note = app.value(crate::InputKey::CardNote, cx);
+                clarora_gpui::annotations::save_card_note(&app.lib, &card.kind, &card.id, &note)?;
+                let note = note.trim().to_string();
+                app.card_notes.loaded_target = Some(clarora_gpui::annotations::card_target_id(
+                    &card.kind, &card.id,
+                ));
+                app.card_notes.note = note.clone();
+                app.set(crate::InputKey::CardNote, note.clone(), window, cx);
+                window.focus(&app.focus);
+                app.report_status(
+                    FeedbackKind::Info,
+                    if note.is_empty() {
+                        "已清空本卡笔记".into()
+                    } else {
+                        "本卡笔记已保存".into()
+                    },
+                );
+            }
+
+            Command::CardNoteCopy => {
+                let card = app.current_card().context("当前没有闪卡")?;
+                let note = if app.card_notes.open {
+                    app.value(crate::InputKey::CardNote, cx)
+                } else {
+                    app.card_notes.note.clone()
+                };
+                let body = clarora_gpui::annotations::export_card_markdown(
+                    &card.front,
+                    &card.back,
+                    &note,
+                    &app.card_notes.annotations,
+                    app.ui_lang,
+                );
+                cx.write_to_clipboard(ClipboardItem::new_string(body));
+                app.report_status(FeedbackKind::Info, "已复制本卡笔记与批注 Markdown".into());
+            }
+
+            Command::CardAnnotationAdd => {
+                let card = app.current_card().context("当前没有闪卡")?;
+                let target = clarora_gpui::annotations::card_target_id(&card.kind, &card.id);
+                if app.card_notes.loaded_target.as_deref() != Some(target.as_str()) {
+                    app.sync_card_notes(window, cx);
+                }
+                if app.card_notes.adding_annotation && app.card_notes.editing_annotation.is_none() {
+                    // Second press collapses the inline form without saving.
+                    app.card_notes.adding_annotation = false;
+                    app.clear_card_annotation_form(window, cx);
+                    window.focus(&app.focus);
+                    return Ok(());
+                }
+                app.card_notes.open = true;
+                app.card_notes.adding_annotation = true;
+                app.card_notes.editing_annotation = None;
+                app.clear_card_annotation_form(window, cx);
+                let focus = app.inputs[crate::InputKey::CardAnnotationQuote]
+                    .read(cx)
+                    .focus_handle(cx);
+                window.focus(&focus);
+            }
+
+            Command::CardAnnotationEdit(id) => {
+                let card = app.current_card().context("当前没有闪卡")?;
+                let target = clarora_gpui::annotations::card_target_id(&card.kind, &card.id);
+                if app.card_notes.loaded_target.as_deref() != Some(target.as_str()) {
+                    app.sync_card_notes(window, cx);
+                }
+                let annotation = app
+                    .card_notes
+                    .annotations
+                    .iter()
+                    .find(|annotation| annotation.id == id)
+                    .cloned()
+                    .context("批注已不存在；请重新添加")?;
+                app.card_notes.open = true;
+                app.card_notes.adding_annotation = true;
+                app.card_notes.editing_annotation = Some(annotation.id.clone());
+                app.set(
+                    crate::InputKey::CardAnnotationQuote,
+                    annotation.quote,
+                    window,
+                    cx,
+                );
+                app.set(
+                    crate::InputKey::CardAnnotationNote,
+                    annotation.note,
+                    window,
+                    cx,
+                );
+                let focus = app.inputs[crate::InputKey::CardAnnotationQuote]
+                    .read(cx)
+                    .focus_handle(cx);
+                window.focus(&focus);
+            }
+
+            Command::CardAnnotationCancel => {
+                app.card_notes.adding_annotation = false;
+                app.card_notes.editing_annotation = None;
+                app.clear_card_annotation_form(window, cx);
+                window.focus(&app.focus);
+            }
+
+            Command::CardAnnotationSave => {
+                let card = app.current_card().context("当前没有闪卡")?;
+                let target = clarora_gpui::annotations::card_target_id(&card.kind, &card.id);
+                ensure!(
+                    app.card_notes.loaded_target.as_deref() == Some(target.as_str()),
+                    "卡片已切换，请重新编辑批注"
+                );
+                let quote = app
+                    .value(crate::InputKey::CardAnnotationQuote, cx)
+                    .trim()
+                    .to_string();
+                let note = app
+                    .value(crate::InputKey::CardAnnotationNote, cx)
+                    .trim()
+                    .to_string();
+                ensure!(!quote.is_empty(), "请填写重点短语或词块");
+                ensure!(!note.is_empty(), "请填写这条短语的批注");
+                let mut annotation = match app.card_notes.editing_annotation.clone() {
+                    Some(id) => app
+                        .card_notes
+                        .annotations
+                        .iter()
+                        .find(|annotation| annotation.id == id)
+                        .cloned()
+                        .context("批注已不存在；请重新添加")?,
+                    None => clarora_gpui::annotations::Annotation::new(
+                        clarora_gpui::annotations::CARD,
+                        &target,
+                        &clarora_gpui::annotations::Anchor {
+                            start: 0.,
+                            end: 0.,
+                            quote: quote.clone(),
+                            cue_text: card.front.trim().into(),
+                        },
+                        &note,
+                    ),
+                };
+                annotation.target_kind = clarora_gpui::annotations::CARD.into();
+                annotation.target_id = target;
+                annotation.start = 0.;
+                annotation.end = 0.;
+                annotation.quote = quote;
+                annotation.note = note;
+                annotation.updated_at = clarora_gpui::data::now();
+                clarora_gpui::annotations::save(&app.lib, &annotation)?;
+                app.card_notes.adding_annotation = false;
+                app.card_notes.editing_annotation = None;
+                app.clear_card_annotation_form(window, cx);
+                app.reload_card_annotations();
+                window.focus(&app.focus);
+                app.report_status(FeedbackKind::Info, "短语批注已保存".into());
+            }
+
+            Command::CardAnnotationDelete(id) => {
+                clarora_gpui::annotations::delete(&app.lib, &id)?;
+                if app.card_notes.editing_annotation.as_deref() == Some(id.as_str()) {
+                    app.card_notes.adding_annotation = false;
+                    app.card_notes.editing_annotation = None;
+                    app.clear_card_annotation_form(window, cx);
+                }
+                app.reload_card_annotations();
+                window.focus(&app.focus);
+                app.report_status(FeedbackKind::Info, "短语批注已删除".into());
             }
 
             Command::Suspend(suspend) => {

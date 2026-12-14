@@ -14,6 +14,9 @@ pub(crate) enum InputKey {
     LibraryName,
     AudioNote,
     AudioAnnotation,
+    CardNote,
+    CardAnnotationQuote,
+    CardAnnotationNote,
     LibraryAudioName,
     Group,
     VideoGroupName,
@@ -56,13 +59,16 @@ pub(crate) enum InputKey {
 }
 
 impl InputKey {
-    const ALL: [Self; 45] = [
+    const ALL: [Self; 48] = [
         Self::Search,
         Self::LibrarySearch,
         Self::LibraryGroups,
         Self::LibraryName,
         Self::AudioNote,
         Self::AudioAnnotation,
+        Self::CardNote,
+        Self::CardAnnotationQuote,
+        Self::CardAnnotationNote,
         Self::LibraryAudioName,
         Self::Group,
         Self::VideoGroupName,
@@ -130,6 +136,30 @@ impl InputKey {
                     "Escribe una nota. Intro para guardar",
                 ),
                 false,
+                false,
+            ),
+            Self::CardNote => (
+                ui.text(
+                    "记下助记法、用法、例句或易错点…",
+                    "Anota reglas, ejemplos o errores comunes…",
+                ),
+                true,
+                false,
+            ),
+            Self::CardAnnotationQuote => (
+                ui.text(
+                    "重点短语或词块（如 take for granted）",
+                    "Frase o expresión clave…",
+                ),
+                false,
+                false,
+            ),
+            Self::CardAnnotationNote => (
+                ui.text(
+                    "这条短语的批注或记忆提示…",
+                    "Nota o pista para esta expresión…",
+                ),
+                true,
                 false,
             ),
             Self::LibraryAudioName => (ui.text("音频名称", "Nombre del audio"), false, false),
@@ -315,6 +345,8 @@ impl AppInputs {
                         input = input.multi_line(true).rows(3).soft_wrap(true);
                     } else if key == InputKey::AudioNote {
                         input = input.multi_line(true).rows(5);
+                    } else if key == InputKey::CardNote {
+                        input = input.multi_line(true).rows(4).soft_wrap(true);
                     } else if multi {
                         input = input.multi_line(true).rows(3);
                     }

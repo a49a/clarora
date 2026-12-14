@@ -19,6 +19,150 @@ use std::{collections::BTreeMap, collections::HashMap, ops::Range};
 
 pub const KIND: &str = "media_annotations";
 pub const AUDIO: &str = "audio";
+/// Flashcard targets reuse the same annotation table, so phrase notes get the
+/// same backup, cloud sync and restore path as audio annotations.
+pub const CARD: &str = "card";
+/// One whole-card note per flashcard, stored beside annotations in `ai_records`.
+pub const CARD_NOTE_KIND: &str = "card_note";
+
+/// Stable annotation/note target for one flashcard; no timestamps because a
+/// card phrase has no timeline position.
+pub fn card_target_id(card_kind: &str, card_id: &str) -> String {
+    format!("{card_kind}:{card_id}")
+}
+
+fn card_note_id(card_kind: &str, card_id: &str) -> String {
+    format!("card-note:{card_kind}:{card_id}")
+}
+
+/// Read the whole-card note. Missing, empty and corrupt rows all read as an
+/// empty note so a broken backup can never stop the review page from opening.
+pub fn load_card_note(lib: &Library, card_kind: &str, card_id: &str) -> Result<String> {
+    if card_kind.trim().is_empty() || card_id.trim().is_empty() {
+        return Ok(String::new());
+    }
+    let rows = lib.rows(
+        "SELECT payload FROM ai_records WHERE id = ?1 AND kind = ?2",
+        &[
+            card_note_id(card_kind, card_id).into(),
+            CARD_NOTE_KIND.to_string().into(),
+        ],
+    )?;
+    let Some(row) = rows.first() else {
+        return Ok(String::new());
+    };
+    let payload = text(row, "payload");
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(&payload) else {
+        eprintln!("跳过损坏的整卡笔记记录：{payload}");
+        return Ok(String::new());
+    };
+    Ok(value
+        .get("content")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or_default()
+        .to_string())
+}
+
+/// Insert, update or delete one whole-card note. Blank notes remove the row so
+/// the table never keeps empty placeholder records.
+pub fn save_card_note(lib: &Library, card_kind: &str, card_id: &str, note: &str) -> Result<()> {
+    ensure!(
+        !card_kind.trim().is_empty() && !card_id.trim().is_empty(),
+        "卡片目标无效"
+    );
+    let id = card_note_id(card_kind, card_id);
+    let body = note.trim();
+    let mut db = lib.db()?;
+    let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    if body.is_empty() {
+        tx.execute(
+            "DELETE FROM ai_records WHERE id = ?1 AND kind = ?2",
+            params![id, CARD_NOTE_KIND],
+        )?;
+    } else {
+        let payload = json!({
+            "target_kind": card_kind,
+            "target_id": card_id,
+            "title": card_target_id(card_kind, card_id),
+            "content": body,
+        });
+        tx.execute(
+            "INSERT INTO ai_records(id, kind, payload, created_at)
+             VALUES(?1, ?2, ?3, ?4)
+             ON CONFLICT(id) DO UPDATE SET kind = excluded.kind, payload = excluded.payload",
+            params![id, CARD_NOTE_KIND, payload.to_string(), now()],
+        )?;
+    }
+    tx.commit()?;
+    Ok(())
+}
+
+/// Format one flashcard, its whole-card note and phrase annotations for the
+/// clipboard. Mirrors the audio note export so both feel like one feature.
+pub fn export_card_markdown(
+    front: &str,
+    back: &str,
+    card_note: &str,
+    annotations: &[Annotation],
+    ui: UiLang,
+) -> String {
+    let mut out = String::new();
+    let (title, front_label, back_label, note_label, annotation_label) = match ui {
+        UiLang::Zh => (
+            "# 闪卡笔记",
+            "## 原文",
+            "## 释义",
+            "## 整卡笔记",
+            "## 短语批注",
+        ),
+        UiLang::Es => (
+            "# Notas de la tarjeta",
+            "## Texto original",
+            "## Significado",
+            "## Nota de la tarjeta",
+            "## Notas de expresiones",
+        ),
+    };
+    out.push_str(title);
+    out.push_str("\n\n");
+    out.push_str(front_label);
+    out.push_str("\n\n");
+    let front = front.trim();
+    if front.is_empty() {
+        out.push_str(ui.text("（暂无原文）", "(Sin texto)"));
+    } else {
+        out.push_str(front);
+    }
+    out.push_str("\n\n");
+    out.push_str(back_label);
+    out.push_str("\n\n");
+    let back = back.trim();
+    if back.is_empty() {
+        out.push_str(ui.text("（暂无释义）", "(Sin significado)"));
+    } else {
+        out.push_str(back);
+    }
+    out.push_str("\n\n");
+    out.push_str(note_label);
+    out.push_str("\n\n");
+    let note = card_note.trim();
+    if note.is_empty() {
+        out.push_str(ui.text("（暂无笔记）", "(Sin nota)"));
+    } else {
+        out.push_str(note);
+    }
+    out.push_str("\n\n");
+    out.push_str(annotation_label);
+    out.push_str("\n\n");
+    if annotations.is_empty() {
+        out.push_str(ui.text("（暂无批注）", "(Sin notas)"));
+    }
+    for annotation in annotations {
+        let note = annotation.note.trim().replace('\n', " ");
+        out.push_str(&format!("- **{}** — {}\n", annotation.quote.trim(), note));
+    }
+    out
+}
 
 /// One note attached to a quoted span of a media transcript.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

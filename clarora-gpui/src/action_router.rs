@@ -52,6 +52,12 @@ impl AppView {
                 | Action::EditCard
                 | Action::Favorite
                 | Action::Play
+                | Action::CardNoteSave
+                | Action::CardNoteCopy
+                | Action::CardAnnotationAdd
+                | Action::CardAnnotationEdit(_)
+                | Action::CardAnnotationSave
+                | Action::CardAnnotationDelete(_)
         ) && matches!(self.page.as_str(), "discover" | "flashcard")
             && !self.cards_ready()
         {

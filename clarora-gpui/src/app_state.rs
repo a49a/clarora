@@ -29,6 +29,30 @@ pub(super) struct AnnotationEditor {
     pub(super) anchor: clarora_gpui::annotations::Anchor,
     pub(super) position: Option<Point<Pixels>>,
 }
+/// Cached notes for the visible flashcard. Rendering reads this state only;
+/// SQLite is touched when the card target changes or after an explicit save.
+#[derive(Default)]
+pub(super) struct CardNotesState {
+    /// Whether the note/annotation panel is expanded below the card.
+    pub(super) open: bool,
+    /// `card_target_id` that produced `note` and `annotations`.
+    pub(super) loaded_target: Option<String>,
+    pub(super) note: String,
+    pub(super) annotations: Vec<clarora_gpui::annotations::Annotation>,
+    /// Annotation being edited; `None` while creating a new one.
+    pub(super) editing_annotation: Option<String>,
+    /// Whether the inline add/edit form is visible.
+    pub(super) adding_annotation: bool,
+    /// Saves the note on Cmd/Ctrl+Enter while its input owns focus.
+    pub(super) subscription: Option<Subscription>,
+}
+impl CardNotesState {
+    /// A card counts once for its whole-card note plus every phrase annotation.
+    pub(super) fn count(&self) -> usize {
+        usize::from(!self.note.trim().is_empty()) + self.annotations.len()
+    }
+}
+
 pub(super) struct AudioState {
     pub(super) library: audio_library::State,
     pub(super) rename_subscription: Option<Subscription>,

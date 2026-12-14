@@ -9,6 +9,10 @@
 // - Replay starts at zero, overruns the clip end, changes the card, or flips its answer.
 // - A paused/ended clip cannot restart; input/modified/held R unexpectedly restarts it.
 // - A card without media restarts the old player; temporary fixture survives restoration.
+// Notes failure scenarios specified before adding notes acceptance:
+// - Space/R/digits/arrows typed into the card note input flip, replay or grade.
+// - Collapsing the note panel leaves keyboard focus in a removed input.
+// - Opening the panel changes the selected card or resets its revealed face.
 use crate::*;
 use std::sync::{Mutex, OnceLock};
 
@@ -56,6 +60,7 @@ pub(crate) struct Flow {
     paused_replay_started: Option<Instant>,
     original_rate: f64,
     original_repeat: PlaybackMode,
+    note_cards: usize,
 }
 impl Flow {
     pub(crate) fn new(out: &Path) -> Self {
@@ -81,6 +86,7 @@ impl Flow {
             paused_replay_started: None,
             original_rate: 1.,
             original_repeat: PlaybackMode::Normal,
+            note_cards: 0,
         }
     }
     pub(crate) fn cases(&self) -> Vec<Value> {
@@ -663,8 +669,117 @@ impl Flow {
                     "chat_context":app.chat.context,
                     "requested_context":app.chat.requested_context()
                 }));
+                // Card note input must own Space/R/digits/arrows while the
+                // panel is open, then return those shortcuts after collapse.
+                let card = app.current_card().unwrap();
+                self.replay_card = card.id.clone();
+                self.replay_index = app.index;
+                self.replay_revealed = app.revealed;
+                self.note_cards = app.cards.len();
+                let state = app.media.player.snapshot();
+                self.replay_revision = state.load_revision;
+                self.paused_position = state.position;
+                let target = clarora_gpui::annotations::card_target_id(&card.kind, &card.id);
+                app.handle(Action::CardNoteToggle, window, cx);
+                ensure!(
+                    app.card_notes.open
+                        && app.card_notes.loaded_target.as_deref() == Some(target.as_str()),
+                    "note panel did not load the visible card"
+                );
+                ensure!(
+                    app.current_card()
+                        .is_some_and(|card| card.id == self.replay_card)
+                        && app.index == self.replay_index
+                        && app.revealed == self.replay_revealed,
+                    "opening notes changed the selected card or face"
+                );
+                app.set(crate::InputKey::CardNote, "", window, cx);
+                let focus = app.inputs[crate::InputKey::CardNote]
+                    .read(cx)
+                    .focus_handle(cx);
+                window.focus(&focus);
+                Self::keys(window, cx, &["space", "r", "1", "2", "3", "left", "right"]);
+            }
+            30 => {
+                if !self.settled() {
+                    return Ok(false);
+                }
+                let typed = app.value(crate::InputKey::CardNote, cx);
+                let state = app.media.player.snapshot();
+                ensure!(
+                    typed == " r123"
+                        && app
+                            .current_card()
+                            .is_some_and(|card| card.id == self.replay_card)
+                        && app.index == self.replay_index
+                        && app.revealed == self.replay_revealed
+                        && app.cards.len() == self.note_cards
+                        && state.load_revision == self.replay_revision
+                        && (state.position - self.paused_position).abs() < 0.1,
+                    "Space/R/digits/arrows in the note input flipped, graded or replayed"
+                );
+                self.note("note input keeps Space, R, digits and arrows as text without flipping or grading");
+                // The typed draft is not saved yet; only its input text changed.
+                ensure!(
+                    app.card_notes.note != " r123",
+                    "typing in the note input mutated the saved note"
+                );
+                Self::keys(window, cx, &["cmd-enter"]);
+            }
+            31 => {
+                if !self.settled() {
+                    return Ok(false);
+                }
+                let card = app.current_card().context("note save lost the card")?;
+                let stored =
+                    clarora_gpui::annotations::load_card_note(&app.lib, &card.kind, &card.id)?;
+                ensure!(
+                    app.card_notes.note == "r123"
+                        && stored == "r123"
+                        && app.assistant_open == self.assistant_open,
+                    "Cmd+Enter in the note input did not save the trimmed note or opened the assistant: cache={:?}, stored={:?}, assistant={}",
+                    app.card_notes.note,
+                    stored,
+                    app.assistant_open
+                );
+                ensure!(
+                    window.focused(cx) == Some(app.focus.clone()),
+                    "saving the note did not return focus to the flashcard"
+                );
+                self.note("Cmd+Enter saves the whole-card note and returns stimulus focus");
+                // Emptying the input deletes the row instead of keeping a blank note.
+                app.set(crate::InputKey::CardNote, "", window, cx);
+                app.handle(Action::CardNoteSave, window, cx);
+                ensure!(
+                    clarora_gpui::annotations::load_card_note(&app.lib, &card.kind, &card.id)?
+                        .is_empty()
+                        && app.card_notes.note.is_empty(),
+                    "saving an empty note did not delete the stored row"
+                );
+                self.note("saving an empty note removes the stored row");
+                app.handle(Action::CardNoteToggle, window, cx);
+                ensure!(
+                    !app.card_notes.open && window.focused(cx) == Some(app.focus.clone()),
+                    "collapsing notes did not return focus to the flashcard"
+                );
+                self.note("collapsing the note panel returns keyboard to the flashcard");
+                Self::keys(window, cx, &["space"]);
+            }
+            32 => {
+                if !self.settled() {
+                    return Ok(false);
+                }
+                ensure!(
+                    app.revealed
+                        && app
+                            .current_card()
+                            .is_some_and(|card| card.id == self.replay_card)
+                        && app.index == self.replay_index,
+                    "Space did not flip after the note panel collapsed"
+                );
+                self.note("Space flips again after notes close");
                 self.report(true, None)?;
-                self.stage = 30;
+                self.stage = 33;
                 return Ok(true);
             }
             _ => return Ok(true),
