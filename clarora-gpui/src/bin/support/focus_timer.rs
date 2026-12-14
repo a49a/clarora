@@ -555,6 +555,66 @@ pub fn run(root: &Path, results: &mut Vec<Value>) -> Result<()> {
         "hourly focus matrix: minute positions, pause gaps, midnight, 04:00, and overlaps"
     ));
 
+    // Continuous focus must stay one block across an hour boundary. A real
+    // 20:27–21:08 stretch is stored as two adjacent segments (0ms gap) and must
+    // still total 41 minutes; a five-minute pause keeps two separate blocks.
+    let carry_start = local_ms(2026, 12, 14, 20, 27);
+    let carry_split = local_ms(2026, 12, 14, 21, 0);
+    let carry_end = local_ms(2026, 12, 14, 21, 8);
+    let focus_segment = |id: &str, from: u64, to: u64| focus_periods::Segment {
+        id: id.into(),
+        round_id: "continuous-round".into(),
+        kind: focus_periods::FOCUS.into(),
+        started_ms: from,
+        ended_ms: Some(to),
+        checkpoint_ms: to,
+    };
+    let contiguous = [
+        focus_segment("carry-a", carry_start, carry_split),
+        focus_segment("carry-b", carry_split, carry_end),
+    ];
+    let carry_blocks =
+        focus_periods::continuous_focus_blocks(&contiguous, "2026-12-14", carry_end + MINUTE);
+    ensure!(
+        carry_blocks.len() == 1
+            && carry_blocks[0].start_ms == carry_start
+            && carry_blocks[0].end_ms == carry_end
+            && carry_blocks[0].duration_ms == 41 * MINUTE
+            && !carry_blocks[0].ongoing,
+        "continuous focus across 21:00 was split or mis-measured: {carry_blocks:?}"
+    );
+    let carry_hour = focus_periods::continuous_focus_in_hour(
+        &carry_blocks,
+        local_ms(2026, 12, 14, 20, 0),
+        local_ms(2026, 12, 14, 21, 0),
+    );
+    ensure!(
+        carry_hour.len() == 1
+            && carry_hour[0].start_ms == carry_start
+            && carry_hour[0].end_ms == carry_end,
+        "the 20:00 hour returned a clipped block instead of the whole stretch"
+    );
+    let paused_start = local_ms(2026, 12, 14, 21, 5);
+    let separated = [
+        focus_segment("gap-a", carry_start, carry_split),
+        focus_segment("gap-b", paused_start, carry_end),
+    ];
+    let separated_blocks =
+        focus_periods::continuous_focus_blocks(&separated, "2026-12-14", carry_end + MINUTE);
+    ensure!(
+        separated_blocks.len() == 2
+            && separated_blocks[0].start_ms == carry_start
+            && separated_blocks[0].end_ms == carry_split
+            && separated_blocks[0].duration_ms == 33 * MINUTE
+            && separated_blocks[1].start_ms == paused_start
+            && separated_blocks[1].end_ms == carry_end
+            && separated_blocks[1].duration_ms == 3 * MINUTE,
+        "a five-minute pause was merged into one continuous block: {separated_blocks:?}"
+    );
+    cases.push(json!(
+        "continuous focus 20:27–21:08 stays one 41-minute block across the hour boundary; a five-minute pause keeps two blocks"
+    ));
+
     let utc_ms = |year, month, day, hour, minute| {
         chrono::Utc
             .with_ymd_and_hms(year, month, day, hour, minute, 0)

@@ -229,6 +229,65 @@ pub fn clip_to_day(segment: &Segment, day: &str, now: u64) -> Option<DaySegment>
     })
 }
 
+/// A maximal run of focus inside one study day. Overlapping or adjacent
+/// segments (a gap of at most one second) are merged so a stretch that crosses
+/// an hour boundary stays one block for both display and duration totals.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ContinuousFocus {
+    pub start_ms: u64,
+    pub end_ms: u64,
+    pub duration_ms: u64,
+    pub ongoing: bool,
+}
+
+/// Merge overlapping or adjacent focus segments within one study day
+/// (gap <= 1000ms) so a continuous focus stretch across an hour boundary is
+/// never split into separate hourly pieces.
+pub fn continuous_focus_blocks(
+    segments: &[Segment],
+    day: &str,
+    now_ms: u64,
+) -> Vec<ContinuousFocus> {
+    let mut focus = segments
+        .iter()
+        .filter(|segment| segment.is_focus())
+        .filter_map(|segment| clip_to_day(segment, day, now_ms))
+        .map(|view| (view.start_ms, view.end_ms, view.ongoing))
+        .collect::<Vec<_>>();
+    focus.sort_unstable_by_key(|(start, end, _)| (*start, *end));
+    let mut blocks: Vec<ContinuousFocus> = Vec::with_capacity(focus.len());
+    for (start, end, ongoing) in focus {
+        if let Some(block) = blocks.last_mut()
+            && start <= block.end_ms.saturating_add(1_000)
+        {
+            block.end_ms = block.end_ms.max(end);
+            block.duration_ms = block.end_ms - block.start_ms;
+            block.ongoing |= ongoing;
+        } else {
+            blocks.push(ContinuousFocus {
+                start_ms: start,
+                end_ms: end,
+                duration_ms: end - start,
+                ongoing,
+            });
+        }
+    }
+    blocks
+}
+
+/// Continuous focus blocks that overlap the given hour. Each returned block is
+/// the whole stretch, not a clipped hourly slice.
+pub fn continuous_focus_in_hour(
+    blocks: &[ContinuousFocus],
+    hour_start_ms: u64,
+    hour_end_ms: u64,
+) -> Vec<&ContinuousFocus> {
+    blocks
+        .iter()
+        .filter(|block| block.start_ms < hour_end_ms && block.end_ms > hour_start_ms)
+        .collect()
+}
+
 pub const CLOCK_HOUR_MS: u64 = 3_600_000;
 
 #[derive(Default)]
