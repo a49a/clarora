@@ -18,6 +18,7 @@ scenarios! {ENTRIES; output,args,results;
     "--task-lifecycle-native-only",0,0 => {task_lifecycle_native::run(output,results)},
     "--task-runtime-only",0,0 => {task_runtime::run(output,results)},
     "--full",0,0 => { super::run(output,results) },
+    "--fast",0,0 => { super::run_fast(output,results) },
     "--list-scenarios",0,0 => {
         fs::write(output.join("scenario-catalog.json"),serde_json::to_vec_pretty(&catalogue())?)?;
         results.push(json!({"workflow":"E2E场景目录","passed":true}));Ok(())
@@ -298,7 +299,7 @@ backup_progress_native::run(output, results)
     },
     "--reliability-only",0,0 => {
 let lib = Library::open(output.join(format!("reliability-{}", data::id())))?;
-        reliability(&lib, results)
+        reliability(&lib, results, true)
     },
     "--history-properties-only",0,0 => {
 history_properties::run(output, results)

@@ -393,36 +393,58 @@ fn mock_ai() -> Result<(String, Arc<AtomicBool>, thread::JoinHandle<Vec<String>>
     });
     Ok((address, stop, handle))
 }
-fn reliability(lib: &Library, results: &mut Vec<Value>) -> Result<()> {
+fn reliability(lib: &Library, results: &mut Vec<Value>, full: bool) -> Result<()> {
     review_queue::run(lib, results)?;
-    ai_completion::run(lib, results)?;
+    if full {
+        ai_completion::run(lib, results)?;
+    }
     backup_cancel::run(lib, results)?;
     storage_errors::run(lib, results)?;
     backup_progress::run(lib, results)?;
-    backup_progress_native::run(&lib.root, results)?;
-    cloud_v3::run(lib, results)?;
+    if full {
+        backup_progress_native::run(&lib.root, results)?;
+        cloud_v3::run(lib, results)?;
+    }
     media_release::run(&lib.root, results)?;
     Ok(())
 }
 fn run(output: &Path, results: &mut Vec<Value>) -> Result<()> {
+    run_with_mode(output, results, true)
+}
+fn run_fast(output: &Path, results: &mut Vec<Value>) -> Result<()> {
+    run_with_mode(output, results, false)
+}
+fn run_with_mode(output: &Path, results: &mut Vec<Value>, full: bool) -> Result<()> {
     let root = output.join(format!("run-{}", data::id()));
     fs::create_dir_all(&root)?;
     task_runtime::run(&root, results)?;
-    task_lifecycle_native::run(&root, results)?;
+    if full {
+        task_lifecycle_native::run(&root, results)?;
+    }
     diagnostic_entry::run(&root, results)?;
-    diagnostic_entry::native(&root, results)?;
+    if full {
+        diagnostic_entry::native(&root, results)?;
+    }
     asr_models::run(&Library::open(root.join("asr-model-fixtures"))?, results)?;
     focus_timer::run(&root, results)?;
     focus_notes_images::run(&root, results)?;
     flashcard_resume::run(&root, results)?;
-    focus_mode_native::run(&root, results)?;
-    playback_session_native::run(&root, results)?;
-    ui_controller::chatgpt(&root, results)?;
-    gpu_memory::run(&root, results)?;
+    if full {
+        focus_mode_native::run(&root, results)?;
+        playback_session_native::run(&root, results)?;
+        ui_controller::chatgpt(&root, results)?;
+        gpu_memory::run(&root, results)?;
+    }
     history_properties::run(&root, results)?;
-    runtime_stability::run(&root, results, 32)?;
+    if full {
+        runtime_stability::run(&root, results, 32)?;
+    } else {
+        ui_smoke::run(&root, results)?;
+    }
     ui_controller::run(&root, results)?;
-    subtitle_workbench_native::run(&root, results)?;
+    if full {
+        subtitle_workbench_native::run(&root, results)?;
+    }
     let lib = Library::open(root.join("source"))?;
     #[cfg(debug_assertions)]
     chatgpt::run(&lib, results)?;
@@ -438,11 +460,13 @@ fn run(output: &Path, results: &mut Vec<Value>) -> Result<()> {
     view_data::run(&lib, results)?;
     playback_state::run(&lib, results)?;
     playback_session::run(&root, results)?;
-    video_repeat::run(&lib, results)?;
+    if full {
+        video_repeat::run(&lib, results)?;
+    }
     writing::run(&lib, results)?;
     speaking_groups::run(&root, results)?;
     study_plan::run(&root, results)?;
-    reliability(&lib, results)?;
+    reliability(&lib, results, full)?;
     lib.import_words("bright\t明亮的\ncalm - 平静的", "manual", false)?;
     ensure!(lib.list("words")?.len() == 2, "词条导入失败");
     let card = lib
@@ -651,12 +675,16 @@ fn run(output: &Path, results: &mut Vec<Value>) -> Result<()> {
     lib.import_audio(&group, &second)?;
     let selected = lib.list("listening_audios")?;
     audio_merge::run(&root, results)?;
-    audio_repeat_native::run(&root, results)?;
-    audio_boundary_native::run(&root, results)?;
-    assistant_latency_native::run(&root, results)?;
-    audio_remove_native::run(&root, results)?;
+    if full {
+        audio_repeat_native::run(&root, results)?;
+        audio_boundary_native::run(&root, results)?;
+        assistant_latency_native::run(&root, results)?;
+        audio_remove_native::run(&root, results)?;
+    }
     sentence_search::run(&root, results)?;
-    sentence_search_native::run(&root, results)?;
+    if full {
+        sentence_search_native::run(&root, results)?;
+    }
     audio_tools::merge(&lib, &selected, &group, &cancel)?;
     let joined = lib
         .list("listening_audios")?
@@ -725,7 +753,9 @@ fn run(output: &Path, results: &mut Vec<Value>) -> Result<()> {
     );
     results.push(json!({"workflow":"只读 RN 快照导入与跨表恢复失败事务回滚","passed":true}));
     video_library::run(&lib, &video, results)?;
-    backup_library::run(&lib, &video, results)?;
+    if full {
+        backup_library::run(&lib, &video, results)?;
+    }
     video_light_backup::run(&lib, &video, results)?;
     video_render::run(&lib, results)?;
     credential_mode::run(&lib, results)?;
@@ -738,7 +768,9 @@ fn run(output: &Path, results: &mut Vec<Value>) -> Result<()> {
     bilibili_parts::run(&lib, results)?;
     youtube_import::run(&lib, results)?;
     model_progress::run(&lib, results)?;
-    model_navigation_native::run(&lib.root, results)?;
+    if full {
+        model_navigation_native::run(&lib.root, results)?;
+    }
     kokoro::run(&lib, results)?;
     video_qa::run(&lib, results)?;
     video_translation::run(&lib, &video, results)?;

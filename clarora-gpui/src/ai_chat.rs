@@ -52,9 +52,8 @@ fn finish_detail(text: &str) -> Option<String> {
         } else if core
             .split_once('=')
             .is_some_and(|(head, _)| head.trim().eq_ignore_ascii_case("bearer"))
+            || has_secret_fragment(core)
         {
-            output.push("[redacted]".to_string());
-        } else if has_secret_fragment(core) {
             output.push("[redacted]".to_string());
         } else {
             output.push(token.to_string());

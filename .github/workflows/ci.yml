@@ -2,7 +2,13 @@ name: CI
 on:
   push:
     branches: [master]
+    paths:
+      - 'clarora-app/**'
+      - '.github/workflows/ci.yml'
   pull_request:
+    paths:
+      - 'clarora-app/**'
+      - '.github/workflows/ci.yml'
   workflow_dispatch:
 permissions:
   contents: read
@@ -47,8 +53,6 @@ jobs:
           distribution: temurin
           java-version: 17
       - run: npm ci
-        working-directory: clarora-app
-      - run: npm run android:apk
         working-directory: clarora-app
       - name: Build debug-signed release APK for emulator smoke
         working-directory: clarora-app

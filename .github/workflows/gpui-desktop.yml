@@ -11,9 +11,19 @@ on:
       - 'clarora-gpui/**'
       - 'LICENSE'
       - '.github/workflows/gpui-desktop.yml'
+  schedule:
+    - cron: '0 3 * * *'
   workflow_dispatch:
+    inputs:
+      full_suite:
+        description: Run full E2E suite and Windows runtime/installer verification
+        type: boolean
+        default: true
 permissions:
   contents: read
+concurrency:
+  group: gpui-desktop-${{ github.ref }}
+  cancel-in-progress: true
 jobs:
   macos:
     runs-on: macos-15
@@ -27,9 +37,12 @@ jobs:
         with:
           toolchain: '1.93.1'
           components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: clarora-gpui -> target
       - run: cargo fmt --check
-      - run: cargo check --locked --all-targets
       - run: cargo clippy --locked --all-targets -- -D warnings
+      - run: cargo test --locked --lib
       - run: cargo build --locked --bins
       - name: Install macOS media dependencies
         run: brew install mpv ffmpeg
@@ -38,8 +51,9 @@ jobs:
       - name: Run native workflow E2E
         env:
           PDFIUM_LIB_PATH: ${{ github.workspace }}/clarora-gpui/target/debug
-          CLARORA_GUI_MEMORY_CHECK: '1'
-        run: cargo run --locked --bin e2e -- e2e-artifacts
+          CLARORA_GUI_MEMORY_CHECK: ${{ (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.full_suite != false)) && '1' || '' }}
+          E2E_MODE: ${{ (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.full_suite != false)) && '--full' || '--fast' }}
+        run: cargo run --locked --bin e2e -- e2e-artifacts "$E2E_MODE"
       - uses: actions/upload-artifact@v7
         if: always()
         with:
@@ -69,6 +83,9 @@ jobs:
         with:
           toolchain: '1.93.1'
           components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: clarora-gpui -> target
       - uses: ilammy/msvc-dev-cmd@v1
         with:
           arch: x64
@@ -82,8 +99,8 @@ jobs:
       - name: Check Windows development dependencies
         run: ./scripts/check-windows-env.ps1 -Runtime -Installer -Json target/windows-env.json
       - run: cargo fmt --check
-      - run: cargo check --locked --all-targets
       - run: cargo clippy --locked --all-targets -- -D warnings
+      - run: cargo test --locked --lib
       - name: Build debug binaries and run hidden-window UI smoke
         # Keep hidden-window diagnostics non-blocking on hosted runners.
         # The installer verification below launches the packaged app.
@@ -119,17 +136,20 @@ jobs:
             clarora-gpui/e2e-artifacts/**/*.log
           if-no-files-found: ignore
       - name: Build all Windows ASR/TTS and stage checksum-pinned media runtimes
+        if: github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.full_suite != false)
         timeout-minutes: 45
         run: ./scripts/prepare-windows-runtime.ps1
       - name: Build complete unsigned portable ZIP and per-user installer
+        if: github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.full_suite != false)
         run: ./scripts/build-windows.ps1 -Distribution -RuntimeDir ./target/windows-runtime -Output ./target/distribution -Installer
       - name: Exercise installer install, upgrade, runtime and data-preserving uninstall
+        if: github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.full_suite != false)
         run: |
           $installer = @(Get-ChildItem ./target/distribution/*-setup-unsigned.exe)
           if ($installer.Count -ne 1) { throw 'Expected exactly one unsigned GPUI installer.' }
           ./scripts/verify-windows-installer.ps1 -Installer $installer[0].FullName -Evidence ./target/distribution/installer-evidence
       - uses: actions/upload-artifact@v7
-        if: always()
+        if: always() && (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.full_suite != false))
         with:
           name: Clarora-GPUI-Windows-x64-verification
           path: |
@@ -142,7 +162,7 @@ jobs:
             clarora-gpui/target/release/clarora-gpui.exe
           if-no-files-found: warn
       - uses: actions/upload-artifact@v7
-        if: success()
+        if: success() && (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.full_suite != false))
         with:
           name: Clarora-GPUI-Windows-x64-unsigned
           path: |
