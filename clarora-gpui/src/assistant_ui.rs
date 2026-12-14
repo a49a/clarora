@@ -1428,6 +1428,7 @@ impl AppView {
                     .flex_shrink_0()
                     .child(
                         Input::new(&self.inputs[crate::InputKey::Question])
+                            .large()
                             .disabled(self.chat.running || self.chat.is_loading()),
                     )
                     .on_click(cx.listener(|this, event: &ClickEvent, window, cx| {
