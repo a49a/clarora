@@ -164,6 +164,15 @@ impl State {
         (!quote.is_empty()).then_some((first_idx, last_idx, quote, cue_text))
     }
     #[cfg(debug_assertions)]
+    pub(super) fn select_doc_range(&mut self, surface: Surface, start: usize, end: usize) {
+        let document = self.doc(surface);
+        self.selection.begin(document, start);
+        self.selection.extend(end, true);
+        self.selection.finish();
+        self.surface = surface;
+    }
+
+    #[cfg(debug_assertions)]
     pub(super) fn set_probe_selection(
         &mut self,
         surface: Surface,

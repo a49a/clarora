@@ -26,6 +26,13 @@ pub(crate) fn prepare(out: &Path) -> Result<Library> {
             "notes": ""
         }),
     )?;
+    let video_clip_path = lib.root.join("media").join("ui-smoke-clip.mp4");
+    fs::create_dir_all(lib.root.join("media"))?;
+    fs::write(&video_clip_path, b"video-clip-smoke-fixture")?;
+    lib.db()?.execute(
+        "INSERT INTO video_clips(id, en_text, zh_text, video_uri, created_at) VALUES('ui-smoke-video-card', 'Flooring includes tile, wood and carpet.', '地板材料包括瓷砖、木材和地毯。', ?, '2026-12-15 00:00:00')",
+        rusqlite::params![video_clip_path.to_string_lossy()],
+    )?;
     lib.set_setting("last_page", "flashcard")?;
     let plan = clarora_gpui::study_plan::build_offline_plan(
         &lib,
@@ -114,6 +121,13 @@ impl Probe {
     }
     fn advance(&mut self) {
         self.stage += 1;
+    }
+    fn draw(window: &Window, cx: &mut Context<AppView>) {
+        cx.notify();
+        let handle = window.window_handle();
+        cx.defer(move |cx| {
+            let _ = handle.update(cx, |_, window, cx| window.draw(cx).clear(cx));
+        });
     }
     fn step(
         &mut self,
@@ -501,6 +515,320 @@ impl Probe {
 
                 self.note(
                     "global back/forward stack records hops, ignores same-page, restores forward history, and clears it on new hops",
+                    app,
+                )?;
+                self.advance();
+            }
+            11 => {
+                // Regression: video word with BOTH an annotation AND a saved flashcard
+                // must never panic from duplicate `.tooltip(...)`, annotated words must
+                // align vertically with unannotated words on the same line, and cross-cue
+                // selection must keep the second line's leading word while skipping Chinese.
+                app.assistant_open = false;
+                app.handle(Action::Page("video".into()), window, cx);
+                app.video.tab = 0;
+                app.video.transcript_open = false;
+                let cues = vec![
+                    Cue::with_parts(
+                        0.0,
+                        4.0,
+                        "Oh wow, that definitely qualifies as an interesting first day.",
+                        "哇，那可真算得上是个有意思的上班第一天。",
+                        Some(clarora_gpui::language::TargetLang::Zh),
+                    ),
+                    Cue::with_parts(
+                        35.0,
+                        38.5,
+                        "Natural stuff survived only in niche",
+                        "天然靛蓝只在小众",
+                        Some(clarora_gpui::language::TargetLang::Zh),
+                    ),
+                    Cue::with_parts(
+                        38.5,
+                        42.0,
+                        "applications and local traditions.",
+                        "用途和地方传统中得以保留。",
+                        Some(clarora_gpui::language::TargetLang::Zh),
+                    ),
+                ];
+                app.video.set_cues(cues);
+                let anchor = clarora_gpui::annotations::Anchor {
+                    start: 0.0,
+                    end: 4.0,
+                    quote: "qualifies as".into(),
+                    cue_text: "Oh wow, that definitely qualifies as an interesting first day."
+                        .into(),
+                };
+                app.video.annotations = vec![clarora_gpui::annotations::Annotation::new(
+                    "video",
+                    "ui-smoke-video-ann",
+                    &anchor,
+                    "算得上是",
+                )];
+                app.video.rebuild_annotation_cues();
+                // Mark the exact same cue range as saved flashcard so "qualifies" has BOTH
+                // an annotation and a saved flashcard tooltip.
+                app.video_saved = vec![clarora_gpui::clip_marks::Range {
+                    start: 0.0,
+                    end: 4.0,
+                    inferred: false,
+                    saved: clarora_gpui::clip_marks::Saved {
+                        kind: "video".into(),
+                        id: "ui-smoke-video-card".into(),
+                        front: "qualifies as".into(),
+                        media: String::new(),
+                        start: 0.0,
+                        end: 4.0,
+                    },
+                }];
+                app.subtitle_text.borrow_mut().documents(
+                    clarora_gpui::subtitle_selection::Document::new(
+                        app.audio.current_id.clone(),
+                        &app.audio.cues,
+                    ),
+                    clarora_gpui::subtitle_selection::Document::new(
+                        "ui-smoke-video".into(),
+                        &app.video.cues,
+                    ),
+                );
+                app.video.scroll.scroll_to(ListOffset {
+                    item_ix: 0,
+                    offset_in_item: px(0.),
+                });
+                Self::draw(window, cx);
+                self.advance();
+            }
+            12 => {
+                // Verify real GPUI layout of annotated + saved video word succeeded without
+                // panicking and that annotated words do not shift vertically above siblings.
+                let fragments = app
+                    .subtitle_text
+                    .borrow()
+                    .probe_fragments(subtitle_text_ui::Surface::Video);
+                ensure!(
+                    !fragments.is_empty(),
+                    "video cue fragments were not prepainted in VideoStudyPanel"
+                );
+                let doc = clarora_gpui::subtitle_selection::Document::new(
+                    "ui-smoke-video".into(),
+                    &app.video.cues,
+                );
+                let def_range = doc.cues[0].words[3].clone(); // "definitely" (plain)
+                let qual_range = doc.cues[0].words[4].clone(); // "qualifies" (annotated + saved)
+                if let (Some((_, def_bounds)), Some((_, qual_bounds))) = (
+                    fragments.iter().find(|(r, _)| *r == def_range),
+                    fragments.iter().find(|(r, _)| *r == qual_range),
+                ) {
+                    // Only compare when both words sit on the same wrapped line.
+                    if (f32::from(def_bounds.top()) - f32::from(qual_bounds.top())).abs() < 12.0 {
+                        let dy = (f32::from(def_bounds.top()) - f32::from(qual_bounds.top())).abs();
+                        ensure!(
+                            dy <= 1.0,
+                            "annotated word vertically shifted vs sibling word: dy={dy}px (plain={def_bounds:?}, annotated={qual_bounds:?})"
+                        );
+                    }
+                }
+                // Cross-cue selection from "in niche" (cue 1) through "applications" (cue 2).
+                let start = doc.text.find("in niche").context("missing 'in niche'")?;
+                let end = doc
+                    .text
+                    .find("applications")
+                    .context("missing 'applications'")?
+                    + "applications".len();
+                app.subtitle_text.borrow_mut().select_doc_range(
+                    subtitle_text_ui::Surface::Video,
+                    start,
+                    end,
+                );
+                let sel = app
+                    .subtitle_text
+                    .borrow()
+                    .annotation_selection_video()
+                    .context("cross-cue video annotation selection returned None")?;
+                ensure!(
+                    sel.0 == 1 && sel.1 == 2 && sel.2 == "in niche applications",
+                    "cross-cue video selection dropped leading word or leaked Chinese: {sel:?}"
+                );
+                app.subtitle_text.borrow_mut().clear();
+
+                // Long-video (2,000 cues) O(1) active_at + cached has_translation + skill match_cache invalidation.
+                let mut long_cues = Vec::with_capacity(2000);
+                for i in 0..2000usize {
+                    let s = i as f64 * 1.5;
+                    long_cues.push(Cue {
+                        track: None,
+                        start: s,
+                        end: s + 1.3,
+                        text: format!("Long lecture sentence {i}."),
+                    });
+                }
+                app.video.set_cues(long_cues);
+                ensure!(
+                    !app.video
+                        .has_translation(clarora_gpui::language::TargetLang::Zh)
+                        && !app
+                            .video
+                            .has_translation(clarora_gpui::language::TargetLang::Es),
+                    "cached has_translation mismatch on English-only long video"
+                );
+                for t in [
+                    0.1,
+                    1.35,
+                    1.6,
+                    3.1,
+                    1500.0 * 1.5 + 0.4,
+                    1501.0 * 1.5 + 0.4,
+                    9999.0,
+                ] {
+                    let expected = video_subtitles::active(&app.video.cues, t);
+                    let actual = app.video.active_at(t);
+                    ensure!(
+                        actual == expected,
+                        "VideoState::active_at({t})={actual:?} != video_subtitles::active={expected:?}"
+                    );
+                    app.video.active = actual;
+                }
+                // SkillBook match_cache must clear when set_book replaces the book.
+                let skill_dir = app.lib.root.join("ui-smoke-skills");
+                fs::create_dir_all(&skill_dir)?;
+                let book = clarora_gpui::learning_skills::SkillBook::load(&skill_dir)?;
+                let _ = book.upsert(
+                    &skill_dir,
+                    &clarora_gpui::learning_skills::Skill {
+                        id: String::new(),
+                        title: "in niche".into(),
+                        summary: "小众领域".into(),
+                        examples: vec![],
+                        patterns: vec!["in niche".into()],
+                        sources: vec![],
+                        enabled: true,
+                    },
+                )?;
+                let loaded = clarora_gpui::learning_skills::SkillBook::load(&skill_dir)?;
+                app.learning_skills.set_book(loaded);
+                ensure!(
+                    app.learning_skills
+                        .cached_matches("Survived only in niche markets.")
+                        .len()
+                        == 1,
+                    "skill match_cache did not return match after set_book"
+                );
+                app.learning_skills
+                    .set_book(clarora_gpui::learning_skills::SkillBook::default());
+                ensure!(
+                    app.learning_skills
+                        .cached_matches("Survived only in niche markets.")
+                        .is_empty(),
+                    "skill match_cache returned stale match after set_book cleared book"
+                );
+
+                self.note(
+                    "video double-tooltip safety, baseline alignment, cross-cue selection, long-video caches, and skill cache invalidation",
+                    app,
+                )?;
+                self.advance();
+            }
+            13 => {
+                // Regression: single-turn assistant answer must scroll vertically when
+                // overflowing (`card.flex_shrink_0()`), and Markdown tables must allow
+                // horizontal scrolling (`overflow.x = Scroll`).
+                ensure!(
+                    assistant_history_ui::answer_table_style().overflow.x
+                        == Some(gpui::Overflow::Scroll),
+                    "assistant markdown table lost horizontal scroll style"
+                );
+                if !app.assistant_open {
+                    app.open_assistant(window, cx);
+                    app.assistant.slide = None;
+                    app.assistant.slide_position = 1.;
+                }
+                if app.chat.is_loading() || app.chat.context != clarora_gpui::assistant::CONTEXT {
+                    return Ok(false);
+                }
+                let mut long_answer = String::from(
+                    "| Col A | Col B | Col C | Col D | Col E |\n|---|---|---|---|---|\n| alpha | beta | gamma | delta | epsilon |\n\n",
+                );
+                for i in 1..=65 {
+                    long_answer.push_str(&format!(
+                        "{i}. Detailed explanation line {i} verifying single-turn vertical scrolling inside the assistant sidebar.\n\n"
+                    ));
+                }
+                app.chat.history = vec![
+                    json!({"role": "user", "content": "请详细拆解这段长句子的语法和词汇用法"}),
+                    json!({"role": "assistant", "content": long_answer}),
+                ];
+                app.sync_assistant_history(cx);
+                Self::draw(window, cx);
+                self.advance();
+            }
+            14 => {
+                // gpui-kit 1.0 TextView::markdown parses Markdown asynchronously on
+                // first mount; pump draws until the parsed 65-line answer lays out
+                // (bounded so a real scroll regression still fails promptly).
+                let max_h = app.assistant.scroll.max_offset().y;
+                if max_h <= px(50.) && self.started.elapsed() < Duration::from_secs(8) {
+                    Self::draw(window, cx);
+                    return Ok(false);
+                }
+                let scroll_bounds = app.assistant.scroll.bounds();
+                let item0_bounds = app.assistant.scroll.bounds_for_item(0);
+                let history_len = app.chat.history.len();
+                let has_view = app.assistant.history_view.is_some();
+                ensure!(
+                    max_h > px(50.),
+                    "single-turn assistant answer cannot scroll vertically (max_offset.y={max_h:?}, scroll_bounds={scroll_bounds:?}, item0_bounds={item0_bounds:?}, history_len={history_len}, has_view={has_view}, assistant_open={}, width={})",
+                    app.assistant_open,
+                    app.assistant_width
+                );
+                app.assistant.scroll.set_offset(point(px(0.), -px(80.)));
+                Self::draw(window, cx);
+                self.advance();
+            }
+            15 => {
+                let offset_y = app.assistant.scroll.offset().y;
+                ensure!(
+                    offset_y < px(-10.),
+                    "single-turn assistant scroll offset did not persist after scroll (y={offset_y:?})"
+                );
+                self.note(
+                    "single-turn assistant answer scrolls vertically and keeps table horizontal scroll",
+                    app,
+                )?;
+                app.assistant_open = false;
+
+                // Regression: video flashcard renders video stage + subtitles + blind mode.
+                app.handle(Action::Page("flashcard".into()), window, cx);
+                if let Some(pos) = app
+                    .cards
+                    .iter()
+                    .position(|card| card.kind == "video" && card.id == "ui-smoke-video-card")
+                {
+                    app.index = pos;
+                }
+                let card = app
+                    .current_card()
+                    .context("video flashcard fixture missing from review queue")?;
+                ensure!(
+                    card.kind == "video",
+                    "expected video flashcard, got {}",
+                    card.kind
+                );
+                app.card_playback.mode =
+                    clarora_gpui::flashcard_play_mode::FlashcardPlayMode::BlindThenReveal {
+                        blind: 2,
+                        reveal: 2,
+                    };
+                Self::draw(window, cx);
+                self.advance();
+            }
+            16 => {
+                ensure!(
+                    app.page == "flashcard"
+                        && app.current_card().is_some_and(|card| card.kind == "video"),
+                    "video flashcard did not stay active after native draw"
+                );
+                self.note(
+                    "video flashcard with subtitles and blind-listening mode draws cleanly",
                     app,
                 )?;
                 self.advance();
