@@ -1416,14 +1416,13 @@ impl AppView {
             .when_some(notice, |view, notice| view.child(notice))
             .child(meta)
             .child(tasks);
-        if !station.reason.is_empty()
-            && !(timed_v2
-                && matches!(
-                    station.reason.as_str(),
-                    "每日预算已拆成 10–45 分钟的任务块，并轮换使用本机真实材料。"
-                        | "Presupuesto diario dividido en bloques de 10–45 min y materiales reales rotados de tu biblioteca."
-                ))
-        {
+        let generic_timed_reason = timed_v2
+            && matches!(
+                station.reason.as_str(),
+                "每日预算已拆成 10–45 分钟的任务块，并轮换使用本机真实材料。"
+                    | "Presupuesto diario dividido en bloques de 10–45 min y materiales reales rotados de tu biblioteca."
+            );
+        if !station.reason.is_empty() && !generic_timed_reason {
             detail = detail.child(
                 div()
                     .px_3()

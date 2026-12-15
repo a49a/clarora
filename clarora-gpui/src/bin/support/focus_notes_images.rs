@@ -281,35 +281,38 @@ pub fn run(output: &Path, results: &mut Vec<Value>) -> Result<()> {
     // Backup restore/cloud sync relativize absolute media paths. A library root
     // reached through a symlink (e.g. `/tmp` → `/private/tmp`) must still yield
     // `media/...` paths because both sides are canonicalized.
-    let real_root = root.join("symlink-real");
-    fs::create_dir_all(real_root.join("media"))?;
-    let linked_image = real_root.join("media/linked.png");
-    fs::write(&linked_image, &png)?;
-    let linked_root = root.join("symlink-root");
-    std::os::unix::fs::symlink(&real_root, &linked_root)?;
-    let mut linked_data: BTreeMap<String, Vec<data::Row>> = BTreeMap::new();
-    linked_data.insert(
-        "focus_notes".into(),
-        vec![serde_json::Map::from_iter([(
-            "images".to_owned(),
-            json!(serde_json::to_string(&[linked_image.to_string_lossy()])?),
-        )])],
-    );
-    focus_notes::relativize_images(&mut linked_data, &linked_root)?;
-    let linked_stored: Vec<String> = serde_json::from_str(
-        linked_data["focus_notes"][0]["images"]
-            .as_str()
-            .context("符号链接资料库相对化后缺少 images 字段")?,
-    )?;
-    ensure!(
-        linked_stored == ["media/linked.png"],
-        "符号链接资料库相对化结果错误：{linked_stored:?}"
-    );
-    results.push(json!({
-        "workflow": "符号链接资料库根目录下想法图片仍能相对化",
-        "passed": true,
-        "images": linked_stored,
-    }));
+    #[cfg(unix)]
+    {
+        let real_root = root.join("symlink-real");
+        fs::create_dir_all(real_root.join("media"))?;
+        let linked_image = real_root.join("media/linked.png");
+        fs::write(&linked_image, &png)?;
+        let linked_root = root.join("symlink-root");
+        std::os::unix::fs::symlink(&real_root, &linked_root)?;
+        let mut linked_data: BTreeMap<String, Vec<data::Row>> = BTreeMap::new();
+        linked_data.insert(
+            "focus_notes".into(),
+            vec![serde_json::Map::from_iter([(
+                "images".to_owned(),
+                json!(serde_json::to_string(&[linked_image.to_string_lossy()])?),
+            )])],
+        );
+        focus_notes::relativize_images(&mut linked_data, &linked_root)?;
+        let linked_stored: Vec<String> = serde_json::from_str(
+            linked_data["focus_notes"][0]["images"]
+                .as_str()
+                .context("符号链接资料库相对化后缺少 images 字段")?,
+        )?;
+        ensure!(
+            linked_stored == ["media/linked.png"],
+            "符号链接资料库相对化结果错误：{linked_stored:?}"
+        );
+        results.push(json!({
+            "workflow": "符号链接资料库根目录下想法图片仍能相对化",
+            "passed": true,
+            "images": linked_stored,
+        }));
+    }
 
     // A text-only legacy database stored in a directory without `media/` must
     // import; only notes with images need the directory to exist.

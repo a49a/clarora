@@ -567,6 +567,7 @@ fn focus_calendar_panel(
         )
 }
 
+#[allow(clippy::too_many_arguments)]
 fn calendar_day_track(
     app: &AppView,
     segments: &[clarora_gpui::focus_periods::Segment],

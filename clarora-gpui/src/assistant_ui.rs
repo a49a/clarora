@@ -376,11 +376,10 @@ impl AppView {
         if !self.value(crate::InputKey::Question, cx).trim().is_empty() {
             return Ok(());
         }
-        if !self.assistant.pending_auto_background
-            && !(self.assistant_open
-                && self.assistant.auto_background
-                && self.auto_background_is_stale())
-        {
+        let stale_open = self.assistant_open
+            && self.assistant.auto_background
+            && self.auto_background_is_stale();
+        if !self.assistant.pending_auto_background && !stale_open {
             return Ok(());
         }
         if self.subtitle_source().is_none()

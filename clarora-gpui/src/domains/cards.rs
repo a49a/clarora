@@ -644,29 +644,27 @@ impl Command {
                         annotation.updated_at = clarora_gpui::data::now();
                         annotation
                     }
-                    None => {
-                        let annotation = match clarora_gpui::annotations::resolve_card_target(
-                            &app.lib, &card.kind, &card.id,
-                        )? {
-                            clarora_gpui::annotations::CardAnnotationTarget::LinkedMedia {
-                                target_kind,
-                                target_id,
+                    None => match clarora_gpui::annotations::resolve_card_target(
+                        &app.lib, &card.kind, &card.id,
+                    )? {
+                        clarora_gpui::annotations::CardAnnotationTarget::LinkedMedia {
+                            target_kind,
+                            target_id,
+                            start,
+                            end,
+                        } => clarora_gpui::annotations::Annotation::new(
+                            &target_kind,
+                            &target_id,
+                            &clarora_gpui::annotations::Anchor {
                                 start,
                                 end,
-                            } => clarora_gpui::annotations::Annotation::new(
-                                &target_kind,
-                                &target_id,
-                                &clarora_gpui::annotations::Anchor {
-                                    start,
-                                    end,
-                                    quote: quote.clone(),
-                                    cue_text: card.front.trim().into(),
-                                },
-                                &note,
-                            ),
-                            clarora_gpui::annotations::CardAnnotationTarget::CardOnly {
-                                ..
-                            } => clarora_gpui::annotations::Annotation::new(
+                                quote: quote.clone(),
+                                cue_text: card.front.trim().into(),
+                            },
+                            &note,
+                        ),
+                        clarora_gpui::annotations::CardAnnotationTarget::CardOnly { .. } => {
+                            clarora_gpui::annotations::Annotation::new(
                                 clarora_gpui::annotations::CARD,
                                 &target,
                                 &clarora_gpui::annotations::Anchor {
@@ -676,10 +674,9 @@ impl Command {
                                     cue_text: card.front.trim().into(),
                                 },
                                 &note,
-                            ),
-                        };
-                        annotation
-                    }
+                            )
+                        }
+                    },
                 };
                 annotation.updated_at = clarora_gpui::data::now();
                 clarora_gpui::annotations::save(&app.lib, &annotation)?;

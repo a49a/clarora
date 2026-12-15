@@ -408,9 +408,11 @@ fn reliability(lib: &Library, results: &mut Vec<Value>, full: bool) -> Result<()
     media_release::run(&lib.root, results)?;
     Ok(())
 }
+type ParallelJob<'a> = Box<dyn FnOnce(&mut Vec<Value>) -> Result<()> + Send + 'a>;
+
 fn run_parallel<'a, const N: usize>(
     results: &mut Vec<Value>,
-    jobs: [Box<dyn FnOnce(&mut Vec<Value>) -> Result<()> + Send + 'a>; N],
+    jobs: [ParallelJob<'a>; N],
 ) -> Result<()> {
     let outputs: Vec<Result<Vec<Value>>> = thread::scope(|scope| {
         let handles: Vec<_> = jobs
