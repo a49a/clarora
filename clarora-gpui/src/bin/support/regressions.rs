@@ -1,0 +1,575 @@
+//! Regression E2E suite locking down bugs fixed during iterations:
+//! - Cross-cue subtitle annotation placement (second line leading word)
+//! - In-memory `video_stars` cache parity with SQLite (single videos + Bilibili series)
+//! - Long-video (2,500-cue) active cue lookup and translation detection
+//! - Learning Skills persistence, Unicode/boundary matching, and book reload
+//! - Multi-node daily DAG study plan invariants
+use anyhow::{Context, Result, ensure};
+use clarora_gpui::{
+    annotations::{self, Anchor, Annotation},
+    bilibili,
+    data::{self, Library},
+    language::TargetLang,
+    learning_skills::{Skill, SkillBook},
+    study_plan,
+    subtitles::{self, Cue},
+    video_library::Video,
+    video_stars, video_subtitles,
+};
+use serde_json::{Value, json};
+use std::{fs, path::Path};
+
+pub fn run(output: &Path, results: &mut Vec<Value>) -> Result<()> {
+    let root = output.join(format!("regressions-{}", data::id()));
+    let lib = Library::open(root.join("lib"))?;
+    let mut cases = vec![];
+
+    // 1. Cross-cue annotation placement: phrase ending cue 0 and starting cue 1
+    //    must underline BOTH cue 0's tail ("in niche") and cue 1's leading word ("applications").
+    {
+        let cues = vec![
+            Cue::with_parts(
+                35.0,
+                38.5,
+                "Natural stuff survived only in niche",
+                "几十年来，天然靛蓝只在小众",
+                Some(TargetLang::Zh),
+            ),
+            Cue::with_parts(
+                38.5,
+                42.0,
+                "applications and local traditions.",
+                "用途和地方传统中得以保留。",
+                Some(TargetLang::Zh),
+            ),
+        ];
+        let anchor = Anchor {
+            start: 35.0,
+            end: 42.0,
+            quote: "in niche applications".into(),
+            cue_text: "Natural stuff survived only in niche applications and local traditions."
+                .into(),
+        };
+        let annotation = Annotation::new("video", "video-cross-cue-1", &anchor, "小众应用场景");
+        let placed = annotations::placements(&[annotation], &cues);
+        let first_ranges = placed
+            .get(&0)
+            .context("cross-cue annotation missed first cue")?;
+        let second_ranges = placed
+            .get(&1)
+            .context("cross-cue annotation dropped leading word on second cue")?;
+        let first_orig = annotations::cue_original(&cues[0]);
+        let second_orig = annotations::cue_original(&cues[1]);
+        let first_slice: String = first_orig
+            .chars()
+            .skip(first_ranges[0].0.start)
+            .take(first_ranges[0].0.end - first_ranges[0].0.start)
+            .collect();
+        let second_slice: String = second_orig
+            .chars()
+            .skip(second_ranges[0].0.start)
+            .take(second_ranges[0].0.end - second_ranges[0].0.start)
+            .collect();
+        ensure!(
+            first_slice == "in niche" && second_slice == "applications",
+            "cross-cue placement slices mismatch: first={first_slice:?}, second={second_slice:?}"
+        );
+        cases.push(json!({
+            "case": "cross-cue annotation underlines both cue 0 tail and cue 1 leading word",
+            "passed": true,
+            "first_slice": first_slice,
+            "second_slice": second_slice
+        }));
+    }
+
+    // 2. video_stars in-memory mirror parity with SQLite (prevents render-loop SQLite storms
+    //    while guaranteeing exact agreement for single videos and multi-part Bilibili series).
+    {
+        let single_path = root.join("long-lecture.mp4");
+        fs::write(&single_path, b"fixture-video")?;
+        let single = Video {
+            id: "v-single".into(),
+            path: single_path.clone(),
+            title: "Long Lecture".into(),
+            group: String::new(),
+            series: None,
+            origin: None,
+            keep_local: true,
+        };
+        let series = bilibili::Series {
+            title: "Course Series".into(),
+            base: "https://www.bilibili.com/video/BV1regression".into(),
+            parts: vec![
+                bilibili::Part {
+                    number: 1,
+                    title: "Part 1".into(),
+                    duration: 1800.0,
+                    path: Some(root.join("p1.mp4")),
+                },
+                bilibili::Part {
+                    number: 2,
+                    title: "Part 2".into(),
+                    duration: 2100.0,
+                    path: None,
+                },
+            ],
+            current: Some(0),
+            requested: 0,
+        };
+        let series_video = Video {
+            id: "v-series".into(),
+            path: root.join("p1.mp4"),
+            title: "Course Series".into(),
+            group: String::new(),
+            series: Some(series.clone()),
+            origin: None,
+            keep_local: false,
+        };
+        let single_key = video_stars::video_key(&single);
+        let part2_key = video_stars::part_key(&series, 1).context("missing part 2 key")?;
+
+        // Initially unstarred.
+        let cached = video_stars::load(&lib);
+        ensure!(
+            !video_stars::is_starred_in(&cached, &single_key)
+                && !video_stars::video_starred_in(&cached, &single)
+                && !video_stars::video_starred_in(&cached, &series_video)
+                && video_stars::starred_parts_in(&cached, &series) == 0,
+            "fresh library unexpectedly had starred videos"
+        );
+
+        // Star single video + part 2 of series.
+        ensure!(video_stars::toggle(&lib, &single_key)?);
+        ensure!(video_stars::toggle(&lib, &part2_key)?);
+        let cached = video_stars::load(&lib);
+        ensure!(
+            video_stars::is_starred_in(&cached, &single_key)
+                == video_stars::is_starred(&lib, &single_key)
+                && video_stars::video_starred_in(&cached, &single)
+                    == video_stars::video_starred(&lib, &single)
+                && video_stars::video_starred_in(&cached, &series_video)
+                    == video_stars::video_starred(&lib, &series_video)
+                && video_stars::starred_parts_in(&cached, &series)
+                    == video_stars::starred_parts(&lib, &series)
+                && video_stars::starred_parts_in(&cached, &series) == 1,
+            "cached video_stars diverged from SQLite after starring"
+        );
+
+        // Unstar part 2 and verify parity again.
+        ensure!(!video_stars::toggle(&lib, &part2_key)?);
+        let cached = video_stars::load(&lib);
+        ensure!(
+            !video_stars::video_starred_in(&cached, &series_video)
+                && video_stars::starred_parts_in(&cached, &series) == 0
+                && video_stars::video_starred_in(&cached, &single),
+            "cached video_stars diverged from SQLite after unstarring"
+        );
+        cases.push(json!({
+            "case": "video_stars in-memory cache matches SQLite across toggle on single and series",
+            "passed": true
+        }));
+    }
+
+    // 3. Long-video (2,500 cues, ~62 minutes) subtitle lookup & translation detection.
+    {
+        let mut english_only = Vec::with_capacity(2500);
+        for i in 0..2500usize {
+            let start = i as f64 * 1.5;
+            let end = start + 1.3;
+            english_only.push(Cue {
+                track: None,
+                start,
+                end,
+                text: format!("Sentence number {i} in a long video lecture."),
+            });
+        }
+        ensure!(
+            !subtitles::has_translation(&english_only, TargetLang::Zh)
+                && !subtitles::has_translation(&english_only, TargetLang::Es),
+            "English-only long transcript falsely reported translation"
+        );
+        ensure!(
+            video_subtitles::active(&english_only, 0.0) == Some(0)
+                && video_subtitles::active(&english_only, 1.35).is_none()
+                && video_subtitles::active(&english_only, 1234.0 * 1.5 + 0.5) == Some(1234)
+                && video_subtitles::active(&english_only, 2499.0 * 1.5 + 0.2) == Some(2499)
+                && video_subtitles::active(&english_only, 2500.0 * 1.5).is_none(),
+            "long-video active cue lookup returned wrong index"
+        );
+        let mut with_zh = english_only;
+        with_zh[2499] = Cue::with_parts(
+            2499.0 * 1.5,
+            2499.0 * 1.5 + 1.3,
+            "Final sentence.",
+            "最后一句。",
+            Some(TargetLang::Zh),
+        );
+        ensure!(
+            subtitles::has_translation(&with_zh, TargetLang::Zh)
+                && !subtitles::has_translation(&with_zh, TargetLang::Es),
+            "translation detection missed trailing Zh cue or misclassified Es"
+        );
+        cases.push(json!({
+            "case": "long-video 2500-cue active lookup and translation detection",
+            "passed": true,
+            "cue_count": 2500
+        }));
+    }
+
+    // 4. Learning Skills persistence, Unicode/case/word-boundary matching & reload.
+    {
+        let skill_root = root.join("skills");
+        fs::create_dir_all(&skill_root)?;
+        let empty = SkillBook::load(&skill_root)?;
+        ensure!(empty.skills().is_empty(), "new skill book should be empty");
+
+        let created = Skill {
+            id: String::new(),
+            title: "qualifies as".into(),
+            summary: "算得上是；符合……资格".into(),
+            examples: vec!["That definitely qualifies as an interesting first day.".into()],
+            patterns: vec!["qualifies as".into(), "café".into()],
+            sources: vec!["regression-fixture".into()],
+            enabled: true,
+        };
+        let book = empty.upsert(&skill_root, &created)?;
+        let saved = book
+            .skills()
+            .first()
+            .cloned()
+            .context("upserted skill missing from SkillBook")?;
+        let book = SkillBook::load(&skill_root)?;
+        let hits = book.matches("Oh wow, that definitely QUALIFIES AS a café moment.");
+        ensure!(
+            hits.len() == 2,
+            "expected case-insensitive and accented skill matches, got: {hits:?}"
+        );
+        let non_boundary = book.matches("prequalifies assign");
+        ensure!(
+            non_boundary.is_empty(),
+            "word boundary violated for learning skill match: {non_boundary:?}"
+        );
+
+        let mut disabled = saved.clone();
+        disabled.enabled = false;
+        let _ = book.upsert(&skill_root, &disabled)?;
+        let reloaded = SkillBook::load(&skill_root)?;
+        ensure!(
+            reloaded
+                .matches("That definitely qualifies as a hit.")
+                .is_empty(),
+            "disabled skill still matched after reload"
+        );
+        let _ = reloaded.delete(&skill_root, &saved.id)?;
+        let after_delete = SkillBook::load(&skill_root)?;
+        ensure!(
+            after_delete.skills().is_empty(),
+            "deleted skill remained in SkillBook"
+        );
+        cases.push(json!({
+            "case": "learning skills upsert/match/boundary/disable/delete persistence",
+            "passed": true
+        }));
+    }
+
+    // 5. Daily multi-node DAG study plan structural invariants.
+    {
+        let goal = study_plan::PlanGoal {
+            daily_minutes: 180,
+            ..study_plan::PlanGoal::default()
+        };
+        let plan = study_plan::build_offline_plan(&lib, &goal)?;
+        plan.validate_dag()?;
+        let day1: Vec<_> = plan.chapters[0]
+            .stations
+            .iter()
+            .filter(|s| s.day_index == 1)
+            .collect();
+        ensure!(
+            day1.len() >= 3,
+            "3h/day study plan should generate multi-node daily DAG, got {} nodes",
+            day1.len()
+        );
+        let parallel_roots = day1.iter().filter(|s| s.depends_on.is_empty()).count();
+        let converged = day1.iter().any(|s| s.depends_on.len() >= 2);
+        ensure!(
+            parallel_roots >= 2 && converged,
+            "day 1 diamond DAG missing parallel roots ({parallel_roots}) or convergence ({converged})"
+        );
+        cases.push(json!({
+            "case": "daily multi-node diamond DAG has parallel roots and convergence",
+            "passed": true,
+            "day1_nodes": day1.len(),
+            "parallel_roots": parallel_roots
+        }));
+    }
+
+    // -------------------------------------------------------------------------
+    // Case 6: Video subtitle cache clearing on RemoveAndDelete
+    // -------------------------------------------------------------------------
+    {
+        let clear_video = lib.root.join("media/clear-subtitles-target.mp4");
+        let keep_video = lib.root.join("media/keep-subtitles-target.mp4");
+        fs::write(&clear_video, b"clear video fixture")?;
+        fs::write(&keep_video, b"keep video fixture")?;
+        let mut collection = clarora_gpui::video_library::Collection::load(&lib)?;
+        let ids = collection.add(&[clear_video.clone(), keep_video.clone()], None)?;
+        collection.save(&lib)?;
+        let cancel = clarora_gpui::process::cancel_token();
+        let sample_cues = vec![Cue {
+            start: 0.0,
+            end: 2.0,
+            text: "Hello subtitle cache.".into(),
+            track: None,
+        }];
+        let clear_srt = video_subtitles::save(&lib, &clear_video, &sample_cues, &cancel)?;
+        let keep_srt = video_subtitles::save(&lib, &keep_video, &sample_cues, &cancel)?;
+        ensure!(
+            std::path::Path::new(&clear_srt).is_file() && std::path::Path::new(&keep_srt).is_file(),
+            "subtitle cache files were not created"
+        );
+        let clear_plan =
+            video_subtitles::ClearPlan::for_paths(&lib, std::slice::from_ref(&clear_video))?;
+        fs::remove_file(&clear_video)?;
+        collection.remove(&ids[0])?;
+        collection.save(&lib)?;
+        let cleared = clear_plan.execute(&lib)?;
+        let remaining_refs: i64 = lib.db()?.query_row(
+            "SELECT COUNT(*) FROM app_settings WHERE value=?",
+            rusqlite::params![&clear_srt],
+            |row| row.get(0),
+        )?;
+        let kept_cues = video_subtitles::load(&lib, &keep_video)?;
+        ensure!(
+            cleared > 0
+                && remaining_refs == 0
+                && !std::path::Path::new(&clear_srt).exists()
+                && std::path::Path::new(&keep_srt).is_file()
+                && kept_cues.len() == 1
+                && kept_cues[0].text == "Hello subtitle cache.",
+            "subtitle cache clear failed: cleared={cleared}, remaining_refs={remaining_refs}, clear_srt_exists={}, keep_srt_exists={}, kept_cues={}",
+            std::path::Path::new(&clear_srt).exists(),
+            std::path::Path::new(&keep_srt).is_file(),
+            kept_cues.len()
+        );
+        cases.push(json!({
+            "case": "video RemoveAndDelete clears target subtitle cache while preserving other videos",
+            "cleared_keys": cleared,
+            "passed": true
+        }));
+
+        // Orphaned subtitle cache left behind after removing a video without clearing subtitles
+        // is discovered and cleaned by preview_unreferenced_video / clean_unreferenced_video,
+        // while still-referenced video subtitles remain protected.
+        let orphan_video = lib.root.join("media/orphan-sub-video.mp4");
+        fs::write(&orphan_video, b"orphan subtitle video fixture")?;
+        let orphan_ids = collection.add(std::slice::from_ref(&orphan_video), None)?;
+        collection.save(&lib)?;
+        let orphan_cues = vec![Cue {
+            start: 0.0,
+            end: 2.0,
+            text: "Orphaned subtitle preview text.".into(),
+            track: None,
+        }];
+        let orphan_srt = video_subtitles::save(&lib, &orphan_video, &orphan_cues, &cancel)?;
+        fs::remove_file(&orphan_video)?;
+        collection.remove(&orphan_ids[0])?;
+        collection.save(&lib)?;
+
+        let unreferenced =
+            clarora_gpui::local_cache::preview_unreferenced_video(&lib, &[], &cancel)?;
+        let orphan_entry = unreferenced
+            .iter()
+            .find(|entry| {
+                entry.kind == clarora_gpui::local_cache::UnreferencedKind::Subtitle
+                    && entry.path == std::path::Path::new(&orphan_srt)
+            })
+            .cloned()
+            .context("orphaned video subtitle cache was not discovered")?;
+        ensure!(
+            orphan_entry
+                .name
+                .contains("Orphaned subtitle preview text.")
+                && !unreferenced
+                    .iter()
+                    .any(|entry| entry.path == std::path::Path::new(&keep_srt)),
+            "unexpected orphan subtitle preview result: name={:?}",
+            orphan_entry.name
+        );
+        let summary = clarora_gpui::local_cache::clean_unreferenced_video(
+            &lib,
+            std::slice::from_ref(&orphan_entry),
+            &[],
+            &cancel,
+        )?;
+        let orphan_refs: i64 = lib.db()?.query_row(
+            "SELECT COUNT(*) FROM app_settings WHERE value=?",
+            rusqlite::params![&orphan_srt],
+            |row| row.get(0),
+        )?;
+        ensure!(
+            summary.files == 1
+                && summary.skipped == 0
+                && orphan_refs == 0
+                && !std::path::Path::new(&orphan_srt).exists()
+                && std::path::Path::new(&keep_srt).is_file()
+                && video_subtitles::load(&lib, &keep_video)?.len() == 1,
+            "orphan subtitle cleanup failed: files={}, skipped={}, orphan_refs={orphan_refs}",
+            summary.files,
+            summary.skipped
+        );
+        cases.push(json!({
+            "case": "unreferenced cache cleanup discovers and removes orphaned video subtitle caches",
+            "preview_name": orphan_entry.name,
+            "passed": true
+        }));
+
+        // ---------------------------------------------------------------------
+        // Case 7: Comprehensive disk cleanup & zero-leak invariants
+        // ---------------------------------------------------------------------
+        // 7a. Overwriting subtitles for a video cleans up the unreferenced old .srt file.
+        let overwritten_srt = video_subtitles::save(&lib, &keep_video, &sample_cues, &cancel)?;
+        ensure!(
+            overwritten_srt != keep_srt
+                && std::path::Path::new(&overwritten_srt).is_file()
+                && !std::path::Path::new(&keep_srt).exists(),
+            "overwriting video subtitles leaked old .srt: old_exists={}, new_exists={}",
+            std::path::Path::new(&keep_srt).exists(),
+            std::path::Path::new(&overwritten_srt).is_file()
+        );
+
+        // 7b. Legacy 1-level downloads/<32-hex>/ orphan video + sidecar + empty dir cleanup
+        let legacy_orphan_dir = lib.root.join("downloads/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
+        let legacy_ref_dir = lib.root.join("downloads/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb");
+        fs::create_dir_all(&legacy_orphan_dir)?;
+        fs::create_dir_all(&legacy_ref_dir)?;
+        let legacy_orphan_mp4 = legacy_orphan_dir.join("orphan-legacy.mp4");
+        let legacy_orphan_sidecar = legacy_orphan_dir.join(".clarora-video-source.json");
+        let legacy_ref_mp4 = legacy_ref_dir.join("ref-legacy.mp4");
+        fs::write(&legacy_orphan_mp4, b"legacy orphan video bytes")?;
+        fs::write(&legacy_orphan_sidecar, b"{}")?;
+        fs::write(&legacy_ref_mp4, b"legacy referenced video bytes")?;
+        collection.add(std::slice::from_ref(&legacy_ref_mp4), None)?;
+        collection.save(&lib)?;
+
+        // 7c. Managed orphan media files + protected non-managed / focus-note files
+        let orphan_tts = lib
+            .root
+            .join("media/tts-11111111111111111111111111111111.wav");
+        let orphan_asr = lib
+            .root
+            .join("media/video-asr-22222222222222222222222222222222.mp3");
+        let orphan_audio = lib.root.join("media/33333333333333333333333333333333.mp3");
+        let orphan_audio_srt = lib
+            .root
+            .join("media/44444444444444444444444444444444-zh.srt");
+        let orphan_clip = lib.root.join("media/55555555555555555555555555555555.mp4");
+        let protected_focus_img = lib.root.join("media/focus-note-keep.png");
+        let protected_user_file = lib.root.join("media/original.mp4");
+        for p in [
+            &orphan_tts,
+            &orphan_asr,
+            &orphan_audio,
+            &orphan_audio_srt,
+            &orphan_clip,
+            &protected_focus_img,
+            &protected_user_file,
+        ] {
+            fs::write(p, b"fixture bytes")?;
+        }
+
+        // 7d. Unreferenced recording + migration backup + waveform cache
+        let recordings_dir = lib.root.join("recordings");
+        fs::create_dir_all(&recordings_dir)?;
+        let orphan_recording = recordings_dir.join("66666666666666666666666666666666.wav");
+        fs::write(&orphan_recording, b"orphan recording wav")?;
+        let migration_backup = lib.root.join("clarora.db.video-model-pre-v2");
+        fs::write(&migration_backup, b"old migration backup db")?;
+        let waveforms_dir = lib.root.join("waveforms");
+        fs::create_dir_all(&waveforms_dir)?;
+        let orphan_waveform = waveforms_dir.join("sample-waveform.json");
+        fs::write(&orphan_waveform, b"{\"peaks\":[1,2,3]}")?;
+
+        let discovered = clarora_gpui::local_cache::preview_unreferenced_video(&lib, &[], &cancel)?;
+        let discovered_paths: std::collections::BTreeSet<_> =
+            discovered.iter().map(|entry| entry.path.clone()).collect();
+        let expected_orphans = [
+            &legacy_orphan_mp4,
+            &orphan_tts,
+            &orphan_asr,
+            &orphan_audio,
+            &orphan_audio_srt,
+            &orphan_clip,
+            &orphan_recording,
+            &migration_backup,
+            &orphan_waveform,
+        ];
+        for expected in expected_orphans {
+            ensure!(
+                discovered_paths.contains(expected),
+                "expected orphan cache was not discovered: {}",
+                expected.display()
+            );
+        }
+        for protected_path in [
+            &legacy_ref_mp4,
+            &protected_focus_img,
+            &protected_user_file,
+            std::path::Path::new(&overwritten_srt),
+        ] {
+            ensure!(
+                !discovered_paths.contains(protected_path),
+                "protected file was falsely listed as unreferenced: {}",
+                protected_path.display()
+            );
+        }
+        let to_clean: Vec<_> = discovered
+            .into_iter()
+            .filter(|entry| expected_orphans.contains(&&entry.path))
+            .collect();
+        let clean_summary =
+            clarora_gpui::local_cache::clean_unreferenced_video(&lib, &to_clean, &[], &cancel)?;
+        ensure!(
+            clean_summary.files == expected_orphans.len() && clean_summary.skipped == 0,
+            "comprehensive disk cleanup mismatch: files={}, skipped={}",
+            clean_summary.files,
+            clean_summary.skipped
+        );
+        for expected in expected_orphans {
+            ensure!(
+                !expected.exists(),
+                "orphan cache still exists after cleanup: {}",
+                expected.display()
+            );
+        }
+        ensure!(
+            !legacy_orphan_dir.exists()
+                && legacy_ref_mp4.is_file()
+                && protected_focus_img.is_file()
+                && protected_user_file.is_file()
+                && std::path::Path::new(&overwritten_srt).is_file()
+                && lib.root.join("clarora.db").is_file(),
+            "post-cleanup invariants failed (legacy dir or protected files)"
+        );
+        cases.push(json!({
+            "case": "comprehensive disk cleanup covers subtitle overwrite, legacy downloads, orphan media, recordings, waveforms, and migration backup",
+            "cleaned_files": clean_summary.files,
+            "passed": true
+        }));
+    }
+
+    let evidence = root.join("regressions-evidence.json");
+    fs::write(
+        &evidence,
+        serde_json::to_vec_pretty(&json!({
+            "passed": true,
+            "cases": cases
+        }))?,
+    )?;
+    results.push(json!({
+        "workflow": "回归防护套件：跨句批注落位 / 星标内存缓存一致性 / 2500句长视频字幕 / Learning Skills / 多节点DAG学习计划 / 视频删除清字幕缓存",
+        "passed": true,
+        "evidence": evidence
+    }));
+    Ok(())
+}

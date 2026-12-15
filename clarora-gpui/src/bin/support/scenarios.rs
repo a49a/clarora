@@ -255,6 +255,9 @@ let lib = Library::open(output.join(format!("video-repeat-{}", data::id())))?;
     "--study-plan-only",0,0 => {
         study_plan::run(output, results)
     },
+    "--regressions-only",0,0 => {
+        regressions::run(output, results)
+    },
     "--speaking-groups-only",0,0 => {speaking_groups::run(output, results)},
     "--writing-only",0,0 => {
 let lib = Library::open(output.join(format!("writing-{}", data::id())))?;

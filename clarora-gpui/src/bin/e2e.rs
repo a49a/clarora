@@ -87,6 +87,8 @@ mod playback_session_native;
 mod playback_state;
 #[path = "support/protocol.rs"]
 mod protocol;
+#[path = "support/regressions.rs"]
+mod regressions;
 #[path = "support/review_queue.rs"]
 mod review_queue;
 #[path = "support/runtime_stability.rs"]
@@ -485,6 +487,7 @@ fn run_with_mode(output: &Path, results: &mut Vec<Value>, full: bool) -> Result<
         writing::run(&lib, results)?;
         speaking_groups::run(&root, results)?;
         study_plan::run(&root, results)?;
+        regressions::run(&root, results)?;
         reliability(&lib, results, true)?;
     } else {
         // Run isolated headless suites in parallel across CPU cores, then run
@@ -512,6 +515,7 @@ fn run_with_mode(output: &Path, results: &mut Vec<Value>, full: bool) -> Result<
                     playback_session::run(&r2, out)?;
                     speaking_groups::run(&r2, out)?;
                     study_plan::run(&r2, out)?;
+                    regressions::run(&r2, out)?;
                     Ok(())
                 }),
                 Box::new(move |out| {
