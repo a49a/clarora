@@ -78,6 +78,128 @@ pub(crate) fn clear_v2_for_path(db: &rusqlite::Connection, video: &Path) -> Resu
     Ok(())
 }
 
+/// Pre-captured subtitle cache keys for one or more video paths so clearing
+/// still succeeds after the video files are deleted and the favorite is removed.
+#[derive(Clone, Debug, Default)]
+pub struct ClearPlan {
+    exact_keys: std::collections::BTreeSet<String>,
+    v2_prefixes: std::collections::BTreeSet<String>,
+}
+
+impl ClearPlan {
+    pub(crate) fn add_instance(&mut self, instance: &str) {
+        if instance.is_empty() {
+            return;
+        }
+        self.exact_keys
+            .insert(format!("video_subtitles_instance_{instance}"));
+        self.v2_prefixes.insert(format!("sub:v2:{instance}:"));
+    }
+
+    pub(crate) fn matches_key(&self, key: &str) -> bool {
+        self.exact_keys.contains(key)
+            || self
+                .v2_prefixes
+                .iter()
+                .any(|prefix| key.starts_with(prefix))
+    }
+
+    pub fn for_paths(lib: &Library, paths: &[std::path::PathBuf]) -> Result<Self> {
+        let mut plan = Self::default();
+        for path in paths {
+            if let Some(identity) = crate::video_model::instance_identity(lib, path)? {
+                if let Some(instance) = identity.strip_prefix("video_subtitles_instance_") {
+                    plan.v2_prefixes.insert(format!("sub:v2:{instance}:"));
+                }
+                plan.exact_keys.insert(identity);
+            }
+            if let Ok(key) = identity_key(path) {
+                plan.exact_keys.insert(key);
+            }
+            if let Ok(key) = legacy_identity_key(path) {
+                plan.exact_keys.insert(key);
+            }
+            plan.exact_keys.insert(path_identity_key(path));
+        }
+        Ok(plan)
+    }
+
+    pub fn execute(&self, lib: &Library) -> Result<usize> {
+        if self.exact_keys.is_empty() && self.v2_prefixes.is_empty() {
+            return Ok(0);
+        }
+        let mut db = lib.db()?;
+        let tx = db.transaction()?;
+        let mut matched: Vec<(String, String)> = Vec::new();
+        let mut seen = std::collections::BTreeSet::new();
+        for key in &self.exact_keys {
+            if let Some(value) = tx
+                .query_row(
+                    "SELECT value FROM app_settings WHERE key=?",
+                    rusqlite::params![key],
+                    |row| row.get::<_, String>(0),
+                )
+                .optional()?
+                && seen.insert(key.clone())
+            {
+                matched.push((key.clone(), value));
+            }
+        }
+        for prefix in &self.v2_prefixes {
+            let mut stmt = tx.prepare("SELECT key, value FROM app_settings WHERE key LIKE ?")?;
+            let rows = stmt
+                .query_map(rusqlite::params![format!("{prefix}%")], |row| {
+                    Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+                })?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            for (key, value) in rows {
+                if seen.insert(key.clone()) {
+                    matched.push((key, value));
+                }
+            }
+        }
+        if matched.is_empty() {
+            return Ok(0);
+        }
+        let mut candidate_files = std::collections::BTreeSet::new();
+        for (key, value) in &matched {
+            tx.execute(
+                "DELETE FROM app_settings WHERE key=?",
+                rusqlite::params![key],
+            )?;
+            if !value.is_empty() {
+                candidate_files.insert(value.clone());
+            }
+        }
+        let media_dir = lib.root.join("media");
+        let mut files_to_remove = Vec::new();
+        for value in candidate_files {
+            let path = std::path::PathBuf::from(&value);
+            let is_managed_srt = path.starts_with(&media_dir)
+                && path
+                    .file_name()
+                    .and_then(|name| name.to_str())
+                    .is_some_and(|name| name.starts_with("video-") && name.ends_with(".srt"));
+            if !is_managed_srt {
+                continue;
+            }
+            let refs: i64 = tx.query_row(
+                "SELECT COUNT(*) FROM app_settings WHERE (key LIKE 'video_subtitles_%' OR key LIKE 'sub:v2:%') AND value=?",
+                rusqlite::params![value],
+                |row| row.get(0),
+            )?;
+            if refs == 0 {
+                files_to_remove.push(path);
+            }
+        }
+        tx.commit()?;
+        for path in files_to_remove {
+            let _ = fs::remove_file(path);
+        }
+        Ok(matched.len())
+    }
+}
+
 pub(crate) fn setting_for_path(db: &rusqlite::Connection, video: &Path) -> Result<Option<String>> {
     if let Some(identity) = crate::video_model::instance_identity_in(db, video)?
         && let Some(instance) = identity.strip_prefix("video_subtitles_instance_")
@@ -432,6 +554,8 @@ fn save_inner(
         staged: Some(staged.clone()),
         had_target: false,
     };
+    let media_dir = lib.root.join("media");
+    let mut stale_files: Vec<std::path::PathBuf> = Vec::new();
     let result = crate::backup::local_commit::commit(&lib.root, vec![change], |tx| {
         ensure!(!cancel.load(Ordering::SeqCst), "已取消");
         if let Some(expected) = expected {
@@ -442,26 +566,82 @@ fn save_inner(
                 "TASK_STALE · 保存字幕时任务目标已变化"
             );
         }
+        let mut previous_values = std::collections::BTreeSet::new();
+        if let Some(old) = tx
+            .query_row(
+                "SELECT value FROM app_settings WHERE key=?",
+                rusqlite::params![key],
+                |row| row.get::<_, String>(0),
+            )
+            .optional()?
+            && !old.is_empty()
+            && old != value
+        {
+            previous_values.insert(old);
+        }
+        let v2_rev_key = base.as_ref().map(|base| {
+            let revision = track_revision(cues);
+            (
+                format!("{base}:{revision}"),
+                format!("{base}:active"),
+                revision,
+            )
+        });
+        if let Some((rev_key, _, _)) = &v2_rev_key
+            && let Some(old) = tx
+                .query_row(
+                    "SELECT value FROM app_settings WHERE key=?",
+                    rusqlite::params![rev_key],
+                    |row| row.get::<_, String>(0),
+                )
+                .optional()?
+            && !old.is_empty()
+            && old != value
+        {
+            previous_values.insert(old);
+        }
         tx.execute(
             "INSERT INTO app_settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
             rusqlite::params![key, value],
         )?;
-        if let Some(base) = &base {
-            let revision = track_revision(cues);
+        if let Some((rev_key, active_key, revision)) = &v2_rev_key {
             tx.execute(
                 "INSERT INTO app_settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
-                rusqlite::params![format!("{base}:{revision}"), value],
+                rusqlite::params![rev_key, value],
             )?;
             tx.execute(
                 "INSERT INTO app_settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
-                rusqlite::params![format!("{base}:active"), revision],
+                rusqlite::params![active_key, revision],
             )?;
+        }
+        stale_files.clear();
+        for old in previous_values {
+            let path = std::path::PathBuf::from(&old);
+            let is_managed_srt = path.starts_with(&media_dir)
+                && path
+                    .file_name()
+                    .and_then(|name| name.to_str())
+                    .is_some_and(|name| name.starts_with("video-") && name.ends_with(".srt"));
+            if !is_managed_srt {
+                continue;
+            }
+            let refs: i64 = tx.query_row(
+                "SELECT COUNT(*) FROM app_settings WHERE (key LIKE 'video_subtitles_%' OR key LIKE 'sub:v2:%') AND value=?",
+                rusqlite::params![old],
+                |row| row.get(0),
+            )?;
+            if refs == 0 {
+                stale_files.push(path);
+            }
         }
         Ok(())
     });
     if let Err(error) = result {
         let _ = fs::remove_file(&staged);
         return Err(error);
+    }
+    for path in stale_files {
+        let _ = fs::remove_file(path);
     }
     Ok(target.to_string_lossy().into())
 }

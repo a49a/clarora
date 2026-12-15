@@ -5,7 +5,7 @@
 //! record removal, local-file deletion, and combined removal, defaulting to the
 //! non-destructive "只移除记录/收藏" option to avoid button accumulation.
 use super::*;
-use crate::gpui_component::radio::Radio;
+use crate::gpui_component::{checkbox::Checkbox, radio::Radio};
 use clarora_gpui::local_cache::{DeletePlan, DeleteTarget, format_bytes, plan_delete};
 use std::{
     cell::{Cell, RefCell},
@@ -108,11 +108,14 @@ impl AppView {
             }
         };
         let plan_state = Rc::new(RefCell::new(plan));
+        let clear_subtitles = Rc::new(Cell::new(true));
         let ui = self.ui_lang;
         let view = cx.entity().downgrade();
         let error = Rc::new(RefCell::new(String::new()));
         window.open_alert_dialog(cx, move |dialog, window, cx| {
             let selected = choice.get();
+            let clear_video_subtitles =
+                !target.audio() && selected == FileChoice::RemoveAndDelete && clear_subtitles.get();
             let plan = plan_state.borrow().clone();
             let external = plan.as_ref().is_some_and(|plan| plan.external);
             let confirm_text = match (selected, external) {
@@ -140,12 +143,29 @@ impl AppView {
                         }),
                 );
             }
-            let explanation = match (target.audio(), selected) {
-                (_, FileChoice::Remove) => ui.text("本机媒体文件和字幕会保留。", "Se conservan los archivos locales y los subtítulos."),
-                (true, FileChoice::DeleteFile) => ui.text("保留音频记录、字幕和笔记。", "Se conservan el registro, los subtítulos y las notas."),
-                (false, FileChoice::DeleteFile) => ui.text("保留收藏、字幕和学习记录。", "Se conservan el favorito, los subtítulos y el historial."),
-                (true, FileChoice::RemoveAndDelete) => ui.text("字幕文件会保留。移除音频记录也会移除这条记录的笔记、星标和播放统计。", "Se conservan los archivos de subtítulos. Al quitar el registro se pierden sus notas, el destacado y las estadísticas de reproducción."),
-                (false, FileChoice::RemoveAndDelete) => ui.text("移除收藏并删除下方所列文件。字幕和学习记录会保留。", "Quita el favorito y elimina el archivo indicado. Se conservan los subtítulos y el historial."),
+            if !target.audio() && selected == FileChoice::RemoveAndDelete {
+                let clear_subtitles = clear_subtitles.clone();
+                let error = error.clone();
+                options = options.child(
+                    div().pl_6().child(
+                        Checkbox::new("manage-media-clear-subtitles")
+                            .label(ui.text("同时清除字幕缓存", "Eliminar también la caché de subtítulos"))
+                            .checked(clear_video_subtitles)
+                            .on_click(move |checked, window, _| {
+                                clear_subtitles.set(*checked);
+                                error.borrow_mut().clear();
+                                window.refresh();
+                            }),
+                    ),
+                );
+            }
+            let explanation = match (target.audio(), selected, clear_video_subtitles) {
+                (_, FileChoice::Remove, _) => ui.text("本机媒体文件和字幕会保留。", "Se conservan los archivos locales y los subtítulos."),
+                (true, FileChoice::DeleteFile, _) => ui.text("保留音频记录、字幕和笔记。", "Se conservan el registro, los subtítulos y las notas."),
+                (false, FileChoice::DeleteFile, _) => ui.text("保留收藏、字幕和学习记录。", "Se conservan el favorito, los subtítulos y el historial."),
+                (true, FileChoice::RemoveAndDelete, _) => ui.text("字幕文件会保留。移除音频记录也会移除这条记录的笔记、星标和播放统计。", "Se conservan los archivos de subtítulos. Al quitar el registro se pierden sus notas, el destacado y las estadísticas de reproducción."),
+                (false, FileChoice::RemoveAndDelete, true) => ui.text("移除收藏、删除下方所列文件并清除字幕缓存。学习记录会保留。", "Quita el favorito, elimina el archivo indicado y borra la caché de subtítulos. Se conserva el historial."),
+                (false, FileChoice::RemoveAndDelete, false) => ui.text("移除收藏并删除下方所列文件。字幕和学习记录会保留。", "Quita el favorito y elimina el archivo indicado. Se conservan los subtítulos y el historial."),
             };
             let mut details = div().flex().flex_col().gap_1().text_sm()
                 .child(explanation);
@@ -184,6 +204,7 @@ impl AppView {
             let current_error = error.borrow().clone();
             let confirm_error = error.clone();
             let confirmed_choice = choice.clone();
+            let confirmed_clear_subtitles = clear_subtitles.clone();
             let confirmed_plan = plan_state.clone();
             let target = target.clone();
             let plan = plan.clone();
@@ -202,12 +223,24 @@ impl AppView {
                     dialog.child(div().text_sm().text_color(cx.theme().danger).child(current_error))
                 })
                 .on_ok(move |_, window, cx| {
-                    if selected != confirmed_choice.get() {
+                    if selected != confirmed_choice.get()
+                        || clear_video_subtitles
+                            != (!target.audio()
+                                && selected == FileChoice::RemoveAndDelete
+                                && confirmed_clear_subtitles.get())
+                    {
                         window.refresh();
                         return false;
                     }
                     view.update(cx, |this, cx| {
-                        match this.confirm_media_management(&target, selected, plan.as_ref(), window, cx) {
+                        match this.confirm_media_management(
+                            &target,
+                            selected,
+                            clear_video_subtitles,
+                            plan.as_ref(),
+                            window,
+                            cx,
+                        ) {
                             Ok(()) => true,
                             Err(error) => {
                                 if plan.as_ref().is_some_and(|plan| {
@@ -233,12 +266,39 @@ impl AppView {
         &mut self,
         target: &ManageTarget,
         choice: FileChoice,
+        clear_video_subtitles: bool,
         plan: Option<&DeletePlan>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Result<()> {
         self.ensure_media_management_allowed(target, choice.deletes_file())?;
         let (_, current_file) = target.resolve(&self.lib)?;
+        let subtitle_clear_plan = if clear_video_subtitles
+            && choice == FileChoice::RemoveAndDelete
+            && let ManageTarget::Video(id) = target
+        {
+            let mut paths = Vec::new();
+            if let Some(plan) = plan {
+                paths.push(plan.path.clone());
+            }
+            if let Some(video) = video_library::Collection::load_read_only(&self.lib)?
+                .items
+                .into_iter()
+                .find(|video| video.id == *id)
+            {
+                paths.push(video.path);
+                if let Some(series) = video.series {
+                    for part in series.parts {
+                        if let Some(path) = part.path {
+                            paths.push(path);
+                        }
+                    }
+                }
+            }
+            Some(video_subtitles::ClearPlan::for_paths(&self.lib, &paths)?)
+        } else {
+            None
+        };
         let mut affected_path = None;
         if choice.deletes_file() {
             let plan = plan.context("此文件不可删除，请重新选择")?;
@@ -280,18 +340,25 @@ impl AppView {
         {
             clarora_gpui::local_cache::clear_manual_deletion(&self.lib, path)?;
         }
+        if let Some(clear_plan) = subtitle_clear_plan {
+            clear_plan.execute(&self.lib)?;
+        }
         self.settings.media_release_preview = None;
         self.refresh();
-        let message = match choice {
-            FileChoice::Remove => self.ui_lang.text(
+        let message = match (choice, clear_video_subtitles) {
+            (FileChoice::Remove, _) => self.ui_lang.text(
                 "已移除记录，本机文件保留",
                 "Registro retirado. Se conserva el archivo local.",
             ),
-            FileChoice::DeleteFile => self.ui_lang.text(
+            (FileChoice::DeleteFile, _) => self.ui_lang.text(
                 "已删除本机文件，记录已保留",
                 "Archivo local eliminado. Se conserva el registro.",
             ),
-            FileChoice::RemoveAndDelete => self.ui_lang.text(
+            (FileChoice::RemoveAndDelete, true) => self.ui_lang.text(
+                "已移除记录、删除本机文件并清除字幕缓存",
+                "Registro retirado, archivo local eliminado y caché de subtítulos borrada.",
+            ),
+            (FileChoice::RemoveAndDelete, false) => self.ui_lang.text(
                 "已移除记录并删除本机文件",
                 "Registro retirado y archivo local eliminado.",
             ),

@@ -415,6 +415,23 @@ impl Probe {
                 let mut collection = video_library::Collection::load(&app.lib)?;
                 let ids = collection.add(std::slice::from_ref(&path), None)?;
                 collection.save(&app.lib)?;
+                let subtitle_srt = clarora_gpui::video_subtitles::save(
+                    &app.lib,
+                    &path,
+                    &[clarora_gpui::subtitles::Cue {
+                        start: 0.0,
+                        end: 2.0,
+                        text: "Combined remove subtitle.".into(),
+                        track: None,
+                    }],
+                    &clarora_gpui::process::cancel_token(),
+                )?;
+                ensure!(
+                    Path::new(&subtitle_srt).is_file(),
+                    "combined video subtitle fixture was not written"
+                );
+                app.lib
+                    .set_setting("probe_combined_video_srt", &subtitle_srt)?;
                 app.video.collection = collection;
                 app.video.path = Some(path.clone());
                 app.lib.set_setting(
@@ -434,13 +451,17 @@ impl Probe {
                     return Ok(false);
                 }
                 let path = app.lib.root.join("media/combined-video.mp4");
+                let subtitle_srt = app.lib.setting("probe_combined_video_srt")?;
                 let collection = video_library::Collection::load_read_only(&app.lib)?;
                 ensure!(
-                    !path.exists() && !collection.items.iter().any(|video| video.contains(&path)),
-                    "combined video confirmation left the file or favorite"
+                    !path.exists()
+                        && !collection.items.iter().any(|video| video.contains(&path))
+                        && !subtitle_srt.is_empty()
+                        && !Path::new(&subtitle_srt).exists(),
+                    "combined video confirmation left the file, favorite, or default-cleared subtitle cache"
                 );
                 self.note(
-                    "one native confirmation removes the selected video favorite and local file",
+                    "one native confirmation removes the selected video favorite, local file, and default-checked subtitle cache",
                 );
                 // R-002: Removing a video favorite while its own video_job is running
                 // cancels the job and removes the favorite (while keeping file deletion blocked).
