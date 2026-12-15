@@ -776,7 +776,7 @@ impl AppView {
             let saved_id = target.id.clone();
             match self.learning_skills.book.upsert(&self.lib.root, &merged) {
                 Ok(saved) => {
-                    self.learning_skills.book = saved;
+                    self.learning_skills.set_book(saved);
                     Ok((
                         saved_id,
                         ui.text("已追加到 Skill", "Añadido a la Skill").to_string(),
@@ -797,7 +797,7 @@ impl AppView {
                         .last()
                         .map(|skill| skill.id.clone())
                         .unwrap_or_default();
-                    self.learning_skills.book = saved;
+                    self.learning_skills.set_book(saved);
                     Ok((id, ui.text("已保存", "Guardado").to_string()))
                 }
                 Err(error) => Err(match ui {

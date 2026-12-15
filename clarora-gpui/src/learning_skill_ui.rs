@@ -7,6 +7,8 @@ use gpui_component::StyledExt;
 /// explicit actions only; rendering reads this state.
 pub(super) struct State {
     pub(super) book: SkillBook,
+    match_cache:
+        std::cell::RefCell<std::collections::HashMap<String, Vec<learning_skills::SkillMatch>>>,
     pub(super) error: String,
     pub(super) selected: Option<String>,
     pub(super) editing: bool,
@@ -20,6 +22,7 @@ impl State {
     pub(super) fn new(lib: &Library) -> Self {
         let mut state = Self {
             book: SkillBook::default(),
+            match_cache: Default::default(),
             error: String::new(),
             selected: None,
             editing: false,
@@ -32,6 +35,27 @@ impl State {
         state
     }
 
+    pub(super) fn set_book(&mut self, book: SkillBook) {
+        self.book = book;
+        self.match_cache.borrow_mut().clear();
+    }
+
+    pub(super) fn cached_matches(&self, text: &str) -> Vec<learning_skills::SkillMatch> {
+        if self.book.skills().is_empty() || text.is_empty() {
+            return Vec::new();
+        }
+        if let Some(cached) = self.match_cache.borrow().get(text) {
+            return cached.clone();
+        }
+        let found = self.book.matches(text);
+        let mut cache = self.match_cache.borrow_mut();
+        if cache.len() >= 2048 {
+            cache.clear();
+        }
+        cache.insert(text.to_string(), found.clone());
+        found
+    }
+
     fn reload(&mut self, lib: &Library) {
         // Keep the snapshot the draft was opened against. A save attempts
         // against this baseline, so an external edit fails the version check
@@ -41,7 +65,7 @@ impl State {
         }
         match SkillBook::load(&lib.root) {
             Ok(book) => {
-                self.book = book;
+                self.set_book(book);
                 self.error.clear();
                 if self
                     .selected
@@ -209,7 +233,7 @@ impl AppView {
         } else {
             Some(skill.id.clone())
         };
-        self.learning_skills.book = saved;
+        self.learning_skills.set_book(saved);
         self.learning_skills.selected = selected;
         self.learning_skills.draft_id.clear();
         self.learning_skills.draft_sources = None;
@@ -255,7 +279,8 @@ impl AppView {
         };
         skill.enabled = !skill.enabled;
         let enabled = skill.enabled;
-        self.learning_skills.book = self.learning_skills.book.upsert(&self.lib.root, &skill)?;
+        let saved = self.learning_skills.book.upsert(&self.lib.root, &skill)?;
+        self.learning_skills.set_book(saved);
         self.learning_skills.notice = if enabled {
             self.ui_lang.text("已恢复标记", "Marcas activadas")
         } else {
@@ -275,7 +300,8 @@ impl AppView {
         let Some(id) = self.learning_skills.selected.clone() else {
             return Ok(());
         };
-        self.learning_skills.book = self.learning_skills.book.delete(&self.lib.root, &id)?;
+        let saved = self.learning_skills.book.delete(&self.lib.root, &id)?;
+        self.learning_skills.set_book(saved);
         self.learning_skills.selected = None;
         self.learning_skills.editing = false;
         self.learning_skills.confirm_delete = false;
@@ -313,7 +339,7 @@ impl AppView {
         original: &str,
         cx: &Context<Self>,
     ) -> Option<AnyElement> {
-        let matches = self.learning_skills.book.matches(original);
+        let matches = self.learning_skills.cached_matches(original);
         let mut seen = std::collections::HashSet::new();
         let mut ids = Vec::new();
         let mut phrase_seen = std::collections::HashSet::new();
