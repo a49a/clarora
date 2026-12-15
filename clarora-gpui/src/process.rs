@@ -839,8 +839,10 @@ fn download_into(
             "2",
             "--fragment-retries",
             "2",
+            // Prefer hardware-friendly H.264 when available at >=1080p; otherwise
+            // allow VP9/HEVC/AV1 bestvideo so YouTube/Bilibili never downgrade to 720p/360p.
             "--format",
-            "bv*[vcodec^=avc1]+ba[acodec^=mp4a]/b[ext=mp4]",
+            "bv*[height>=1080][vcodec^=avc1]+ba[acodec^=mp4a]/bv*+ba/b[ext=mp4]/b",
             "--merge-output-format",
             "mp4",
             "--remux-video",
