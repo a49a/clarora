@@ -176,21 +176,21 @@ pub struct PlanItem {
     pub done_at: Option<String>,
 }
 
-impl PlanItem {
-    /// Scale displayed minutes smoothly when user toggles 15 / 30 / 45 min daily budget.
-    pub fn scaled_minutes(&self, base_budget: u16, active_budget: u16) -> u16 {
-        if self.done || base_budget == 0 || base_budget == active_budget {
-            return self.est_minutes;
-        }
-        let ratio = f32::from(active_budget) / f32::from(base_budget);
-        ((f32::from(self.est_minutes) * ratio).round() as u16).clamp(3, 180)
-    }
-}
-
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PlanStation {
     pub id: String,
     pub station_index: u16,
+    /// 1-based day number within the plan (v3 daily multi-node DAG).
+    /// Legacy v2 plans deserialize as `0` and fall back to `station_index`.
+    #[serde(default)]
+    pub day_index: u16,
+    /// 1-based slot within `day_index` (v3).
+    #[serde(default)]
+    pub slot_index: u16,
+    /// Prerequisite station IDs forming a strict DAG (v3).
+    /// Empty for legacy v2 plans (which fall back to a linear chain).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub depends_on: Vec<String>,
     pub short_name: String,
     pub title: String,
     pub goal: String,
@@ -202,6 +202,21 @@ pub struct PlanStation {
 }
 
 impl PlanStation {
+    pub fn effective_day(&self) -> u16 {
+        if self.day_index > 0 {
+            self.day_index
+        } else {
+            self.station_index
+        }
+    }
+
+    pub fn primary_skill(&self) -> &str {
+        self.items
+            .first()
+            .map(|item| item.skill.as_str())
+            .unwrap_or("review")
+    }
+
     pub fn is_done(&self) -> bool {
         !self.items.is_empty() && self.items.iter().all(|item| item.done)
     }
@@ -246,6 +261,25 @@ impl PlanChapter {
         self.stations.iter().filter(|s| s.is_done()).count()
     }
 
+    pub fn day_count(&self) -> usize {
+        let mut days = BTreeSet::new();
+        for station in &self.stations {
+            days.insert(station.effective_day());
+        }
+        days.len()
+    }
+
+    pub fn done_days(&self) -> usize {
+        let mut by_day: BTreeMap<u16, bool> = BTreeMap::new();
+        for station in &self.stations {
+            let entry = by_day.entry(station.effective_day()).or_insert(true);
+            if !station.is_done() {
+                *entry = false;
+            }
+        }
+        by_day.values().filter(|done| **done).count()
+    }
+
     pub fn total_minutes(&self) -> u16 {
         self.stations.iter().map(PlanStation::total_minutes).sum()
     }
@@ -258,15 +292,9 @@ impl PlanChapter {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum NextTarget {
-    Station(usize),
-    Chapter(usize),
-    NewRoute,
-}
-
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StudyPlan {
+    #[serde(default)]
     pub version: u8,
     pub id: String,
     pub title: String,
@@ -284,10 +312,87 @@ pub struct StudyPlan {
 }
 
 impl StudyPlan {
-    /// Version 2 plans are time-based (week = chapter, day = station). Their
-    /// durations are fixed at creation, so legacy budget scaling never applies.
-    pub fn is_timed_v2(&self) -> bool {
-        self.version >= 2
+    pub fn total_days(&self) -> usize {
+        self.chapters.iter().map(PlanChapter::day_count).sum()
+    }
+
+    pub fn done_days(&self) -> usize {
+        self.chapters.iter().map(PlanChapter::done_days).sum()
+    }
+
+    pub fn is_station_id_done(&self, station_id: &str) -> bool {
+        self.chapters
+            .iter()
+            .flat_map(|c| c.stations.iter())
+            .find(|s| s.id == station_id)
+            .is_some_and(PlanStation::is_done)
+    }
+
+    /// A DAG node is ready when it is not yet done and all of its `depends_on`
+    /// prerequisites are done. Parallel branches can be ready together.
+    pub fn is_station_ready(&self, station: &PlanStation) -> bool {
+        if station.is_done() {
+            return false;
+        }
+        station
+            .depends_on
+            .iter()
+            .all(|dep| self.is_station_id_done(dep))
+    }
+
+    /// Resolve all directed edges `(from_flat_idx, to_flat_idx)` in the DAG.
+    pub fn dag_edges(&self) -> Vec<(usize, usize)> {
+        let flat: Vec<&PlanStation> = self
+            .chapters
+            .iter()
+            .flat_map(|c| c.stations.iter())
+            .collect();
+        let index_by_id: BTreeMap<&str, usize> = flat
+            .iter()
+            .enumerate()
+            .map(|(i, s)| (s.id.as_str(), i))
+            .collect();
+        let mut edges = Vec::new();
+        for (to_idx, station) in flat.iter().enumerate() {
+            for dep in &station.depends_on {
+                if let Some(&from_idx) = index_by_id.get(dep.as_str()) {
+                    edges.push((from_idx, to_idx));
+                }
+            }
+        }
+        edges
+    }
+
+    /// Verify strict DAG invariants: unique IDs, valid prerequisite refs, and
+    /// strict topological ordering (no cycles or backward edges).
+    pub fn validate_dag(&self) -> Result<()> {
+        let flat: Vec<&PlanStation> = self
+            .chapters
+            .iter()
+            .flat_map(|c| c.stations.iter())
+            .collect();
+        let mut index_by_id: BTreeMap<&str, usize> = BTreeMap::new();
+        for (idx, station) in flat.iter().enumerate() {
+            ensure!(
+                index_by_id.insert(station.id.as_str(), idx).is_none(),
+                "DAG 存在重复节点 ID：{}",
+                station.id
+            );
+        }
+        for (to_idx, station) in flat.iter().enumerate() {
+            for dep in &station.depends_on {
+                let Some(&from_idx) = index_by_id.get(dep.as_str()) else {
+                    anyhow::bail!("DAG 节点 {} 引用了不存在的前置节点 {}", station.id, dep);
+                };
+                ensure!(
+                    from_idx < to_idx,
+                    "DAG 存在环或逆向边：{} -> {}",
+                    dep,
+                    station.id
+                );
+            }
+        }
+        Ok(())
     }
 
     pub fn total_minutes(&self) -> u16 {
@@ -305,6 +410,13 @@ impl StudyPlan {
         let Some(chapter) = self.chapters.get(chapter_idx) else {
             return 0;
         };
+        if let Some(pos) = chapter
+            .stations
+            .iter()
+            .position(|s| self.is_station_ready(s))
+        {
+            return pos;
+        }
         chapter
             .stations
             .iter()
@@ -323,20 +435,6 @@ impl StudyPlan {
     pub fn is_complete(&self) -> bool {
         let total = self.total_stations();
         total > 0 && self.done_stations() >= total
-    }
-
-    /// The next navigation step after a station. Completed stations and
-    /// chapters are skipped by resolving the real first unfinished position.
-    pub fn next_target_after(&self, chapter_idx: usize, _station_idx: usize) -> NextTarget {
-        if self.is_complete() {
-            return NextTarget::NewRoute;
-        }
-        let active = self.active_chapter_index();
-        if active == chapter_idx {
-            NextTarget::Station(self.active_station_in_chapter(active))
-        } else {
-            NextTarget::Chapter(active)
-        }
     }
 
     pub fn sync_stamps(&mut self) {
@@ -461,7 +559,6 @@ fn allocate_day_minutes(budget: u16) -> Vec<u16> {
 
 #[derive(Clone)]
 struct V2PoolEntry {
-    short: String,
     title: String,
     skill: &'static str,
     material_ref: MaterialRef,
@@ -753,7 +850,6 @@ fn build_offline_plan_with_inventory(
         .audios
         .iter()
         .map(|a| V2PoolEntry {
-            short: truncate_chars(&a.title, 8),
             title: if es {
                 format!(
                     "Escucha intensiva «{}» y revisa los subtítulos",
@@ -770,7 +866,6 @@ fn build_offline_plan_with_inventory(
         .videos
         .iter()
         .map(|v| V2PoolEntry {
-            short: truncate_chars(&v.title, 8),
             title: if es {
                 format!(
                     "Escucha el vídeo «{}» (3 repeticiones por frase)",
@@ -787,7 +882,6 @@ fn build_offline_plan_with_inventory(
         .speaking_groups
         .iter()
         .map(|s| V2PoolEntry {
-            short: truncate_chars(&s.name, 8),
             title: if es {
                 format!(
                     "Grupo oral «{}»: practica 2 preguntas y graba una respuesta",
@@ -804,7 +898,6 @@ fn build_offline_plan_with_inventory(
         .writing_entries
         .iter()
         .map(|w| V2PoolEntry {
-            short: truncate_chars(&w.title, 8),
             title: if es {
                 format!(
                     "Redacción «{}»: completa y revisa el borrador",
@@ -821,7 +914,6 @@ fn build_offline_plan_with_inventory(
         .documents
         .iter()
         .map(|d| V2PoolEntry {
-            short: truncate_chars(&d.file_name, 8),
             title: if es {
                 format!(
                     "Lee «{}» y resume 2 ideas clave",
@@ -840,7 +932,6 @@ fn build_offline_plan_with_inventory(
     let mut flashcard_bucket = Vec::new();
     if goal.include_flashcards && (inv.flashcards.total_cards > 0 || inv.flashcards.due_cards > 0) {
         flashcard_bucket.push(V2PoolEntry {
-            short: if es { "Tarjetas" } else { "闪卡" }.into(),
             title: if inv.flashcards.due_cards > 0 {
                 if es {
                     format!(
@@ -894,7 +985,11 @@ fn build_offline_plan_with_inventory(
     let mut pool_cursor = 0usize;
     let mut ref_uses: BTreeMap<String, usize> = BTreeMap::new();
     let mut next_day = 0u16;
+    let mut global_node_index = 0u16;
+    let mut prev_day_sinks: Vec<String> = Vec::new();
     let mut chapters = Vec::new();
+    let is_output_skill = |skill: &str| matches!(skill, "speaking" | "writing" | "review");
+
     for week_number in 1..=week_count as u16 {
         let days_in_week = (days - next_day).min(7);
         let mut stations = Vec::new();
@@ -904,7 +999,6 @@ fn build_offline_plan_with_inventory(
             let is_review = day_offset + 1 == days_in_week;
             let blocks = allocate_day_minutes(budget);
             let mut items = Vec::new();
-            let mut first_short: Option<String> = None;
 
             if is_review {
                 for (slot, minutes) in blocks.iter().enumerate() {
@@ -936,9 +1030,6 @@ fn build_offline_plan_with_inventory(
                     };
                     match entry {
                         Some(entry) => {
-                            if first_short.is_none() {
-                                first_short = Some(entry.short.clone());
-                            }
                             if !week_refs.contains(&entry.material_ref) {
                                 week_refs.push(entry.material_ref.clone());
                             }
@@ -979,132 +1070,153 @@ fn build_offline_plan_with_inventory(
                 }
             }
 
-            let block_count = items.len();
-            let short_name = if is_review {
-                if es { "Repaso semanal" } else { "周复盘" }.into()
-            } else {
-                first_short.unwrap_or_else(|| {
-                    if es {
-                        format!("Día {global_day}")
-                    } else {
-                        format!("第 {global_day} 天")
-                    }
-                })
-            };
-            let title = if is_review {
-                if es {
-                    format!("Repaso de la semana {week_number}")
-                } else {
-                    format!("第 {week_number} 周复盘")
-                }
-            } else {
-                items
-                    .first()
-                    .map(|item| truncate_chars(&item.title, 42))
-                    .unwrap_or_else(|| {
-                        if es {
-                            format!("Día {global_day} · Práctica autónoma")
-                        } else {
-                            format!("第 {global_day} 天 · 自主练习")
-                        }
-                    })
-            };
-            let mut day_skills: Vec<&str> = Vec::new();
-            for item in &items {
-                let skill = item.skill.as_str();
-                if skill != "review" && !day_skills.contains(&skill) {
-                    day_skills.push(skill);
-                }
-            }
-            let skills_text = day_skills
-                .iter()
-                .map(|skill| skill_label(es, skill))
-                .collect::<Vec<_>>()
-                .join(if es { ", " } else { "、" });
             let has_enabled_source = goal.include_audio
                 || goal.include_video
                 || goal.include_flashcards
                 || goal.include_speaking
                 || goal.include_writing
                 || goal.include_docs;
-            let goal = if is_review {
-                if es {
-                    format!(
-                        "Cierra la semana {week_number}: recupera lo aprendido, detecta lagunas y fija la mejora de la próxima semana."
-                    )
-                } else {
-                    format!(
-                        "收束第 {week_number} 周：主动回忆本周材料，查漏补缺并确定下周改进重点。"
-                    )
+            let day_node_count = items.len();
+            let node_ids: Vec<String> = (0..day_node_count).map(|_| id()).collect();
+
+            // Build intra-day DAG dependencies:
+            // - 1 node:  prev_sinks -> n0
+            // - 2 nodes: sequential (n0 -> n1) when input feeds output/review;
+            //            otherwise parallel branches (both from prev_sinks).
+            // - 3 nodes: fan-in diamond (n0, n1 parallel from prev_sinks -> n2).
+            // - 4+ nodes: n0, n1 parallel -> n2 converges -> n3.. chain.
+            let sequential_pair = day_node_count == 2
+                && !is_output_skill(&items[0].skill)
+                && is_output_skill(&items[1].skill);
+            let mut day_sinks: Vec<String> = Vec::new();
+            for (slot, item) in items.into_iter().enumerate() {
+                global_node_index += 1;
+                let node_id = node_ids[slot].clone();
+                let depends_on = match day_node_count {
+                    1 => prev_day_sinks.clone(),
+                    2 => {
+                        if sequential_pair && slot == 1 {
+                            vec![node_ids[0].clone()]
+                        } else {
+                            prev_day_sinks.clone()
+                        }
+                    }
+                    3 => {
+                        if slot < 2 {
+                            prev_day_sinks.clone()
+                        } else {
+                            vec![node_ids[0].clone(), node_ids[1].clone()]
+                        }
+                    }
+                    _ => match slot {
+                        0 | 1 => prev_day_sinks.clone(),
+                        2 => vec![node_ids[0].clone(), node_ids[1].clone()],
+                        _ => vec![node_ids[slot - 1].clone()],
+                    },
+                };
+                let is_sink = match day_node_count {
+                    1 => true,
+                    2 => !sequential_pair || slot == 1,
+                    _ => slot + 1 == day_node_count,
+                };
+                if is_sink {
+                    day_sinks.push(node_id.clone());
                 }
-            } else if es {
-                if skills_text.is_empty() {
-                    format!("Completa {block_count} bloques accionables, {budget} min en total.")
+
+                let is_capstone = is_review && slot + 1 == day_node_count;
+                let short_name = if is_capstone {
+                    if es { "Repaso" } else { "周复盘" }.to_string()
                 } else {
-                    format!(
-                        "Completa {block_count} bloques accionables, {budget} min en total, para practicar {skills_text}."
-                    )
-                }
-            } else if skills_text.is_empty() {
-                format!("完成 {block_count} 个可执行任务，合计 {budget} 分钟。")
-            } else {
-                format!("完成 {block_count} 个可执行任务，合计 {budget} 分钟，练习{skills_text}。")
-            };
-            let reason = if pool.is_empty() {
-                if !has_enabled_source {
+                    skill_label(es, &item.skill).to_string()
+                };
+                let title = truncate_chars(&item.title, 48);
+                let node_goal = if is_capstone {
                     if es {
-                        "No has seleccionado ningún tipo de material: estos pasos son práctica autónoma honesta, sin referencias inventadas."
-                            .into()
+                        format!(
+                            "Cierra la semana {week_number}: recupera lo aprendido, detecta lagunas y fija la mejora de la próxima semana."
+                        )
                     } else {
-                        "未选择任何资料类型：这里只提供诚实的自主练习步骤，不虚构素材引用。".into()
+                        format!(
+                            "收束第 {week_number} 周：主动回忆本周材料，查漏补缺并确定下周改进重点。"
+                        )
                     }
                 } else if es {
-                    "No hay materiales de los tipos seleccionados: estos pasos son práctica manual honesta, sin referencias inventadas. Importa materiales y crea otra ruta para vincularlos."
-                        .into()
-                } else {
-                    "所选资料类型暂无匹配素材：这里只提供诚实的手动练习步骤，不虚构素材引用。导入资料后新建路线即可自动绑定真实材料。"
-                        .into()
-                }
-            } else if is_review {
-                if es {
                     format!(
-                        "Último día de la semana: repaso obligatorio con {} referencias reales ya practicadas.",
-                        week_refs.len()
+                        "Día {global_day} · nodo {}/{day_node_count} · {} min ({}).",
+                        slot + 1,
+                        item.est_minutes,
+                        skill_label(es, &item.skill)
                     )
                 } else {
                     format!(
-                        "本周最后一天固定复盘：从已练过的 {} 条真实材料中回看并输出。",
-                        week_refs.len()
+                        "第 {global_day} 天 · 节点 {}/{day_node_count} · 预计 {} 分钟（{}）。",
+                        slot + 1,
+                        item.est_minutes,
+                        skill_label(es, &item.skill)
                     )
-                }
-            } else if es {
-                "Presupuesto diario dividido en bloques de 10–45 min y materiales reales rotados de tu biblioteca.".into()
-            } else {
-                "每日预算已拆成 10–45 分钟的任务块，并轮换使用本机真实材料。".into()
-            };
-            let stamp_label = if is_review {
-                if es {
-                    "Semana cerrada"
+                };
+                let reason = if pool.is_empty() {
+                    if !has_enabled_source {
+                        if es {
+                            "No has seleccionado ningún tipo de material: estos pasos son práctica autónoma honesta, sin referencias inventadas."
+                                .into()
+                        } else {
+                            "未选择任何资料类型：这里只提供诚实的自主练习步骤，不虚构素材引用。"
+                                .into()
+                        }
+                    } else if es {
+                        "No hay materiales de los tipos seleccionados: estos pasos son práctica manual honesta, sin referencias inventadas. Importa materiales y crea otra ruta para vincularlos."
+                            .into()
+                    } else {
+                        "所选资料类型暂无匹配素材：这里只提供诚实的手动练习步骤，不虚构素材引用。导入资料后新建路线即可自动绑定真实材料。"
+                            .into()
+                    }
+                } else if is_review {
+                    if es {
+                        format!(
+                            "Último día de la semana: repaso obligatorio con {} referencias reales ya practicadas.",
+                            week_refs.len()
+                        )
+                    } else {
+                        format!(
+                            "本周最后一天固定复盘：从已练过的 {} 条真实材料中回看并输出。",
+                            week_refs.len()
+                        )
+                    }
+                } else if es {
+                    "Presupuesto diario dividido en nodos de 10–45 min con dependencias DAG y materiales reales de tu biblioteca."
+                        .into()
                 } else {
-                    "周复盘达成"
-                }
-            } else if es {
-                stamps_es[(global_day as usize - 1) % stamps_es.len()]
-            } else {
-                stamps_zh[(global_day as usize - 1) % stamps_zh.len()]
-            };
+                    "每日预算已拆成多节点 DAG（并行输入与汇聚输出），并绑定本机真实材料。".into()
+                };
+                let stamp_label = if is_capstone {
+                    if es {
+                        "Semana cerrada"
+                    } else {
+                        "周复盘达成"
+                    }
+                } else if es {
+                    stamps_es[(global_node_index as usize - 1) % stamps_es.len()]
+                } else {
+                    stamps_zh[(global_node_index as usize - 1) % stamps_zh.len()]
+                };
 
-            stations.push(PlanStation {
-                id: id(),
-                station_index: global_day,
-                short_name,
-                title,
-                goal,
-                reason,
-                stamp_label: stamp_label.into(),
-                is_capstone: is_review,
-                items,
-            });
+                stations.push(PlanStation {
+                    id: node_id,
+                    station_index: global_node_index,
+                    day_index: global_day,
+                    slot_index: (slot + 1) as u16,
+                    depends_on,
+                    short_name,
+                    title,
+                    goal: node_goal,
+                    reason,
+                    stamp_label: stamp_label.into(),
+                    is_capstone,
+                    items: vec![item],
+                });
+            }
+            prev_day_sinks = day_sinks;
         }
 
         let week_minutes: u16 = stations.iter().map(PlanStation::total_minutes).sum();
@@ -1170,12 +1282,12 @@ fn build_offline_plan_with_inventory(
         format!("{} · 学习路线", goal.template.trim())
     };
     Ok(StudyPlan {
-        version: 2,
+        version: 3,
         id: id(),
         title,
         summary: if es {
             format!(
-                "{} semanas · {} días · {} min/día. Cada día suma exactamente el presupuesto y cada semana cierra con repaso. {} materiales locales.",
+                "{} semanas · {} días · {} min/día. Cada día es un DAG multi-nodo que suma el presupuesto y cada semana cierra con repaso. {} materiales locales.",
                 week_count,
                 days,
                 budget,
@@ -1183,7 +1295,7 @@ fn build_offline_plan_with_inventory(
             )
         } else {
             format!(
-                "{week_count} 周 · {days} 天 · 每天 {budget} 分钟。每日任务时长与预算严格一致，每周最后一天固定复盘。基于本机 {} 份资料。",
+                "{week_count} 周 · {days} 天 · 每天 {budget} 分钟。每日多节点 DAG 时长与预算严格一致，每周最后一天固定复盘。基于本机 {} 份资料。",
                 inv.total_items()
             )
         },
@@ -1214,17 +1326,27 @@ fn ai_plan_skeleton(plan: &StudyPlan) -> String {
         manifest::sanitize_title(&chapter.title),
         manifest::sanitize_title(&chapter.focus)
     ));
+    let mut current_day: Option<u16> = None;
     for station in &chapter.stations {
-        out.push_str(&format!(
-            "day={} title={} goal={}\n",
-            station.station_index,
-            manifest::sanitize_title(&station.title),
-            manifest::sanitize_title(&station.goal)
-        ));
+        let day = station.effective_day();
+        if current_day != Some(day) {
+            current_day = Some(day);
+            out.push_str(&format!(
+                "day={} title={} goal={}\n",
+                day,
+                manifest::sanitize_title(&station.title),
+                manifest::sanitize_title(&station.goal)
+            ));
+        }
         for (index, item) in station.items.iter().enumerate() {
+            let task_no = if station.slot_index > 0 {
+                usize::from(station.slot_index)
+            } else {
+                index + 1
+            };
             out.push_str(&format!(
                 "  task={} fixed_minutes={} skill={} title={}\n",
-                index + 1,
+                task_no,
                 item.est_minutes,
                 item.skill,
                 manifest::sanitize_title(&item.title)
@@ -1304,41 +1426,22 @@ pub fn apply_ai_plan_patch(
             if day_no == 0 {
                 continue;
             }
-            let Some(station) = chapter
+            let day_indices: Vec<usize> = chapter
                 .stations
-                .iter_mut()
-                .find(|station| u64::from(station.station_index) == day_no)
-            else {
+                .iter()
+                .enumerate()
+                .filter_map(|(i, s)| (u64::from(s.effective_day()) == day_no).then_some(i))
+                .collect();
+            if day_indices.is_empty() {
                 continue;
-            };
+            }
             // Weekly review days are scheduled locally and keep their real
             // references and wording; model patches never rewrite them.
-            if station.is_capstone {
+            if day_indices
+                .iter()
+                .any(|&idx| chapter.stations[idx].is_capstone)
+            {
                 continue;
-            }
-            if let Some(title) = day["title"]
-                .as_str()
-                .map(str::trim)
-                .filter(|title| !title.is_empty())
-            {
-                station.title = truncate_chars(title, 60);
-                applied = true;
-            }
-            if let Some(goal) = day["goal"]
-                .as_str()
-                .map(str::trim)
-                .filter(|goal| !goal.is_empty())
-            {
-                station.goal = truncate_chars(goal, 120);
-                applied = true;
-            }
-            if let Some(short) = day["short_name"]
-                .as_str()
-                .map(str::trim)
-                .filter(|short| !short.is_empty())
-            {
-                station.short_name = truncate_chars(short, 12);
-                applied = true;
             }
             let Some(tasks) = day["tasks"].as_array().or_else(|| day["items"].as_array()) else {
                 continue;
@@ -1350,7 +1453,14 @@ pub fn apply_ai_plan_patch(
                 if index == 0 {
                     continue;
                 }
-                let Some(item) = station.items.get_mut((index - 1) as usize) else {
+                let Some(&station_idx) = day_indices
+                    .iter()
+                    .find(|&&idx| u64::from(chapter.stations[idx].slot_index) == index)
+                else {
+                    continue;
+                };
+                let station = &mut chapter.stations[station_idx];
+                let Some(item) = station.items.get_mut(0) else {
                     continue;
                 };
                 let ref_field = &task["material_ref"];
@@ -1428,10 +1538,16 @@ pub fn apply_ai_plan_patch(
                     continue;
                 }
                 if let Some(title) = title {
-                    item.title = truncate_chars(title, 80);
+                    let clean = truncate_chars(title, 80);
+                    item.title = clean.clone();
+                    station.title = truncate_chars(&clean, 48);
                     applied = true;
                 }
                 if let Some(skill) = target_skill {
+                    let is_es = matches!(plan.goal.template.as_str(), s if !s.chars().any(|c| ('\u{4E00}'..='\u{9FFF}').contains(&c)));
+                    if !station.is_capstone {
+                        station.short_name = skill_label(is_es, &skill).into();
+                    }
                     item.skill = skill;
                     applied = true;
                 }
@@ -1534,233 +1650,10 @@ pub fn generate_ai_plan(
     })?;
 
     apply_ai_plan_patch(&mut plan, &reply.answer, &allowed_refs)?;
-    plan.version = 2;
+    plan.version = plan.version.max(3);
     plan.model = "ai-chat".into();
     plan.updated_at = now();
     Ok(plan)
-}
-
-/// Prevent lazy LLMs from assigning the exact same audio to multiple consecutive stations
-/// when the user's library has other unused audios available.
-pub fn dedupe_station_audios(plan: &mut StudyPlan, inv: &manifest::MaterialInventory) {
-    if inv.audios.len() < 2 {
-        return;
-    }
-    let mut used: BTreeSet<String> = BTreeSet::new();
-    let mut cursor = 0usize;
-    for chapter in &mut plan.chapters {
-        for station in &mut chapter.stations {
-            if station.is_capstone {
-                continue;
-            }
-            let mut station_audio: Option<String> = None;
-            for item in &mut station.items {
-                let Some(MaterialRef::Audio(ref id)) = item.material_ref else {
-                    continue;
-                };
-                if let Some(chosen) = &station_audio {
-                    // Keep multiple steps within the SAME station pointed at this station's audio.
-                    item.material_ref = Some(MaterialRef::Audio(chosen.clone()));
-                    continue;
-                }
-                if used.insert(id.clone()) {
-                    station_audio = Some(id.clone());
-                } else if let Some(replacement) = inv
-                    .audios
-                    .iter()
-                    .cycle()
-                    .skip(cursor)
-                    .take(inv.audios.len())
-                    .find(|a| !used.contains(&a.id))
-                {
-                    let rep_id = replacement.id.clone();
-                    let rep_title = truncate_chars(&replacement.title, 26);
-                    used.insert(rep_id.clone());
-                    cursor = (cursor + 1) % inv.audios.len();
-                    item.material_ref = Some(MaterialRef::Audio(rep_id.clone()));
-                    item.title = format!("精听音频「{rep_title}」并核对字幕");
-                    station.short_name = truncate_chars(&replacement.title, 8);
-                    station_audio = Some(rep_id);
-                } else {
-                    station_audio = Some(id.clone());
-                }
-            }
-        }
-    }
-}
-
-pub fn parse_ai_plan_json(
-    raw: &str,
-    goal: &PlanGoal,
-    allowed_refs: &BTreeSet<String>,
-) -> Result<StudyPlan> {
-    let json_slice = extract_json_object(raw).context("模型未返回合法的路线 JSON")?;
-    let value: Value = serde_json::from_str(json_slice).context("解析模型路线 JSON 失败")?;
-    let raw_chapters = value["chapters"]
-        .as_array()
-        .filter(|arr| !arr.is_empty())
-        .context("模型返回缺少 chapters 章节数据")?;
-
-    let has_cjk = |s: &str| s.chars().any(|c| ('\u{4E00}'..='\u{9FFF}').contains(&c));
-    let is_es = !has_cjk(&goal.template) && !has_cjk(&goal.description);
-    let mut chapters = Vec::new();
-    for (ci, ch) in raw_chapters.iter().take(6).enumerate() {
-        let Some(raw_stations) = ch["stations"].as_array().filter(|a| !a.is_empty()) else {
-            continue;
-        };
-        let mut stations = Vec::new();
-        for (si, st) in raw_stations.iter().take(5).enumerate() {
-            let mut items = Vec::new();
-            if let Some(raw_items) = st["items"].as_array() {
-                for it in raw_items.iter().take(6) {
-                    let title = it["title"].as_str().unwrap_or("").trim();
-                    if title.is_empty() {
-                        continue;
-                    }
-                    let est_minutes = it["est_minutes"].as_u64().unwrap_or(10).clamp(3, 180) as u16;
-                    let skill = normalize_skill(it["skill"].as_str().unwrap_or("general"));
-                    let material_ref = it["material_ref"]
-                        .as_str()
-                        .map(str::trim)
-                        .filter(|r| allowed_refs.contains(*r))
-                        .and_then(MaterialRef::parse_ref);
-                    items.push(PlanItem {
-                        id: id(),
-                        title: truncate_chars(title, 80),
-                        est_minutes,
-                        skill,
-                        material_ref,
-                        done: false,
-                        done_at: None,
-                    });
-                }
-            }
-            if items.is_empty() {
-                items.push(PlanItem {
-                    id: id(),
-                    title: "完成本站核心精听与复述练习".into(),
-                    est_minutes: goal.daily_minutes.clamp(10, 60),
-                    skill: "listening".into(),
-                    material_ref: None,
-                    done: false,
-                    done_at: None,
-                });
-            }
-            let is_capstone = st["is_capstone"].as_bool().unwrap_or(si == 4);
-            let short_name = st["short_name"]
-                .as_str()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(|s| truncate_chars(s, 10))
-                .unwrap_or_else(|| {
-                    if is_capstone {
-                        "灯塔 Boss".into()
-                    } else {
-                        format!("第 {} 站", si + 1)
-                    }
-                });
-            let title = st["title"]
-                .as_str()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(|s| truncate_chars(s, 60))
-                .unwrap_or_else(|| short_name.clone());
-            let goal_text = st["goal"]
-                .as_str()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(|s| truncate_chars(s, 120))
-                .unwrap_or_else(|| "完成本站学习任务并巩固核心表达".into());
-            let reason = st["reason"]
-                .as_str()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(|s| truncate_chars(s, 140))
-                .unwrap_or_else(|| "由 AI 结合你的本机资料进度编排。".into());
-            let stamp_label = st["stamp_label"]
-                .as_str()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(|s| truncate_chars(s, 10))
-                .unwrap_or_else(|| {
-                    if is_capstone {
-                        "灯塔通关"
-                    } else {
-                        "顺利过关"
-                    }
-                    .into()
-                });
-
-            stations.push(PlanStation {
-                id: id(),
-                station_index: (si + 1) as u16,
-                short_name,
-                title,
-                goal: goal_text,
-                reason,
-                stamp_label,
-                is_capstone,
-                items,
-            });
-        }
-        if !stations.is_empty() {
-            chapters.push(PlanChapter {
-                index: (ci + 1) as u16,
-                title: ch["title"]
-                    .as_str()
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .map(|s| truncate_chars(s, 40))
-                    .unwrap_or_else(|| {
-                        if is_es {
-                            format!("Capítulo {}", ci + 1)
-                        } else {
-                            format!("第 {} 章", ci + 1)
-                        }
-                    }),
-                focus: ch["focus"]
-                    .as_str()
-                    .map(str::trim)
-                    .map(|s| truncate_chars(s, 60))
-                    .unwrap_or_default(),
-                stations,
-            });
-        }
-    }
-
-    ensure!(!chapters.is_empty(), "模型未生成有效站点");
-    let created_at = now();
-    Ok(StudyPlan {
-        version: 1,
-        id: id(),
-        title: value["title"]
-            .as_str()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(|s| truncate_chars(s, 60))
-            .unwrap_or_else(|| {
-                if is_es {
-                    format!("{} · Ruta IA", goal.template)
-                } else {
-                    format!("{} · AI 学习路线", goal.template)
-                }
-            }),
-        summary: value["summary"]
-            .as_str()
-            .map(str::trim)
-            .map(|s| truncate_chars(s, 200))
-            .unwrap_or_default(),
-        goal: goal.clone(),
-        chapters,
-        visual: RoadmapVisual {
-            daily_budget: goal.daily_minutes.clamp(15, 120),
-            ..RoadmapVisual::default()
-        },
-        model: "ai-chat".into(),
-        archived: false,
-        created_at: created_at.clone(),
-        updated_at: created_at,
-    })
 }
 
 fn extract_json_object(raw: &str) -> Option<&str> {

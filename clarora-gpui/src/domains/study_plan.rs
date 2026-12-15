@@ -38,16 +38,6 @@ impl Command {
                 app.study_plan.notice.clear();
                 cx.notify();
             }
-            study_plan_ui::Command::SelectChapter(ch) => {
-                app.study_plan.chapter_idx = ch;
-                if let Some(plan) = app.active_study_plan() {
-                    app.study_plan.station_idx = plan.active_station_in_chapter(ch);
-                }
-                app.study_plan.just_completed_station = None;
-                app.study_plan.edit_station = false;
-                app.study_plan.notice.clear();
-                cx.notify();
-            }
             study_plan_ui::Command::SelectStation(st) => {
                 app.study_plan.station_idx = st;
                 app.study_plan.just_completed_station = None;
@@ -101,11 +91,7 @@ impl Command {
                 if !station.items.iter().any(|item| item.id == item_id) {
                     return Ok(());
                 }
-                let active_chapter = plan.active_chapter_index();
-                let active_station = plan.active_station_in_chapter(active_chapter);
-                let is_current = !plan.is_complete()
-                    && chapter_idx == active_chapter
-                    && station_idx == active_station;
+                let is_current = !plan.is_complete() && plan.is_station_ready(station);
                 let just_completed =
                     app.study_plan.just_completed_station.as_deref() == Some(station.id.as_str());
                 if !(is_current || just_completed || app.study_plan.edit_station) {
@@ -128,66 +114,40 @@ impl Command {
                     app.study_plan.station_idx = station_idx;
                     app.study_plan.just_completed_station = Some(station_id);
                     app.study_plan.edit_station = false;
-                    let timed_v2 = plan.is_timed_v2();
                     app.study_plan.notice = if let Some(stamp_label) = stamp {
                         if plan_complete {
                             match app.ui_lang {
-                                UiLang::Zh if timed_v2 => format!(
-                                    "🎉 整条路线完成！最后一天已盖章「{stamp_label}」。可以回看或开启新路线。"
-                                ),
                                 UiLang::Zh => format!(
-                                    "🎉 整条路线完成！最后一站已盖章「{stamp_label}」。可以回看或开启新路线。"
-                                ),
-                                UiLang::Es if timed_v2 => format!(
-                                    "🎉 ¡Ruta completa! Último día sellado «{stamp_label}». Puedes revisar o empezar otra ruta."
+                                    "🎉 整条路线完成！最后节点已盖章「{stamp_label}」。可以回看或开启新路线。"
                                 ),
                                 UiLang::Es => format!(
-                                    "🎉 ¡Ruta completa! Último sello «{stamp_label}». Puedes revisar o empezar otra ruta."
+                                    "🎉 ¡Ruta completa! Último nodo sellado «{stamp_label}». Puedes revisar o empezar otra ruta."
                                 ),
                             }
                         } else if chapter_done && !chapter_was_done {
                             match app.ui_lang {
-                                UiLang::Zh if timed_v2 => format!(
-                                    "🎉 本周完成！已盖章「{stamp_label}」。点击「进入下一周」继续。"
-                                ),
                                 UiLang::Zh => format!(
-                                    "🎉 本章完成！已盖章「{stamp_label}」。点击「进入下一章」继续。"
-                                ),
-                                UiLang::Es if timed_v2 => format!(
-                                    "🎉 ¡Semana completada! Sello «{stamp_label}». Pulsa «Ir a la semana siguiente»."
+                                    "🎉 本周全部节点完成！已盖章「{stamp_label}」，可点击路线图中的下一个就绪节点继续。"
                                 ),
                                 UiLang::Es => format!(
-                                    "🎉 ¡Capítulo completado! Sello «{stamp_label}». Pulsa «Ir al siguiente capítulo»."
+                                    "🎉 ¡Semana completada! Sello «{stamp_label}». Elige el siguiente nodo disponible en el mapa."
                                 ),
                             }
                         } else {
                             match app.ui_lang {
-                                UiLang::Zh if timed_v2 => format!(
-                                    "🎉 今天完成！已盖章「{stamp_label}」。点击「进入下一天」继续。"
-                                ),
                                 UiLang::Zh => format!(
-                                    "🎉 本站完成！已盖章「{stamp_label}」。点击「进入下一站」继续。"
-                                ),
-                                UiLang::Es if timed_v2 => format!(
-                                    "🎉 ¡Día completado! Sello «{stamp_label}». Pulsa «Ir al día siguiente»."
+                                    "🎉 节点完成！已盖章「{stamp_label}」，可点击路线图中的下一个就绪节点继续。"
                                 ),
                                 UiLang::Es => format!(
-                                    "🎉 ¡Estación completada! Sello «{stamp_label}». Pulsa «Ir a la siguiente estación»."
+                                    "🎉 ¡Nodo completado! Sello «{stamp_label}». Elige el siguiente nodo disponible en el mapa."
                                 ),
                             }
                         }
-                    } else if timed_v2 {
-                        app.ui_lang
-                            .text(
-                                "🎉 今天任务已完成，可以进入下一天，也可以在今天更正标记。",
-                                "🎉 Día completado. Puedes avanzar al día siguiente o corregir marcas aquí.",
-                            )
-                            .into()
                     } else {
                         app.ui_lang
                             .text(
-                                "🎉 本站任务已完成，可以进入下一站，也可以在本站更正标记。",
-                                "🎉 Estación completada. Puedes avanzar o corregir marcas aquí.",
+                                "🎉 该节点已完成，可在路线图继续下一个就绪节点，或在此更正标记。",
+                                "🎉 Nodo completado. Continúa con otro nodo disponible o corrige marcas aquí.",
                             )
                             .into()
                     };
@@ -203,26 +163,6 @@ impl Command {
                         )
                         .into();
                 }
-                cx.notify();
-            }
-            study_plan_ui::Command::SetBudget(mins) => {
-                let Some(plan) = app.active_study_plan().cloned() else {
-                    return Ok(());
-                };
-                // v2 routes are time-based: their task minutes are fixed at
-                // creation, so legacy budget scaling must never apply.
-                if plan.is_timed_v2() {
-                    return Ok(());
-                }
-                let plan_id = plan.id;
-                let updated = study_plan::store::update_visual(&app.lib, &plan_id, |v| {
-                    v.daily_budget = mins.clamp(15, 120);
-                })?;
-                app.replace_study_plan(updated);
-                app.study_plan.notice = match app.ui_lang {
-                    UiLang::Zh => format!("⏱️ 今日预算已调为 {mins} 分钟"),
-                    UiLang::Es => format!("⏱️ Tiempo diario ajustado a {mins} min"),
-                };
                 cx.notify();
             }
             study_plan_ui::Command::ToggleCreate(open) => {
@@ -294,7 +234,7 @@ impl Command {
                     ),
                 };
                 let view = cx.entity().downgrade();
-                window.open_dialog(cx, move |dialog, window, _cx| {
+                window.open_alert_dialog(cx, move |dialog, window, _cx| {
                     let view = view.clone();
                     let plan_id = plan_id.clone();
                     dialog
