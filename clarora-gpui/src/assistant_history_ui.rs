@@ -308,6 +308,7 @@ impl HistoryView {
     ) -> impl IntoElement {
         let mut card = div()
             .id(("assistant-turn", turn.index))
+            .flex_shrink_0()
             .rounded_xl()
             .overflow_hidden()
             .border_1()
