@@ -768,23 +768,54 @@ pub fn duplicate<'a>(annotations: &'a [Annotation], anchor: &Anchor) -> Option<&
 
 /// Map annotations onto rendered cues as character ranges of the cue original.
 /// Matching first trusts nearby timestamps, then falls back to the quoted text.
+/// Phrases that span consecutive cues (common when Whisper splits one sentence
+/// across two subtitle rows) place their underline across every covered cue.
 pub fn placements(
     annotations: &[Annotation],
     cues: &[Cue],
 ) -> BTreeMap<usize, Vec<(Range<usize>, usize)>> {
     let mut placed = BTreeMap::new();
     for (index, annotation) in annotations.iter().enumerate() {
-        let Some(cue_index) = cue_index(annotation, cues) else {
+        let Some(cue_idx) = cue_index(annotation, cues) else {
             continue;
         };
-        let cue_text = cue_original(&cues[cue_index]);
-        let Some(range) = quote_char_range(&cue_text, &annotation.quote) else {
+        let cue_text = cue_original(&cues[cue_idx]);
+        if let Some(range) = quote_char_range(&cue_text, &annotation.quote) {
+            placed
+                .entry(cue_idx)
+                .or_insert_with(Vec::new)
+                .push((range, index));
             continue;
-        };
-        placed
-            .entry(cue_index)
-            .or_insert_with(Vec::new)
-            .push((range, index));
+        }
+        // Fallback for cross-cue phrases spanning up to 4 consecutive cues.
+        let window_start = cue_idx.saturating_sub(1);
+        let window_end = (cue_idx + 4).min(cues.len());
+        let mut joined = String::new();
+        let mut spans: Vec<(usize, Range<usize>)> = Vec::new();
+        let mut char_cursor = 0usize;
+        for (offset, cue) in cues[window_start..window_end].iter().enumerate() {
+            let orig = cue_original(cue);
+            let orig_chars = orig.chars().count();
+            if !joined.is_empty() {
+                joined.push(' ');
+                char_cursor += 1;
+            }
+            joined.push_str(&orig);
+            spans.push((window_start + offset, char_cursor..char_cursor + orig_chars));
+            char_cursor += orig_chars;
+        }
+        if let Some(matched) = quote_char_range(&joined, &annotation.quote) {
+            for (c_idx, c_span) in spans {
+                let start = matched.start.max(c_span.start);
+                let end = matched.end.min(c_span.end);
+                if start < end {
+                    placed
+                        .entry(c_idx)
+                        .or_insert_with(Vec::new)
+                        .push((start - c_span.start..end - c_span.start, index));
+                }
+            }
+        }
     }
     placed
 }

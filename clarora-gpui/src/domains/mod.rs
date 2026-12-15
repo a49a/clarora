@@ -12,6 +12,7 @@ mod sentences;
 mod settings;
 pub(super) use settings::{cache_in_use, media_idle};
 mod shell;
+pub(super) mod skills;
 mod speech;
 mod study_plan;
 mod tasks;
@@ -21,8 +22,10 @@ pub(super) enum Action {
     ChatGpt(chatgpt_ui::Command),
     Sentence(sentence_search_ui::Command),
     StudyPlan(study_plan_ui::Command),
+    Skill(skills::Command),
     Page(String),
     NavigateBack,
+    NavigateForward,
     Pick(String),
     Audio(String),
     Practice(String),
@@ -314,6 +317,7 @@ enum Routed {
     Sentences(sentences::Command),
     Settings(settings::Command),
     Shell(shell::Command),
+    Skills(skills::Command),
     Speech(speech::Command),
     StudyPlan(study_plan::Command),
     Tasks(tasks::Command),
@@ -326,8 +330,10 @@ impl From<Action> for Command {
             Action::ChatGpt(v0) => Routed::Settings(settings::Command::ChatGpt(v0)),
             Action::Sentence(v0) => Routed::Sentences(sentences::Command::Sentence(v0)),
             Action::StudyPlan(v0) => Routed::StudyPlan(study_plan::Command::Ui(v0)),
+            Action::Skill(v0) => Routed::Skills(v0),
             Action::Page(v0) => Routed::Shell(shell::Command::Page(v0)),
             Action::NavigateBack => Routed::Shell(shell::Command::NavigateBack),
+            Action::NavigateForward => Routed::Shell(shell::Command::NavigateForward),
             Action::Pick(v0) => Routed::Shell(shell::Command::Pick(v0)),
             Action::Audio(v0) => Routed::Audio(audio::Command::Audio(v0)),
             Action::Practice(v0) => Routed::Library(library::Command::Practice(v0)),
@@ -705,6 +711,7 @@ impl Command {
             Routed::Sentences(command) => command.effects(app),
             Routed::Settings(command) => command.effects(app),
             Routed::Shell(command) => command.effects(app),
+            Routed::Skills(command) => command.effects(app),
             Routed::Speech(command) => command.effects(app),
             Routed::StudyPlan(command) => command.effects(app),
             Routed::Tasks(command) => command.effects(app),
@@ -729,6 +736,7 @@ impl Command {
             Routed::Sentences(command) => command.execute(app, window, cx),
             Routed::Settings(command) => command.execute(app, window, cx),
             Routed::Shell(command) => command.execute(app, window, cx),
+            Routed::Skills(command) => command.execute(app, window, cx),
             Routed::Speech(command) => command.execute(app, window, cx),
             Routed::StudyPlan(command) => command.execute(app, window, cx),
             Routed::Tasks(command) => command.execute(app, window, cx),
@@ -780,7 +788,7 @@ impl Effects {
             app.refresh_view_data();
         }
         if self.restore_focus && !app.subtitle_text.borrow().focus.is_focused(window) {
-            window.focus(&app.focus);
+            window.focus(&app.focus, cx);
         }
         if self.refresh_chat
             && let Err(error) = app.chat.refresh()
@@ -977,5 +985,15 @@ pub(super) fn complete(
         Outcome::AudioMerged(v0) => {
             audio::Completed::AudioMerged(v0).apply(app, context, window, cx)
         }
+        Outcome::LearningSkillSources {
+            request_id,
+            root,
+            result,
+        } => app.finish_learning_skill_sources(request_id, root, context.cancelled, result),
+        Outcome::LearningSkillDrafts {
+            request_id,
+            root,
+            result,
+        } => app.finish_learning_skill_drafts(request_id, root, context.cancelled, result),
     }
 }

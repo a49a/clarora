@@ -3,6 +3,7 @@ use super::*;
 pub(super) enum Command {
     Page(String),
     NavigateBack,
+    NavigateForward,
     Pick(String),
     Navigation,
     FloatingWindow,
@@ -42,6 +43,29 @@ impl Command {
                 let Some(entry) = app.nav_history.pop() else {
                     return Ok(());
                 };
+                if !app.page.is_empty() && app.page != entry.page {
+                    let current = capture_nav_entry(app);
+                    push_nav_entry(&mut app.nav_forward, current);
+                }
+                navigate(app, entry.page.clone(), false, window, cx)?;
+                if entry.page == "flashcard" {
+                    if let Some(card_id) = entry.card_id {
+                        app.pending_card_focus = Some(card_id);
+                    }
+                    if entry.card_delete_confirm {
+                        app.card_delete_confirm = true;
+                    }
+                }
+            }
+
+            Command::NavigateForward => {
+                let Some(entry) = app.nav_forward.pop() else {
+                    return Ok(());
+                };
+                if !app.page.is_empty() && app.page != entry.page {
+                    let current = capture_nav_entry(app);
+                    push_nav_entry(&mut app.nav_history, current);
+                }
                 navigate(app, entry.page.clone(), false, window, cx)?;
                 if entry.page == "flashcard" {
                     if let Some(card_id) = entry.card_id {
@@ -132,8 +156,35 @@ pub(super) fn open_focus_notes(
     navigate(app, "meditation".into(), true, window, cx)
 }
 
+pub(super) fn capture_nav_entry(app: &AppView) -> app_state::NavHistoryEntry {
+    let page = app.page.clone();
+    app_state::NavHistoryEntry {
+        card_id: (page == "flashcard")
+            .then(|| app.current_card().map(|card| card.id))
+            .flatten(),
+        card_delete_confirm: page == "flashcard" && app.card_delete_confirm,
+        page,
+    }
+}
+
+pub(super) fn push_nav_entry(
+    stack: &mut Vec<app_state::NavHistoryEntry>,
+    entry: app_state::NavHistoryEntry,
+) {
+    if stack.last().is_some_and(|last| last.page == entry.page) {
+        if let Some(last) = stack.last_mut() {
+            *last = entry;
+        }
+    } else {
+        stack.push(entry);
+        if stack.len() > app_state::NAV_HISTORY_LIMIT {
+            stack.remove(0);
+        }
+    }
+}
+
 /// Keep fallible saves before releasing the current learning session.
-fn navigate(
+pub(super) fn navigate(
     app: &mut AppView,
     page: String,
     record_history: bool,
@@ -156,27 +207,9 @@ fn navigate(
     audio::prepare_leave(app);
     let previous = app.page.clone();
     if record_history && !previous.is_empty() && previous != page {
-        let entry = app_state::NavHistoryEntry {
-            card_id: (previous == "flashcard")
-                .then(|| app.current_card().map(|card| card.id))
-                .flatten(),
-            card_delete_confirm: previous == "flashcard" && app.card_delete_confirm,
-            page: previous.clone(),
-        };
-        if app
-            .nav_history
-            .last()
-            .is_some_and(|last| last.page == previous)
-        {
-            if let Some(last) = app.nav_history.last_mut() {
-                *last = entry;
-            }
-        } else {
-            app.nav_history.push(entry);
-            if app.nav_history.len() > app_state::NAV_HISTORY_LIMIT {
-                app.nav_history.remove(0);
-            }
-        }
+        let entry = capture_nav_entry(app);
+        push_nav_entry(&mut app.nav_history, entry);
+        app.nav_forward.clear();
     }
     library::leave(app);
     app.save_media_position();
@@ -186,6 +219,9 @@ fn navigate(
     tasks::leave(app);
     media::leave(app, previous != page);
     app.page = page;
+    if app.page == "skills" {
+        app.reload_learning_skills();
+    }
     if !matches!(app.page.as_str(), "flashcard" | "discover") {
         app.card_delete_confirm = false;
     }
@@ -230,7 +266,7 @@ fn navigate(
         app.card_filter = restored_filter;
         app.due = restored_due;
     }
-    app.focus.focus(window);
+    app.focus.focus(window, cx);
     if app.page == "sentences" {
         app.inputs[crate::InputKey::SentenceQuery].update(cx, |input, cx| input.focus(window, cx));
     }

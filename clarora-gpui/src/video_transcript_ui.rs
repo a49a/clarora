@@ -39,6 +39,20 @@ fn transcript_selected_bytes(
     Some(0..len)
 }
 
+fn with_cue_skill_hint(text: AnyElement, hint: Option<AnyElement>) -> AnyElement {
+    let Some(hint) = hint else {
+        return text;
+    };
+    div()
+        .w_full()
+        .flex()
+        .items_end()
+        .gap_2()
+        .child(div().flex_1().min_w_0().child(text))
+        .child(div().flex_none().child(hint))
+        .into_any_element()
+}
+
 fn transcript_runs(
     text: &str,
     selection: Option<TranscriptSelection>,
@@ -242,6 +256,28 @@ impl AppView {
     /// annotated phrases. Cues without a matching annotation keep the shared
     /// saved-clip renderer byte-for-byte, so existing styles and selection
     /// probes never change.
+    fn video_cue_skill_hint(
+        &self,
+        index: usize,
+        cue: &Cue,
+        cx: &Context<Self>,
+    ) -> Option<AnyElement> {
+        let masked = self.video_repeat_blind()
+            && self
+                .media
+                .session
+                .video_sentence()
+                .is_some_and(|session| session.index == index);
+        if masked {
+            return None;
+        }
+        let original = clarora_gpui::annotations::cue_original(cue);
+        if original.trim().is_empty() {
+            return None;
+        }
+        self.learning_skill_hint(&format!("video-cue-{index}"), &original, cx)
+    }
+
     pub(super) fn video_cue_text(
         &self,
         index: usize,
@@ -249,13 +285,15 @@ impl AppView {
         font: f32,
         cx: &Context<Self>,
     ) -> AnyElement {
+        let hint = self.video_cue_skill_hint(index, cue, cx);
         let Some(marks) = self
             .video
             .annotation_placements
             .get(&index)
             .filter(|marks| !marks.is_empty())
         else {
-            return self.marked_cue(false, index, cue, font, false, cx);
+            let text = self.marked_cue(false, index, cue, font, false, cx);
+            return with_cue_skill_hint(text, hint);
         };
         let original = clarora_gpui::annotations::cue_original(cue);
         let word_spans = clarora_gpui::annotations::word_char_spans(&original);
@@ -282,21 +320,26 @@ impl AppView {
                 .filter(|note| !note.is_empty());
             let saved = self.saved_at(false, word.start, word.end);
             let is_saved = !saved.is_empty();
+            let saved_tip = is_saved.then(|| "已加入闪卡 · 右键管理收藏复习".to_string());
+            let tip = match (note, saved_tip) {
+                (Some(note), Some(saved)) => Some(format!("{note}\n{saved}")),
+                (Some(note), None) => Some(note),
+                (None, Some(saved)) => Some(saved),
+                (None, None) => None,
+            };
             let cell = div()
                 .id(("video-saved-word", index * 100000 + j))
                 .relative()
                 .text_size(px(font))
+                .border_b_2()
+                .border_color(gpui::transparent_black())
                 .child(self.subtitle_fragment(subtitle_text_ui::Surface::Video, index, Some(j), cx))
+                .when_some(tip, |cell, tip| {
+                    cell.tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+                })
                 .when(annotation_id.is_some(), |cell| {
-                    cell.border_b_2()
-                        .border_color(accent)
+                    cell.border_color(accent)
                         .cursor_pointer()
-                        .when_some(note, |cell, note| {
-                            cell.tooltip(move |window, cx| {
-                                Tooltip::new(note.clone()).build(window, cx)
-                            })
-                        })
-                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                         .on_click(cx.listener(move |this, _, window, cx| {
                             cx.stop_propagation();
                             if this.subtitle_dragged() {
@@ -311,9 +354,6 @@ impl AppView {
                     cell.underline()
                         .cursor_pointer()
                         .text_color(cx.theme().primary)
-                        .tooltip(|window, cx| {
-                            Tooltip::new("已加入闪卡 · 右键管理收藏复习").build(window, cx)
-                        })
                         .on_mouse_down(
                             MouseButton::Right,
                             cx.listener(move |this, _, window, cx| {
@@ -324,7 +364,7 @@ impl AppView {
                 });
             line = line.child(cell);
         }
-        line.into_any_element()
+        with_cue_skill_hint(line.into_any_element(), hint)
     }
 
     pub(super) fn video_subtitle_toolbar(&self, cx: &Context<Self>) -> AnyElement {
@@ -668,6 +708,7 @@ impl AppView {
 
     fn transcript_paragraph_at(&self, y: Pixels) -> Option<usize> {
         let top = self.video.transcript_scroll.logical_scroll_top().item_ix;
+        let mut nearest: Option<(f32, usize)> = None;
         for index in top..self.video.transcript.paragraphs.len() {
             let Some(bounds) = self.video.transcript_scroll.bounds_for_item(index) else {
                 continue;
@@ -675,11 +716,15 @@ impl AppView {
             if y >= bounds.top() && y <= bounds.bottom() {
                 return Some(index);
             }
+            let dy = f32::from((bounds.top() - y).max(px(0.)).max(y - bounds.bottom()));
+            if nearest.is_none_or(|(best, _)| dy < best) {
+                nearest = Some((dy, index));
+            }
             if bounds.top() > y {
                 break;
             }
         }
-        None
+        nearest.map(|(_, index)| index)
     }
 
     fn transcript_position_at(
@@ -735,23 +780,34 @@ impl AppView {
                 .into_any_element()
         } else {
             let selection_color = cx.theme().selection;
-            gpui::list(
-                self.video.transcript_scroll.clone(),
-                move |index, window, _cx| {
+            let render = cx.processor(
+                move |this: &mut AppView,
+                      index: usize,
+                      window: &mut Window,
+                      cx: &mut Context<AppView>| {
                     let paragraph = paragraphs.get(index).cloned().unwrap_or_default();
                     let runs =
                         transcript_runs(&paragraph, selection, index, window, selection_color);
+                    let hint = this.learning_skill_hint(
+                        &format!("transcript-{index}"),
+                        paragraph.as_ref(),
+                        cx,
+                    );
                     div()
                         .w_full()
                         .pb_3()
                         .text_size(px(16.))
                         .line_height(px(24.))
                         .child(StyledText::new(paragraph).with_runs(runs))
+                        .when_some(hint, |v, hint| {
+                            v.child(div().pt_1().flex().justify_end().child(hint))
+                        })
                         .into_any_element()
                 },
-            )
-            .size_full()
-            .into_any_element()
+            );
+            gpui::list(self.video.transcript_scroll.clone(), render)
+                .size_full()
+                .into_any_element()
         };
         div()
             .id("video-english-panel")
@@ -786,7 +842,7 @@ impl AppView {
                                     crate::assistant_ui::SelectionSource::Transcript;
                                 this.video.transcript_drag_anchor = Some(position);
                                 this.video.transcript_selection = None;
-                                window.focus(&this.video.transcript_focus);
+                                window.focus(&this.video.transcript_focus, cx);
                                 cx.notify();
                             }
                         }),

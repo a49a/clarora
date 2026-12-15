@@ -5,6 +5,7 @@ use clarora_gpui::assistant::{self, Reference};
 use std::{cell::Cell, rc::Rc};
 
 struct Model {
+    ui_lang: UiLang,
     context: String,
     chat_id: String,
     request: Option<clarora_gpui::chat_store::Request>,
@@ -21,6 +22,7 @@ struct Model {
 impl Model {
     fn capture(app: &AppView) -> Self {
         Self {
+            ui_lang: app.ui_lang,
             context: app.chat.context.clone(),
             chat_id: app.chat.id.clone(),
             request: app.chat.current_request(),
@@ -36,7 +38,8 @@ impl Model {
         }
     }
     fn matches(&self, app: &AppView) -> bool {
-        self.context == app.chat.context
+        self.ui_lang == app.ui_lang
+            && self.context == app.chat.context
             && self.chat_id == app.chat.id
             && self.request == app.chat.current_request()
             && self.history == app.chat.history
@@ -215,7 +218,6 @@ impl HistoryView {
                 ButtonCustomVariant::new(cx)
                     .color(cx.theme().muted)
                     .foreground(cx.theme().foreground)
-                    .border(cx.theme().primary.opacity(0.3))
                     .hover(cx.theme().accent)
                     .active(cx.theme().primary.opacity(0.2)),
             )
@@ -231,7 +233,7 @@ impl HistoryView {
         &self,
         key: String,
         reference: &Reference,
-        window: &mut Window,
+        _window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         div()
@@ -259,252 +261,36 @@ impl HistoryView {
                             .replace('>', "&gt;")
                             .replace('\n', "<br/>")
                     ),
-                    window,
-                    cx,
                 )
                 .selectable(true),
             )
             .into_any_element()
     }
 }
-enum AnswerBlock {
-    Markdown(String),
-    Table {
-        headers: Vec<String>,
-        rows: Vec<Vec<String>>,
-    },
+pub(super) fn answer_table_style() -> StyleRefinement {
+    let mut table_style = StyleRefinement::default();
+    table_style.overflow.x = Some(Overflow::Scroll);
+    table_style
 }
 
-fn table_cells(line: &str) -> Vec<String> {
-    let mut cells = vec![String::new()];
-    let mut pending_escape = false;
-    for ch in line.trim().trim_matches('|').chars() {
-        if pending_escape {
-            // Only a pipe or a backslash is escaped in a table cell. Keep
-            // Windows-style paths and other literal backslashes intact.
-            if ch != '|' && ch != '\\' {
-                cells.last_mut().unwrap().push('\\');
-            }
-            cells.last_mut().unwrap().push(ch);
-            pending_escape = false;
-        } else if ch == '\\' {
-            pending_escape = true;
-        } else if ch == '|' {
-            cells.push(String::new());
-        } else {
-            cells.last_mut().unwrap().push(ch);
-        }
-    }
-    if pending_escape {
-        cells.last_mut().unwrap().push('\\');
-    }
-    cells
-        .into_iter()
-        .map(|cell| cell.trim().to_string())
-        .collect()
-}
-
-fn fence_marker(line: &str) -> Option<(char, usize, bool)> {
-    let trimmed = line.trim_start();
-    let marker = trimmed.chars().next()?;
-    if marker != '`' && marker != '~' {
-        return None;
-    }
-    let length = trimmed.chars().take_while(|ch| *ch == marker).count();
-    if length < 3 {
-        return None;
-    }
-    // Only spaces may follow a closing fence. An opening fence may carry an
-    // info string, so its marker is also valid when followed by text.
-    let closing = trimmed[length..].trim().is_empty();
-    Some((marker, length, closing))
-}
-
-fn indented_code(line: &str) -> bool {
-    line.starts_with("    ") || line.starts_with('\t')
-}
-
-fn table_separator(line: &str) -> bool {
-    let cells = table_cells(line);
-    !cells.is_empty()
-        && cells.iter().all(|cell| {
-            let value = cell.trim_matches(':');
-            value.len() >= 3 && value.bytes().all(|byte| byte == b'-')
-        })
-}
-
-fn answer_blocks(source: &str) -> Vec<AnswerBlock> {
-    let lines = source.lines().collect::<Vec<_>>();
-    let mut blocks = Vec::new();
-    let mut markdown = Vec::new();
-    let mut index = 0;
-    let mut fence: Option<(char, usize)> = None;
-    while index < lines.len() {
-        if let Some((marker, length, closing)) = fence_marker(lines[index]) {
-            match fence {
-                Some((open, open_length)) if marker == open && length >= open_length && closing => {
-                    fence = None;
-                }
-                None => fence = Some((marker, length)),
-                _ => {}
-            }
-            markdown.push(lines[index]);
-            index += 1;
-            continue;
-        }
-        let table = fence.is_none()
-            && !indented_code(lines[index])
-            && index + 1 < lines.len()
-            && !indented_code(lines[index + 1])
-            && lines[index].contains('|')
-            && table_separator(lines[index + 1]);
-        if !table {
-            markdown.push(lines[index]);
-            index += 1;
-            continue;
-        }
-        if !markdown.is_empty() {
-            blocks.push(AnswerBlock::Markdown(
-                markdown.join("\n").trim_end().to_string(),
-            ));
-            markdown.clear();
-        }
-        let headers = table_cells(lines[index]);
-        let mut rows = Vec::new();
-        index += 2;
-        while index < lines.len() && lines[index].contains('|') {
-            let mut row = table_cells(lines[index]);
-            row.resize(headers.len(), String::new());
-            rows.push(row);
-            index += 1;
-        }
-        blocks.push(AnswerBlock::Table { headers, rows });
-    }
-    if !markdown.is_empty() {
-        blocks.push(AnswerBlock::Markdown(
-            markdown.join("\n").trim_end().to_string(),
-        ));
-    }
-    blocks
-}
-
-fn selectable_answer_markdown(answer: &str) -> String {
-    let blocks = answer_blocks(answer);
-    let mut sections = Vec::with_capacity(blocks.len());
-    for block in blocks {
-        match block {
-            AnswerBlock::Markdown(text) if !text.trim().is_empty() => sections.push(text),
-            AnswerBlock::Markdown(_) => {}
-            AnswerBlock::Table { headers, rows } => {
-                let mut lines = Vec::new();
-                let non_empty_headers: Vec<&str> = headers
-                    .iter()
-                    .map(|h| h.trim())
-                    .filter(|h| !h.is_empty())
-                    .collect();
-                if !non_empty_headers.is_empty() {
-                    let sep = if non_empty_headers.len() == 2 {
-                        " → "
-                    } else {
-                        " · "
-                    };
-                    lines.push(format!("> **{}**", non_empty_headers.join(sep)));
-                }
-                for row in &rows {
-                    let line = if headers.len() == 2 {
-                        let left = row.first().map(|s| s.trim()).unwrap_or("");
-                        let right = row.get(1).map(|s| s.trim()).unwrap_or("");
-                        match (left.is_empty(), right.is_empty()) {
-                            (false, false) => format!("- {left} — {right}"),
-                            (false, true) => format!("- {left}"),
-                            (true, false) => format!("- {right}"),
-                            (true, true) => continue,
-                        }
-                    } else {
-                        let parts: Vec<String> = row
-                            .iter()
-                            .enumerate()
-                            .filter_map(|(col, cell)| {
-                                let cell = cell.trim();
-                                if cell.is_empty() {
-                                    return None;
-                                }
-                                let header = headers.get(col).map(|h| h.trim()).unwrap_or("");
-                                if col == 0 || header.is_empty() {
-                                    Some(cell.to_string())
-                                } else {
-                                    Some(format!("{header}：{cell}"))
-                                }
-                            })
-                            .collect();
-                        if parts.is_empty() {
-                            continue;
-                        }
-                        format!("- {}", parts.join(" · "))
-                    };
-                    lines.push(line);
-                }
-                if !lines.is_empty() {
-                    sections.push(lines.join("\n"));
-                }
-            }
-        }
-    }
-    if sections.is_empty() {
-        answer.to_string()
-    } else {
-        sections.join("\n\n")
-    }
-}
-
-#[cfg(debug_assertions)]
-pub(super) fn check_table_parser() -> Result<()> {
-    let fenced =
-        "~~~\n| a | b |\n|---|---|\n| 1 | 2 |\n~~~\n\n```\n| c | d |\n|---|---|\n| 3 | 4 |\n```";
-    let blocks = answer_blocks(fenced);
-    ensure!(
-        !blocks
-            .iter()
-            .any(|block| matches!(block, AnswerBlock::Table { .. })),
-        "围栏代码块被识别成表格"
-    );
-    let long = "~~~~\n~~~~still code\n| a | b |\n|---|---|\n| 1 | 2 |\n~~~~   ";
-    let blocks = answer_blocks(long);
-    ensure!(
-        !blocks
-            .iter()
-            .any(|block| matches!(block, AnswerBlock::Table { .. })),
-        "带文字的同行围栏被误判为结束围栏"
-    );
-    let indented = "    | a | b |\n    |---|---|\n    | 1 | 2 |";
-    let indented_blocks = answer_blocks(indented);
-    ensure!(
-        !indented_blocks
-            .iter()
-            .any(|block| matches!(block, AnswerBlock::Table { .. })),
-        "缩进代码块中的表格被单独渲染"
-    );
-    ensure!(
-        indented_blocks.iter().any(|block| matches!(
-            block,
-            AnswerBlock::Markdown(text) if text.starts_with("    | a | b |")
-        )),
-        "缩进代码块交给 Markdown 时丢失了行首空格"
-    );
-    let table = answer_blocks("| path | note |\n|---|---|\n| C:\\Temp\\tool | a\\|b |");
-    let row = table.iter().find_map(|block| match block {
-        AnswerBlock::Table { rows, .. } => rows.first(),
-        AnswerBlock::Markdown(_) => None,
-    });
-    ensure!(
-        row.is_some_and(|row| row[0] == "C:\\Temp\\tool" && row[1] == "a|b"),
-        "表格转义或反斜杠字面量被改写：{row:?}"
-    );
-    Ok(())
+pub(super) fn render_answer_markdown(id: &str, answer: &str) -> AnyElement {
+    // gpui-kit 1.0 (gpui-base 1.0) natively supports drag-selection across
+    // Markdown table cells, rows, and surrounding blocks inside TextView.
+    // Enable horizontal scroll on tables so wide tables in the narrow
+    // assistant sidebar remain readable and selectable without clipping.
+    TextView::markdown(SharedString::from(id.to_string()), answer.to_string())
+        .style(gpui_component::text::TextViewStyle::default().table(answer_table_style()))
+        .w_full()
+        .min_w_0()
+        .flex_shrink_0()
+        .selectable(true)
+        .into_any_element()
 }
 
 struct Turn<'a> {
     index: usize,
+    turn_number: usize,
+    answer_index: Option<usize>,
     question: Option<&'a str>,
     references: Vec<Reference>,
     answer: Option<&'a str>,
@@ -522,8 +308,8 @@ impl HistoryView {
     ) -> impl IntoElement {
         let mut card = div()
             .id(("assistant-turn", turn.index))
-            .p_4()
-            .rounded_lg()
+            .rounded_xl()
+            .overflow_hidden()
             .border_1()
             .border_color(if turn.current {
                 cx.theme().primary.opacity(0.55)
@@ -533,8 +319,28 @@ impl HistoryView {
             .when(turn.current, |card| card.border_l_4())
             .bg(cx.theme().background)
             .flex()
-            .flex_col()
-            .gap_3();
+            .flex_col();
+        let turn_badge = div()
+            .flex_none()
+            .px_2()
+            .py_0p5()
+            .rounded_full()
+            .bg(if turn.current {
+                cx.theme().primary.opacity(0.16)
+            } else {
+                cx.theme().muted
+            })
+            .text_xs()
+            .font_weight(FontWeight::SEMIBOLD)
+            .text_color(if turn.current {
+                cx.theme().primary
+            } else {
+                cx.theme().muted_foreground
+            })
+            .child(match self.model.ui_lang {
+                UiLang::Zh => format!("第 {} 轮", turn.turn_number),
+                UiLang::Es => format!("Turno {}", turn.turn_number),
+            });
         if let Some(question) = turn.question {
             let expanded = self.model.expanded_turn == Some(turn.index);
             let label = if expanded {
@@ -544,46 +350,49 @@ impl HistoryView {
             } else {
                 format!("问题与引用 · {}", turn.references.len())
             };
-            card = card.child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .text_sm()
-                            .text_color(cx.theme().muted_foreground)
-                            .truncate()
-                            .child(format!(
-                                "问题 · {}",
-                                question.split_whitespace().collect::<Vec<_>>().join(" ")
-                            )),
-                    )
-                    .child(
-                        self.button(
-                            format!("turn-ref-{}", turn.index),
-                            label,
-                            Action::AssistantTurnReference(turn.index),
-                            cx,
+            let mut header = div()
+                .px_4()
+                .py_2p5()
+                .bg(cx.theme().secondary.opacity(0.75))
+                .border_b_1()
+                .border_color(cx.theme().border)
+                .flex()
+                .flex_col()
+                .gap_2()
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .child(turn_badge)
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .text_sm()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(cx.theme().foreground)
+                                .truncate()
+                                .child(question.split_whitespace().collect::<Vec<_>>().join(" ")),
                         )
-                        .small()
-                        .flex_shrink_0(),
-                    ),
-            );
+                        .child(
+                            self.button(
+                                format!("turn-ref-{}", turn.index),
+                                label,
+                                Action::AssistantTurnReference(turn.index),
+                                cx,
+                            )
+                            .small()
+                            .flex_shrink_0(),
+                        ),
+                );
             if expanded {
-                card = card.child(
-                    TextView::markdown(
-                        ("assistant-question", turn.index),
-                        question.to_string(),
-                        window,
-                        cx,
-                    )
-                    .selectable(true),
+                header = header.child(
+                    TextView::markdown(("assistant-question", turn.index), question.to_string())
+                        .selectable(true),
                 );
                 for (i, reference) in turn.references.iter().enumerate() {
-                    card = card.child(self.quote(
+                    header = header.child(self.quote(
                         format!("sent-ref-{}-{i}", turn.index),
                         reference,
                         window,
@@ -591,8 +400,9 @@ impl HistoryView {
                     ));
                 }
             }
+            card = card.child(header);
         }
-        card = card.child(
+        let mut body = div().p_4().flex().flex_col().gap_3().child(
             div()
                 .flex()
                 .items_center()
@@ -600,14 +410,37 @@ impl HistoryView {
                 .gap_2()
                 .child(
                     div()
-                        .text_sm()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(cx.theme().primary)
-                        .child(if turn.current {
-                            "✦ 本轮回答"
-                        } else {
-                            "✦ Clarora · 回答"
-                        }),
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .when(turn.question.is_none(), |row| {
+                            row.child(
+                                div()
+                                    .flex_none()
+                                    .px_2()
+                                    .py_0p5()
+                                    .rounded_full()
+                                    .bg(cx.theme().muted)
+                                    .text_xs()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(cx.theme().muted_foreground)
+                                    .child(match self.model.ui_lang {
+                                        UiLang::Zh => format!("第 {} 轮", turn.turn_number),
+                                        UiLang::Es => format!("Turno {}", turn.turn_number),
+                                    }),
+                            )
+                        })
+                        .child(
+                            div()
+                                .text_sm()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(cx.theme().primary)
+                                .child(if turn.current {
+                                    "✦ 本轮回答"
+                                } else {
+                                    "✦ Clarora · 回答"
+                                }),
+                        ),
                 )
                 .child(
                     div()
@@ -617,10 +450,15 @@ impl HistoryView {
                 ),
         );
         if let Some(answer) = turn.answer.filter(|s| !s.is_empty()) {
-            card = card.child(self.answer_view(turn.index, answer, window, cx));
+            body = body.child(self.answer_view(turn.index, answer));
             if turn.complete {
-                card = card.child(
-                    div().flex().child(
+                let mut actions = div()
+                    .pt_2()
+                    .border_t_1()
+                    .border_color(cx.theme().border.opacity(0.6))
+                    .flex()
+                    .gap_2()
+                    .child(
                         self.button(
                             format!("copy-answer-{}", turn.index),
                             "复制回答",
@@ -628,12 +466,25 @@ impl HistoryView {
                             cx,
                         )
                         .small(),
-                    ),
-                );
+                    );
+                if let Some(answer_index) = turn.answer_index {
+                    actions = actions.child(
+                        self.button(
+                            format!("extract-skill-answer-{answer_index}"),
+                            self.model
+                                .ui_lang
+                                .text("提炼为 Skill", "Extraer como Skill"),
+                            Action::Skill(crate::domains::skills::Command::StartChat(answer_index)),
+                            cx,
+                        )
+                        .small(),
+                    );
+                }
+                body = body.child(actions);
             }
         }
         if turn.current && !self.model.reasoning.is_empty() {
-            card = card.child(
+            body = body.child(
                 div().flex().child(
                     self.button(
                         "toggle-reasoning",
@@ -649,41 +500,16 @@ impl HistoryView {
                 ),
             );
             if self.model.reasoning_open {
-                card = card.child(
-                    TextView::markdown(
-                        "assistant-reasoning",
-                        self.model.reasoning.clone(),
-                        window,
-                        cx,
-                    )
-                    .selectable(true),
+                body = body.child(
+                    TextView::markdown("assistant-reasoning", self.model.reasoning.clone())
+                        .selectable(true),
                 );
             }
         }
-        card
+        card.child(body)
     }
-    fn answer_view(
-        &self,
-        index: usize,
-        answer: &str,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        // gpui-component 0.5.1 does not support drag-selection across Markdown
-        // table nodes. Converting pipe tables into structured list items inside
-        // one unified TextView keeps the entire answer seamlessly selectable.
-        let unified = selectable_answer_markdown(answer);
-        TextView::markdown(
-            SharedString::from(format!("assistant-answer-{index}")),
-            unified,
-            window,
-            cx,
-        )
-        .w_full()
-        .min_w_0()
-        .flex_shrink_0()
-        .selectable(true)
-        .into_any_element()
+    fn answer_view(&self, index: usize, answer: &str) -> AnyElement {
+        render_answer_markdown(&format!("assistant-answer-{index}"), answer)
     }
 
     fn view_button(&self, conversation: bool, cx: &mut Context<Self>) -> Button {
@@ -724,6 +550,7 @@ impl HistoryView {
     fn render_turn_entry(
         &self,
         entry: TurnEntry,
+        turn_number: usize,
         latest: usize,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -753,6 +580,12 @@ impl HistoryView {
                 self.turn(
                     Turn {
                         index,
+                        turn_number,
+                        answer_index: if paired {
+                            Some(index + 1)
+                        } else {
+                            (!user).then_some(index)
+                        },
                         question: user.then(|| message["content"].as_str().unwrap_or_default()),
                         references,
                         answer: answer.and_then(|m| m["content"].as_str()),
@@ -785,6 +618,8 @@ impl HistoryView {
                 self.turn(
                     Turn {
                         index: end,
+                        turn_number,
+                        answer_index: None,
                         question: Some(question),
                         references: references.clone(),
                         answer: Some(answer),
@@ -829,7 +664,8 @@ impl Render for HistoryView {
                 .flex_1()
                 .w_full()
                 .min_h_0()
-                .on_scroll_wheel(|_, _, cx| cx.stop_propagation())
+                .bg(cx.theme().secondary.opacity(0.45))
+                .on_scroll(|_, _, cx| cx.stop_propagation())
                 .child(
                     list(
                         list_state,
@@ -841,15 +677,21 @@ impl Render for HistoryView {
                                 .w_full()
                                 .px_4()
                                 .when(row_idx == 0, |v| v.pt_4())
-                                .pb_4()
-                                .child(this.render_turn_entry(entry, latest, window, cx))
+                                .pb_5()
+                                .child(this.render_turn_entry(
+                                    entry,
+                                    row_idx + 1,
+                                    latest,
+                                    window,
+                                    cx,
+                                ))
                                 .into_any_element()
                         }),
                     )
                     .size_full()
                     .pr_2(),
                 )
-                .child(Scrollbar::vertical(&scrollbar_state).scrollbar_show(ScrollbarShow::Hover))
+                .child(Scrollbar::vertical(&scrollbar_state).mode(ScrollbarMode::Hover))
                 .into_any_element()
         } else {
             let mut history = div()
@@ -863,14 +705,16 @@ impl Render for HistoryView {
                 .flex()
                 .flex_col()
                 .gap_4()
-                .on_scroll_wheel(|_, _, cx| cx.stop_propagation());
+                .on_scroll(|_, _, cx| cx.stop_propagation());
             if empty {
                 history = history.child(div().py_6().flex().flex_col().gap_3()
                     .child(div().text_lg().font_weight(FontWeight::SEMIBOLD).child("选一段文字，从这里问起"))
                     .child(div().text_sm().text_color(cx.theme().muted_foreground).child("在字幕、电子书、闪卡或写作中拖选文字，点击浮出的「问 AI」。引用会先放在下方，确认后再发送。"))
                     .child(div().text_sm().text_color(cx.theme().muted_foreground).child("也可以直接提问。切换栏目仍保留这段对话。")));
             } else if let Some(&entry) = self.turns.last() {
-                history = history.child(self.render_turn_entry(entry, latest, window, cx));
+                let turn_number = self.turns.len().max(1);
+                history =
+                    history.child(self.render_turn_entry(entry, turn_number, latest, window, cx));
             }
             history.into_any_element()
         };

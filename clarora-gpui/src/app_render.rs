@@ -39,7 +39,7 @@ impl Render for AppView {
         if self.video.fullscreen {
             if window.is_fullscreen() {
                 if !self.video.fullscreen_seen && !window.has_active_dialog(cx) {
-                    window.focus(&self.focus);
+                    window.focus(&self.focus, cx);
                 }
                 self.video.fullscreen_seen = true;
             } else if self.video.fullscreen_seen {
@@ -291,7 +291,9 @@ impl Render for AppView {
             })
             .children(self.feedback_view(window, cx))
             .children(self.video_part_confirmation_view(window, cx))
-            .children(Root::render_dialog_layer(window, cx))
+            .when(self.learning_skill_generation.is_open(), |view| {
+                view.child(self.learning_skill_generation_overlay(window, cx))
+            })
             .into_any_element()
     }
 }
@@ -383,7 +385,9 @@ impl AppView {
         .children(selection)
         .children(self.feedback_view(window, cx))
         .children(self.video_part_confirmation_view(window, cx))
-        .children(Root::render_dialog_layer(window, cx))
+        .when(self.learning_skill_generation.is_open(), |view| {
+            view.child(self.learning_skill_generation_overlay(window, cx))
+        })
         .into_any_element()
     }
 
@@ -778,7 +782,9 @@ impl AppView {
             if this.editing.is_some() || this.composer_open {
                 // Reuse the open composer and its draft; never clear typed text.
                 this.page_scroll.set_offset(Point::default());
-                this.inputs[crate::InputKey::Front].update(cx, |state, cx| state.focus(window, cx));
+                this.inputs
+                    .textarea(crate::InputKey::Front)
+                    .update(cx, |state, cx| state.focus(window, cx));
                 cx.notify();
                 return;
             }
@@ -786,7 +792,9 @@ impl AppView {
             this.set(crate::InputKey::Front, String::new(), window, cx);
             this.set(crate::InputKey::Back, String::new(), window, cx);
             this.page_scroll.set_offset(Point::default());
-            this.inputs[crate::InputKey::Front].update(cx, |state, cx| state.focus(window, cx));
+            this.inputs
+                .textarea(crate::InputKey::Front)
+                .update(cx, |state, cx| state.focus(window, cx));
             cx.notify();
         }))
         .on_action(cx.listener(|this, _: &ToggleAppearance, window, cx| {
@@ -894,6 +902,15 @@ impl AppView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.learning_skill_generation.is_open() && event.keystroke.key == "escape" {
+            self.handle(
+                Action::Skill(crate::domains::skills::Command::CloseGeneration),
+                window,
+                cx,
+            );
+            cx.stop_propagation();
+            return;
+        }
         if self.focus_note_preview.is_some() && event.keystroke.key == "escape" {
             self.handle(Action::FocusNotePreviewClose, window, cx);
             cx.stop_propagation();
@@ -924,6 +941,23 @@ impl AppView {
                 .any(|context| context.contains("Input") || context.contains("PopupMenu"))
         {
             self.handle(Action::NavigateBack, window, cx);
+            cx.stop_propagation();
+            return;
+        }
+        let navigate_forward = if cfg!(target_os = "macos") {
+            event.keystroke.modifiers.platform && event.keystroke.key == "]"
+        } else {
+            event.keystroke.modifiers.alt && event.keystroke.key == "right"
+        };
+        if navigate_forward
+            && !self.nav_forward.is_empty()
+            && !window.has_active_dialog(cx)
+            && !window
+                .context_stack()
+                .iter()
+                .any(|context| context.contains("Input") || context.contains("PopupMenu"))
+        {
+            self.handle(Action::NavigateForward, window, cx);
             cx.stop_propagation();
             return;
         }
@@ -1091,41 +1125,6 @@ impl AppView {
                                             .items_center()
                                             .gap_3()
                                             .flex_wrap()
-                                            .when(!self.nav_history.is_empty(), |row| {
-                                                let target = self
-                                                    .nav_history
-                                                    .last()
-                                                    .map(|entry| entry.page.as_str())
-                                                    .unwrap_or("");
-                                                let (name, _) = ui.page(target);
-                                                let shortcut = if cfg!(target_os = "macos") {
-                                                    "⌘["
-                                                } else {
-                                                    "Alt+←"
-                                                };
-                                                let tip = match ui {
-                                                    UiLang::Zh => {
-                                                        format!("返回 {name} ({shortcut})")
-                                                    }
-                                                    UiLang::Es => {
-                                                        format!("Volver a {name} ({shortcut})")
-                                                    }
-                                                };
-                                                row.child(
-                                                    self.button(
-                                                        "nav-back",
-                                                        "←",
-                                                        Action::NavigateBack,
-                                                        cx,
-                                                    )
-                                                    .outline()
-                                                    .small()
-                                                    .h(px(36.))
-                                                    .px_3()
-                                                    .cursor_pointer()
-                                                    .tooltip(tip),
-                                                )
-                                            })
                                             .child(
                                                 self.button(
                                                     "navigation-toggle",
@@ -1148,13 +1147,15 @@ impl AppView {
                                                 )
                                                 .h(px(36.))
                                                 .px_3()
+                                                .flex_shrink_0()
                                                 .font_weight(FontWeight::SEMIBOLD)
                                                 .cursor_pointer()
+                                                .border_1()
+                                                .border_color(cx.theme().primary.opacity(0.45))
                                                 .custom(
                                                     ButtonCustomVariant::new(cx)
                                                         .color(cx.theme().accent)
                                                         .foreground(cx.theme().primary)
-                                                        .border(cx.theme().primary.opacity(0.45))
                                                         .hover(cx.theme().primary.opacity(0.16))
                                                         .active(cx.theme().primary.opacity(0.24)),
                                                 )
@@ -1163,6 +1164,104 @@ impl AppView {
                                                 } else {
                                                     ui.text("显示或隐藏左侧导航 · Ctrl+B", "Mostrar u ocultar navegación · Ctrl+B")
                                                 }),
+                                            )
+                                            .when(
+                                                !self.nav_history.is_empty()
+                                                    || !self.nav_forward.is_empty(),
+                                                |row| {
+                                                    let back_target = self
+                                                        .nav_history
+                                                        .last()
+                                                        .map(|entry| entry.page.as_str());
+                                                    let back_shortcut = if cfg!(target_os = "macos")
+                                                    {
+                                                        "⌘["
+                                                    } else {
+                                                        "Alt+←"
+                                                    };
+                                                    let back_tip = match (ui, back_target) {
+                                                        (UiLang::Zh, Some(target)) => format!(
+                                                            "返回 {} ({back_shortcut})",
+                                                            ui.page(target).0
+                                                        ),
+                                                        (UiLang::Es, Some(target)) => format!(
+                                                            "Volver a {} ({back_shortcut})",
+                                                            ui.page(target).0
+                                                        ),
+                                                        (UiLang::Zh, None) => {
+                                                            format!("没有可返回的页面 ({back_shortcut})")
+                                                        }
+                                                        (UiLang::Es, None) => format!(
+                                                            "No hay páginas para volver ({back_shortcut})"
+                                                        ),
+                                                    };
+                                                    let forward_target = self
+                                                        .nav_forward
+                                                        .last()
+                                                        .map(|entry| entry.page.as_str());
+                                                    let forward_shortcut =
+                                                        if cfg!(target_os = "macos") {
+                                                            "⌘]"
+                                                        } else {
+                                                            "Alt+→"
+                                                        };
+                                                    let forward_tip = match (ui, forward_target) {
+                                                        (UiLang::Zh, Some(target)) => format!(
+                                                            "前进 {} ({forward_shortcut})",
+                                                            ui.page(target).0
+                                                        ),
+                                                        (UiLang::Es, Some(target)) => format!(
+                                                            "Avanzar a {} ({forward_shortcut})",
+                                                            ui.page(target).0
+                                                        ),
+                                                        (UiLang::Zh, None) => format!(
+                                                            "没有可前进的页面 ({forward_shortcut})"
+                                                        ),
+                                                        (UiLang::Es, None) => format!(
+                                                            "No hay páginas para avanzar ({forward_shortcut})"
+                                                        ),
+                                                    };
+                                                    row.child(
+                                                        div()
+                                                            .flex()
+                                                            .flex_shrink_0()
+                                                            .gap_1()
+                                                            .child(
+                                                                self.button(
+                                                                    "nav-back",
+                                                                    "←",
+                                                                    Action::NavigateBack,
+                                                                    cx,
+                                                                )
+                                                                .outline()
+                                                                .small()
+                                                                .h(px(36.))
+                                                                .px_3()
+                                                                .cursor_pointer()
+                                                                .disabled(
+                                                                    self.nav_history.is_empty(),
+                                                                )
+                                                                .tooltip(back_tip),
+                                                            )
+                                                            .child(
+                                                                self.button(
+                                                                    "nav-forward",
+                                                                    "→",
+                                                                    Action::NavigateForward,
+                                                                    cx,
+                                                                )
+                                                                .outline()
+                                                                .small()
+                                                                .h(px(36.))
+                                                                .px_3()
+                                                                .cursor_pointer()
+                                                                .disabled(
+                                                                    self.nav_forward.is_empty(),
+                                                                )
+                                                                .tooltip(forward_tip),
+                                                            ),
+                                                    )
+                                                },
                                             )
                                             .when(!compact_video_header, |row| {
                                                 row.child(

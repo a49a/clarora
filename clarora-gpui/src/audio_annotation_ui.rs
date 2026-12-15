@@ -65,17 +65,18 @@ impl AppView {
             .cloned()
     }
 
-    /// Build an anchor from the current subtitle selection, clamping to one cue.
+    /// Build an anchor from the current subtitle selection (supporting multi-cue phrases).
     pub(super) fn selected_annotation_anchor(&self) -> Option<Anchor> {
         if self.page != "listening" || self.audio.blind.enabled || self.audio.current_id.is_empty()
         {
             return None;
         }
-        let (index, quote, cue_text) = self.subtitle_text.borrow().annotation_selection()?;
-        let cue = self.audio.cues.get(index)?;
+        let (first, last, quote, cue_text) = self.subtitle_text.borrow().annotation_selection()?;
+        let first_cue = self.audio.cues.get(first)?;
+        let last_cue = self.audio.cues.get(last).unwrap_or(first_cue);
         Some(Anchor {
-            start: cue.start,
-            end: cue.end,
+            start: first_cue.start,
+            end: last_cue.end,
             quote,
             cue_text,
         })
@@ -110,7 +111,7 @@ impl AppView {
         let focus = self.inputs[crate::InputKey::AudioAnnotation]
             .read(cx)
             .focus_handle(cx);
-        window.focus(&focus);
+        window.focus(&focus, cx);
         cx.notify();
     }
 

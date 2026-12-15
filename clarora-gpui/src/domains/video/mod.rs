@@ -112,7 +112,7 @@ impl Command {
                     app.video.fullscreen_owned = !window.is_fullscreen();
                     app.video.fullscreen_seen = window.is_fullscreen();
                     app.video.fullscreen = true;
-                    window.focus(&app.focus);
+                    window.focus(&app.focus, cx);
                     if app.video.fullscreen_owned {
                         window.toggle_fullscreen();
                     }
@@ -159,7 +159,7 @@ impl Command {
                     let ui = app.ui_lang;
                     let (title, message) = ui.retranslate(target);
                     let view = cx.entity().downgrade();
-                    window.open_dialog(cx, move |dialog, window, _cx| {
+                    window.open_alert_dialog(cx, move |dialog, window, _cx| {
                         let view = view.clone();
                         dialog
                             .title(title.clone())
@@ -685,10 +685,11 @@ impl Command {
                 if tab == 2 {
                     app.video.tab = 0;
                     app.open_assistant(window, cx);
-                    app.inputs[crate::InputKey::Question]
+                    app.inputs
+                        .textarea(crate::InputKey::Question)
                         .update(cx, |state, cx| state.focus(window, cx));
                 } else {
-                    window.focus(&app.focus);
+                    window.focus(&app.focus, cx);
                 }
             }
 
@@ -708,7 +709,7 @@ impl Command {
                 }
                 app.video.transcript_open = show;
                 app.video.tab = 0;
-                app.focus.focus(window);
+                app.focus.focus(window, cx);
             }
 
             Command::VideoCopyTranscript => {
@@ -734,7 +735,7 @@ impl Command {
                         )
                     },
                 );
-                app.focus.focus(window);
+                app.focus.focus(window, cx);
             }
 
             Command::VideoAskTranscript => {
@@ -771,21 +772,26 @@ impl Command {
                 let original = clarora_gpui::annotations::cue_original(&cue);
                 ensure!(!original.trim().is_empty(), "本句没有可批注的原文");
                 // A live subtitle selection wins over the whole sentence, so
-                // selecting one word or phrase in the video script is enough.
+                // selecting one word or phrase (even across consecutive cues)
+                // in the video script is enough.
                 let selected = app
                     .subtitle_text
                     .borrow()
                     .annotation_selection_video()
-                    .filter(|(selected_index, ..)| *selected_index == index)
-                    .map(|(_, quote, _)| quote);
+                    .filter(|(first, ..)| *first == index);
                 app.assistant.offer = None;
                 app.subtitle_text.borrow_mut().clear();
-                let quote = selected.unwrap_or_else(|| original.clone());
+                let (end, quote, cue_text) = if let Some((_, last, quote, combined)) = selected {
+                    let last_end = app.video.cues.get(last).map(|c| c.end).unwrap_or(cue.end);
+                    (last_end, quote, combined)
+                } else {
+                    (cue.end, original.clone(), original)
+                };
                 let anchor = clarora_gpui::annotations::Anchor {
                     start: cue.start,
-                    end: cue.end,
+                    end,
                     quote: quote.clone(),
-                    cue_text: original,
+                    cue_text,
                 };
                 // Re-annotating the same sentence edits its row instead of
                 // stacking a duplicate chip under the same cue.
@@ -812,7 +818,7 @@ impl Command {
                 let focus = app.inputs[crate::InputKey::VideoAnnotation]
                     .read(cx)
                     .focus_handle(cx);
-                window.focus(&focus);
+                window.focus(&focus, cx);
             }
 
             Command::VideoAnnotationEdit(id) => {
@@ -843,7 +849,7 @@ impl Command {
                 let focus = app.inputs[crate::InputKey::VideoAnnotation]
                     .read(cx)
                     .focus_handle(cx);
-                window.focus(&focus);
+                window.focus(&focus, cx);
             }
 
             Command::VideoAnnotationSave => {

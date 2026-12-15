@@ -403,17 +403,18 @@ impl Probe {
                 // Controlled hops after the previous stages already filled the
                 // stack. Back must be a silent no-op when nothing is recorded.
                 app.nav_history.clear();
+                app.nav_forward.clear();
                 let origin = app.page.clone();
                 app.handle(Action::NavigateBack, window, cx);
                 ensure!(
-                    app.page == origin && app.nav_history.is_empty(),
+                    app.page == origin && app.nav_history.is_empty() && app.nav_forward.is_empty(),
                     "back with an empty history must not change the page"
                 );
 
                 // Re-selecting the current page is not a hop.
                 app.handle(Action::Page(origin.clone()), window, cx);
                 ensure!(
-                    app.nav_history.is_empty(),
+                    app.nav_history.is_empty() && app.nav_forward.is_empty(),
                     "same-page navigation pushed a history entry"
                 );
 
@@ -431,7 +432,8 @@ impl Probe {
                 ensure!(
                     app.page == first
                         && app.nav_history.len() == 1
-                        && app.nav_history[0].page == origin,
+                        && app.nav_history[0].page == origin
+                        && app.nav_forward.is_empty(),
                     "leaving a page did not push it: {:?}",
                     app.nav_history
                 );
@@ -446,7 +448,8 @@ impl Probe {
                     app.page == second
                         && app.nav_history.len() == 2
                         && app.nav_history[0].page == origin
-                        && app.nav_history[1].page == first,
+                        && app.nav_history[1].page == first
+                        && app.nav_forward.is_empty(),
                     "multi-hop history is out of order: {:?}",
                     app.nav_history
                 );
@@ -456,23 +459,48 @@ impl Probe {
                 ensure!(
                     app.page == first
                         && app.nav_history.len() == 1
-                        && app.nav_history[0].page == origin,
-                    "back did not return to the previous page or re-pushed it: {:?}",
+                        && app.nav_history[0].page == origin
+                        && app.nav_forward.len() == 1
+                        && app.nav_forward[0].page == second,
+                    "back did not return to the previous page or record forward: {:?}",
+                    app.nav_history
+                );
+                app.handle(Action::NavigateForward, window, cx);
+                ensure!(
+                    app.page == second
+                        && app.nav_history.len() == 2
+                        && app.nav_history[0].page == origin
+                        && app.nav_history[1].page == first
+                        && app.nav_forward.is_empty(),
+                    "forward did not restore the page and back history: {:?}",
                     app.nav_history
                 );
                 app.handle(Action::NavigateBack, window, cx);
+                app.handle(Action::NavigateBack, window, cx);
                 ensure!(
-                    app.page == origin && app.nav_history.is_empty(),
+                    app.page == origin
+                        && app.nav_history.is_empty()
+                        && app.nav_forward.len() == 2
+                        && app.nav_forward[0].page == second
+                        && app.nav_forward[1].page == first,
                     "second back did not reach the origin page"
                 );
                 app.handle(Action::NavigateBack, window, cx);
                 ensure!(
-                    app.page == origin && app.nav_history.is_empty(),
+                    app.page == origin && app.nav_history.is_empty() && app.nav_forward.len() == 2,
                     "back exhausted the history unexpectedly"
+                );
+                app.handle(Action::Page(first.into()), window, cx);
+                ensure!(
+                    app.page == first
+                        && app.nav_history.len() == 1
+                        && app.nav_history[0].page == origin
+                        && app.nav_forward.is_empty(),
+                    "normal navigation did not clear forward history"
                 );
 
                 self.note(
-                    "global back stack records hops, ignores same-page, and never re-pushes",
+                    "global back/forward stack records hops, ignores same-page, restores forward history, and clears it on new hops",
                     app,
                 )?;
                 self.advance();

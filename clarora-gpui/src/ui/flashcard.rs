@@ -350,7 +350,7 @@ impl AppView {
     fn card_front_view(
         &self,
         card: &Card,
-        window: &mut Window,
+        _window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let doc_key = format!("{}:{}", card.kind, card.id);
@@ -359,7 +359,7 @@ impl AppView {
         );
         let words = self.subtitle_text.borrow().card_word_ranges();
         if words.is_empty() {
-            return TextView::markdown("card-front", card.front.clone(), window, cx)
+            return TextView::markdown("card-front", card.front.clone())
                 .selectable(true)
                 .into_any_element();
         }
@@ -602,11 +602,9 @@ impl AppView {
                             .text_color(cx.theme().muted_foreground)
                             .child(ui.text("整卡笔记", "Nota de la tarjeta")),
                     )
-                    .child(
-                        div()
-                            .w_full()
-                            .child(Input::new(&self.inputs[crate::InputKey::CardNote]).h(px(88.))),
-                    )
+                    .child(div().w_full().child(
+                        Textarea::new(self.inputs.textarea(crate::InputKey::CardNote)).h(px(88.)),
+                    ))
                     .child(
                         div()
                             .flex()
@@ -697,8 +695,8 @@ impl AppView {
                                         .text_color(cx.theme().muted_foreground)
                                         .child(ui.text("批注", "Nota")),
                                 )
-                                .child(Input::new(
-                                    &self.inputs[crate::InputKey::CardAnnotationNote],
+                                .child(Textarea::new(
+                                    self.inputs.textarea(crate::InputKey::CardAnnotationNote),
                                 ))
                                 .child(
                                     div()
@@ -997,7 +995,7 @@ impl AppView {
 
     pub(crate) fn saved_cards_view(
         &self,
-        window: &mut Window,
+        _window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let (scope_label, scope_empty) = match self.card_filter.as_str() {
@@ -1210,8 +1208,6 @@ impl AppView {
                     TextView::markdown(
                         SharedString::from(format!("saved-card-front-{index}")),
                         card.front.clone(),
-                        window,
-                        cx,
                     )
                     .selectable(true),
                 );
@@ -1220,8 +1216,6 @@ impl AppView {
                     TextView::markdown(
                         SharedString::from(format!("saved-card-back-{index}")),
                         card.back.clone(),
-                        window,
-                        cx,
                     )
                     .selectable(true),
                 );
@@ -1542,12 +1536,95 @@ impl AppView {
             let notes_preview = (self.revealed && !self.card_notes.open && !blind)
                 .then(|| self.card_notes_preview(cx))
                 .flatten();
+            let is_video_card = card.kind == "video" && !card.media.is_empty();
+            if is_video_card {
+                let video_height =
+                    (f32::from(window.viewport_size().height) - 380.).clamp(320., 500.);
+                let video_caption = if blind || card.front.trim().is_empty() {
+                    String::new()
+                } else if self.revealed && !card.back.trim().is_empty() {
+                    format!("{}\n{}", card.front.trim(), card.back.trim())
+                } else {
+                    card.front.trim().to_string()
+                };
+                content = content.child(
+                    div()
+                        .w_full()
+                        .rounded_2xl()
+                        .overflow_hidden()
+                        .border_1()
+                        .border_color(cx.theme().border)
+                        .bg(cx.theme().background)
+                        .shadow_sm()
+                        .flex()
+                        .flex_col()
+                        .child(
+                            div()
+                                .id("card-video-picture")
+                                .relative()
+                                .w_full()
+                                .h(px(video_height))
+                                .overflow_hidden()
+                                .cursor_pointer()
+                                .bg(rgb(0x090e0c))
+                                .on_click(cx.listener(|this, event: &ClickEvent, window, cx| {
+                                    if !event.standard_click() || window.has_active_dialog(cx) {
+                                        return;
+                                    }
+                                    this.handle(Action::Play, window, cx);
+                                }))
+                                .child(self.video_viewport_probe(cx))
+                                .when_some(
+                                    self.media
+                                        .snapshot
+                                        .frame
+                                        .clone()
+                                        .filter(|_| self.media.snapshot.path == card.media),
+                                    |view, image| {
+                                        view.child(
+                                            img(image)
+                                                .absolute()
+                                                .top_0()
+                                                .left_0()
+                                                .size_full()
+                                                .object_fit(ObjectFit::Contain),
+                                        )
+                                    },
+                                )
+                                .when(!video_caption.is_empty(), |view| {
+                                    let caption_size = f32::from(self.video.subtitle_size);
+                                    let caption_line = (caption_size * 1.4).round();
+                                    let caption_max = caption_line * 4. + 24.;
+                                    view.child(
+                                        div()
+                                            .id("card-video-caption")
+                                            .absolute()
+                                            .bottom_2()
+                                            .left_2()
+                                            .right_2()
+                                            .px_4()
+                                            .py_2()
+                                            .rounded_lg()
+                                            .max_h(px(caption_max))
+                                            .overflow_y_scroll()
+                                            .bg(rgba(0x050a08d9))
+                                            .text_color(rgb(0xffffff))
+                                            .text_size(px(caption_size))
+                                            .line_height(px(caption_line))
+                                            .text_center()
+                                            .child(video_caption),
+                                    )
+                                }),
+                        )
+                        .child(div().p_2().child(self.transport(cx))),
+                );
+            }
             content = content.child(
                 div()
                     .id("study-card")
                     .key_context("StudyCard")
-                    .p_8()
-                    .min_h(px(310.))
+                    .when(is_video_card, |view| view.p_5().gap_3())
+                    .when(!is_video_card, |view| view.p_8().min_h(px(310.)).gap_6())
                     .rounded_2xl()
                     .border_1()
                     .border_color(cx.theme().border)
@@ -1555,7 +1632,6 @@ impl AppView {
                     .shadow_sm()
                     .flex()
                     .flex_col()
-                    .gap_6()
                     .child(
                         div()
                             .flex()
@@ -1679,12 +1755,35 @@ impl AppView {
                                         ),
                                 )
                         } else {
-                            div()
-                                .relative()
-                                .py_4()
-                                .text_size(px(if card.kind == "word" { 36. } else { 23. }))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .child(self.card_front_view(&card, window, cx))
+                            let mut face = div()
+                                .flex()
+                                .flex_col()
+                                .gap_2()
+                                .child(
+                                    div()
+                                        .relative()
+                                        .when(is_video_card, |view| view.py_1())
+                                        .when(!is_video_card, |view| view.py_4())
+                                        .text_size(px(if card.kind == "word" {
+                                            36.
+                                        } else if is_video_card {
+                                            20.
+                                        } else {
+                                            23.
+                                        }))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .child(self.card_front_view(&card, window, cx)),
+                                );
+                            if !card.front.trim().is_empty()
+                                && let Some(hint) = self.learning_skill_hint(
+                                    &format!("card-{}", card.id),
+                                    &card.front,
+                                    cx,
+                                )
+                            {
+                                face = face.child(hint);
+                            }
+                            face
                         };
                         #[cfg(debug_assertions)]
                         let front = if blind {
@@ -1738,7 +1837,7 @@ impl AppView {
                             .child(front)
                             .child(
                                 div().text_color(cx.theme().muted_foreground).child(
-                                    TextView::markdown("card-back", back, window, cx)
+                                    TextView::markdown("card-back", back)
                                         .selectable(true),
                                 ),
                             )
@@ -1840,36 +1939,7 @@ impl AppView {
             if self.card_notes.open {
                 content = content.child(self.card_notes_panel(cx));
             }
-            if !card.media.is_empty() {
-                if card.kind == "video" {
-                    content = content.child(
-                        div()
-                            .id("card-video-picture")
-                            .relative()
-                            .w_full()
-                            .h(px(300.))
-                            .overflow_hidden()
-                            .bg(rgb(0x090e0c))
-                            .child(self.video_viewport_probe(cx))
-                            .when_some(
-                                self.media
-                                    .snapshot
-                                    .frame
-                                    .clone()
-                                    .filter(|_| self.media.snapshot.path == card.media),
-                                |view, image| {
-                                    view.child(
-                                        img(image)
-                                            .absolute()
-                                            .top_0()
-                                            .left_0()
-                                            .size_full()
-                                            .object_fit(ObjectFit::Contain),
-                                    )
-                                },
-                            ),
-                    );
-                }
+            if !card.media.is_empty() && !is_video_card {
                 content = content.child(self.transport(cx));
             }
             if !discover && self.due {

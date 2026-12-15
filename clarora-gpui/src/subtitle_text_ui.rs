@@ -105,40 +105,63 @@ impl State {
     pub fn selection_from_press(&self, press: Option<Point<Pixels>>) -> bool {
         self.selection.has_selection() && press.is_some_and(|p| p == self.press)
     }
-    /// Audio selection clamped to one cue, for creating a timeline annotation.
-    /// Returns the cue index, the quoted phrase and that cue's original text.
-    pub(super) fn annotation_selection(&self) -> Option<(usize, String, String)> {
-        if self.surface != Surface::Audio || !self.selection.has_selection() {
+    /// Audio selection across one or more cues, for creating a timeline annotation.
+    /// Returns `(first_cue, last_cue, quoted_phrase, combined_cue_text)` using only
+    /// original-language segments (interleaved translations are excluded).
+    pub(super) fn annotation_selection(&self) -> Option<(usize, usize, String, String)> {
+        if !matches!(self.surface, Surface::Audio | Surface::Focus)
+            || !self.selection.has_selection()
+        {
             return None;
         }
-        self.annotation_selection_in(Surface::Audio)
+        self.annotation_selection_in(self.surface)
     }
 
-    /// Video subtitle selection clamped to one cue, so annotating a word or
+    /// Video subtitle selection across one or more cues, so annotating a word or
     /// phrase starts from exactly what the user highlighted. The audio and
     /// video documents are separate, so the surface must be checked first.
-    pub(super) fn annotation_selection_video(&self) -> Option<(usize, String, String)> {
+    pub(super) fn annotation_selection_video(&self) -> Option<(usize, usize, String, String)> {
         if self.surface != Surface::Video || !self.selection.has_selection() {
             return None;
         }
         self.annotation_selection_in(Surface::Video)
     }
 
-    fn annotation_selection_in(&self, surface: Surface) -> Option<(usize, String, String)> {
+    fn annotation_selection_in(&self, surface: Surface) -> Option<(usize, usize, String, String)> {
         let range = self.selection.range();
         let document = self.doc(surface);
-        let (index, cue) =
-            document.cues.iter().enumerate().find(|(_, cue)| {
-                range.start < cue.original.end && range.end > cue.original.start
-            })?;
-        let start = range.start.max(cue.original.start);
-        let end = range.end.min(cue.original.end);
-        if start >= end {
-            return None;
+        let mut first_idx = None;
+        let mut last_idx = 0usize;
+        let mut quote_parts = Vec::new();
+        let mut cue_parts = Vec::new();
+        for (index, cue) in document.cues.iter().enumerate() {
+            if range.start >= cue.original.end || range.end <= cue.original.start {
+                continue;
+            }
+            let start = range.start.max(cue.original.start);
+            let end = range.end.min(cue.original.end);
+            if start >= end {
+                continue;
+            }
+            let piece = document.text.get(start..end)?.trim();
+            if piece.is_empty() {
+                continue;
+            }
+            if first_idx.is_none() {
+                first_idx = Some(index);
+            }
+            last_idx = index;
+            quote_parts.push(piece);
+            if let Some(orig) = document.text.get(cue.original.clone()).map(str::trim)
+                && !orig.is_empty()
+            {
+                cue_parts.push(orig);
+            }
         }
-        let quote = document.text.get(start..end)?.trim().to_string();
-        let cue_text = document.text.get(cue.original.clone())?.trim().to_string();
-        (!quote.is_empty()).then_some((index, quote, cue_text))
+        let first_idx = first_idx?;
+        let quote = quote_parts.join(" ");
+        let cue_text = cue_parts.join(" ");
+        (!quote.is_empty()).then_some((first_idx, last_idx, quote, cue_text))
     }
     #[cfg(debug_assertions)]
     pub(super) fn set_probe_selection(
@@ -255,31 +278,52 @@ impl State {
         position: Point<Pixels>,
         include: impl Fn(Surface) -> bool,
     ) -> Option<usize> {
+        let vertical_dist = |f: &Fragment| {
+            f32::from(
+                (f.bounds.top() - position.y)
+                    .max(px(0.))
+                    .max(position.y - f.bounds.bottom()),
+            )
+        };
+        let horizontal_dist = |f: &Fragment| {
+            f32::from(
+                (f.bounds.left() - position.x)
+                    .max(px(0.))
+                    .max(position.x - f.bounds.right()),
+            )
+        };
         self.layouts
             .iter()
             .filter(|f| include(f.surface))
             .min_by(|a, b| {
-                let distance = |f: &Fragment| {
-                    let dx = f32::from(
-                        (f.bounds.left() - position.x)
-                            .max(px(0.))
-                            .max(position.x - f.bounds.right()),
-                    );
-                    let dy = f32::from(
-                        (f.bounds.top() - position.y)
-                            .max(px(0.))
-                            .max(position.y - f.bounds.bottom()),
-                    );
-                    dx * dx + dy * dy * 100.
-                };
-                distance(a).total_cmp(&distance(b))
+                // Always prefer the vertically closest visual line first so
+                // dragging into empty space past the end of a short line never
+                // jumps onto an adjacent line.
+                let dy_a = vertical_dist(a);
+                let dy_b = vertical_dist(b);
+                if (dy_a - dy_b).abs() > 2.0 {
+                    dy_a.total_cmp(&dy_b)
+                } else {
+                    horizontal_dist(a)
+                        .total_cmp(&horizontal_dist(b))
+                        .then_with(|| dy_a.total_cmp(&dy_b))
+                }
             })
             .map(|f| {
-                let local = f
-                    .layout
-                    .index_for_position(position)
-                    .unwrap_or_else(|i| i)
-                    .min(f.range.len());
+                let local = if position.x <= f.bounds.left() {
+                    0
+                } else if position.x >= f.bounds.right() {
+                    f.range.len()
+                } else {
+                    let clamped_y = position.y.clamp(
+                        f.bounds.top() + px(1.),
+                        (f.bounds.bottom() - px(1.)).max(f.bounds.top()),
+                    );
+                    f.layout
+                        .index_for_position(point(position.x, clamped_y))
+                        .unwrap_or_else(|i| i)
+                        .min(f.range.len())
+                };
                 f.range.start + local
             })
     }
@@ -327,12 +371,6 @@ pub(super) struct SelectableText {
     surface: Surface,
     state: Rc<RefCell<State>>,
     view: WeakEntity<AppView>,
-}
-impl IntoElement for SelectableText {
-    type Element = Self;
-    fn into_element(self) -> Self {
-        self
-    }
 }
 impl Element for SelectableText {
     type RequestLayoutState = ();
@@ -399,7 +437,10 @@ impl Element for SelectableText {
             let allowed = view
                 .update(cx, |this, _| match surface {
                     Surface::Video => this.page == "video",
-                    _ => this.page == "listening" && !this.audio.blind.enabled,
+                    Surface::Card => this.page == "flashcard",
+                    Surface::Audio | Surface::Focus => {
+                        this.page == "listening" && !this.audio.blind.enabled
+                    }
                 })
                 .unwrap_or(false);
             if !allowed || !Arc::ptr_eq(&state.borrow().doc(surface), &document) {
@@ -428,7 +469,7 @@ impl Element for SelectableText {
                 }
                 state.focus.clone()
             };
-            window.focus(&focus);
+            window.focus(&focus, cx);
             window.prevent_default();
             if selected_word {
                 // Keep the second click from reaching the word's seek action
@@ -565,7 +606,7 @@ impl AppView {
                     return;
                 }
                 this.subtitle_text.borrow_mut().clear();
-                window.focus(&this.focus);
+                window.focus(&this.focus, cx);
                 cx.notify();
             }))
     }
