@@ -200,7 +200,7 @@ impl Probe {
                             let view = cx.new(|_| FocusLayoutView { app, result });
                             Root::new(view, w, cx)
                         });
-                        w.draw(cx).clear();
+                        w.draw(cx).clear(cx);
                     });
                 });
                 self.stage = 9;
@@ -276,7 +276,9 @@ impl Probe {
                     app.handle(Action::Assistant, w, cx);
                 }
                 app.handle(Action::TimerReset, w, cx);
-                app.inputs[crate::InputKey::Question].update(cx, |state, cx| state.focus(w, cx));
+                app.inputs
+                    .textarea(crate::InputKey::Question)
+                    .update(cx, |state, cx| state.focus(w, cx));
                 let ordinary = app.focus_control_primary_action();
                 app.handle(ordinary, w, cx);
                 ensure!(
@@ -288,7 +290,9 @@ impl Probe {
                     "unified ordinary timer action lost video focus or sentence repeat"
                 );
                 self.note("unified ordinary timer action returns keyboard to video and preserves sentence repeats", app)?;
-                app.inputs[crate::InputKey::Question].update(cx, |state, cx| state.focus(w, cx));
+                app.inputs
+                    .textarea(crate::InputKey::Question)
+                    .update(cx, |state, cx| state.focus(w, cx));
                 app.handle(Action::FocusResume, w, cx);
                 ensure!(
                     app.focus_mode.active(),
@@ -324,7 +328,9 @@ impl Probe {
                     "actual space key pauses video after computer focus starts",
                     app,
                 )?;
-                app.inputs[crate::InputKey::Question].update(cx, |state, cx| state.focus(w, cx));
+                app.inputs
+                    .textarea(crate::InputKey::Question)
+                    .update(cx, |state, cx| state.focus(w, cx));
                 Self::keys(w, cx, &["right", "space"]);
                 self.stage = 6;
             }
@@ -332,7 +338,9 @@ impl Probe {
                 if !app.media.player.snapshot().paused {
                     return Ok(false);
                 }
-                let question_focus = app.inputs[crate::InputKey::Question]
+                let question_focus = app
+                    .inputs
+                    .textarea(crate::InputKey::Question)
                     .read(cx)
                     .focus_handle(cx);
                 ensure!(
@@ -378,7 +386,9 @@ impl Probe {
                 app.stop_focus_mode(w, cx);
                 app.handle(Action::VideoStopSentenceRepeat, w, cx);
                 app.handle(Action::Page("writing".into()), w, cx);
-                app.inputs[crate::InputKey::Question].update(cx, |state, cx| state.focus(w, cx));
+                app.inputs
+                    .textarea(crate::InputKey::Question)
+                    .update(cx, |state, cx| state.focus(w, cx));
                 let input = w.focused(cx);
                 app.handle(Action::FocusResume, w, cx);
                 ensure!(
@@ -725,13 +735,14 @@ impl Probe {
     }
     fn keys(window: &Window, cx: &mut Context<AppView>, keys: &[&str]) {
         let handle = window.window_handle();
+        let os = cx.platform_info().os;
         let keys = keys
             .iter()
-            .map(|key| Keystroke::parse(key).expect("probe key"))
+            .map(|key| Keystroke::parse_with_os(key, os).expect("probe key"))
             .collect::<Vec<_>>();
         cx.defer(move |cx| {
             let _ = handle.update(cx, move |_, w, cx| {
-                w.draw(cx).clear();
+                w.draw(cx).clear(cx);
                 for key in keys {
                     w.dispatch_keystroke(key, cx);
                 }

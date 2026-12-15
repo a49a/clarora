@@ -41,7 +41,7 @@ function setup({ persisted = null, importFails = false } = {}) {
       throw new Error('意外的对象存储请求:' + key);
     },
     getFile: async (key, target) => fs.writeFileSync(target, 'attachment content'),
-    key: suffix => `rhetor/${suffix}`,
+    key: suffix => `clarora/${suffix}`,
   };
   const operation = load()(path.join(ROOT, "shared/services/libraryOperation.ts"));
   const requireStub = name => {
@@ -105,8 +105,8 @@ function readOperation(settingsMap) {
 
 test('happy path: attachments downloaded, refs rewritten, import and clean state', async () => {
   const s = setup();
-  const preview = await s.api.inspectBackup('rhetor/snapshots/bk1.json');
-  const { operation_id } = await s.api.runRestore('rhetor/snapshots/bk1.json', preview);
+  const preview = await s.api.inspectBackup('clarora/snapshots/bk1.json');
+  const { operation_id } = await s.api.runRestore('clarora/snapshots/bk1.json', preview);
   assert.ok(operation_id);
   assert.equal(s.imported.length, 1);
   // 导入后 listening_audios 的 audio_uri 应已指向本地文件(不再是 media:0)
@@ -117,10 +117,10 @@ test('happy path: attachments downloaded, refs rewritten, import and clean state
 
 test('local fingerprint mismatch after preview aborts and revokes the operation', async () => {
   const s = setup();
-  const preview = await s.api.inspectBackup('rhetor/snapshots/bk1.json');
+  const preview = await s.api.inspectBackup('clarora/snapshots/bk1.json');
   const changed = preview.local_fingerprint !== 'changed' ? 'changed' : 'other';
   await assert.rejects(
-    s.api.runRestore('rhetor/snapshots/bk1.json',
+    s.api.runRestore('clarora/snapshots/bk1.json',
       { ...preview, local_fingerprint: changed }),
     /重新预览/,
   );
@@ -129,10 +129,10 @@ test('local fingerprint mismatch after preview aborts and revokes the operation'
 
 test('backup content change after preview also aborts', async () => {
   const s = setup();
-  const preview = await s.api.inspectBackup('rhetor/snapshots/bk1.json');
+  const preview = await s.api.inspectBackup('clarora/snapshots/bk1.json');
   const changed = preview.backup_fingerprint !== 'changed' ? 'changed' : 'other';
   await assert.rejects(
-    s.api.runRestore('rhetor/snapshots/bk1.json',
+    s.api.runRestore('clarora/snapshots/bk1.json',
       { ...preview, backup_fingerprint: changed }),
     /备份.*不一致|重新预览/,
   );
@@ -144,7 +144,7 @@ test('a pre-commit interruption is revoked on the next startup resume', async ()
   fs.mkdirSync(attachmentsDir, { recursive: true });
   fs.writeFileSync(path.join(attachmentsDir, 'attachment.bin'), 'x');
   const persisted = {
-    operation_id: 'op1', backup_key: 'rhetor/snapshots/bk1.json', backup_id: 'bk1',
+    operation_id: 'op1', backup_key: 'clarora/snapshots/bk1.json', backup_id: 'bk1',
     phase: 'stage', attachments_dir: attachmentsDir, restore_point_dir: attachmentsDir + '-rp',
     local_fingerprint: 'f', backup_fingerprint: 'f', created_at: 't',
   };
@@ -159,7 +159,7 @@ test('a post-commit operation finalizes idempotently without revoking', async ()
   const attachmentsDir = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'clarora-r-')), 'attachments');
   fs.mkdirSync(attachmentsDir, { recursive: true });
   const persisted = {
-    operation_id: 'op2', backup_key: 'rhetor/snapshots/bk1.json', backup_id: 'bk1',
+    operation_id: 'op2', backup_key: 'clarora/snapshots/bk1.json', backup_id: 'bk1',
     phase: 'commit', attachments_dir: attachmentsDir, restore_point_dir: attachmentsDir + '-rp',
     local_fingerprint: 'f', backup_fingerprint: 'f', created_at: 't',
   };
@@ -171,9 +171,9 @@ test('a post-commit operation finalizes idempotently without revoking', async ()
 
 test('import failure rolls back the operation for a clean retry', async () => {
   const s = setup({ importFails: true });
-  const preview = await s.api.inspectBackup('rhetor/snapshots/bk1.json');
+  const preview = await s.api.inspectBackup('clarora/snapshots/bk1.json');
   await assert.rejects(
-    s.api.runRestore('rhetor/snapshots/bk1.json', preview),
+    s.api.runRestore('clarora/snapshots/bk1.json', preview),
     /合并失败/,
   );
   assert.equal(s.imported.length, 0);
@@ -181,8 +181,8 @@ test('import failure rolls back the operation for a clean retry', async () => {
 
 test('import failure leaves the marker at stage so resume revokes instead of trusting a commit', async () => {
   const s = setup({ importFails: true });
-  const preview = await s.api.inspectBackup('rhetor/snapshots/bk1.json');
-  await assert.rejects(s.api.runRestore('rhetor/snapshots/bk1.json', preview), /合并失败/);
+  const preview = await s.api.inspectBackup('clarora/snapshots/bk1.json');
+  await assert.rejects(s.api.runRestore('clarora/snapshots/bk1.json', preview), /合并失败/);
   // 提交标识只能随导入事务落盘:失败时必须仍是 stage,resume 才会撤销清理。
   const operation = readOperation(s.settingsMap);
   assert.ok(operation, '失败后操作状态应保留供 resume 处理');
@@ -194,8 +194,8 @@ test('import failure leaves the marker at stage so resume revokes instead of tru
 
 test('the commit marker is delivered inside the import transaction, not before it', async () => {
   const s = setup();
-  const preview = await s.api.inspectBackup('rhetor/snapshots/bk1.json');
-  await s.api.runRestore('rhetor/snapshots/bk1.json', preview);
+  const preview = await s.api.inspectBackup('clarora/snapshots/bk1.json');
+  await s.api.runRestore('clarora/snapshots/bk1.json', preview);
   assert.equal(s.importMarkers.length, 1, '提交标识应随导入传入');
   assert.equal(s.importMarkers[0]?.phase, 'commit');
 });

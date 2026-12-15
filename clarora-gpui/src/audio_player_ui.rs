@@ -628,7 +628,9 @@ impl AppView {
                                     .text_color(cx.theme().muted_foreground)
                                     .child(ui.text("整篇总结", "Resumen completo")),
                             )
-                            .child(Input::new(&self.inputs[crate::InputKey::AudioNote])),
+                            .child(Textarea::new(
+                                self.inputs.textarea(crate::InputKey::AudioNote),
+                            )),
                     )
                     .child(self.audio_annotations_section(cx)),
             )
@@ -1435,11 +1437,11 @@ impl AppView {
                             })
                             .when(current || selected, |v| v.bg(cx.theme().accent))
                             .when(is_saved, |v| v.underline().text_color(cx.theme().primary))
-                            .when(marked.is_some(), |v| {
-                                v.border_b_2().border_color(rgb(0xd8a947))
-                            })
+                            .border_b_2()
+                            .border_color(gpui::transparent_black())
+                            .when(marked.is_some(), |v| v.border_color(rgb(0xd8a947)))
                             .when(annotation_id.is_some(), |v| {
-                                v.border_b_2().border_color(design::annotation_accent(cx))
+                                v.border_color(design::annotation_accent(cx))
                             })
                             .when_some(tip, |v, tip| {
                                 v.tooltip(move |window, cx| {

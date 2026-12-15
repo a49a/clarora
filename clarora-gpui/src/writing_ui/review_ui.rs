@@ -137,7 +137,7 @@ fn markdown_table_row<T>(cells: &[String], header: bool, last: bool, cx: &Contex
 fn markdown_with_tables<T>(
     id_prefix: &str,
     text: &str,
-    window: &mut Window,
+    _window: &mut Window,
     cx: &mut Context<T>,
 ) -> AnyElement {
     let mut content = div().w_full().min_w_0().flex().flex_col().gap_3();
@@ -151,8 +151,6 @@ fn markdown_with_tables<T>(
                     TextView::markdown(
                         SharedString::from(format!("{id_prefix}-text-{index}")),
                         text,
-                        window,
-                        cx,
                     )
                     .selectable(true),
                 );
@@ -288,8 +286,6 @@ pub fn correction_history<T: 'static>(
                             TextView::markdown(
                                 SharedString::from(format!("writing-review-prompt-{}", review.id)),
                                 review.prompt.clone(),
-                                window,
-                                cx,
                             )
                             .selectable(true)
                             .into_any_element()
@@ -495,12 +491,12 @@ pub(super) fn editor_column() -> Div {
         .min_w_0()
         .max_w_full()
         .flex_basis(EDITOR_COLUMN_WIDTH)
-        .flex_grow()
+        .flex_grow(1.)
         .flex_shrink_0()
 }
 
-pub(super) fn body_input(state: &Entity<InputState>) -> Input {
-    Input::new(state)
+pub(super) fn body_input(state: &Entity<TextareaState>) -> Textarea {
+    Textarea::new(state)
         .h(EDITOR_HEIGHT)
         .w_full()
         .flex_shrink_0()

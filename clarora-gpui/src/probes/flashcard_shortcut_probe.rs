@@ -272,7 +272,7 @@ impl Flow {
             app.chat_requested_context.clear();
             app.sync_chat(window, cx);
         }
-        window.focus(&app.focus);
+        window.focus(&app.focus, cx);
         Ok(())
     }
     fn report(&self, passed: bool, error: Option<String>) -> Result<()> {
@@ -291,23 +291,24 @@ impl Flow {
         let handle = window.window_handle();
         cx.defer(move |cx| {
             let _ = handle.update(cx, |_, window, cx| {
-                window.draw(cx).clear();
+                window.draw(cx).clear(cx);
             });
         });
     }
     fn keys(window: &Window, cx: &mut Context<AppView>, keys: &[&str]) {
         let handle = window.window_handle();
+        let os = cx.platform_info().os;
         let keys = keys
             .iter()
-            .map(|k| Keystroke::parse(k).expect("flashcard diagnostic key"))
+            .map(|k| Keystroke::parse_with_os(k, os).expect("flashcard diagnostic key"))
             .collect::<Vec<_>>();
         cx.defer(move |cx| {
             let _ = handle.update(cx, |_, window, cx| {
-                window.draw(cx).clear();
+                window.draw(cx).clear(cx);
                 for key in keys {
                     window.dispatch_keystroke(key, cx);
                 }
-                window.draw(cx).clear();
+                window.draw(cx).clear(cx);
             });
         });
     }
@@ -453,6 +454,7 @@ impl Flow {
                 let held = KeyDownEvent {
                     keystroke: Keystroke::parse("space").expect("probe held Space"),
                     is_held: true,
+                    prefer_character_input: false,
                 };
                 let _ = app.handle_card_study_key(&held, window, cx);
                 ensure!(!app.revealed, "held Space repeatedly flipped a card");
@@ -461,7 +463,8 @@ impl Flow {
                     app.handle(Action::Assistant, window, cx);
                 }
                 app.set(crate::InputKey::Question, "", window, cx);
-                app.inputs[crate::InputKey::Question]
+                app.inputs
+                    .textarea(crate::InputKey::Question)
                     .update(cx, |input, cx| input.focus(window, cx));
                 Self::draw(window, cx);
             }
@@ -473,7 +476,9 @@ impl Flow {
                 ensure!(
                     app.value(crate::InputKey::Question, cx) == " "
                         && !app.revealed
-                        && app.inputs[crate::InputKey::Question]
+                        && app
+                            .inputs
+                            .textarea(crate::InputKey::Question)
                             .read(cx)
                             .focus_handle(cx)
                             .is_focused(window),
@@ -498,7 +503,8 @@ impl Flow {
                 }
                 ensure!(app.revealed, "Space failed after review mode control");
                 self.note("review-mode selection returns keyboard to the flashcard");
-                app.inputs[crate::InputKey::Question]
+                app.inputs
+                    .textarea(crate::InputKey::Question)
                     .update(cx, |input, cx| input.focus(window, cx));
                 app.handle(Action::Flip, window, cx);
                 ensure!(
@@ -513,7 +519,8 @@ impl Flow {
                 }
                 ensure!(app.revealed, "Space failed after explicit flip control");
                 self.note("explicit flip control returns keyboard to the flashcard");
-                app.inputs[crate::InputKey::Question]
+                app.inputs
+                    .textarea(crate::InputKey::Question)
                     .update(cx, |input, cx| input.focus(window, cx));
                 app.handle(Action::Filter("sentence".into()), window, cx);
                 ensure!(
@@ -533,7 +540,7 @@ impl Flow {
                 if let Some(index) = app.cards.iter().position(|card| card.media.is_empty()) {
                     app.index = index;
                     app.play_card();
-                    window.focus(&app.focus);
+                    window.focus(&app.focus, cx);
                 }
                 Self::keys(window, cx, &["space"]);
             }
@@ -594,7 +601,7 @@ impl Flow {
                 app.media.session.mode = PlaybackMode::Normal;
                 app.media.preloaded_index = None;
                 app.play_card();
-                window.focus(&app.focus);
+                window.focus(&app.focus, cx);
             }
             15 => {
                 let state = app.media.player.snapshot();
@@ -830,10 +837,12 @@ impl Flow {
                     "opening notes changed the selected card or face"
                 );
                 app.set(crate::InputKey::CardNote, "", window, cx);
-                let focus = app.inputs[crate::InputKey::CardNote]
+                let focus = app
+                    .inputs
+                    .textarea(crate::InputKey::CardNote)
                     .read(cx)
                     .focus_handle(cx);
-                window.focus(&focus);
+                window.focus(&focus, cx);
                 Self::keys(
                     window,
                     cx,
@@ -880,11 +889,15 @@ impl Flow {
                 ensure!(
                     app.card_notes.note == "123"
                         && stored == "123"
-                        && app.assistant_open == self.assistant_open,
-                    "Cmd+Enter in the note input did not save the trimmed note or opened the assistant: cache={:?}, stored={:?}, assistant={}",
+                        && app.assistant_open == self.assistant_open
+                        && !app.chat.running
+                        && app.assistant.error.is_empty(),
+                    "Cmd+Enter in the note input did not save the trimmed note or triggered the assistant: cache={:?}, stored={:?}, assistant={}, running={}, error={:?}",
                     app.card_notes.note,
                     stored,
-                    app.assistant_open
+                    app.assistant_open,
+                    app.chat.running,
+                    app.assistant.error
                 );
                 ensure!(
                     window.focused(cx) == Some(app.focus.clone()),

@@ -246,7 +246,7 @@ impl Command {
                     app.media.player.set("pause", "yes");
                 }
                 app.sync_chat(window, cx);
-                window.focus(&app.focus);
+                window.focus(&app.focus, cx);
             }
 
             Command::AudioBlindChinese(enabled) => {
@@ -260,7 +260,7 @@ impl Command {
                 app.invalidate_blind();
                 app.assistant_open = false;
                 app.sync_chat(window, cx);
-                window.focus(&app.focus);
+                window.focus(&app.focus, cx);
             }
 
             action @ (Command::AudioBlindReveal | Command::AudioBlindRevealCue(..)) => {
@@ -313,7 +313,7 @@ impl Command {
             Command::AudioBlindHide => {
                 app.invalidate_blind();
                 app.sync_chat(window, cx);
-                window.focus(&app.focus);
+                window.focus(&app.focus, cx);
             }
 
             Command::AudioBlindResume(restart) => {
@@ -331,7 +331,7 @@ impl Command {
                 app.media.player.set("pause", "no");
                 app.audio.blind_settle_until = Some(Instant::now() + Duration::from_millis(200));
                 app.sync_chat(window, cx);
-                window.focus(&app.focus);
+                window.focus(&app.focus, cx);
             }
 
             Command::AudioBlindRow(audio_id, cue, word_index) => {
@@ -365,7 +365,7 @@ impl Command {
                 app.assistant_open = false;
                 if app.seek_audio_repeat(start, true)? {
                     app.sync_chat(window, cx);
-                    window.focus(&app.focus);
+                    window.focus(&app.focus, cx);
                     return Ok(());
                 }
                 let outside_loop = app.media.session.mode == PlaybackMode::Ab
@@ -391,7 +391,7 @@ impl Command {
                     app.report_status(FeedbackKind::Info, "已退出 A–B 循环".into());
                 }
                 app.sync_chat(window, cx);
-                window.focus(&app.focus);
+                window.focus(&app.focus, cx);
             }
 
             Command::AudioBlindSentence(direction) => {
@@ -447,7 +447,7 @@ impl Command {
                 app.media.player.set("pause", "no");
                 app.audio.blind_settle_until = Some(Instant::now() + Duration::from_millis(250));
                 app.sync_chat(window, cx);
-                window.focus(&app.focus);
+                window.focus(&app.focus, cx);
             }
 
             Command::AudioClipMode => {
@@ -547,7 +547,12 @@ impl Command {
                 let anchor = app
                     .selected_annotation_anchor()
                     .context("请先在字幕中拖选要批注的词或短语")?;
-                let position = app.assistant.offer.as_ref().map(|(_, position)| *position);
+                let position = app
+                    .assistant
+                    .offer
+                    .as_ref()
+                    .map(|(_, position)| *position)
+                    .or(app.assistant.last_press);
                 app.start_annotation_editor(None, anchor, position, window, cx);
             }
 
@@ -810,7 +815,7 @@ impl Command {
                     let ui = app.ui_lang;
                     let (title, message) = ui.retranslate(target);
                     let view = cx.entity().downgrade();
-                    window.open_dialog(cx, move |dialog, window, _cx| {
+                    window.open_alert_dialog(cx, move |dialog, window, _cx| {
                         let view = view.clone();
                         dialog
                             .title(title.clone())

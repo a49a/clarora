@@ -1,4 +1,6 @@
 #![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
+extern crate gpui_kit as gpui;
+use gpui_kit::component as gpui_component;
 mod action_router;
 mod app_render;
 mod app_state;
@@ -31,6 +33,8 @@ mod floating_ui;
 mod focus_mode_ui;
 mod focus_ui;
 mod input_keys;
+mod learning_skill_generation_ui;
+mod learning_skill_ui;
 mod library_ui;
 use input_keys::{AppInputs, InputKey};
 mod local_media_ui;
@@ -86,15 +90,16 @@ use gpui_component::{
     WindowExt,
     button::*,
     dialog::DialogButtonProps,
-    input::{Input, InputEvent, InputState},
+    input::{Input, InputEvent, InputState, Textarea, TextareaState},
     menu::{DropdownMenu, PopupMenuItem},
     popover::Popover,
     progress::Progress,
-    scroll::{Scrollbar, ScrollbarShow},
+    scroll::Scrollbar,
     switch::Switch,
     text::TextView,
     tooltip::Tooltip,
 };
+use gpui_kit::base::ScrollbarMode;
 use serde_json::{Value, json};
 use std::{
     collections::BTreeMap,
@@ -170,6 +175,7 @@ const PAGES: &[(&str, &str, &str)] = &[
     ("settings", "设置", "AI 与存储"),
     ("sentences", "句型搜索", "搜遍音视频，逐句对照听"),
     ("plan", "学习路线", "每日一站，按真实资料推进"),
+    ("skills", "学习 Skill", "可复用的规则与例句"),
 ];
 /// Display order only; Cmd/Ctrl+number keeps the PAGES order above.
 const NAV_ORDER: &[&str] = &[
@@ -182,6 +188,7 @@ const NAV_ORDER: &[&str] = &[
     "pdf",
     "ocr",
     "plan",
+    "skills",
     "stats",
     "meditation",
     "settings",
@@ -228,6 +235,7 @@ struct AppView {
     tts: app_state::TtsState,
     page: String,
     nav_history: Vec<app_state::NavHistoryEntry>,
+    nav_forward: Vec<app_state::NavHistoryEntry>,
     navigation_open: bool,
     navigation_motion: Option<(Instant, f32)>,
     inputs: AppInputs,
@@ -276,6 +284,8 @@ struct AppView {
     reading: app_state::ReadingState,
     ocr: app_state::OcrState,
     study_plan: app_state::StudyPlanState,
+    learning_skills: learning_skill_ui::State,
+    learning_skill_generation: learning_skill_generation_ui::State,
     dark: bool,
     focus: FocusHandle,
     assistant_open: bool,
@@ -284,6 +294,8 @@ struct AppView {
     assistant_columns: u8,
     assistant_width: f32,
     floating_window: Option<AnyWindowHandle>,
+    floating_window_generation: u64,
+    floating_window_opening: bool,
 }
 
 fn subtitle_import(kind: &str, lib: &Library) -> subtitles::Import {
@@ -336,6 +348,7 @@ impl AppView {
                 ),
             };
         let focus_notes = focus_notes::list(&lib, 100).unwrap_or_default();
+        let learning_skills = learning_skill_ui::State::new(&lib);
         let video_progress = video_progress::Progress::load(&lib);
         let card_filter = lib
             .setting("flashcard_filter")
@@ -392,6 +405,7 @@ impl AppView {
             writing: None,
             page: "flashcard".into(),
             nav_history: Vec::new(),
+            nav_forward: Vec::new(),
             navigation_open: true,
             navigation_motion: None,
             inputs,
@@ -435,6 +449,8 @@ impl AppView {
             reading: app_state::ReadingState::default(),
             ocr: app_state::OcrState::default(),
             study_plan: app_state::StudyPlanState::default(),
+            learning_skills,
+            learning_skill_generation: learning_skill_generation_ui::State::new(),
             dark: cx.theme().is_dark(),
             focus: cx.focus_handle(),
             assistant_open: false,
@@ -443,6 +459,8 @@ impl AppView {
             assistant_columns: 0,
             assistant_width: 0.,
             floating_window: None,
+            floating_window_generation: 0,
+            floating_window_opening: false,
         };
         if let Some(warning) = timer_warning {
             this.report_status(FeedbackKind::Error, warning);
@@ -491,8 +509,13 @@ impl AppView {
             &this.inputs[crate::InputKey::LibraryAudioName],
             window,
             |this, input, event, window, cx| {
-                if matches!(event, InputEvent::PressEnter { secondary: false })
-                    && this.page == "library"
+                if matches!(
+                    event,
+                    InputEvent::PressEnter {
+                        secondary: false,
+                        ..
+                    }
+                ) && this.page == "library"
                     && this.audio.library.renaming.is_some()
                     && !input.update(cx, |state, cx| {
                         state.marked_text_range(window, cx).is_some()
@@ -506,8 +529,13 @@ impl AppView {
             &this.inputs[crate::InputKey::AudioAnnotation],
             window,
             |this, input, event, window, cx| {
-                if matches!(event, InputEvent::PressEnter { secondary: false })
-                    && this.audio.annotation_editor.is_some()
+                if matches!(
+                    event,
+                    InputEvent::PressEnter {
+                        secondary: false,
+                        ..
+                    }
+                ) && this.audio.annotation_editor.is_some()
                     && !input.update(cx, |state, cx| {
                         state.marked_text_range(window, cx).is_some()
                     })
@@ -520,8 +548,13 @@ impl AppView {
             &this.inputs[crate::InputKey::VideoAnnotation],
             window,
             |this, input, event, window, cx| {
-                if matches!(event, InputEvent::PressEnter { secondary: false })
-                    && this.video.annotation_editor.is_some()
+                if matches!(
+                    event,
+                    InputEvent::PressEnter {
+                        secondary: false,
+                        ..
+                    }
+                ) && this.video.annotation_editor.is_some()
                     && !input.update(cx, |state, cx| {
                         state.marked_text_range(window, cx).is_some()
                     })
@@ -531,11 +564,16 @@ impl AppView {
             },
         ));
         this.card_notes.subscription = Some(cx.subscribe_in(
-            &this.inputs[crate::InputKey::CardNote],
+            this.inputs.textarea(crate::InputKey::CardNote),
             window,
             |this, input, event, window, cx| {
-                if matches!(event, InputEvent::PressEnter { secondary: true })
-                    && this.card_notes.open
+                if matches!(
+                    event,
+                    InputEvent::PressEnter {
+                        secondary: true,
+                        ..
+                    }
+                ) && this.card_notes.open
                     && this.current_card().is_some()
                     && !input.update(cx, |state, cx| {
                         state.marked_text_range(window, cx).is_some()
@@ -546,16 +584,20 @@ impl AppView {
             },
         ));
         this.assistant.question_subscription = Some(cx.subscribe_in(
-            &this.inputs[crate::InputKey::Question],
+            this.inputs.textarea(crate::InputKey::Question),
             window,
             |this, input, event, window, cx| {
                 // Cmd/Ctrl+Enter stays "send question"; AskAi is now scoped to
                 // the Clarora context so inputs can own secondary-enter.
-                if matches!(event, InputEvent::PressEnter { secondary: true })
-                    && !input.update(cx, |state, cx| {
-                        state.marked_text_range(window, cx).is_some()
-                    })
-                {
+                if matches!(
+                    event,
+                    InputEvent::PressEnter {
+                        secondary: true,
+                        ..
+                    }
+                ) && !input.update(cx, |state, cx| {
+                    state.marked_text_range(window, cx).is_some()
+                }) {
                     if !this.assistant.enabled {
                         this.open_assistant(window, cx);
                     }
@@ -568,7 +610,13 @@ impl AppView {
             window,
             |this, input, event, window, cx| {
                 if this.page == "sentences"
-                    && matches!(event, InputEvent::PressEnter { secondary: false })
+                    && matches!(
+                        event,
+                        InputEvent::PressEnter {
+                            secondary: false,
+                            ..
+                        }
+                    )
                     && !input.update(cx, |state, cx| {
                         state.marked_text_range(window, cx).is_some()
                     })
@@ -681,20 +729,32 @@ impl AppView {
         // the first matching snapshot arrives instead of playing card zero.
         this.restore_flashcard_position = this.page == "flashcard";
         this.navigation_open = this.lib.setting("navigation_open").ok().as_deref() != Some("false");
-        for key in [InputKey::Reference, InputKey::SpeakingTitle] {
-            cx.subscribe(&this.inputs[key], |_, _, event, cx| {
-                if matches!(event, InputEvent::Change) {
-                    cx.notify();
-                }
-            })
-            .detach();
+        for key in [
+            InputKey::Reference,
+            InputKey::SpeakingTitle,
+            InputKey::SkillSearch,
+        ] {
+            this.inputs
+                .subscribe(key, cx, |_, event, cx| {
+                    if matches!(event, InputEvent::Change) {
+                        cx.notify();
+                    }
+                })
+                .detach();
         }
+        cx.observe_window_activation(window, |this, window, cx| {
+            if window.is_window_active() {
+                this.reload_learning_skills();
+                cx.notify();
+            }
+        })
+        .detach();
         {
             let mut last_non_empty = false;
             let mut last_over_limit = false;
             let mut last_notify: Option<Instant> = None;
             cx.subscribe(
-                &this.inputs[crate::InputKey::FocusNote],
+                this.inputs.textarea(crate::InputKey::FocusNote),
                 move |this, input, event, cx| {
                     if matches!(event, InputEvent::Change) {
                         this.focus_note_close_saved = None;
@@ -718,12 +778,13 @@ impl AppView {
             .detach();
         }
         for key in [InputKey::SpeakingAnswerDraft, InputKey::SpeakingTargetWords] {
-            cx.subscribe(&this.inputs[key], |this, _, event, cx| {
-                if matches!(event, InputEvent::Change) {
-                    this.schedule_speaking_draft_save(cx);
-                }
-            })
-            .detach();
+            this.inputs
+                .subscribe(key, cx, |this, event, cx| {
+                    if matches!(event, InputEvent::Change) {
+                        this.schedule_speaking_draft_save(cx);
+                    }
+                })
+                .detach();
         }
         if this.page == "speaking"
             && let Err(error) = this.reload_speaking_questions(window, cx)
@@ -851,6 +912,7 @@ impl AppView {
                 .unwrap_or(true)
         });
         cx.on_app_quit(|this, cx| {
+            this.close_floating_window(false, cx);
             this.tasks.audio_subtitles.cancel();
             this.tasks.models.cancel();
             if let Err(error) = this.flush_speaking_draft(cx) {
@@ -866,8 +928,9 @@ impl AppView {
                 j.cancel.store(true, Ordering::SeqCst);
                 j.done.clone()
             });
+            let background = cx.background_executor().clone();
             async move {
-                // GPUI bounds shutdown observers to 100ms. Normal Quit actions
+                // GPUI 0.3 bounds shutdown observers to 200ms. Normal Quit actions
                 // use prepare_close and finish persistence before removing the window.
                 for _ in 0..18 {
                     match draft_saved.try_recv() {
@@ -878,7 +941,7 @@ impl AppView {
                         }
                         Err(mpsc::TryRecvError::Disconnected) => break,
                         Err(mpsc::TryRecvError::Empty) => {
-                            Timer::after(Duration::from_millis(5)).await;
+                            background.timer(Duration::from_millis(5)).await;
                         }
                     }
                 }
@@ -887,7 +950,7 @@ impl AppView {
                         if done.load(Ordering::SeqCst) {
                             break;
                         }
-                        Timer::after(Duration::from_millis(50)).await;
+                        background.timer(Duration::from_millis(50)).await;
                     }
                 }
             }
@@ -895,7 +958,9 @@ impl AppView {
         .detach();
         cx.spawn_in(window, async move |this, cx| {
             loop {
-                Timer::after(Duration::from_millis(50)).await;
+                cx.background_executor()
+                    .timer(Duration::from_millis(50))
+                    .await;
                 if this
                     .update_in(cx, |this, window, cx| this.tick(window, cx))
                     .is_err()
@@ -957,7 +1022,7 @@ impl AppView {
         Ok(())
     }
     fn value(&self, key: InputKey, cx: &App) -> String {
-        self.inputs[key].read(cx).value().to_string()
+        self.inputs.value(key, cx)
     }
     fn set(
         &self,
@@ -966,7 +1031,7 @@ impl AppView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.inputs[key].update(cx, |input, cx| input.set_value(value, window, cx));
+        self.inputs.set(key, value.into(), window, cx);
     }
     fn apply_ai_config(&self, config: &ai::Config, window: &mut Window, cx: &mut Context<Self>) {
         let (config, _) = ai::shared_settings(config.clone(), String::new(), String::new());
@@ -1667,7 +1732,7 @@ impl AppView {
             .flex_col()
             .gap_2()
             .child(div().text_sm().child(label.to_string()))
-            .child(Input::new(&self.inputs[key]))
+            .child(self.inputs.render(key))
     }
     fn transport_button(
         &self,
@@ -1786,45 +1851,50 @@ impl AppView {
                     rgb(0x41554b).into()
                 });
             if surface {
-                variant
-                    .color(cx.theme().background)
-                    .border(cx.theme().border)
+                variant.color(cx.theme().background)
             } else {
                 variant
             }
         };
         // The menu is transient; the checked value is rebuilt from current playback state.
-        Button::new(key.into())
+        let use_outline = surface && style.is_none();
+        let button = Button::new(key.into())
             .label(label)
             .small()
-            .when(surface, |button| button.h(px(32.)).px_3())
-            .custom(variant)
-            .dropdown_menu_with_anchor(Corner::BottomRight, move |mut menu, _, _| {
-                menu = menu.action_context(focus.clone());
-                for (label, action, checked, disabled) in options.clone() {
-                    let view = view.clone();
-                    menu = menu.item(
-                        PopupMenuItem::new(label)
-                            .checked(checked)
-                            .disabled(disabled)
-                            .on_click(move |_, window, cx| {
-                                let view = view.clone();
-                                let action = action.clone();
-                                let handle = window.window_handle();
-                                // Dismiss restores the menu's action context.
-                                // Run afterward so actions opening an input or
-                                // dialog retain their newly assigned focus.
-                                cx.defer(move |cx| {
-                                    let _ = handle.update(cx, move |_, window, cx| {
-                                        let _ = view
-                                            .update(cx, |this, cx| this.handle(action, window, cx));
-                                    });
-                                });
-                            }),
-                    );
-                }
-                menu
+            .when(surface, |button| button.h(px(32.)).px_3());
+        let button = if use_outline {
+            button.outline()
+        } else {
+            button.custom(variant).when(surface, |button| {
+                button.border_1().border_color(rgba(0xd8ddd938))
             })
+        };
+        button.dropdown_menu_with_anchor(Anchor::BottomRight, move |mut menu, _, _| {
+            menu = menu.action_context(focus.clone());
+            for (label, action, checked, disabled) in options.clone() {
+                let view = view.clone();
+                menu = menu.item(
+                    PopupMenuItem::new(label)
+                        .checked(checked)
+                        .disabled(disabled)
+                        .on_click(move |_, window, cx| {
+                            let view = view.clone();
+                            let action = action.clone();
+                            let handle = window.window_handle();
+                            // Dismiss restores the menu's action context.
+                            // Run afterward so actions opening an input or
+                            // dialog retain their newly assigned focus.
+                            cx.defer(move |cx| {
+                                let _ = handle.update(cx, move |_, window, cx| {
+                                    let _ =
+                                        view.update(cx, |this, cx| this.handle(action, window, cx));
+                                });
+                            });
+                        }),
+                );
+            }
+            menu
+        })
     }
     /// Dropdown button using the same base style as ordinary action buttons.
     fn button_menu(
@@ -1839,7 +1909,7 @@ impl AppView {
         Button::new(ElementId::Name(key.into()))
             .label(label)
             .small()
-            .dropdown_menu_with_anchor(Corner::BottomRight, move |mut menu, _, _| {
+            .dropdown_menu_with_anchor(Anchor::BottomRight, move |mut menu, _, _| {
                 menu = menu.action_context(focus.clone());
                 for (label, action, checked, disabled) in options.clone() {
                     let view = view.clone();
@@ -1881,15 +1951,16 @@ impl AppView {
             .font_weight(FontWeight::SEMIBOLD)
             .cursor_pointer()
             .tooltip(tooltip)
+            .border_1()
+            .border_color(cx.theme().primary.opacity(0.5))
             .custom(
                 ButtonCustomVariant::new(cx)
                     .color(cx.theme().accent)
                     .foreground(cx.theme().primary)
-                    .border(cx.theme().primary.opacity(0.5))
                     .hover(cx.theme().primary.opacity(0.14))
                     .active(cx.theme().primary.opacity(0.22)),
             )
-            .dropdown_menu_with_anchor(Corner::BottomRight, move |mut menu, _, _| {
+            .dropdown_menu_with_anchor(Anchor::BottomRight, move |mut menu, _, _| {
                 menu = menu.action_context(focus.clone());
                 for (label, action, checked, disabled) in options.clone() {
                     let view = view.clone();
@@ -2091,10 +2162,10 @@ fn main() -> Result<()> {
             );
         }
     }));
-    Application::new()
+    gpui_kit::application()
         .with_assets(design::Assets)
         .run(move |cx| {
-            gpui_component::init(cx);
+            gpui_kit::init(cx);
             design::apply(cx);
             cx.bind_keys([
                 KeyBinding::new("f11", ToggleVideoFullscreen, None),
@@ -2130,8 +2201,8 @@ fn main() -> Result<()> {
                 KeyBinding::new("ctrl-shift-l", QuoteSelectedText, None),
                 KeyBinding::new("cmd-shift-i", ToggleFloatingWindow, None),
                 KeyBinding::new("ctrl-shift-i", ToggleFloatingWindow, None),
-                KeyBinding::new("cmd-enter", AskAi, Some("Clarora")),
-                KeyBinding::new("ctrl-enter", AskAi, Some("Clarora")),
+                KeyBinding::new("cmd-enter", AskAi, Some("Clarora && !Input")),
+                KeyBinding::new("ctrl-enter", AskAi, Some("Clarora && !Input")),
                 KeyBinding::new("cmd-n", NewChat, None),
                 KeyBinding::new("ctrl-n", NewChat, None),
                 KeyBinding::new("cmd-right", Forward, None),
@@ -2148,6 +2219,7 @@ fn main() -> Result<()> {
             cx.set_menus(vec![
                 Menu {
                     name: "Clarora".into(),
+                    disabled: false,
                     items: vec![
                         MenuItem::action("键盘快捷键", Shortcuts),
                         MenuItem::action("设置…", OpenSettings),
@@ -2159,6 +2231,7 @@ fn main() -> Result<()> {
                 },
                 Menu {
                     name: "文件".into(),
+                    disabled: false,
                     items: vec![
                         MenuItem::action("打开或导入…", OpenFile),
                         MenuItem::action("新建句子卡", ComposeSentence),
@@ -2182,6 +2255,7 @@ fn main() -> Result<()> {
                 },
                 Menu {
                     name: "听力".into(),
+                    disabled: false,
                     items: vec![
                         MenuItem::action("切换字幕 / 盲听", ToggleBlindListening),
                         MenuItem::action("看刚才一句", RevealBlindSentence),
@@ -2192,6 +2266,7 @@ fn main() -> Result<()> {
                 },
                 Menu {
                     name: "AI".into(),
+                    disabled: false,
                     items: vec![
                         MenuItem::action("下载当前表单的本地语音模型", DownloadLocalModel),
                         MenuItem::action("显示或隐藏助手", ToggleAssistant),
@@ -2204,8 +2279,29 @@ fn main() -> Result<()> {
                 },
             ]);
             let bounds = Bounds::centered(None, size(px(1240.), px(860.)), cx);
-            let mut quit_view = None;
-            let main = match cx.open_window(
+            let quit_view: std::rc::Rc<std::cell::RefCell<Option<WeakEntity<AppView>>>> =
+                std::rc::Rc::new(std::cell::RefCell::new(None));
+            let quit_slot = quit_view.clone();
+            let main_slot: std::rc::Rc<std::cell::RefCell<Option<WindowId>>> =
+                std::rc::Rc::new(std::cell::RefCell::new(None));
+            let closed_slot = main_slot.clone();
+            let ctor_main_slot = main_slot.clone();
+            cx.on_action(move |_: &Quit, cx| {
+                if let Some(view) = quit_slot.borrow().as_ref() {
+                    let _ = view.update(cx, |this, cx| this.prepare_close(cx));
+                }
+            });
+            cx.on_window_closed(move |cx, closed| {
+                if let Some(main_id) = *closed_slot.borrow()
+                    && (closed == main_id || !cx.windows().iter().any(|w| w.window_id() == main_id))
+                {
+                    cx.quit();
+                }
+            })
+            .detach();
+            #[cfg(debug_assertions)]
+            let diagnostic = startup.diagnostic;
+            let main_task = cx.open_window(
                 WindowOptions {
                     show: interactive,
                     focus: interactive,
@@ -2216,46 +2312,41 @@ fn main() -> Result<()> {
                     }),
                     ..Default::default()
                 },
-                |window, cx| {
+                move |window, cx| {
+                    *ctor_main_slot.borrow_mut() = Some(window.window_handle().window_id());
                     let view = cx.new(|cx| {
                         #[allow(unused_mut)]
                         let mut view = AppView::new(library, window, cx);
                         #[cfg(debug_assertions)]
-                        if let Some(launch) = &startup.diagnostic {
+                        if let Some(launch) = &diagnostic {
                             view.diagnostic = Some(launch.start());
                         }
                         view
                     });
-                    quit_view = Some(view.downgrade());
-                    view.read(cx).focus.focus(window);
+                    *quit_view.borrow_mut() = Some(view.downgrade());
+                    let focus = view.read(cx).focus.clone();
+                    focus.focus(window, cx);
                     cx.new(|cx| Root::new(view, window, cx))
                 },
-            ) {
-                Ok(main) => main,
+            );
+            cx.spawn(async move |cx| match main_task.await {
+                Ok(main) => {
+                    let main_id = main.window_id();
+                    *main_slot.borrow_mut() = Some(main_id);
+                    if interactive {
+                        cx.update(|cx| {
+                            if cx.windows().iter().any(|w| w.window_id() == main_id) {
+                                cx.activate(true);
+                            }
+                        });
+                    }
+                }
                 Err(error) => {
                     report_startup_error(&error);
-                    cx.quit();
-                    return;
-                }
-            };
-            cx.on_action(move |_: &Quit, cx| {
-                if let Some(view) = &quit_view {
-                    let _ = view.update(cx, |this, cx| this.prepare_close(cx));
-                }
-            });
-            cx.on_window_closed(move |cx| {
-                if !cx
-                    .windows()
-                    .iter()
-                    .any(|w| w.window_id() == main.window_id())
-                {
-                    cx.quit();
+                    cx.update(|cx| cx.quit());
                 }
             })
             .detach();
-            if interactive {
-                cx.activate(true);
-            }
         });
     Ok(())
 }

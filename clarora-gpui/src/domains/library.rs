@@ -147,13 +147,13 @@ impl Command {
                     .library
                     .save_rename(&app.lib, &app.audio.practice_id, &name)?;
                 app.refresh();
-                window.focus(&app.focus);
+                window.focus(&app.focus, cx);
                 app.report_status(FeedbackKind::Info, "名称已保存".into());
             }
 
             Command::LibraryCancelRename => {
                 app.audio.library.cancel_rename();
-                window.focus(&app.focus);
+                window.focus(&app.focus, cx);
             }
 
             Command::LibraryTool(tool) => {
@@ -184,7 +184,7 @@ impl Command {
                     None
                 };
                 if let Some(field) = field {
-                    app.inputs[field].update(cx, |state, cx| state.focus(window, cx));
+                    app.inputs.focus(field, window, cx);
                 }
             }
 

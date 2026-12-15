@@ -38,7 +38,7 @@ impl Flow {
     fn draw(window: &Window, cx: &mut Context<AppView>) {
         let handle = window.window_handle();
         cx.defer(move |cx| {
-            let _ = handle.update(cx, |_, window, cx| window.draw(cx).clear());
+            let _ = handle.update(cx, |_, window, cx| window.draw(cx).clear(cx));
         });
     }
     fn document(app: &AppView) -> clarora_gpui::subtitle_selection::Document {

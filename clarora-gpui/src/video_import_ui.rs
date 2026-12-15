@@ -59,7 +59,7 @@ struct VideoImport {
     ui_lang: UiLang,
     owner: WeakEntity<AppView>,
     group: String,
-    input: Entity<InputState>,
+    input: Entity<TextareaState>,
     error: Option<String>,
     parts: Option<bilibili::Series>,
     parts_cache: BTreeMap<String, bilibili::Series>,
@@ -93,7 +93,7 @@ impl VideoImport {
             .and_then(|draft| draft.normalized.as_deref())
             .and_then(bilibili_base);
         let input = cx.new(|cx| {
-            InputState::new(window, cx)
+            TextareaState::new(window, cx)
                 .placeholder(ui.text(
                     "粘贴视频链接；多个视频可每行一个，也支持 B 站 BV / av 编号",
                     "Pega un enlace por línea. También se admiten los códigos BV y av de Bilibili.",
@@ -105,12 +105,7 @@ impl VideoImport {
         }
         let edit = cx.subscribe(&input, |this, _, event, cx| {
             if matches!(event, InputEvent::Change) {
-                this.error = None;
-                this.parts_error = None;
-                this.selection_touched = false;
-                this.invalidate_parts();
-                this.sync_cached(cx);
-                cx.notify();
+                this.reset_after_input_change(cx);
             }
         });
         Self {
@@ -142,6 +137,15 @@ impl VideoImport {
             .filter(|line| !line.is_empty())
             .map(ToOwned::to_owned)
             .collect()
+    }
+
+    fn reset_after_input_change(&mut self, cx: &mut Context<Self>) {
+        self.error = None;
+        self.parts_error = None;
+        self.selection_touched = false;
+        self.invalidate_parts();
+        self.sync_cached(cx);
+        cx.notify();
     }
 
     fn invalidate_parts(&mut self) {
@@ -675,6 +679,7 @@ impl Render for VideoImport {
                 })
                 .unwrap_or_else(|| ui.text("下载并导入", "Descargar e importar").into())
         };
+        let has_input = !self.input.read(cx).value().is_empty();
         div()
             .flex()
             .flex_col()
@@ -686,11 +691,32 @@ impl Render for VideoImport {
                     .gap_2()
                     .child(
                         div()
-                            .text_sm()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child(ui.text("视频链接", "Enlace de vídeo")),
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .child(ui.text("视频链接", "Enlace de vídeo")),
+                            )
+                            .when(has_input, |row| {
+                                row.child(
+                                    Button::new("video-import-clear")
+                                        .label(ui.text("清空", "Limpiar"))
+                                        .ghost()
+                                        .xsmall()
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.input.update(cx, |state, cx| {
+                                                state.set_value("", window, cx);
+                                            });
+                                            this.reset_after_input_change(cx);
+                                        })),
+                                )
+                            }),
                     )
-                    .child(Input::new(&self.input).cleanable(true))
+                    .child(Textarea::new(&self.input))
                     .child(
                         div()
                             .text_sm()

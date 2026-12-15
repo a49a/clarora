@@ -634,7 +634,7 @@ impl Command {
                     .context("存储配置不存在，请刷新后重试")?;
                 let ui = app.ui_lang;
                 let view = cx.entity().downgrade();
-                window.open_dialog(cx, move |dialog, window, cx| {
+                window.open_alert_dialog(cx, move |dialog, window, cx| {
                     let view = view.clone();
                     let id = id.clone();
                     dialog

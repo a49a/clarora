@@ -27,7 +27,7 @@ impl Probe {
                     return Ok(false);
                 }
                 self.record(app, "视频停在6.4秒")?;
-                window.focus(&app.focus);
+                window.focus(&app.focus, cx);
                 self.seek_before = app.media.player.snapshot().position;
                 ensure!(
                     app.handle_video_arrow_key(&Self::plain_key("right", false), window, cx),
@@ -266,7 +266,7 @@ impl Probe {
                 if !Self::at(app, &path, 0.) || app.video.cues.len() != 3 {
                     return Ok(false);
                 }
-                window.focus(&app.focus);
+                window.focus(&app.focus, cx);
                 // Free-form questions in the video AI panel must carry subtitle
                 // background, not only the typed question.
                 app.assistant.references.clear();
@@ -280,7 +280,7 @@ impl Probe {
                     "视频 AI 自由提问缺少字幕背景"
                 );
                 app.assistant.references.clear();
-                window.focus(&app.focus);
+                window.focus(&app.focus, cx);
                 ensure!(
                     app.handle_video_arrow_key(&Self::key("right", false), window, cx),
                     "方向键未路由"
@@ -350,7 +350,7 @@ impl Probe {
                 if !Self::at(app, &path, POSITION) {
                     return Ok(false);
                 }
-                window.focus(&app.focus);
+                window.focus(&app.focus, cx);
                 let cues = app.video.cues.clone();
                 app.video.set_cues(vec![]);
                 app.handle_video_arrow_key(&Self::key("right", false), window, cx);
@@ -383,7 +383,7 @@ impl Probe {
                 {
                     return Ok(false);
                 }
-                window.focus(&app.focus);
+                window.focus(&app.focus, cx);
                 app.handle(Action::VideoSentenceRepeat(Some(2), Some(3)), window, cx);
                 app.handle_video_arrow_key(&Self::plain_key("left", false), window, cx);
                 ensure!(
@@ -418,13 +418,14 @@ impl Probe {
                 app.video.series.as_mut().unwrap().base = original;
                 app.handle(Action::VideoCancelPart, window, cx);
                 app.handle_video_arrow_key(&Self::key("right", false), window, cx);
-                app.inputs[crate::InputKey::Question]
+                app.inputs
+                    .textarea(crate::InputKey::Question)
                     .update(cx, |state, cx| state.focus(window, cx));
                 ensure!(
                     !app.handle_video_arrow_key(&Self::key("right", false), window, cx),
                     "编辑输入时触发了切P"
                 );
-                window.focus(&app.focus);
+                window.focus(&app.focus, cx);
                 app.handle(Action::VideoCancelPart, window, cx);
                 self.record(app, "无字幕/任务忙/切页/换选集/输入焦点不会误切下一P")?;
                 let mut cues = app.video.cues.clone();
@@ -438,7 +439,7 @@ impl Probe {
                 if !state.paused || !state.sentence_repeat.as_ref().is_some_and(|s| s.finished) {
                     return Ok(false);
                 }
-                window.focus(&app.focus);
+                window.focus(&app.focus, cx);
                 app.handle_video_arrow_key(&Self::key("right", false), window, cx);
                 ensure!(
                     app.video.part_confirmation.is_some(),
@@ -498,7 +499,7 @@ impl Probe {
                     end: 12.,
                     text: "Last part.".into(),
                 }]);
-                window.focus(&app.focus);
+                window.focus(&app.focus, cx);
                 app.handle_video_arrow_key(&Self::key("right", false), window, cx);
                 app.handle_video_arrow_key(&Self::key("right", false), window, cx);
                 ensure!(
@@ -711,7 +712,7 @@ impl Probe {
                     "异步迟到结果恢复了用户关闭的模式"
                 );
                 self.record(app, "准备期间主动停止三次不被异步结果重新打开")?;
-                window.focus(&app.focus);
+                window.focus(&app.focus, cx);
                 app.handle(Action::VideoSentenceRepeat(Some(0), Some(3)), window, cx);
                 app.handle_video_arrow_key(&Self::key("left", false), window, cx);
                 ensure!(
@@ -776,7 +777,7 @@ impl Probe {
                 if !Self::at(app, &other_video(&app.lib), 0.) {
                     return Ok(false);
                 }
-                window.focus(&app.focus);
+                window.focus(&app.focus, cx);
                 app.handle_video_arrow_key(&Self::key("left", false), window, cx);
                 ensure!(
                     app.video.part_confirmation.is_some(),
@@ -827,7 +828,7 @@ impl Probe {
                 }
                 self.record(app, "普通模式两次左键回上一P从最后一句播放")?;
                 app.handle(Action::VideoSentenceRepeat(Some(0), Some(3)), window, cx);
-                window.focus(&app.focus);
+                window.focus(&app.focus, cx);
                 app.handle_video_arrow_key(&Self::key("left", false), window, cx);
                 app.handle_video_arrow_key(&Self::key("left", false), window, cx);
                 ensure!(
@@ -846,7 +847,7 @@ impl Probe {
                     return Ok(false);
                 }
                 app.handle(Action::VideoSentenceRepeat(Some(0), Some(3)), window, cx);
-                window.focus(&app.focus);
+                window.focus(&app.focus, cx);
                 app.handle_video_arrow_key(&Self::key("left", false), window, cx);
                 app.handle_video_arrow_key(&Self::key("left", false), window, cx);
                 self.advance();

@@ -1,14 +1,10 @@
 //! Shared desktop palette and embedded artwork.
+use crate::gpui_component::{ActiveTheme, Theme};
 use gpui::{prelude::*, *};
-use gpui_component::{ActiveTheme, Theme};
 use std::borrow::Cow;
 
 pub fn apply(cx: &mut App) {
     let dark = cx.theme().is_dark();
-    let theme = Theme::global_mut(cx);
-    theme.font_size = px(14.);
-    theme.radius = px(8.);
-    theme.radius_lg = px(16.);
     let (surface, foreground, muted, secondary, border, accent, primary, accent_fg) = if dark {
         // Warm low-saturation graphite charcoal + soft pine sage green:
         // avoids green-cast visual fatigue and neon mint halation on dark surfaces.
@@ -20,23 +16,130 @@ pub fn apply(cx: &mut App) {
             0xffffff, 0x233b34, 0xf0f4ef, 0x74817a, 0xe2e8df, 0xe2f0e7, 0x26765b, 0x26765b,
         )
     };
-    theme.background = rgb(surface).into();
-    theme.foreground = rgb(foreground).into();
-    theme.muted = rgb(muted).into();
-    theme.muted_foreground = rgb(secondary).into();
-    theme.border = rgb(border).into();
-    theme.input = rgb(border).into();
-    theme.accent = rgb(accent).into();
-    theme.accent_foreground = rgb(accent_fg).into();
-    theme.primary = rgb(primary).into();
-    theme.primary_hover = rgb(if dark { 0x6bb89a } else { 0x1e634c }).into();
-    theme.primary_active = rgb(if dark { 0x4b9679 } else { 0x174d3c }).into();
-    theme.primary_foreground = rgb(if dark { 0x0f1f18 } else { 0xffffff }).into();
-    theme.ring = rgb(primary).into();
-    theme.caret = rgb(accent_fg).into();
-    theme.link = rgb(accent_fg).into();
-    theme.secondary = rgb(muted).into();
-    theme.secondary_foreground = rgb(foreground).into();
+    let surface_c: Hsla = rgb(surface).into();
+    let foreground_c: Hsla = rgb(foreground).into();
+    let muted_c: Hsla = rgb(muted).into();
+    let secondary_fg_c: Hsla = rgb(secondary).into();
+    let border_c: Hsla = rgb(border).into();
+    let accent_c: Hsla = rgb(accent).into();
+    let primary_c: Hsla = rgb(primary).into();
+    let accent_fg_c: Hsla = rgb(accent_fg).into();
+    let primary_hover_c: Hsla = rgb(if dark { 0x6bb89a } else { 0x1e634c }).into();
+    let primary_active_c: Hsla = rgb(if dark { 0x4b9679 } else { 0x174d3c }).into();
+    let primary_fg_c: Hsla = rgb(if dark { 0x0f1f18 } else { 0xffffff }).into();
+    let secondary_hover_c: Hsla = rgb(if dark { 0x303734 } else { 0xe5ece3 }).into();
+    let secondary_active_c: Hsla = rgb(if dark { 0x38413d } else { 0xd9e4d7 }).into();
+    let rail_c = rail(cx);
+    let selection_c = primary_c.opacity(if dark { 0.28 } else { 0.20 });
+
+    Theme::update(cx, |theme| {
+        theme.font_size = px(14.);
+        theme.radius = px(8.);
+        theme.radius_lg = px(16.);
+
+        theme.background = surface_c;
+        theme.foreground = foreground_c;
+        theme.muted = muted_c;
+        theme.muted_foreground = secondary_fg_c;
+        theme.border = border_c;
+        theme.input = border_c;
+        theme.accent = accent_c;
+        theme.accent_foreground = accent_fg_c;
+        theme.popover = surface_c;
+        theme.popover_foreground = foreground_c;
+
+        theme.primary = primary_c;
+        theme.primary_hover = primary_hover_c;
+        theme.primary_active = primary_active_c;
+        theme.primary_foreground = primary_fg_c;
+
+        theme.secondary = muted_c;
+        theme.secondary_hover = secondary_hover_c;
+        theme.secondary_active = secondary_active_c;
+        theme.secondary_foreground = foreground_c;
+
+        // gpui-component 1.0 reads dedicated button_* tokens rather than falling
+        // back to primary/secondary directly at render time.
+        theme.button = surface_c;
+        theme.button_hover = accent_c;
+        theme.button_active = muted_c;
+        theme.button_foreground = foreground_c;
+        theme.button_primary = primary_c;
+        theme.button_primary_hover = primary_hover_c;
+        theme.button_primary_active = primary_active_c;
+        theme.button_primary_foreground = primary_fg_c;
+        theme.button_secondary = muted_c;
+        theme.button_secondary_hover = secondary_hover_c;
+        theme.button_secondary_active = secondary_active_c;
+        theme.button_secondary_foreground = foreground_c;
+        theme.button_danger = theme.danger;
+        theme.button_danger_hover = theme.danger_hover;
+        theme.button_danger_active = theme.danger_active;
+        theme.button_danger_foreground = theme.danger_foreground;
+        theme.button_info = theme.info;
+        theme.button_info_hover = theme.info_hover;
+        theme.button_info_active = theme.info_active;
+        theme.button_info_foreground = theme.info_foreground;
+        theme.button_success = theme.success;
+        theme.button_success_hover = theme.success_hover;
+        theme.button_success_active = theme.success_active;
+        theme.button_success_foreground = theme.success_foreground;
+        theme.button_warning = theme.warning;
+        theme.button_warning_hover = theme.warning_hover;
+        theme.button_warning_active = theme.warning_active;
+        theme.button_warning_foreground = theme.warning_foreground;
+
+        theme.ring = primary_c;
+        theme.caret = accent_fg_c;
+        theme.link = accent_fg_c;
+        theme.link_hover = primary_hover_c;
+        theme.link_active = primary_active_c;
+        theme.selection = selection_c;
+
+        theme.progress_bar = primary_c;
+        theme.slider_bar = primary_c;
+        theme.slider_thumb = surface_c;
+        theme.switch = border_c;
+        theme.switch_thumb = surface_c;
+
+        theme.group_box = muted_c;
+        theme.group_box_foreground = foreground_c;
+        theme.title_bar = surface_c;
+        theme.title_bar_border = border_c;
+        theme.sidebar = rail_c;
+        theme.sidebar_foreground = foreground_c;
+        theme.sidebar_border = border_c;
+        theme.sidebar_accent = accent_c;
+        theme.sidebar_accent_foreground = accent_fg_c;
+        theme.sidebar_primary = primary_c;
+        theme.sidebar_primary_foreground = primary_fg_c;
+
+        theme.colors.list = surface_c;
+        theme.list_head = muted_c;
+        theme.list_even = surface_c;
+        theme.list_hover = accent_c;
+        theme.list_active = accent_c;
+        theme.list_active_border = primary_c;
+        theme.list_highlight_foreground = primary_c;
+
+        theme.table = surface_c;
+        theme.table_head = muted_c;
+        theme.table_head_foreground = foreground_c;
+        theme.table_foot = muted_c;
+        theme.table_foot_foreground = foreground_c;
+        theme.table_even = surface_c;
+        theme.table_hover = accent_c;
+        theme.table_active = accent_c;
+        theme.table_active_border = primary_c;
+        theme.table_row_border = border_c;
+
+        theme.tab = gpui::transparent_black();
+        theme.tab_bar = muted_c;
+        theme.tab_bar_segmented = muted_c;
+        theme.tab_active = surface_c;
+        theme.tab_active_foreground = foreground_c;
+        theme.tab_foreground = secondary_fg_c;
+    });
 }
 pub fn canvas(cx: &App) -> Hsla {
     rgb(if cx.theme().is_dark() {

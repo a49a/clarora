@@ -93,8 +93,7 @@ impl AppView {
                 }
                 if !self.output.is_empty() {
                     content = content.child(
-                        TextView::markdown("speaking-output", self.output.clone(), window, cx)
-                            .selectable(true),
+                        TextView::markdown("speaking-output", self.output.clone()).selectable(true),
                     );
                 }
                 for (i, record) in self.data.speaking.iter().enumerate() {
@@ -113,8 +112,6 @@ impl AppView {
                                         record["reference"].as_str().unwrap_or(""),
                                         record["transcript"].as_str().unwrap_or("")
                                     ),
-                                    window,
-                                    cx,
                                 )
                                 .selectable(true),
                             ),
@@ -136,6 +133,7 @@ impl AppView {
                 content = content.child(self.saved_cards_view(window, cx));
             }
             "stats" => content = content.child(super::stats_ui::content(self, cx)),
+            "skills" => content = content.child(self.learning_skill_page(window, cx)),
             "meditation" => {
                 content = content
                     .child(

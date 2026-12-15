@@ -159,7 +159,7 @@ impl AppView {
                     self.sentences.page = index / PAGE_SIZE;
                 }
                 self.sentences.error = queue.error.clone();
-                window.focus(&self.focus);
+                window.focus(&self.focus, cx);
             }
         }
         Ok(())

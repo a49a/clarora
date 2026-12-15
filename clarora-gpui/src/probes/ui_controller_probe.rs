@@ -104,7 +104,6 @@ fn check_ai_error_and_model_helpers() -> Result<()> {
 }
 
 pub(crate) fn prepare(out: &Path) -> Result<Library> {
-    assistant_history_ui::check_table_parser()?;
     fs::create_dir_all(out)?;
     let lib = Library::open(out.join("library"))?;
     video_resume_probe::prepare(&lib)?;
@@ -202,7 +201,7 @@ impl Probe {
         let handle = window.window_handle();
         cx.defer(move |cx| {
             let _ = handle.update(cx, |_, window, cx| {
-                window.draw(cx).clear();
+                window.draw(cx).clear(cx);
             });
         });
     }
@@ -676,7 +675,8 @@ impl Probe {
                     window,
                     cx,
                 );
-                app.inputs[crate::InputKey::SpeakingAnswerDraft]
+                app.inputs
+                    .textarea(crate::InputKey::SpeakingAnswerDraft)
                     .update(cx, |state, cx| state.focus(window, cx));
                 Self::draw_after_update(window, cx);
                 self.advance();
@@ -693,7 +693,9 @@ impl Probe {
                 if self.stage_started.elapsed() < Duration::from_millis(100) {
                     return Ok(());
                 }
-                let selection = app.inputs[crate::InputKey::SpeakingAnswerDraft]
+                let selection = app
+                    .inputs
+                    .textarea(crate::InputKey::SpeakingAnswerDraft)
                     .update(cx, |state, cx| state.selected_text_range(false, window, cx));
                 ensure!(
                     selection.as_ref().is_some_and(|s| !s.range.is_empty()),
@@ -735,7 +737,8 @@ impl Probe {
                 )?;
                 app.set(crate::InputKey::Question, "No selection here.", window, cx);
                 app.assistant.offer = None;
-                app.inputs[crate::InputKey::Question]
+                app.inputs
+                    .textarea(crate::InputKey::Question)
                     .update(cx, |state, cx| state.focus(window, cx));
                 self.advance();
             }
@@ -1180,6 +1183,69 @@ impl Probe {
                     .iter()
                     .all(|label| key_statuses.contains(label)),
                 "API Key 三种状态未全部进入布局检查：{key_statuses:?}"
+            );
+            // Verify native Markdown table rendering with horizontal scroll:
+            // 1. Table style explicitly enables Overflow::Scroll on x-axis.
+            // 2. On the SAME TextView ID, streaming a new table row (without
+            //    any unrelated code block) increases height while staying
+            //    bounded within the 340px narrow sidebar.
+            // 3. Fenced pipe-table code blocks also render cleanly at 340px.
+            ensure!(
+                assistant_history_ui::answer_table_style().overflow.x == Some(Overflow::Scroll),
+                "assistant Markdown table style must enable horizontal scrolling"
+            );
+            let wide_table_base = "\
+| 英文例句 | 中文释义 | 词性 | 路径示例 | 转义竖线 |
+| --- | --- | --- | --- | --- |
+| Visitors **will be directed** to the main entrance. | 会有人指引访客去正门。 | 被动语态 | C:\\Temp\\tool | a\\|b |";
+            let wide_table_streamed = format!(
+                "{wide_table_base}\n| New students **will be directed** to the desk. | 新生会被指引去前台。 | 被动语态 | D:\\Data\\notes | c\\|d |"
+            );
+            let mut base_el = assistant_history_ui::render_answer_markdown(
+                "probe-wide-table-stream",
+                wide_table_base,
+            );
+            let base_measured = base_el.layout_as_root(
+                size(
+                    AvailableSpace::Definite(px(340.)),
+                    AvailableSpace::MaxContent,
+                ),
+                window,
+                cx,
+            );
+            let mut streamed_el = assistant_history_ui::render_answer_markdown(
+                "probe-wide-table-stream",
+                &wide_table_streamed,
+            );
+            let streamed_measured = streamed_el.layout_as_root(
+                size(
+                    AvailableSpace::Definite(px(340.)),
+                    AvailableSpace::MaxContent,
+                ),
+                window,
+                cx,
+            );
+            ensure!(
+                f32::from(base_measured.width) <= 341.
+                    && f32::from(base_measured.height) > 40.
+                    && f32::from(streamed_measured.width) <= 341.
+                    && f32::from(streamed_measured.height) > f32::from(base_measured.height) + 16.,
+                "narrow assistant wide Markdown table failed same-id streaming layout check: base={base_measured:?}, streamed={streamed_measured:?}"
+            );
+            let fenced_table = "```\n| not | a | table |\n| --- | --- | --- |\n| 1 | 2 | 3 |\n```";
+            let mut fenced_el =
+                assistant_history_ui::render_answer_markdown("probe-fenced-table", fenced_table);
+            let fenced_measured = fenced_el.layout_as_root(
+                size(
+                    AvailableSpace::Definite(px(340.)),
+                    AvailableSpace::MaxContent,
+                ),
+                window,
+                cx,
+            );
+            ensure!(
+                f32::from(fenced_measured.width) <= 341. && f32::from(fenced_measured.height) > 24.,
+                "fenced table code block failed 340px layout check: {fenced_measured:?}"
             );
             Ok(layouts)
         })();

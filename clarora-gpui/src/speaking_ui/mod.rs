@@ -108,7 +108,8 @@ impl AppView {
 
     fn speaking_draft_dirty(&self, cx: &App) -> bool {
         self.speaking.current.as_ref().is_some_and(|question| {
-            self.inputs[crate::InputKey::SpeakingAnswerDraft]
+            self.inputs
+                .textarea(crate::InputKey::SpeakingAnswerDraft)
                 .read(cx)
                 .value()
                 .as_ref()
@@ -132,7 +133,9 @@ impl AppView {
         self.speaking.draft_save_error = None;
         if self.speaking_draft_dirty(cx) {
             self.speaking.draft_autosave = Some(cx.spawn(async move |this, cx| {
-                Timer::after(Duration::from_millis(650)).await;
+                cx.background_executor()
+                    .timer(Duration::from_millis(650))
+                    .await;
                 let _ = this.update(cx, |this, cx| {
                     if !this.speaking.saving {
                         let _ = this.flush_speaking_draft(cx);
@@ -268,7 +271,7 @@ impl AppView {
         let group_id = question.group_id.clone();
         let label = question.label();
         let view = cx.entity().downgrade();
-        window.open_dialog(cx, move |dialog, window, cx| {
+        window.open_alert_dialog(cx, move |dialog, window, cx| {
             let confirm = view.clone();
             let id = id.clone();
             let group_id = group_id.clone();
@@ -453,7 +456,9 @@ impl AppView {
                 .map(|question| question.group_id.clone())
         {
             self.set_speaking_question(Question::draft(group_id), window, cx);
-            self.inputs[crate::InputKey::Reference].update(cx, |input, cx| input.focus(window, cx));
+            self.inputs
+                .textarea(crate::InputKey::Reference)
+                .update(cx, |input, cx| input.focus(window, cx));
         }
         cx.notify();
     }
@@ -829,7 +834,9 @@ impl AppView {
             !self.tasks.foreground.is_running(),
             "请先完成或取消当前任务再生成读音"
         );
-        let text = self.inputs[crate::InputKey::SpeakingAnswerDraft]
+        let text = self
+            .inputs
+            .textarea(crate::InputKey::SpeakingAnswerDraft)
             .read(cx)
             .value()
             .to_string();
@@ -860,7 +867,9 @@ impl AppView {
     }
 
     pub(super) fn finish_speaking_draft_audio(&mut self, path: PathBuf, cx: &mut Context<Self>) {
-        let current = self.inputs[crate::InputKey::SpeakingAnswerDraft]
+        let current = self
+            .inputs
+            .textarea(crate::InputKey::SpeakingAnswerDraft)
             .read(cx)
             .value()
             .to_string();
@@ -992,7 +1001,9 @@ impl AppView {
 
     fn speaking_translation(&self, cx: &App) -> Option<&str> {
         let (source, text) = self.speaking.translation.as_ref()?;
-        (self.inputs[crate::InputKey::Reference]
+        (self
+            .inputs
+            .textarea(crate::InputKey::Reference)
             .read(cx)
             .value()
             .as_ref()
@@ -1101,7 +1112,8 @@ impl AppView {
                     return;
                 }
                 self.set(crate::InputKey::Reference, draft, window, cx);
-                self.inputs[crate::InputKey::Reference]
+                self.inputs
+                    .textarea(crate::InputKey::Reference)
                     .update(cx, |input, cx| input.focus(window, cx));
                 self.report_status(
                     FeedbackKind::Info,
@@ -1166,7 +1178,9 @@ impl AppView {
             window,
             cx,
         );
-        self.inputs[crate::InputKey::Question].update(cx, |state, cx| state.focus(window, cx));
+        self.inputs
+            .textarea(crate::InputKey::Question)
+            .update(cx, |state, cx| state.focus(window, cx));
         self.report_status(
             FeedbackKind::Info,
             "已加入整组作答引用并填好批改要求，确认后可发送".into(),

@@ -27,7 +27,7 @@ fn draw_next_frame(window: &Window, cx: &mut Context<AppView>) {
     cx.notify();
     let handle = window.window_handle();
     cx.defer(move |cx| {
-        let _ = handle.update(cx, |_, window, cx| window.draw(cx).clear());
+        let _ = handle.update(cx, |_, window, cx| window.draw(cx).clear(cx));
     });
 }
 
@@ -462,7 +462,8 @@ impl diagnostics::Probe for Probe {
                         .is_some_and(|next| next.id != previous_id)
                 );
                 ensure!(
-                    app.inputs[crate::InputKey::Reference]
+                    app.inputs
+                        .textarea(crate::InputKey::Reference)
                         .read(cx)
                         .focus_handle(cx)
                         .is_focused(window)

@@ -37,7 +37,7 @@ impl AppView {
         let view = cx.entity().downgrade();
         let path = directory.clone();
         let dialog_input = input.clone();
-        window.open_dialog(cx, move |dialog, window, cx| {
+        window.open_alert_dialog(cx, move |dialog, window, cx| {
             let confirm = view.clone();
             let input = dialog_input.clone();
             let path = path.clone();

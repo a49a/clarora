@@ -79,10 +79,10 @@ pub fn run(output: &Path, results: &mut Vec<Value>, seconds: u64) -> Result<()> 
         &clarora_gpui::process::cancel_token(),
         Duration::from_secs(seconds + seconds / 10 + 60),
     );
+    outcome?;
     let report: Value = serde_json::from_slice(
         &fs::read(&report_path).context("native worker left no final report")?,
     )?;
-    outcome?;
     ensure!(
         report["passed"] == true,
         "native video stability failed: reason={}, seconds={}, painted={}, peak={}; evidence={}",
@@ -503,11 +503,13 @@ pub fn worker(output: &Path, requested_seconds: u64) -> Result<()> {
     );
     let result = Rc::new(RefCell::new(Value::Null));
     let shared = result.clone();
+    let err_result = result.clone();
     let report_path = output.join("runtime-stability.json");
+    let err_report_path = report_path.clone();
     let (_, initial_cpu) = usage()?;
-    Application::new().run(move |cx| {
+    gpui::application().run(move |cx| {
         let bounds = Bounds::new(point(px(0.), px(0.)), size(px(800.), px(600.)));
-        cx.open_window(
+        let open_task = cx.open_window(
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
                 focus: false,
@@ -520,7 +522,9 @@ pub fn worker(output: &Path, requested_seconds: u64) -> Result<()> {
                     window
                         .spawn(cx, async move |cx| {
                             loop {
-                                gpui::Timer::after(Duration::from_millis(33)).await;
+                                cx.background_executor()
+                                    .timer(Duration::from_millis(33))
+                                    .await;
                                 let delay = cx
                                     .update(|_, cx| {
                                         view.update(cx, |this: &mut Probe, _| {
@@ -538,7 +542,9 @@ pub fn worker(output: &Path, requested_seconds: u64) -> Result<()> {
                                     })
                                     .unwrap_or(false);
                                 if delay {
-                                    gpui::Timer::after(Duration::from_millis(2500)).await;
+                                    cx.background_executor()
+                                        .timer(Duration::from_millis(2500))
+                                        .await;
                                 }
                                 let finished = cx
                                     .update(|window, cx| {
@@ -558,7 +564,7 @@ pub fn worker(output: &Path, requested_seconds: u64) -> Result<()> {
                                             .unwrap_or(true);
                                         if !done {
                                             window.refresh();
-                                            window.draw(cx).clear();
+                                            window.draw(cx).clear(cx);
                                         }
                                         done
                                     })
@@ -614,8 +620,22 @@ pub fn worker(output: &Path, requested_seconds: u64) -> Result<()> {
                     }
                 })
             },
-        )
-        .expect("open native GPUI stability window");
+        );
+        cx.spawn(async move |cx| {
+            if let Err(error) = open_task.await {
+                let failure = json!({
+                    "passed": false,
+                    "error": format!("open_window failed: {error:#}"),
+                });
+                let _ = fs::write(
+                    &err_report_path,
+                    serde_json::to_vec_pretty(&failure).unwrap_or_default(),
+                );
+                *err_result.borrow_mut() = failure;
+                cx.update(|cx| cx.quit());
+            }
+        })
+        .detach();
     });
     ensure!(
         result.borrow()["passed"] == true,

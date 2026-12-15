@@ -598,7 +598,7 @@ impl AppView {
         self.refresh();
         self.video.tab = 0;
     }
-    pub(super) fn leave_video_fullscreen(&mut self, window: &mut Window, _cx: &mut Context<Self>) {
+    pub(super) fn leave_video_fullscreen(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.video.picture_click = None;
         if !self.video.fullscreen {
             return;
@@ -609,7 +609,7 @@ impl AppView {
         self.video.fullscreen = false;
         self.video.fullscreen_owned = false;
         self.video.fullscreen_seen = false;
-        window.focus(&self.focus);
+        window.focus(&self.focus, cx);
     }
     pub(super) fn clear_video_sentence_repeat(&mut self) {
         self.reset_video_sentence_request();

@@ -363,7 +363,7 @@ impl Command {
             Command::OcrDelete(page_id) => {
                 ensure!(!page_id.is_empty(), "识别记录无效");
                 let view = cx.entity().downgrade();
-                window.open_dialog(cx, move |dialog, window, _| {
+                window.open_alert_dialog(cx, move |dialog, window, _| {
                     let view = view.clone();
                     dialog
                         .title("删除识别记录？")

@@ -194,6 +194,9 @@ impl AppView {
                         |v, e| v.child(clip_selection_ui::text_edge(e.end, false, cx)),
                     )
                     .text_size(px(font))
+                    .when(!audio, |v| {
+                        v.border_b_2().border_color(gpui::transparent_black())
+                    })
                     .child(self.subtitle_fragment(
                         if audio {
                             subtitle_text_ui::Surface::Focus

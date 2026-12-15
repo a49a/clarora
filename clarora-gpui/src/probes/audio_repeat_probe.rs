@@ -105,7 +105,7 @@ impl Probe {
         let handle = window.window_handle();
         cx.defer(move |cx| {
             handle
-                .update(cx, |_, window, cx| window.draw(cx).clear())
+                .update(cx, |_, window, cx| window.draw(cx).clear(cx))
                 .expect("draw current sentence diagnostic");
         });
     }
@@ -658,10 +658,11 @@ impl Probe {
                         if app.media.snapshot.position > 0.1 {
                             return Ok(false);
                         }
-                        window.focus(&app.focus);
+                        window.focus(&app.focus, cx);
                         let key = KeyDownEvent {
                             keystroke: Keystroke::parse("right").expect("right key"),
                             is_held: false,
+                            prefer_character_input: false,
                         };
                         ensure!(
                             app.handle_audio_arrow_key(&key, window, cx),
@@ -698,10 +699,11 @@ impl Probe {
                         if (app.media.snapshot.position - 3.0).abs() > 0.1 {
                             return Ok(false);
                         }
-                        window.focus(&app.focus);
+                        window.focus(&app.focus, cx);
                         let key = KeyDownEvent {
                             keystroke: Keystroke::parse("left").expect("left key"),
                             is_held: false,
+                            prefer_character_input: false,
                         };
                         ensure!(
                             app.handle_audio_arrow_key(&key, window, cx),
@@ -939,16 +941,19 @@ impl Probe {
                     "resume after paused positioning rearms the same sentence request",
                     app,
                 );
-                app.inputs[crate::InputKey::Question].update(cx, |s, cx| s.focus(window, cx));
+                app.inputs
+                    .textarea(crate::InputKey::Question)
+                    .update(cx, |s, cx| s.focus(window, cx));
                 let key = KeyDownEvent {
                     keystroke: Keystroke::parse("left").expect("left key"),
                     is_held: false,
+                    prefer_character_input: false,
                 };
                 ensure!(
                     !app.handle_audio_arrow_key(&key, window, cx),
                     "editor arrows were stolen"
                 );
-                window.focus(&app.focus);
+                window.focus(&app.focus, cx);
                 ensure!(
                     app.handle_audio_arrow_key(&key, window, cx),
                     "audio arrow not handled"

@@ -91,14 +91,14 @@ impl Probe {
         let handle = window.window_handle();
         let samples = self.samples.clone();
         let label = label.to_string();
-        let input = app.inputs[crate::InputKey::Question].clone();
+        let input = app.inputs.textarea(crate::InputKey::Question).clone();
         let builds = app.assistant.debug_history_builds.clone();
         self.requested += 1;
         cx.defer(move|cx|{let _=handle.update(cx,|_,window,cx|{
             let before=builds.get();let began=Instant::now();
-            if let Edit::Key(key)=edit {window.dispatch_keystroke(Keystroke::parse(&key).expect("diagnostic keystroke"),cx);}
+            if let Edit::Key(ref key)=edit {window.dispatch_keystroke(Keystroke::parse_with_os(key, cx.platform_info().os).expect("diagnostic keystroke"),cx);}
             let edit_us=began.elapsed().as_micros() as u64;let draw=Instant::now();
-            window.draw(cx).clear();
+            window.draw(cx).clear(cx);
             let draw_us=draw.elapsed().as_micros() as u64;
             samples.borrow_mut().push(json!({"operation":label,"edit_us":edit_us,"draw_us":draw_us,"total_us":began.elapsed().as_micros() as u64,"history_builds_before":before,"history_builds_after":builds.get(),"editor_bytes":input.read(cx).value().len()}));
         });});
@@ -223,7 +223,8 @@ impl Probe {
                     "long history fixture not loaded"
                 );
                 app.set(crate::InputKey::Question, "", window, cx);
-                app.inputs[crate::InputKey::Question]
+                app.inputs
+                    .textarea(crate::InputKey::Question)
                     .update(cx, |input, cx| input.focus(window, cx));
                 self.clipboard = cx.read_from_clipboard();
                 self.clipboard_touched = true;
@@ -304,7 +305,8 @@ impl Probe {
             }
             5 => {
                 ensure!(
-                    app.inputs[crate::InputKey::Question]
+                    app.inputs
+                        .textarea(crate::InputKey::Question)
                         .update(cx, |s, cx| s.selected_text_range(false, window, cx))
                         .is_some_and(|r| !r.range.is_empty()),
                     "native select all did not select draft"
@@ -378,13 +380,15 @@ impl Probe {
                 app.chat.output.clear();
                 app.chat.reasoning.clear();
                 app.set(crate::InputKey::Question, PASTE, window, cx);
-                app.inputs[crate::InputKey::Question].update(cx, |input, cx| {
-                    input.set_cursor_position(
-                        gpui_component::input::Position::new(PASTE.lines().count() as u32, 0),
-                        window,
-                        cx,
-                    )
-                });
+                app.inputs
+                    .textarea(crate::InputKey::Question)
+                    .update(cx, |input, cx| {
+                        input.set_cursor_position(
+                            gpui_component::input::Position::new(PASTE.lines().count() as u32, 0),
+                            window,
+                            cx,
+                        )
+                    });
                 cx.notify();
                 self.sample("empty_history_warm", Edit::Frame, app, window, cx);
                 self.stage = 8;

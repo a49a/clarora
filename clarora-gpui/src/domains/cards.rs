@@ -78,17 +78,18 @@ impl Command {
                 if app.editing.is_some() {
                     app.editing = None;
                     app.composer_open = false;
-                    window.focus(&app.focus);
+                    window.focus(&app.focus, cx);
                 } else if app.composer_open {
                     app.composer_open = false;
-                    window.focus(&app.focus);
+                    window.focus(&app.focus, cx);
                 } else {
                     app.editing = None;
                     app.composer_open = true;
                     app.set(crate::InputKey::Front, String::new(), window, cx);
                     app.set(crate::InputKey::Back, String::new(), window, cx);
                     app.page_scroll.set_offset(Point::default());
-                    app.inputs[crate::InputKey::Front]
+                    app.inputs
+                        .textarea(crate::InputKey::Front)
                         .update(cx, |input, cx| input.focus(window, cx));
                 }
             }
@@ -121,7 +122,7 @@ impl Command {
                 app.restore_flashcard_position = app.page == "flashcard";
                 app.loads.play_pending = true;
                 app.refresh();
-                window.focus(&app.focus);
+                window.focus(&app.focus, cx);
             }
 
             Command::ReviewLoop(enabled) => {
@@ -309,7 +310,9 @@ impl Command {
                 app.set(crate::InputKey::Back, card.back.clone(), window, cx);
                 app.editing = Some(card);
                 app.page_scroll.set_offset(Point::default());
-                app.inputs[crate::InputKey::Front].update(cx, |input, cx| input.focus(window, cx));
+                app.inputs
+                    .textarea(crate::InputKey::Front)
+                    .update(cx, |input, cx| input.focus(window, cx));
                 app.report_status(
                     FeedbackKind::Info,
                     "在下方编辑原文与翻译，然后保存修改".into(),
@@ -352,7 +355,7 @@ impl Command {
                 app.page_scroll.set_offset(Point::default());
                 app.loads.play_pending = true;
                 app.refresh();
-                window.focus(&app.focus);
+                window.focus(&app.focus, cx);
                 if let Some(error) = preference_error {
                     app.report_status(
                         FeedbackKind::Error,
@@ -416,7 +419,7 @@ impl Command {
                 ));
                 app.card_notes.note = note.clone();
                 app.set(crate::InputKey::CardNote, note.clone(), window, cx);
-                window.focus(&app.focus);
+                window.focus(&app.focus, cx);
                 app.report_status(
                     FeedbackKind::Info,
                     if note.is_empty() {
@@ -455,7 +458,7 @@ impl Command {
                     // Second press collapses the inline form without saving.
                     app.card_notes.adding_annotation = false;
                     app.clear_card_annotation_form(window, cx);
-                    window.focus(&app.focus);
+                    window.focus(&app.focus, cx);
                     return Ok(());
                 }
                 app.card_notes.open = true;
@@ -487,7 +490,8 @@ impl Command {
                             window,
                             cx,
                         );
-                        app.inputs[crate::InputKey::CardAnnotationNote]
+                        app.inputs
+                            .textarea(crate::InputKey::CardAnnotationNote)
                             .read(cx)
                             .focus_handle(cx)
                     }
@@ -495,7 +499,7 @@ impl Command {
                         .read(cx)
                         .focus_handle(cx),
                 };
-                window.focus(&focus);
+                window.focus(&focus, cx);
             }
 
             Command::CardAnnotationFromSelection(raw) => {
@@ -546,10 +550,12 @@ impl Command {
                         );
                     }
                 }
-                let focus = app.inputs[crate::InputKey::CardAnnotationNote]
+                let focus = app
+                    .inputs
+                    .textarea(crate::InputKey::CardAnnotationNote)
                     .read(cx)
                     .focus_handle(cx);
-                window.focus(&focus);
+                window.focus(&focus, cx);
             }
 
             Command::CardAnnotationEdit(id) => {
@@ -583,14 +589,14 @@ impl Command {
                 let focus = app.inputs[crate::InputKey::CardAnnotationQuote]
                     .read(cx)
                     .focus_handle(cx);
-                window.focus(&focus);
+                window.focus(&focus, cx);
             }
 
             Command::CardAnnotationCancel => {
                 app.card_notes.adding_annotation = false;
                 app.card_notes.editing_annotation = None;
                 app.clear_card_annotation_form(window, cx);
-                window.focus(&app.focus);
+                window.focus(&app.focus, cx);
             }
 
             Command::CardAnnotationSave => {
@@ -685,7 +691,7 @@ impl Command {
                 app.card_notes.editing_annotation = None;
                 app.clear_card_annotation_form(window, cx);
                 app.reload_card_annotations();
-                window.focus(&app.focus);
+                window.focus(&app.focus, cx);
                 app.report_status(FeedbackKind::Info, "短语批注已保存".into());
             }
 
@@ -710,7 +716,7 @@ impl Command {
                     app.clear_card_annotation_form(window, cx);
                 }
                 app.reload_card_annotations();
-                window.focus(&app.focus);
+                window.focus(&app.focus, cx);
                 app.report_status(FeedbackKind::Info, "短语批注已删除".into());
             }
 

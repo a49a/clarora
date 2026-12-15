@@ -5,7 +5,7 @@ impl AppView {
     pub(crate) fn ocr_page_view(
         &mut self,
         mut content: Div,
-        window: &mut Window,
+        _window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Div {
         content = content.child(
@@ -98,13 +98,8 @@ impl AppView {
                             ),
                     )
                     .child(
-                        TextView::markdown(
-                            SharedString::from(format!("ocr-record-{i}")),
-                            body,
-                            window,
-                            cx,
-                        )
-                        .selectable(true),
+                        TextView::markdown(SharedString::from(format!("ocr-record-{i}")), body)
+                            .selectable(true),
                     ),
             );
         }

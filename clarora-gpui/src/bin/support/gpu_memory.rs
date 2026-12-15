@@ -161,10 +161,12 @@ pub fn worker(output: &Path, unbounded: bool) -> Result<()> {
     fs::create_dir_all(output)?;
     let result = Rc::new(RefCell::new(Value::Null));
     let shared = result.clone();
+    let err_result = result.clone();
     let output = output.join("gpu-memory.json");
-    Application::new().run(move |cx| {
+    let err_output = output.clone();
+    gpui::application().run(move |cx| {
         let bounds = Bounds::centered(None, size(px(800.), px(600.)), cx);
-        cx.open_window(
+        let open_task = cx.open_window(
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
                 focus: false,
@@ -179,7 +181,9 @@ pub fn worker(output: &Path, unbounded: bool) -> Result<()> {
                     let view = cx.entity().downgrade();
                     window.spawn(cx, async move |cx| {
                         loop {
-                            gpui::Timer::after(Duration::from_millis(25)).await;
+                            cx.background_executor()
+                                .timer(Duration::from_millis(25))
+                                .await;
                             let done = cx.update(|window, cx| {
                                 let finished = view.update(cx, |this: &mut Probe, cx| {
                                     let bytes = footprint();
@@ -198,7 +202,7 @@ pub fn worker(output: &Path, unbounded: bool) -> Result<()> {
                                 }).unwrap_or(true);
                                 if !finished {
                                     window.refresh();
-                                    window.draw(cx).clear();
+                                    window.draw(cx).clear(cx);
                                 }
                                 finished
                             }).unwrap_or(true);
@@ -224,8 +228,22 @@ pub fn worker(output: &Path, unbounded: bool) -> Result<()> {
                     }
                 })
             },
-        )
-        .unwrap();
+        );
+        cx.spawn(async move |cx| {
+            if let Err(error) = open_task.await {
+                let failure = json!({
+                    "passed": false,
+                    "reason": format!("open_window failed: {error:#}"),
+                });
+                let _ = fs::write(
+                    &err_output,
+                    serde_json::to_vec_pretty(&failure).unwrap_or_default(),
+                );
+                *err_result.borrow_mut() = failure;
+                cx.update(|cx| cx.quit());
+            }
+        })
+        .detach();
     });
     ensure!(
         result.borrow()["passed"] == true,

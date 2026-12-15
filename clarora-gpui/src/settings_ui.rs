@@ -380,7 +380,11 @@ impl AppView {
                     )))
                     .child(div().text_sm().child(progress.label()))
                     .when_some(progress.percent(), |v, p| {
-                        v.child(Progress::new().value(p).bg(cx.theme().primary))
+                        v.child(
+                            Progress::new("settings-model-progress")
+                                .value(p)
+                                .bg(cx.theme().primary),
+                        )
                     })
                     .child(
                         div()

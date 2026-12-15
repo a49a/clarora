@@ -332,19 +332,36 @@ impl Probe {
         } else {
             key.to_owned()
         };
+        let os = if cfg!(target_os = "macos") {
+            gpui::OperatingSystem::Mac
+        } else if cfg!(target_os = "windows") {
+            gpui::OperatingSystem::Windows
+        } else {
+            gpui::OperatingSystem::Linux
+        };
         KeyDownEvent {
-            keystroke: Keystroke::parse(&chord).expect("probe key"),
+            keystroke: Keystroke::parse_with_os(&chord, os).expect("probe key"),
             is_held,
+            prefer_character_input: false,
         }
     }
     fn plain_key(key: &str, is_held: bool) -> KeyDownEvent {
+        let os = if cfg!(target_os = "macos") {
+            gpui::OperatingSystem::Mac
+        } else if cfg!(target_os = "windows") {
+            gpui::OperatingSystem::Windows
+        } else {
+            gpui::OperatingSystem::Linux
+        };
         KeyDownEvent {
-            keystroke: Keystroke::parse(key).expect("probe key"),
+            keystroke: Keystroke::parse_with_os(key, os).expect("probe key"),
             is_held,
+            prefer_character_input: false,
         }
     }
     fn dispatch_keys(window: &Window, cx: &mut Context<AppView>, keys: &[&str]) {
         let handle = window.window_handle();
+        let os = cx.platform_info().os;
         let keys = keys
             .iter()
             .map(|key| {
@@ -353,12 +370,12 @@ impl Probe {
                 } else {
                     (*key).to_owned()
                 };
-                Keystroke::parse(&chord).expect("probe key")
+                Keystroke::parse_with_os(&chord, os).expect("probe key")
             })
             .collect::<Vec<_>>();
         cx.defer(move |cx| {
             let _ = handle.update(cx, move |_, window, cx| {
-                window.draw(cx).clear();
+                window.draw(cx).clear(cx);
                 for key in keys {
                     window.dispatch_keystroke(key, cx);
                 }
@@ -367,13 +384,14 @@ impl Probe {
     }
     fn dispatch_plain_keys(window: &Window, cx: &mut Context<AppView>, keys: &[&str]) {
         let handle = window.window_handle();
+        let os = cx.platform_info().os;
         let keys = keys
             .iter()
-            .map(|key| Keystroke::parse(key).expect("probe key"))
+            .map(|key| Keystroke::parse_with_os(key, os).expect("probe key"))
             .collect::<Vec<_>>();
         cx.defer(move |cx| {
             let _ = handle.update(cx, move |_, window, cx| {
-                window.draw(cx).clear();
+                window.draw(cx).clear(cx);
                 for key in keys {
                     window.dispatch_keystroke(key, cx);
                 }
@@ -384,7 +402,7 @@ impl Probe {
         let handle = window.window_handle();
         cx.defer(move |cx| {
             handle
-                .update(cx, |_, window, cx| window.draw(cx).clear())
+                .update(cx, |_, window, cx| window.draw(cx).clear(cx))
                 .expect("draw fullscreen assistant diagnostic");
         });
     }

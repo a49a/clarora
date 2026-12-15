@@ -24,6 +24,9 @@ pub(super) struct Mode {
     entered: Option<Instant>,
     pub escape: Option<Instant>,
     covers: Vec<AnyWindowHandle>,
+    cover_generation: u64,
+    pending_covers: usize,
+    pending_signature: Option<String>,
     displays: String,
     checked: Option<Instant>,
 }
@@ -80,9 +83,7 @@ impl AppView {
         self.focus_mode.native = Some(guard);
         self.focus_mode.entered = Some(Instant::now());
         self.focus_mode.escape = None;
-        if let Some(handle) = self.floating_window.take() {
-            let _ = handle.update(cx, |_, window, _| window.remove_window());
-        }
+        self.close_floating_window(false, cx);
         if !self.focus_probe_active() {
             let fullscreen = window.is_fullscreen();
             self.focus_mode.owned_fullscreen =
@@ -98,13 +99,13 @@ impl AppView {
         if self.page == "video" {
             // Starting/resuming focus is an explicit return to video learning.
             // Window activation/fullscreen do not change GPUI's input focus.
-            window.focus(&self.focus);
+            window.focus(&self.focus, cx);
             // A pending focus update from the assistant input can be applied
             // after this handler returns. Reassert on the next frame so focus
             // mode never leaves keyboard input in the now-hidden editor.
             cx.defer_in(window, |app, window, cx| {
                 if app.focus_mode.active() && app.page == "video" && !window.has_active_dialog(cx) {
-                    window.focus(&app.focus);
+                    window.focus(&app.focus, cx);
                 }
             });
         }
@@ -133,8 +134,10 @@ impl AppView {
                 .entered
                 .map(|entered| entered + Duration::from_secs(1));
         }
+        let next_generation = self.focus_mode.cover_generation.wrapping_add(1);
         self.focus_mode = Mode {
             restore_fullscreen_at: self.focus_mode.restore_fullscreen_at,
+            cover_generation: next_generation,
             ..Mode::default()
         };
         self.restore_focus_fullscreen(window);
@@ -320,15 +323,33 @@ impl AppView {
                 .map(|d| (d.id(), d.bounds()))
                 .collect::<Vec<_>>()
         );
-        if signature == self.focus_mode.displays {
+        if signature == self.focus_mode.displays
+            || self.focus_mode.pending_signature.as_deref() == Some(signature.as_str())
+        {
             return Ok(());
         }
+        self.focus_mode.cover_generation = self.focus_mode.cover_generation.wrapping_add(1);
+        let generation = self.focus_mode.cover_generation;
         for handle in self.focus_mode.covers.drain(..) {
             let _ = handle.update(cx, |_, w, _| w.remove_window());
         }
-        for display in displays.iter().filter(|d| d.id() != main) {
+        let secondary: Vec<_> = displays
+            .iter()
+            .filter(|d| d.id() != main)
+            .cloned()
+            .collect();
+        if secondary.is_empty() {
+            self.focus_mode.displays = signature;
+            self.focus_mode.pending_signature = None;
+            self.focus_mode.pending_covers = 0;
+            return Ok(());
+        }
+        self.focus_mode.displays.clear();
+        self.focus_mode.pending_signature = Some(signature);
+        self.focus_mode.pending_covers = secondary.len();
+        for display in secondary {
             let main_window = window.window_handle();
-            let cover = cx.open_window(
+            let task = cx.open_window(
                 WindowOptions {
                     window_bounds: Some(WindowBounds::Windowed(display.bounds())),
                     display_id: Some(display.id()),
@@ -345,10 +366,41 @@ impl AppView {
                     native::shield(window);
                     cx.new(|_| Cover { main: main_window })
                 },
-            )?;
-            self.focus_mode.covers.push(cover.into());
+            );
+            cx.spawn_in(window, async move |this, cx| match task.await {
+                Ok(cover) => {
+                    let _ = this.update(cx, |this, cx| {
+                        if this.focus_mode.active()
+                            && this.focus_mode.cover_generation == generation
+                        {
+                            this.focus_mode.covers.push(cover.into());
+                            this.focus_mode.pending_covers =
+                                this.focus_mode.pending_covers.saturating_sub(1);
+                            if this.focus_mode.pending_covers == 0 {
+                                this.focus_mode.displays =
+                                    this.focus_mode.pending_signature.take().unwrap_or_default();
+                            }
+                        } else {
+                            let _ = cover.update(cx, |_, w, _| w.remove_window());
+                        }
+                    });
+                }
+                Err(error) => {
+                    let _ = this.update_in(cx, |this, window, cx| {
+                        if this.focus_mode.active()
+                            && this.focus_mode.cover_generation == generation
+                        {
+                            this.stop_focus_mode(window, cx);
+                            this.report_status(
+                                FeedbackKind::Error,
+                                format!("屏幕专注遮罩未建立，已解除：{error:#}"),
+                            );
+                        }
+                    });
+                }
+            })
+            .detach();
         }
-        self.focus_mode.displays = signature;
         Ok(())
     }
     pub(super) fn focus_mode_button(&self, cx: &Context<Self>) -> AnyElement {
@@ -405,11 +457,12 @@ impl AppView {
             .child(label)
             .h(px(40.))
             .px_4()
+            .border_1()
+            .border_color(cx.theme().primary)
             .custom(
                 ButtonCustomVariant::new(cx)
                     .color(cx.theme().primary)
                     .foreground(cx.theme().primary_foreground)
-                    .border(cx.theme().primary)
                     .hover(cx.theme().primary_hover)
                     .active(cx.theme().primary_active)
                     .shadow(true),
@@ -419,7 +472,7 @@ impl AppView {
             } else {
                 "管理专注计时和时长。".into()
             })
-            .dropdown_menu_with_anchor(Corner::BottomRight, move |mut menu, window, cx| {
+            .dropdown_menu_with_anchor(Anchor::BottomRight, move |mut menu, window, cx| {
                 // The builder runs before the menu takes focus. Cancel restores
                 // the original editor; a successful start restores video focus.
                 menu = menu

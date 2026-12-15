@@ -6,7 +6,7 @@ const RECENT_POPOVER_NOTES: usize = 12;
 /// Muted controls for the dark video-fullscreen focus bar. `selected` marks the
 /// active toggle so the note button keeps a visible pressed state.
 fn fullscreen_bar_variant(cx: &App, selected: bool) -> ButtonCustomVariant {
-    let (color, foreground, border, hover) = if selected {
+    let (color, foreground, _border, hover) = if selected {
         (0x2d4a3f, 0xe8efec, 0x6ab397, 0x345b4b)
     } else {
         (0x232f2b, 0xd8ddd9, 0x3a5248, 0x2d3d37)
@@ -14,7 +14,6 @@ fn fullscreen_bar_variant(cx: &App, selected: bool) -> ButtonCustomVariant {
     ButtonCustomVariant::new(cx)
         .color(rgb(color).into())
         .foreground(rgb(foreground).into())
-        .border(rgb(border).into())
         .hover(rgb(hover).into())
         .active(rgb(0x345b4b).into())
 }
@@ -401,7 +400,7 @@ impl AppView {
             .flex()
             .flex_col()
             .gap_2()
-            .child(Input::new(&self.inputs[crate::InputKey::FocusNote]).h(px(84.)))
+            .child(Textarea::new(self.inputs.textarea(crate::InputKey::FocusNote)).h(px(84.)))
             .when(!self.focus_note_images.is_empty(), |editor| {
                 editor.child(drafts)
             })

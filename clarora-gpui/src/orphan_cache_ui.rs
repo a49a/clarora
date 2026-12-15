@@ -1,7 +1,7 @@
 //! Selective cleanup for published video cache files without library references.
 use super::*;
+use crate::gpui_component::checkbox::Checkbox;
 use clarora_gpui::local_cache::{UnreferencedVideo, clean_unreferenced_video, format_bytes};
-use gpui_component::checkbox::Checkbox;
 use std::{cell::RefCell, collections::BTreeSet, rc::Rc};
 
 impl AppView {
@@ -30,7 +30,7 @@ impl AppView {
         let entries = Rc::new(entries);
         let error = Rc::new(RefCell::new(String::new()));
         let view = cx.entity().downgrade();
-        window.open_dialog(cx, move |dialog, window, cx| {
+        window.open_alert_dialog(cx, move |dialog, window, cx| {
             let selected = selection.borrow().clone();
             let total = format_bytes(entries.iter().map(|entry| entry.bytes).sum());
             let selected_bytes = format_bytes(selected.iter().map(|&index| entries[index].bytes).sum());

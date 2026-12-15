@@ -5,8 +5,8 @@
 //! record removal, local-file deletion, and combined removal, defaulting to the
 //! non-destructive "只移除记录/收藏" option to avoid button accumulation.
 use super::*;
+use crate::gpui_component::radio::Radio;
 use clarora_gpui::local_cache::{DeletePlan, DeleteTarget, format_bytes, plan_delete};
-use gpui_component::radio::Radio;
 use std::{
     cell::{Cell, RefCell},
     rc::Rc,
@@ -111,7 +111,7 @@ impl AppView {
         let ui = self.ui_lang;
         let view = cx.entity().downgrade();
         let error = Rc::new(RefCell::new(String::new()));
-        window.open_dialog(cx, move |dialog, window, cx| {
+        window.open_alert_dialog(cx, move |dialog, window, cx| {
             let selected = choice.get();
             let plan = plan_state.borrow().clone();
             let external = plan.as_ref().is_some_and(|plan| plan.external);

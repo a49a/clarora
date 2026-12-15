@@ -26,7 +26,7 @@ impl AppView {
             .filter(|row| text(row, "practice_id") == group)
             .count();
         let view = cx.entity().downgrade();
-        window.open_dialog(cx, move |dialog, window, cx| {
+        window.open_alert_dialog(cx, move |dialog, window, cx| {
             let confirm = view.clone();
             let group = group.clone();
             dialog

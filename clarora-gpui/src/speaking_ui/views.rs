@@ -69,9 +69,7 @@ impl AppView {
                                                         .size_full()
                                                         .overflow_y_scroll()
                                                         .track_scroll(&self.speaking.review_scroll)
-                                                        .on_scroll_wheel(|_, _, cx| {
-                                                            cx.stop_propagation()
-                                                        })
+                                                        .on_scroll(|_, _, cx| cx.stop_propagation())
                                                         .child(history),
                                                 )
                                                 .child(
@@ -84,7 +82,7 @@ impl AppView {
                                                             Scrollbar::vertical(
                                                                 &self.speaking.review_scroll,
                                                             )
-                                                            .scrollbar_show(ScrollbarShow::Always),
+                                                            .mode(ScrollbarMode::Always),
                                                         ),
                                                 ),
                                         )
@@ -110,9 +108,7 @@ impl AppView {
                                                     .size_full()
                                                     .overflow_y_scroll()
                                                     .track_scroll(&self.speaking.review_scroll)
-                                                    .on_scroll_wheel(|_, _, cx| {
-                                                        cx.stop_propagation()
-                                                    })
+                                                    .on_scroll(|_, _, cx| cx.stop_propagation())
                                                     .child(history),
                                             )
                                             .child(
@@ -125,7 +121,7 @@ impl AppView {
                                                         Scrollbar::vertical(
                                                             &self.speaking.review_scroll,
                                                         )
-                                                        .scrollbar_show(ScrollbarShow::Always),
+                                                        .mode(ScrollbarMode::Always),
                                                     ),
                                             ),
                                     )
@@ -718,7 +714,9 @@ impl AppView {
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let editor_height = editor_height.unwrap_or(px(160.));
-        let draft = self.inputs[crate::InputKey::SpeakingAnswerDraft]
+        let draft = self
+            .inputs
+            .textarea(crate::InputKey::SpeakingAnswerDraft)
             .read(cx)
             .value();
         let words = clarora_gpui::writing::answer_word_count(&draft);
@@ -733,7 +731,9 @@ impl AppView {
             None => format!("{words} 词"),
         };
         let has_draft = !draft.trim().is_empty();
-        let has_prompt = !self.inputs[crate::InputKey::Reference]
+        let has_prompt = !self
+            .inputs
+            .textarea(crate::InputKey::Reference)
             .read(cx)
             .value()
             .trim()
@@ -824,7 +824,7 @@ impl AppView {
                     ),
             )
             .child(
-                Input::new(&self.inputs[crate::InputKey::SpeakingAnswerDraft])
+                Textarea::new(self.inputs.textarea(crate::InputKey::SpeakingAnswerDraft))
                     .w_full()
                     .h(editor_height)
                     .text_size(writing_ui::BODY_FONT_SIZE)
@@ -1297,7 +1297,11 @@ impl AppView {
         cx: &Context<Self>,
     ) -> impl IntoElement {
         let audio = self.speaking_prompt_audio();
-        let transcript = self.inputs[crate::InputKey::Reference].read(cx).value();
+        let transcript = self
+            .inputs
+            .textarea(crate::InputKey::Reference)
+            .read(cx)
+            .value();
         let has_text = !transcript.trim().is_empty();
         let translation = self.speaking_translation(cx);
         let playing = audio.as_ref().is_some_and(|(path, _)| {
@@ -1339,7 +1343,7 @@ impl AppView {
                             .on_click(cx.listener(|this, _, _, cx| this.pick_speaking_image(cx))),
                     ),
             )
-            .child(Input::new(&self.inputs[crate::InputKey::Reference]).disabled(locked))
+            .child(Textarea::new(self.inputs.textarea(crate::InputKey::Reference)).disabled(locked))
             .when(has_text, |card| {
                 card.child(
                     Button::new("speaking-translate-prompt")

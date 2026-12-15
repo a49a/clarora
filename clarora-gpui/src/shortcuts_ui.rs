@@ -3,7 +3,7 @@ use super::*;
 
 impl AppView {
     pub(super) fn show_shortcuts(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        window.open_dialog(cx, move |dialog, window, cx| {
+        window.open_alert_dialog(cx, move |dialog, window, cx| {
             let modifier = if cfg!(target_os = "macos") {
                 "Cmd / Ctrl"
             } else {

@@ -585,7 +585,7 @@ impl AppView {
                                 }),
                             )
                             .with_horizontal_sizing_behavior(ListHorizontalSizingBehavior::FitList)
-                            .track_scroll(self.video.parts_scroll.clone())
+                            .track_scroll(&self.video.parts_scroll)
                             .size_full()
                             .pr_3();
                     study = study
@@ -654,11 +654,11 @@ impl AppView {
                                         .flex_1()
                                         .min_h_0()
                                         .overflow_hidden()
-                                        .on_scroll_wheel(|_, _, cx| cx.stop_propagation())
+                                        .on_scroll(|_, _, cx| cx.stop_propagation())
                                         .child(parts)
                                         .child(
                                             Scrollbar::vertical(&self.video.parts_scroll)
-                                                .scrollbar_show(ScrollbarShow::Always),
+                                                .mode(ScrollbarMode::Always),
                                         ),
                                 );
                 } else {

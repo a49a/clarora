@@ -74,7 +74,7 @@ impl AppView {
             .custom(trigger_variant);
         let presets = [0.75, 1., 1.25, 1.5];
         Popover::new(SharedString::from(format!("speed-popover-{id}")))
-            .anchor(Corner::TopRight)
+            .anchor(Anchor::TopRight)
             .trigger(trigger)
             .content(move |_, _window, cx| {
                 let paint_bounds = paint_bounds.clone();

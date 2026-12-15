@@ -42,7 +42,7 @@ impl AppView {
         self.audio.library.tool.clear();
         let view = cx.entity().downgrade();
         let error = std::rc::Rc::new(std::cell::RefCell::new(String::new()));
-        window.open_dialog(cx, move |dialog, window, cx| {
+        window.open_alert_dialog(cx, move |dialog, window, cx| {
             let confirm_view = view.clone();
             let close_view = view.clone();
             let expected_group = group.clone();

@@ -319,7 +319,7 @@ impl Probe {
         let handle = window.window_handle();
         cx.defer(move |cx| {
             let _ = handle.update(cx, |_, window, cx| {
-                window.draw(cx).clear();
+                window.draw(cx).clear(cx);
             });
         });
     }

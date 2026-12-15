@@ -2,8 +2,9 @@
 use anyhow::{Context, Result, ensure};
 use clarora_gpui::{backup, data, focus_notes};
 use serde_json::{Value, json};
+#[cfg(unix)]
+use std::collections::BTreeMap;
 use std::{
-    collections::BTreeMap,
     fs,
     io::Cursor,
     path::{Path, PathBuf},

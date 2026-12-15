@@ -34,9 +34,9 @@ impl Command {
                 if app.assistant_open {
                     app.assistant_open = false;
                     if let Some(focus) = app.assistant.return_focus.take() {
-                        window.focus(&focus);
+                        window.focus(&focus, cx);
                     } else {
-                        window.focus(&app.focus);
+                        window.focus(&app.focus, cx);
                     }
                     app.lib.set_setting("assistant_open", "false")?;
                 } else {
@@ -87,7 +87,8 @@ impl Command {
                         app.persist_assistant_references()?;
                     }
                     app.open_assistant(window, cx);
-                    app.inputs[crate::InputKey::Question]
+                    app.inputs
+                        .textarea(crate::InputKey::Question)
                         .update(cx, |state, cx| state.focus(window, cx));
                 }
             }
@@ -206,7 +207,8 @@ impl Command {
 
             Command::AssistantPrompt(question) => {
                 app.set(crate::InputKey::Question, question, window, cx);
-                app.inputs[crate::InputKey::Question]
+                app.inputs
+                    .textarea(crate::InputKey::Question)
                     .update(cx, |state, cx| state.focus(window, cx));
             }
 
@@ -237,7 +239,8 @@ impl Command {
                     app.assistant.draft_initialized = true;
                     app.persist_assistant_references()?;
                 }
-                app.inputs[crate::InputKey::Question]
+                app.inputs
+                    .textarea(crate::InputKey::Question)
                     .update(cx, |state, cx| state.focus(window, cx));
             }
 

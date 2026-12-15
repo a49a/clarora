@@ -58,10 +58,13 @@ impl FloatingWindow {
     }
     fn hide(&self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(owner) = self.owner.upgrade() {
-            let _ = owner
-                .read(cx)
-                .lib
-                .set_setting("floating_window_open", "false");
+            owner.update(cx, |app, cx| {
+                app.floating_window_generation = app.floating_window_generation.wrapping_add(1);
+                app.floating_window_opening = false;
+                app.floating_window = None;
+                let _ = app.lib.set_setting("floating_window_open", "false");
+                cx.notify();
+            });
         }
         window.remove_window();
     }
@@ -445,9 +448,9 @@ impl Render for FloatingWindow {
                     cx.stop_propagation();
                 } else if event.keystroke.key == "tab" {
                     if event.keystroke.modifiers.shift {
-                        window.focus_prev();
+                        window.focus_prev(cx);
                     } else {
-                        window.focus_next();
+                        window.focus_next(cx);
                     }
                     cx.stop_propagation();
                 }
@@ -474,16 +477,30 @@ impl Render for FloatingWindow {
 }
 
 impl AppView {
-    pub(super) fn toggle_floating_window(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(handle) = self.floating_window.take()
-            && handle
+    pub(super) fn close_floating_window(&mut self, persist: bool, cx: &mut Context<Self>) -> bool {
+        self.floating_window_generation = self.floating_window_generation.wrapping_add(1);
+        let was_opening = std::mem::take(&mut self.floating_window_opening);
+        let closed = self.floating_window.take().is_some_and(|handle| {
+            handle
                 .update(cx, |_, window, _| window.remove_window())
                 .is_ok()
-        {
+        });
+        if persist && (was_opening || closed) {
             let _ = self.lib.set_setting("floating_window_open", "false");
+        }
+        was_opening || closed
+    }
+
+    pub(super) fn toggle_floating_window(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.close_floating_window(true, cx) {
             cx.notify();
             return;
         }
+        if self.focus_mode.active() {
+            return;
+        }
+        let generation = self.floating_window_generation;
+        self.floating_window_opening = true;
         let owner = cx.entity();
         let snapshot = FloatingSnapshot::from_app(self);
         let main = window.window_handle();
@@ -499,7 +516,7 @@ impl AppView {
             ),
             size(px(COMPACT_WIDTH), px(COMPACT_HEIGHT)),
         );
-        match cx.open_window(
+        let task = cx.open_window(
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
                 titlebar: None,
@@ -516,18 +533,51 @@ impl AppView {
                 window.set_window_title("Clarora · 专注悬浮窗");
                 native::configure(window);
                 let view = cx.new(|cx| FloatingWindow::new(owner, main, snapshot, cx));
-                view.read(cx).focus.focus(window);
+                let focus = view.read(cx).focus.clone();
+                focus.focus(window, cx);
                 view
             },
-        ) {
+        );
+        cx.spawn(async move |this, cx| match task.await {
             Ok(handle) => {
-                self.floating_window = Some(handle.into());
-                let _ = self.lib.set_setting("floating_window_open", "true");
+                let _ = this.update(cx, |this, cx| {
+                    let alive = cx
+                        .windows()
+                        .iter()
+                        .any(|w| w.window_id() == handle.window_id());
+                    if alive
+                        && this.floating_window_opening
+                        && this.floating_window_generation == generation
+                        && !this.focus_mode.active()
+                    {
+                        this.floating_window_opening = false;
+                        this.floating_window = Some(handle.into());
+                        let _ = this.lib.set_setting("floating_window_open", "true");
+                        cx.notify();
+                    } else {
+                        if this.floating_window_generation == generation {
+                            this.floating_window_opening = false;
+                        }
+                        if alive {
+                            let _ = handle.update(cx, |_, window, _| window.remove_window());
+                        }
+                    }
+                });
             }
             Err(error) => {
-                self.report_status(FeedbackKind::Error, format!("打开悬浮窗失败：{error:#}"))
+                let _ = this.update(cx, |this, cx| {
+                    if this.floating_window_generation == generation {
+                        this.floating_window_opening = false;
+                        this.report_status(
+                            FeedbackKind::Error,
+                            format!("打开悬浮窗失败：{error:#}"),
+                        );
+                        cx.notify();
+                    }
+                });
             }
-        }
+        })
+        .detach();
         cx.notify();
     }
 }

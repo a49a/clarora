@@ -61,7 +61,10 @@ impl Probe {
                 app.handle(Action::Page("sentences".into()), window, cx);
                 app.inputs[crate::InputKey::SentenceQuery].update(cx, |input, cx| {
                     input.set_value("When", window, cx);
-                    cx.emit(InputEvent::PressEnter { secondary: false });
+                    cx.emit(InputEvent::PressEnter {
+                        secondary: false,
+                        shift: false,
+                    });
                 });
             }
             1 => {
@@ -103,6 +106,7 @@ impl Probe {
                 let key = KeyDownEvent {
                     keystroke: Keystroke::parse("right")?,
                     is_held: false,
+                    prefer_character_input: false,
                 };
                 ensure!(
                     app.handle_sentence_search_key(&key, window, cx),

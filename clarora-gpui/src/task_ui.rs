@@ -1,5 +1,5 @@
 use super::*;
-use gpui_component::spinner::Spinner;
+use crate::gpui_component::spinner::Spinner;
 
 impl AppView {
     pub(super) fn subtitle_task_banner(&self, cx: &Context<Self>) -> Option<AnyElement> {
@@ -227,7 +227,7 @@ impl AppView {
                     let percent = (downloaded.min(total) as f64 / total as f64 * 100.) as f32;
                     row.child(label)
                         .child(
-                            Progress::new()
+                            Progress::new("task-download-progress")
                                 .value(percent)
                                 .bg(cx.theme().primary)
                                 .flex_1(),
@@ -453,7 +453,12 @@ impl AppView {
                                 .as_ref()
                                 .and_then(|p| p.percent()),
                             |v, p| {
-                                v.child(Progress::new().value(p).bg(cx.theme().primary).w_full())
+                                v.child(
+                                    Progress::new("task-active-model-progress")
+                                        .value(p)
+                                        .bg(cx.theme().primary)
+                                        .w_full(),
+                                )
                             },
                         )
                     })
@@ -470,7 +475,12 @@ impl AppView {
                                         .flex()
                                         .items_center()
                                         .gap_2()
-                                        .child(Progress::new().value(percent).bg(color).flex_1())
+                                        .child(
+                                            Progress::new("task-row-progress")
+                                                .value(percent)
+                                                .bg(color)
+                                                .flex_1(),
+                                        )
                                         .child(
                                             div()
                                                 .text_xs()

@@ -1,4 +1,5 @@
 //! End-to-end library workflows using real SQLite, ZIP, filesystem, processes and HTTP.
+extern crate gpui_kit as gpui;
 #[path = "support/ai_completion.rs"]
 mod ai_completion;
 #[path = "support/annotations.rs"]

@@ -6,6 +6,20 @@ fn escaped(text: &str) -> String {
         .replace('>', "&gt;")
 }
 
+fn reading_paragraph_with_skill(text: AnyElement, hint: Option<AnyElement>) -> AnyElement {
+    let Some(hint) = hint else {
+        return text;
+    };
+    div()
+        .w_full()
+        .flex()
+        .items_end()
+        .gap_2()
+        .child(div().flex_1().min_w_0().child(text))
+        .child(div().flex_none().child(hint))
+        .into_any_element()
+}
+
 impl AppView {
     pub(super) fn document_view(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let ui = self.ui_lang;
@@ -314,7 +328,7 @@ impl AppView {
             .into_any_element()
     }
 
-    fn pdf_reading_body(&self, busy: bool, window: &mut Window, cx: &mut Context<Self>) -> Div {
+    fn pdf_reading_body(&self, busy: bool, _window: &mut Window, cx: &mut Context<Self>) -> Div {
         let ui = self.ui_lang;
         let mut body = div().w_full().flex().flex_col().gap_4();
         body = body.child(
@@ -388,18 +402,22 @@ impl AppView {
                             "Texto de esta página · Selecciona un fragmento para preguntar a la IA",
                         )),
                     )
-                    .child(
+                    .child(reading_paragraph_with_skill(
                         TextView::html(
                             "pdf-selectable-text",
                             format!(
                                 "<p>{}</p>",
                                 escaped(&self.reading.document_text).replace('\n', "<br/>")
                             ),
-                            window,
-                            cx,
                         )
-                        .selectable(true),
-                    ),
+                        .selectable(true)
+                        .into_any_element(),
+                        self.learning_skill_hint(
+                            &format!("pdf-{}", self.reading.pdf_page),
+                            &self.reading.document_text,
+                            cx,
+                        ),
+                    )),
             );
         }
         body
@@ -614,7 +632,7 @@ impl AppView {
     fn reading_body(
         &self,
         reading: &ebook::Reading,
-        window: &mut Window,
+        _window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Div {
         let ui = self.ui_lang;
@@ -646,19 +664,23 @@ impl AppView {
                         reading.font_size
                     };
                     // Only escaped text enters the HTML renderer; images are supplied as decoded pixels.
-                    body = body.child(
+                    body = body.child(reading_paragraph_with_skill(
                         TextView::html(
                             SharedString::from(format!(
                                 "ebook-{}-{}-{i}",
                                 reading.book.identity, page_index
                             )),
                             format!("<p>{}</p>", escaped(&block.text).replace('\n', "<br/>")),
-                            window,
-                            cx,
                         )
                         .selectable(true)
-                        .text_size(px(f32::from(font))),
-                    );
+                        .text_size(px(f32::from(font)))
+                        .into_any_element(),
+                        self.learning_skill_hint(
+                            &format!("ebook-{}-{page_index}-{i}", reading.book.identity),
+                            &block.text,
+                            cx,
+                        ),
+                    ));
                 }
             }
         }

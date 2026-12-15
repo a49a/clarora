@@ -122,14 +122,29 @@ impl AppView {
                                                 cx.theme().muted_foreground
                                             })
                                             .child(if let Some((cue, index)) = cue.zip(active) {
-                                                self.marked_cue(
+                                                let line = self.marked_cue(
                                                     true,
                                                     index,
                                                     cue,
                                                     (font + 8.).clamp(24., 36.),
                                                     true,
                                                     cx,
-                                                )
+                                                );
+                                                if let Some(hint) =
+                                                    self.audio_cue_skill_hint(cue, cx)
+                                                {
+                                                    div()
+                                                        .w_full()
+                                                        .flex()
+                                                        .flex_col()
+                                                        .items_center()
+                                                        .gap_1()
+                                                        .child(line)
+                                                        .child(hint)
+                                                        .into_any_element()
+                                                } else {
+                                                    line
+                                                }
                                             } else {
                                                 div().child(original).into_any_element()
                                             }),
@@ -154,12 +169,9 @@ impl AppView {
                                     }),
                             ),
                     )
-                    .child(
-                        div().absolute().top_0().left_0().size_full().child(
-                            Scrollbar::vertical(&self.audio.current_scroll)
-                                .scrollbar_show(ScrollbarShow::Always),
-                        ),
-                    ),
+                    .child(div().absolute().top_0().left_0().size_full().child(
+                        Scrollbar::vertical(&self.audio.current_scroll).mode(ScrollbarMode::Always),
+                    )),
             )
             .into_any_element()
     }

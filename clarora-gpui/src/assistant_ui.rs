@@ -242,7 +242,6 @@ impl AppView {
                 ButtonCustomVariant::new(cx)
                     .color(cx.theme().muted)
                     .foreground(cx.theme().foreground)
-                    .border(cx.theme().primary.opacity(0.3))
                     .hover(cx.theme().accent)
                     .active(cx.theme().primary.opacity(0.2)),
             )
@@ -829,7 +828,9 @@ impl AppView {
         self.assistant.error.clear();
         self.assistant.offer = None;
         self.open_assistant(window, cx);
-        self.inputs[crate::InputKey::Question].update(cx, |state, cx| state.focus(window, cx));
+        self.inputs
+            .textarea(crate::InputKey::Question)
+            .update(cx, |state, cx| state.focus(window, cx));
         if let Some(notice) = notice {
             self.report_status(FeedbackKind::Info, notice);
         }
@@ -851,7 +852,9 @@ impl AppView {
             return;
         }
         let press = self.assistant.press.or(self.assistant.last_press);
-        let assistant_input_focused = self.inputs[crate::InputKey::Question]
+        let assistant_input_focused = self
+            .inputs
+            .textarea(crate::InputKey::Question)
             .read(cx)
             .focus_handle(cx)
             .is_focused(window);
@@ -893,7 +896,8 @@ impl AppView {
         } else {
             String::new()
         };
-        if matches!(self.page.as_str(), "video" | "listening" | "cards") && !selected.is_empty() {
+        if matches!(self.page.as_str(), "video" | "listening" | "flashcard") && !selected.is_empty()
+        {
             self.assistant.offer_transcript = None;
             self.assistant.offer = Some((
                 Reference {
@@ -915,7 +919,7 @@ impl AppView {
         // access GPUI's paint-only stack. This also works in hidden/minimized windows.
         cx.defer(move |cx| {
             let _ = handle.update(cx, move |_, window, cx| {
-                window.draw(cx).clear();
+                window.draw(cx).clear(cx);
                 if !focus.as_ref().is_some_and(|focus| focus.is_focused(window)) {
                     return;
                 }
@@ -979,7 +983,7 @@ impl AppView {
                 .borrow()
                 .annotation_selection_video()
                 .map(|(index, ..)| Action::VideoAnnotate(index)),
-            "cards" => self
+            "flashcard" => self
                 .current_card()
                 .is_some_and(|card| !self.card_blind_active_for(&card))
                 .then(|| Action::CardAnnotationFromSelection(reference.text.clone())),
@@ -1206,7 +1210,7 @@ impl AppView {
         &self,
         key: String,
         reference: &Reference,
-        window: &mut Window,
+        _window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         div()
@@ -1228,8 +1232,6 @@ impl AppView {
                             .replace('>', "&gt;")
                             .replace('\n', "<br/>")
                     ),
-                    window,
-                    cx,
                 )
                 .selectable(true),
             )
@@ -1443,10 +1445,32 @@ impl AppView {
                     .id("assistant-question-click-target")
                     .flex_shrink_0()
                     .child(
-                        Input::new(&self.inputs[crate::InputKey::Question])
+                        Textarea::new(self.inputs.textarea(crate::InputKey::Question))
                             .large()
                             .disabled(self.chat.running || self.chat.is_loading()),
                     )
+                    .capture_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                        // Preserve macOS Ctrl+Enter fallback in the question box while keeping
+                        // IME composition checks and isolating CardNote/other inputs.
+                        if cfg!(target_os = "macos")
+                            && event.keystroke.key == "enter"
+                            && event.keystroke.modifiers == Modifiers::control()
+                        {
+                            let composing = this
+                                .inputs
+                                .textarea(crate::InputKey::Question)
+                                .update(cx, |state, cx| {
+                                    state.marked_text_range(window, cx).is_some()
+                                });
+                            if !composing {
+                                cx.stop_propagation();
+                                if !this.assistant.enabled {
+                                    this.open_assistant(window, cx);
+                                }
+                                this.handle(Action::Chat, window, cx);
+                            }
+                        }
+                    }))
                     .on_click(cx.listener(|this, event: &ClickEvent, window, cx| {
                         let ClickEvent::Mouse(click) = event else {
                             return;
@@ -1460,14 +1484,16 @@ impl AppView {
                         {
                             return;
                         }
-                        let selectable =
-                            this.inputs[crate::InputKey::Question].update(cx, |state, cx| {
+                        let selectable = this.inputs.textarea(crate::InputKey::Question).update(
+                            cx,
+                            |state, cx| {
                                 if state.marked_text_range(window, cx).is_some() {
                                     return false;
                                 }
                                 state.focus(window, cx);
                                 true
-                            });
+                            },
+                        );
                         if selectable {
                             window.dispatch_action(Box::new(gpui_component::input::SelectAll), cx);
                         }

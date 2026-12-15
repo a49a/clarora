@@ -101,7 +101,7 @@ impl Command {
             Command::FocusFinish => {
                 if app.focus_mode.active() && !app.timer.goal_met(now) {
                     let view = cx.entity().downgrade();
-                    window.open_dialog(cx, move |dialog, window, _cx| {
+                    window.open_alert_dialog(cx, move |dialog, window, _cx| {
                         let view = view.clone();
                         dialog
                             .title("还没达到最低目标")
@@ -145,11 +145,12 @@ impl Command {
             Command::FocusNoteToggle => {
                 app.focus_note_open = !app.focus_note_open;
                 if app.focus_note_open {
-                    app.inputs[crate::InputKey::FocusNote]
+                    app.inputs
+                        .textarea(crate::InputKey::FocusNote)
                         .update(cx, |input, cx| input.focus(window, cx));
                 } else {
                     app.focus_note_preview = None;
-                    window.focus(&app.focus);
+                    window.focus(&app.focus, cx);
                 }
             }
             Command::FocusNotePasteImage => {
@@ -181,11 +182,11 @@ impl Command {
                     stored: path,
                     image,
                 });
-                window.focus(&app.focus);
+                window.focus(&app.focus, cx);
             }
             Command::FocusNotePreviewClose => {
                 app.focus_note_preview = None;
-                window.focus(&app.focus);
+                window.focus(&app.focus, cx);
             }
             Command::FocusNoteCopyImage(path) => {
                 focus_notes::copy_image(&app.lib, &path)?;
@@ -227,7 +228,7 @@ impl Command {
                     })
                     .unwrap_or_default();
                 let view = cx.entity().downgrade();
-                window.open_dialog(cx, move |dialog, window, cx| {
+                window.open_alert_dialog(cx, move |dialog, window, cx| {
                     let view = view.clone();
                     let id = id.clone();
                     dialog

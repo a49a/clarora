@@ -373,7 +373,7 @@ impl AppView {
         self.set(crate::InputKey::VideoGroupName, current, window, cx);
         let input = self.inputs[crate::InputKey::VideoGroupName].clone();
         let view = cx.entity().downgrade();
-        window.open_dialog(cx, move |dialog, window, _cx| {
+        window.open_alert_dialog(cx, move |dialog, window, _cx| {
             let view = view.clone();
             let group = group.clone();
             let input = input.clone();
@@ -619,7 +619,7 @@ impl AppView {
         let ui = self.ui_lang;
         let count = self.video.collection.group_count(&group);
         let view = cx.entity().downgrade();
-        window.open_dialog(cx, move |dialog, window, cx| {
+        window.open_alert_dialog(cx, move |dialog, window, cx| {
             let view = view.clone();
             let group = group.clone();
             let dialog = dialog
@@ -667,7 +667,6 @@ impl AppView {
             let keep_group = group.clone();
             let all_group = group.clone();
             dialog
-                .overlay_closable(false)
                 .close_button(false)
                 .on_cancel(|_, _, _| true)
                 .child(
@@ -678,79 +677,84 @@ impl AppView {
                             "组内 {count} 个视频可以只移出分组，也可以连同收藏一起移除；两种方式都会保留视频和字幕文件。"
                         )),
                 )
-                .footer(move |_, _, _, _| {
-                    vec![
-                        Button::new("video-group-delete-cancel")
-                            .label(ui.text("取消", "Cancelar"))
-                            .on_click(|_, window, cx| window.close_dialog(cx))
-                            .into_any_element(),
-                        Button::new("video-group-delete-keep")
-                            .label(ui.text("仅删除分组", "Eliminar solo el grupo"))
-                            .on_click({
-                                let view = keep_view.clone();
-                                let group = keep_group.clone();
-                                move |_, window, cx| {
-                                    let close = view
-                                        .update(cx, |this, cx| {
-                                            match this.delete_video_group(&group) {
-                                                Ok(()) => {
-                                                    cx.notify();
-                                                    true
+                .footer(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_end()
+                        .gap_2()
+                        .children(vec![
+                            Button::new("video-group-delete-cancel")
+                                .label(ui.text("取消", "Cancelar"))
+                                .on_click(|_, window, cx| window.close_dialog(cx))
+                                .into_any_element(),
+                            Button::new("video-group-delete-keep")
+                                .label(ui.text("仅删除分组", "Eliminar solo el grupo"))
+                                .on_click({
+                                    let view = keep_view.clone();
+                                    let group = keep_group.clone();
+                                    move |_, window, cx| {
+                                        let close = view
+                                            .update(cx, |this, cx| {
+                                                match this.delete_video_group(&group) {
+                                                    Ok(()) => {
+                                                        cx.notify();
+                                                        true
+                                                    }
+                                                    Err(error) => {
+                                                        this.report_status(
+                                                            FeedbackKind::Error,
+                                                            format!("删除视频分组失败：{error:#}"),
+                                                        );
+                                                        cx.notify();
+                                                        false
+                                                    }
                                                 }
-                                                Err(error) => {
-                                                    this.report_status(
-                                                        FeedbackKind::Error,
-                                                        format!("删除视频分组失败：{error:#}"),
-                                                    );
-                                                    cx.notify();
-                                                    false
-                                                }
-                                            }
-                                        })
-                                        .unwrap_or(true);
-                                    if close {
-                                        window.close_dialog(cx);
+                                            })
+                                            .unwrap_or(true);
+                                        if close {
+                                            window.close_dialog(cx);
+                                        }
                                     }
-                                }
-                            })
-                            .into_any_element(),
-                        Button::new("video-group-delete-all")
-                            .label(format!("删除分组和 {count} 个视频"))
-                            .danger()
-                            .on_click({
-                                let view = all_view.clone();
-                                let group = all_group.clone();
-                                move |_, window, cx| {
-                                    let close = view
-                                        .update(cx, |this, cx| {
-                                            match this
-                                                .delete_video_group_and_videos(&group, window, cx)
-                                            {
-                                                Ok(()) => {
-                                                    cx.notify();
-                                                    true
+                                })
+                                .into_any_element(),
+                            Button::new("video-group-delete-all")
+                                .label(format!("删除分组和 {count} 个视频"))
+                                .danger()
+                                .on_click({
+                                    let view = all_view.clone();
+                                    let group = all_group.clone();
+                                    move |_, window, cx| {
+                                        let close = view
+                                            .update(cx, |this, cx| {
+                                                match this
+                                                    .delete_video_group_and_videos(&group, window, cx)
+                                                {
+                                                    Ok(()) => {
+                                                        cx.notify();
+                                                        true
+                                                    }
+                                                    Err(error) => {
+                                                        this.report_status(
+                                                            FeedbackKind::Error,
+                                                            format!(
+                                                                "删除视频分组和视频失败：{error:#}"
+                                                            ),
+                                                        );
+                                                        cx.notify();
+                                                        false
+                                                    }
                                                 }
-                                                Err(error) => {
-                                                    this.report_status(
-                                                        FeedbackKind::Error,
-                                                        format!(
-                                                            "删除视频分组和视频失败：{error:#}"
-                                                        ),
-                                                    );
-                                                    cx.notify();
-                                                    false
-                                                }
-                                            }
-                                        })
-                                        .unwrap_or(true);
-                                    if close {
-                                        window.close_dialog(cx);
+                                            })
+                                            .unwrap_or(true);
+                                        if close {
+                                            window.close_dialog(cx);
+                                        }
                                     }
-                                }
-                            })
-                            .into_any_element(),
-                    ]
-                })
+                                })
+                                .into_any_element(),
+                        ]),
+                )
         });
     }
 
@@ -764,7 +768,7 @@ impl AppView {
         cx: &mut Context<Self>,
     ) {
         let view = cx.entity().downgrade();
-        window.open_dialog(cx, move |dialog, window, cx| {
+        window.open_alert_dialog(cx, move |dialog, window, cx| {
             let mut browsers = div().flex().flex_wrap().gap_2();
             for browser in process::YOUTUBE_BROWSERS {
                 let weak = view.clone();
@@ -810,7 +814,6 @@ impl AppView {
             };
             dialog
                 .title(format!("{} 需要浏览器验证", source.label()))
-                .alert()
                 .w((window.viewport_size().width - px(32.)).min(px(520.)))
                 .button_props(
                     DialogButtonProps::default()

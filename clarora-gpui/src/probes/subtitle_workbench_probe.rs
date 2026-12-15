@@ -335,10 +335,12 @@ impl Probe {
                         ("multiline", "English question.\n中文问题。\n".repeat(4)),
                         ("long", long),
                     ] {
-                        app.inputs[crate::InputKey::Question]
+                        app.inputs
+                            .textarea(crate::InputKey::Question)
                             .update(cx, |state, cx| state.set_value(value.clone(), window, cx));
                         let mut input =
-                            Input::new(&app.inputs[crate::InputKey::Question]).into_any_element();
+                            Textarea::new(app.inputs.textarea(crate::InputKey::Question))
+                                .into_any_element();
                         let bounds = input.layout_as_root(
                             size(
                                 AvailableSpace::Definite(px(width)),
@@ -369,7 +371,8 @@ impl Probe {
         })();
         Theme::change(original, None, cx);
         design::apply(cx);
-        app.inputs[crate::InputKey::Question]
+        app.inputs
+            .textarea(crate::InputKey::Question)
             .update(cx, |state, cx| state.set_value(question, window, cx));
         result
     }
@@ -377,7 +380,7 @@ impl Probe {
         let handle = window.window_handle();
         cx.defer(move |cx| {
             let _ = handle.update(cx, |_, window, cx| {
-                window.draw(cx).clear();
+                window.draw(cx).clear(cx);
             });
         });
     }
@@ -394,7 +397,7 @@ impl Probe {
                     });
                     Root::new(wrapper, window, cx)
                 });
-                window.draw(cx).clear();
+                window.draw(cx).clear(cx);
                 evidence.lock().unwrap().draw_completed = true;
             });
         });

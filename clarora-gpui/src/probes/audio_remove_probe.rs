@@ -49,7 +49,8 @@ impl Probe {
         })
     }
     fn key(key: &str, window: &mut Window, cx: &mut Context<AppView>) {
-        let stroke = Keystroke::parse(key).expect("diagnostic keystroke");
+        let stroke =
+            Keystroke::parse_with_os(key, cx.platform_info().os).expect("diagnostic keystroke");
         let handle = window.window_handle();
         cx.defer(move |cx| {
             let _ = handle.update(cx, |_, window, cx| {

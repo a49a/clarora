@@ -1,5 +1,13 @@
 //! Writing drafts and corrections live in their own entity so navigation does not discard edits.
 use super::{Action, AppView, FeedbackKind};
+use crate::gpui_component::{
+    ActiveTheme, Disableable, Selectable, Sizable,
+    button::*,
+    input::{Input, InputEvent, InputState, Paste, Textarea, TextareaState},
+    menu::{DropdownMenu, PopupMenuItem},
+    text::{TextView, TextViewStyle},
+    tooltip::Tooltip,
+};
 use anyhow::{Result, bail};
 use clarora_gpui::{
     data::Library,
@@ -8,14 +16,6 @@ use clarora_gpui::{
     writing_format,
 };
 use gpui::{ClipboardItem, prelude::*, *};
-use gpui_component::{
-    ActiveTheme, Disableable, Selectable, Sizable,
-    button::*,
-    input::{Input, InputEvent, InputState, Paste},
-    menu::{DropdownMenu, PopupMenuItem},
-    text::{TextView, TextViewStyle},
-    tooltip::Tooltip,
-};
 use std::{collections::BTreeMap, sync::atomic::Ordering, time::Duration};
 
 pub(super) const BODY_FONT_SIZE: Pixels = px(24.);
@@ -94,7 +94,8 @@ pub(super) mod paste_probe {
                         .contains("The current draft remains editable.")
                 );
                 ensure!(
-                    app.inputs[crate::InputKey::Question]
+                    app.inputs
+                        .textarea(crate::InputKey::Question)
                         .read(cx)
                         .value()
                         .is_empty()
@@ -156,7 +157,7 @@ pub(super) mod paste_probe {
                 let handle = window.window_handle();
                 cx.defer(move |cx| {
                     let _ = handle.update(cx, |_, window, cx| {
-                        window.draw(cx).clear();
+                        window.draw(cx).clear(cx);
                         for key in ["cmd-a", "cmd-v"] {
                             window.dispatch_keystroke(Keystroke::parse(key).unwrap(), cx);
                         }
@@ -248,7 +249,7 @@ pub(super) mod paste_probe {
                     self.ink_shown = true;
                     let handle = window.window_handle();
                     cx.defer(move |cx| {
-                        let _ = handle.update(cx, |_, window, cx| window.draw(cx).clear());
+                        let _ = handle.update(cx, |_, window, cx| window.draw(cx).clear(cx));
                     });
                     return Ok(false);
                 }
@@ -296,7 +297,7 @@ pub(super) mod paste_probe {
                     let handle = window.window_handle();
                     cx.defer(move |cx| {
                         let _ = handle.update(cx, |_, window, cx| {
-                            window.draw(cx).clear();
+                            window.draw(cx).clear(cx);
                             window.dispatch_keystroke(Keystroke::parse("enter").unwrap(), cx);
                         });
                     });
@@ -339,7 +340,7 @@ pub(super) struct WritingView {
     creating_group: bool,
     current: Entry,
     title: Entity<InputState>,
-    prompt: Entity<InputState>,
+    prompt: Entity<TextareaState>,
     prompt_markdown: bool,
     prompt_preview: bool,
     #[cfg(all(debug_assertions, target_os = "macos"))]
@@ -348,7 +349,7 @@ pub(super) struct WritingView {
     test_column_bounds: ColumnBounds,
     #[cfg(all(debug_assertions, target_os = "macos"))]
     test_workspace_bounds: ColumnBounds,
-    answer: Entity<InputState>,
+    answer: Entity<TextareaState>,
     minimum_words: Entity<InputState>,
     tags: Vec<String>,
     tag_input: Entity<InputState>,
@@ -396,17 +397,15 @@ impl WritingView {
             state
         });
         let prompt = cx.new(|cx| {
-            let mut state = InputState::new(window, cx)
+            let mut state = TextareaState::new(window, cx)
                 .placeholder("保存写作题目、任务要求或评分标准")
-                .multi_line(true)
                 .soft_wrap(true);
             state.set_value(current.prompt.clone(), window, cx);
             state
         });
         let answer = cx.new(|cx| {
-            let mut state = InputState::new(window, cx)
+            let mut state = TextareaState::new(window, cx)
                 .placeholder("在这里写下你的作答，支持中文、英文与多行文本")
-                .multi_line(true)
                 .soft_wrap(true);
             state.set_value(current.answer.clone(), window, cx);
             state
@@ -432,7 +431,14 @@ impl WritingView {
             input
         });
         let mut subscriptions = vec![];
-        for input in [&title, &prompt, &answer, &minimum_words] {
+        for input in [&title, &minimum_words] {
+            subscriptions.push(cx.subscribe(input, |this, _, event, cx| {
+                if matches!(event, InputEvent::Change) {
+                    this.changed(cx);
+                }
+            }));
+        }
+        for input in [&prompt, &answer] {
             subscriptions.push(cx.subscribe(input, |this, _, event, cx| {
                 if matches!(event, InputEvent::Change) {
                     this.changed(cx);
@@ -444,7 +450,13 @@ impl WritingView {
             window,
             |this, input, event, window, cx| {
                 if this.creating_group
-                    && matches!(event, InputEvent::PressEnter { secondary: false })
+                    && matches!(
+                        event,
+                        InputEvent::PressEnter {
+                            secondary: false,
+                            ..
+                        }
+                    )
                     && !input.update(cx, |input, cx| {
                         input.marked_text_range(window, cx).is_some()
                     })
@@ -461,10 +473,11 @@ impl WritingView {
                     this.tag_error = None;
                     cx.notify();
                 }
-                InputEvent::PressEnter { secondary: false }
-                    if !input.update(cx, |input, cx| {
-                        input.marked_text_range(window, cx).is_some()
-                    }) =>
+                InputEvent::PressEnter {
+                    secondary: false, ..
+                } if !input.update(cx, |input, cx| {
+                    input.marked_text_range(window, cx).is_some()
+                }) =>
                 {
                     this.add_tag(window, cx);
                 }
@@ -688,7 +701,9 @@ impl WritingView {
             self.save_status = "尚未保存 · 停止输入后自动保存".into();
             self.save_failed = false;
             self.autosave = Some(cx.spawn(async move |this, cx| {
-                Timer::after(Duration::from_millis(650)).await;
+                cx.background_executor()
+                    .timer(Duration::from_millis(650))
+                    .await;
                 let _ = this.update(cx, |this, cx| {
                     let _ = this.flush(cx);
                 });
@@ -1476,7 +1491,7 @@ impl WritingView {
         layout
     }
 
-    fn prompt_field(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn prompt_field(&self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let caption = div()
             .flex()
             .flex_wrap()
@@ -1523,8 +1538,6 @@ impl WritingView {
                     TextView::markdown(
                         "writing-prompt-markdown",
                         self.prompt.read(cx).value().to_string(),
-                        window,
-                        cx,
                     )
                     .style(
                         TextViewStyle {
