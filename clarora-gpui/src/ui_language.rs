@@ -119,6 +119,13 @@ impl UiLang {
                 ("学习路线", "每日一站，按真实资料推进"),
                 ("Ruta de estudio", "Una estación al día con tus materiales"),
             ),
+            "skills" => self.pair(
+                ("学习 Skill", "规则、例句与匹配写法"),
+                (
+                    "Skills de estudio",
+                    "Reglas, ejemplos y formas de coincidencia",
+                ),
+            ),
             "stats" => self.pair(
                 ("学习统计", "记录每一点进步"),
                 ("Estadísticas", "Cada pequeño avance"),

@@ -2,6 +2,18 @@
 use super::*;
 
 impl AppView {
+    /// Source-only Skill label for one audio cue; hidden/blind cues stay unmarked.
+    pub(super) fn audio_cue_skill_hint(&self, cue: &Cue, cx: &Context<Self>) -> Option<AnyElement> {
+        if self.audio.blind.enabled {
+            return None;
+        }
+        let (original, _) = subtitles::languages(std::slice::from_ref(cue));
+        if original.trim().is_empty() {
+            return None;
+        }
+        self.learning_skill_hint(&format!("audio-{}", cue.start.to_bits()), &original, cx)
+    }
+
     pub(super) fn subtitle_import_options(&self, video: bool) -> [(String, Action); 3] {
         let ui = self.ui_lang;
         let lang = self.settings.target_lang;

@@ -1,9 +1,12 @@
 use std::collections::BTreeMap;
 use std::ops::Index;
 
+use crate::gpui_component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
 use clarora_gpui::ui_language::UiLang;
-use gpui::{AppContext as _, Context, Entity, Window};
-use gpui_component::input::InputState;
+use gpui::{
+    AnyElement, App, AppContext as _, Context, Entity, IntoElement as _, SharedString,
+    Subscription, Window,
+};
 
 /// Compile-time typed keys for all `InputState` instances owned by `AppView`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -59,10 +62,15 @@ pub(crate) enum InputKey {
     PlanGoal,
     PlanDays,
     PlanHours,
+    SkillSearch,
+    SkillTitle,
+    SkillBody,
+    SkillExamples,
+    SkillPatterns,
 }
 
 impl InputKey {
-    const ALL: [Self; 51] = [
+    const ALL: [Self; 56] = [
         Self::Search,
         Self::LibrarySearch,
         Self::LibraryGroups,
@@ -114,6 +122,11 @@ impl InputKey {
         Self::PlanGoal,
         Self::PlanDays,
         Self::PlanHours,
+        Self::SkillSearch,
+        Self::SkillTitle,
+        Self::SkillBody,
+        Self::SkillExamples,
+        Self::SkillPatterns,
     ];
 
     /// Exhaustive spec mapping: adding a new `InputKey` variant fails to compile
@@ -343,11 +356,48 @@ impl InputKey {
                 false,
                 false,
             ),
+            Self::SkillSearch => (
+                ui.text(
+                    "搜索标题、要点或匹配写法",
+                    "Buscar título, reglas o formas de coincidencia",
+                ),
+                false,
+                false,
+            ),
+            Self::SkillTitle => (
+                ui.text(
+                    "Skill 标题，例如：look forward to + 名词 / -ing",
+                    "Título de la Skill, p. ej.: look forward to + sustantivo / -ing",
+                ),
+                false,
+                false,
+            ),
+            Self::SkillBody => (
+                ui.text("用法和易错点", "Uso y errores frecuentes"),
+                true,
+                false,
+            ),
+            Self::SkillExamples => (
+                ui.text("例句，每行一条", "Ejemplos, uno por línea"),
+                true,
+                false,
+            ),
+            Self::SkillPatterns => (
+                ui.text(
+                    "匹配写法，每行一条（仅这些参与标记）",
+                    "Formas de coincidencia, una por línea (solo estas se marcan)",
+                ),
+                true,
+                false,
+            ),
         }
     }
 }
 
-pub(crate) struct AppInputs(BTreeMap<InputKey, Entity<InputState>>);
+pub(crate) struct AppInputs {
+    singles: BTreeMap<InputKey, Entity<InputState>>,
+    multis: BTreeMap<InputKey, Entity<TextareaState>>,
+}
 
 impl AppInputs {
     pub(crate) fn new<V: 'static>(
@@ -355,43 +405,110 @@ impl AppInputs {
         window: &mut Window,
         cx: &mut Context<V>,
     ) -> Self {
-        let mut map = BTreeMap::new();
+        let mut singles = BTreeMap::new();
+        let mut multis = BTreeMap::new();
         for key in InputKey::ALL {
             let (placeholder, multi, masked) = key.spec(ui_lang);
-            map.insert(
-                key,
-                cx.new(|cx| {
-                    let mut input = InputState::new(window, cx).placeholder(placeholder);
-                    if key == InputKey::Question {
-                        input = input.auto_grow(4, 10).soft_wrap(true);
-                    } else if key == InputKey::Reference {
-                        input = input.multi_line(true).rows(3).soft_wrap(true);
-                    } else if key == InputKey::AudioNote {
-                        input = input.multi_line(true).rows(5);
-                    } else if key == InputKey::CardNote {
-                        input = input.multi_line(true).rows(4).soft_wrap(true);
-                    } else if multi {
-                        input = input.multi_line(true).rows(3);
-                    }
-                    if key == InputKey::SpeakingTargetWords {
-                        input = input.validate(|value, _| {
-                            value.is_empty()
-                                || (value.bytes().all(|byte| byte.is_ascii_digit())
-                                    && value.parse::<usize>().is_ok_and(|count| {
-                                        (1..=clarora_gpui::speaking::MAX_TARGET_WORDS)
-                                            .contains(&count)
-                                    }))
-                        });
-                    }
-                    if masked {
-                        input = input.masked(true);
-                    }
-                    input
-                }),
-            );
+            if multi {
+                multis.insert(
+                    key,
+                    cx.new(|cx| {
+                        let input = TextareaState::new(window, cx).placeholder(placeholder);
+                        if key == InputKey::Question {
+                            input.auto_grow(4, 10).soft_wrap(true)
+                        } else if key == InputKey::Reference {
+                            input.rows(3).soft_wrap(true)
+                        } else if key == InputKey::AudioNote {
+                            input.rows(5)
+                        } else if key == InputKey::CardNote {
+                            input.rows(4).soft_wrap(true)
+                        } else {
+                            input.rows(3)
+                        }
+                    }),
+                );
+            } else {
+                singles.insert(
+                    key,
+                    cx.new(|cx| {
+                        let mut input = InputState::new(window, cx).placeholder(placeholder);
+                        if key == InputKey::SpeakingTargetWords {
+                            input = input.validate(|value, _| {
+                                value.is_empty()
+                                    || (value.bytes().all(|byte| byte.is_ascii_digit())
+                                        && value.parse::<usize>().is_ok_and(|count| {
+                                            (1..=clarora_gpui::speaking::MAX_TARGET_WORDS)
+                                                .contains(&count)
+                                        }))
+                            });
+                        }
+                        if masked {
+                            input = input.masked(true);
+                        }
+                        input
+                    }),
+                );
+            }
         }
-        debug_assert_eq!(map.len(), InputKey::ALL.len());
-        Self(map)
+        debug_assert_eq!(singles.len() + multis.len(), InputKey::ALL.len());
+        Self { singles, multis }
+    }
+
+    pub(crate) fn textarea(&self, key: InputKey) -> &Entity<TextareaState> {
+        &self.multis[&key]
+    }
+
+    pub(crate) fn value(&self, key: InputKey, cx: &App) -> String {
+        if let Some(input) = self.multis.get(&key) {
+            input.read(cx).value().to_string()
+        } else {
+            self.singles[&key].read(cx).value().to_string()
+        }
+    }
+
+    pub(crate) fn set(
+        &self,
+        key: InputKey,
+        value: SharedString,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        if let Some(input) = self.multis.get(&key) {
+            input.update(cx, |state, cx| state.set_value(value, window, cx));
+        } else {
+            self.singles[&key].update(cx, |state, cx| state.set_value(value, window, cx));
+        }
+    }
+
+    pub(crate) fn focus(&self, key: InputKey, window: &mut Window, cx: &mut App) {
+        if let Some(input) = self.multis.get(&key) {
+            input.update(cx, |state, cx| state.focus(window, cx));
+        } else {
+            self.singles[&key].update(cx, |state, cx| state.focus(window, cx));
+        }
+    }
+
+    pub(crate) fn render(&self, key: InputKey) -> AnyElement {
+        if let Some(input) = self.multis.get(&key) {
+            Textarea::new(input).into_any_element()
+        } else {
+            Input::new(&self.singles[&key]).into_any_element()
+        }
+    }
+
+    pub(crate) fn subscribe<V: 'static>(
+        &self,
+        key: InputKey,
+        cx: &mut Context<V>,
+        f: impl Fn(&mut V, &InputEvent, &mut Context<V>) + 'static,
+    ) -> Subscription {
+        if let Some(input) = self.multis.get(&key) {
+            cx.subscribe(input, move |this, _, event, cx| f(this, event, cx))
+        } else {
+            cx.subscribe(&self.singles[&key], move |this, _, event, cx| {
+                f(this, event, cx)
+            })
+        }
     }
 
     pub(crate) fn update_placeholders<V: 'static>(
@@ -402,9 +519,15 @@ impl AppInputs {
     ) {
         for key in InputKey::ALL {
             let (placeholder, _, _) = key.spec(ui_lang);
-            self[key].update(cx, |input, cx| {
-                input.set_placeholder(placeholder, window, cx)
-            });
+            if let Some(input) = self.multis.get(&key) {
+                input.update(cx, |input, cx| {
+                    input.set_placeholder(placeholder, window, cx)
+                });
+            } else {
+                self.singles[&key].update(cx, |input, cx| {
+                    input.set_placeholder(placeholder, window, cx)
+                });
+            }
         }
     }
 }
@@ -413,6 +536,6 @@ impl Index<InputKey> for AppInputs {
     type Output = Entity<InputState>;
 
     fn index(&self, key: InputKey) -> &Self::Output {
-        &self.0[&key]
+        &self.singles[&key]
     }
 }

@@ -258,6 +258,18 @@ impl AppView {
                 .unwrap_or_else(|| self.media.snapshot.subtitle.clone())
         }
     }
+    fn video_current_original_cue(&self, active: bool) -> Option<&Cue> {
+        if !active
+            || !self.video.captions_enabled
+            || self.media.snapshot.subtitle_is_bitmap
+            || self.video.caption_source != VideoCaptionSource::Transcript
+            || self.video_repeat_blind()
+        {
+            return None;
+        }
+        video_subtitles::active(&self.video.cues, self.media.snapshot.position)
+            .and_then(|index| self.video.cues.get(index))
+    }
     pub(super) fn video_picture(
         &self,
         height: Option<Pixels>,
@@ -294,6 +306,22 @@ impl AppView {
             ui.text("正在等待视频画面…", "Esperando la imagen del vídeo…")
         };
         let active_caption = self.video_active_caption(active);
+        let caption_skill_hint = if active_caption.is_empty() {
+            None
+        } else {
+            self.video_current_original_cue(active).and_then(|cue| {
+                let original = clarora_gpui::annotations::cue_original(cue);
+                if original.trim().is_empty() {
+                    None
+                } else {
+                    self.learning_skill_hint(
+                        &format!("video-player-{}", cue.start.to_bits()),
+                        &original,
+                        cx,
+                    )
+                }
+            })
+        };
         div()
             .relative()
             .w_full()
@@ -370,7 +398,10 @@ impl AppView {
                         .text_size(px(caption_size))
                         .line_height(px(caption_line))
                         .text_center()
-                        .child(active_caption),
+                        .child(active_caption)
+                        .when_some(caption_skill_hint, |v, hint| {
+                            v.child(div().mt_1().flex().justify_center().child(hint))
+                        }),
                 )
             })
             .on_click(cx.listener(|this, event: &ClickEvent, window, cx| {
@@ -387,7 +418,7 @@ impl AppView {
                     return;
                 };
                 cx.stop_propagation();
-                window.focus(&this.focus);
+                window.focus(&this.focus, cx);
                 match event.click_count() {
                     1 => {
                         if this.toggle_pending_video_start() {

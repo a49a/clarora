@@ -1,3 +1,5 @@
+extern crate gpui_kit as gpui;
+pub use gpui_kit::component as gpui_component;
 pub mod ai;
 mod ai_chat;
 pub use ai_chat::extract_error_detail;
@@ -12,6 +14,8 @@ pub mod discover;
 pub mod documents;
 pub mod ebook;
 pub mod language;
+pub mod learning_skill_extract;
+pub mod learning_skills;
 pub mod media;
 pub mod media_stats;
 mod network;

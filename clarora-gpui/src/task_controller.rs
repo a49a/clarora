@@ -75,6 +75,16 @@ pub(super) enum Outcome {
     SpeakingDraftAudio(PathBuf),
     AudioMerged(clarora_gpui::audio_tools::Merged),
     AudioDirectoryImported(clarora_gpui::data::AudioDirectoryImport),
+    LearningSkillSources {
+        request_id: u64,
+        root: PathBuf,
+        result: Result<Vec<clarora_gpui::learning_skill_extract::Source>, String>,
+    },
+    LearningSkillDrafts {
+        request_id: u64,
+        root: PathBuf,
+        result: Result<Vec<clarora_gpui::learning_skills::Skill>, String>,
+    },
 }
 pub(super) enum TaskUpdate {
     SubtitleProgress(String),
@@ -285,7 +295,12 @@ impl AppView {
                     let failed = result.is_err()
                         || batch_partial
                         || matches!(&result, Ok(Outcome::Issue(_)))
-                        || matches!(&result, Ok(Outcome::BackupFailed(_)));
+                        || matches!(&result, Ok(Outcome::BackupFailed(_)))
+                        || matches!(
+                            &result,
+                            Ok(Outcome::LearningSkillSources { result: Err(_), .. })
+                                | Ok(Outcome::LearningSkillDrafts { result: Err(_), .. })
+                        );
                     let completed_backup = matches!(
                         &result,
                         Ok(Outcome::BackupCreated(..))

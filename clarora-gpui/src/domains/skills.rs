@@ -1,0 +1,84 @@
+//! Learning Skill commands. The library page owns cached state; commands only
+//! update it after explicit user input.
+use super::shell::navigate;
+use super::*;
+
+#[derive(Clone)]
+pub(crate) enum Command {
+    New,
+    Select(String),
+    Edit,
+    CancelEdit,
+    Save,
+    ToggleEnabled,
+    DeletePrompt,
+    DeleteConfirm,
+    OpenMarkdown,
+    Open(String),
+    StartMaterials,
+    StartChat(usize),
+    SourceKindFilter(Option<String>),
+    SourceCategory(String),
+    SourceClearSelected,
+    SourceToggleUnextracted(bool),
+    ConfirmSources,
+    PreviewSelect(usize),
+    PreviewTarget(String),
+    PreviewEdit,
+    ConfirmGeneration,
+    ConfirmAllGeneration,
+    CloseGeneration,
+    ToggleEnabledById(String),
+}
+
+impl Command {
+    pub(super) fn effects(&self, _app: &AppView) -> Effects {
+        Effects::default()
+    }
+
+    pub(super) fn execute(
+        self,
+        app: &mut AppView,
+        window: &mut Window,
+        cx: &mut Context<AppView>,
+    ) -> Result<()> {
+        match self {
+            Command::New => app.learning_skill_new(window, cx),
+            Command::Select(id) => app.learning_skill_select(&id, window, cx),
+            Command::Edit => app.learning_skill_edit(window, cx),
+            Command::CancelEdit => app.learning_skill_cancel_edit(cx),
+            Command::Save => app.learning_skill_save(window, cx)?,
+            Command::ToggleEnabled => app.learning_skill_toggle_enabled(cx)?,
+            Command::DeletePrompt => app.learning_skill_delete_prompt(cx),
+            Command::DeleteConfirm => app.learning_skill_delete(cx)?,
+            Command::OpenMarkdown => app.learning_skill_open_markdown(cx)?,
+            Command::Open(id) => {
+                navigate(app, "skills".into(), true, window, cx)?;
+                app.learning_skill_select(&id, window, cx);
+            }
+            Command::StartMaterials => app.learning_skill_generation_start_materials(cx),
+            Command::StartChat(index) => app.learning_skill_generation_start_chat(index, cx)?,
+            Command::SourceKindFilter(tag) => {
+                app.learning_skill_generation_set_kind_filter(tag.as_deref(), cx)
+            }
+            Command::SourceCategory(tag) => app.learning_skill_generation_select_category(&tag, cx),
+            Command::SourceClearSelected => app.learning_skill_generation_clear_selected(cx),
+            Command::SourceToggleUnextracted(only) => {
+                app.learning_skill_generation_set_only_unextracted(only, cx)
+            }
+            Command::ConfirmSources => app.learning_skill_generation_confirm_sources(cx)?,
+            Command::PreviewSelect(index) => app.learning_skill_generation_select_draft(index, cx),
+            Command::PreviewTarget(id) => {
+                app.learning_skill_generation_select_target((!id.is_empty()).then_some(id), cx)
+            }
+            Command::PreviewEdit => app.learning_skill_generation_edit(window, cx)?,
+            Command::ConfirmGeneration => app.learning_skill_generation_confirm(window, cx)?,
+            Command::ConfirmAllGeneration => {
+                app.learning_skill_generation_confirm_all(window, cx)?
+            }
+            Command::CloseGeneration => app.learning_skill_generation_close(cx),
+            Command::ToggleEnabledById(id) => app.learning_skill_toggle_enabled_by_id(&id, cx)?,
+        }
+        Ok(())
+    }
+}
