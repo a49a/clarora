@@ -2,6 +2,43 @@
 use crate::app_state::PART_ROW_HEIGHT;
 use crate::*;
 
+/// Cached container for the heavy video study sidebar (subtitle list with
+/// hundreds of word cells, toolbar, collection, and episode list). Caching it
+/// with GPUI `Entity::cached` lets 30-60 FPS `VideoFrameSurface` ticks reuse
+/// its GPU scene in sub-millisecond time without re-running Taffy/CoreText.
+pub(crate) struct VideoStudyPanel {
+    app: WeakEntity<AppView>,
+}
+
+impl VideoStudyPanel {
+    pub(crate) fn new(app: WeakEntity<AppView>) -> Self {
+        Self { app }
+    }
+}
+
+impl Render for VideoStudyPanel {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let Some(app) = self.app.upgrade() else {
+            return div().size_full().into_any_element();
+        };
+        let body = app.update(cx, |this, cx| {
+            this.subtitle_text
+                .borrow_mut()
+                .begin_surface(subtitle_text_ui::Surface::Video);
+            this.video_study_panel_content(window, cx)
+        });
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .overflow_hidden()
+            .on_mouse_move(cx.listener(|_, _, _, cx| cx.notify()))
+            .on_scroll(cx.listener(|_, _, _, cx| cx.notify()))
+            .child(body)
+            .into_any_element()
+    }
+}
+
 impl AppView {
     pub(crate) fn video_page_view(
         &mut self,
@@ -94,7 +131,11 @@ impl AppView {
                             )
                         },
                     )
-                    .child(
+                    .child({
+                        let mut title_counts = std::collections::HashMap::<&str, usize>::new();
+                        for item in &self.video.collection.items {
+                            *title_counts.entry(item.title.as_str()).or_insert(0) += 1;
+                        }
                         self.player_menu(
                             "video-collection-picker",
                             format!(
@@ -108,13 +149,7 @@ impl AppView {
                                 .iter()
                                 .map(|v| {
                                     (
-                                        if self
-                                            .video
-                                            .collection
-                                            .items
-                                            .iter()
-                                            .filter(|other| other.title == v.title)
-                                            .count()
+                                        if title_counts.get(v.title.as_str()).copied().unwrap_or(0)
                                             > 1
                                         {
                                             format!(
@@ -132,13 +167,13 @@ impl AppView {
                                         Action::VideoSelect(v.id.clone()),
                                         self.video.collection.selected.as_ref() == Some(&v.id),
                                         self.tasks.foreground.is_running()
-                                            || (v.playable_path().is_none() && v.series.is_none()),
+                                            || !self.video.is_playable_cached(v),
                                     )
                                 })
                                 .collect(),
                             cx,
-                        ),
-                    )
+                        )
+                    })
                     .child(self.button(
                         "video-more",
                         if self.video.tools_open {
@@ -152,6 +187,143 @@ impl AppView {
             );
         stage = stage.child(self.video_picture(Some(px(picture_height)), cx));
         stage = stage.child(self.transport(cx));
+        let study_style = if stacked {
+            gpui::StyleRefinement::default().w_full().h(px(480.))
+        } else {
+            gpui::StyleRefinement::default()
+                .w(px(side_width))
+                .h(px(board_height))
+                .flex_shrink_0()
+        };
+        let study = self.video_study_panel.clone().cached(study_style);
+        let divider = div()
+            .id("video-panel-resize")
+            .w(px(12.))
+            .h(px(board_height))
+            .flex_shrink_0()
+            .cursor(CursorStyle::ResizeLeftRight)
+            .flex()
+            .justify_center()
+            .items_center()
+            .child(
+                div()
+                    .w(px(3.))
+                    .h(px(40.))
+                    .rounded_full()
+                    .bg(cx.theme().border),
+            )
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, event: &MouseDownEvent, _, _| {
+                    this.video.resize = Some((event.position.x, side_width));
+                }),
+            )
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, _, _, _| this.video.resize = None),
+            )
+            .on_mouse_up_out(
+                MouseButton::Left,
+                cx.listener(|this, _, _, _| this.video.resize = None),
+            );
+        content = content.child(
+            div()
+                .flex()
+                .items_start()
+                .when(stacked, |v| v.flex_col().gap_3())
+                .child(stage)
+                .when(!stacked, |v| v.child(divider))
+                .child(study),
+        );
+        if self.video.tools_open {
+            content = content.child(
+                self.button(
+                    "video-export-srt",
+                    ui.text("导出 SRT", "Exportar SRT"),
+                    Action::VideoSubtitleExport,
+                    cx,
+                )
+                .disabled(self.video.cues.is_empty()),
+            );
+            let mut tracks = div()
+                .flex()
+                .flex_col()
+                .gap_2()
+                .child(ui.text(
+                    "字幕轨道 · 主字幕 / 第二字幕",
+                    "Pistas de subtítulos · Principal y secundaria",
+                ))
+                .child(
+                    self.surface_menu(
+                        "video-external-sub",
+                        self.ui_lang
+                            .text("加载外部字幕", "Cargar subtítulos externos")
+                            .into(),
+                        self.subtitle_import_options(true)
+                            .into_iter()
+                            .map(|(label, action)| {
+                                (label, action, false, self.tasks.video_job.is_some())
+                            })
+                            .collect(),
+                        cx,
+                    ),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .gap_2()
+                        .child(self.button(
+                            "sub-off",
+                            ui.text("关闭主字幕", "Ocultar subtítulos principales"),
+                            Action::Subtitle(0, false),
+                            cx,
+                        ))
+                        .child(self.button(
+                            "secondary-off",
+                            ui.text("关闭第二字幕", "Ocultar subtítulos secundarios"),
+                            Action::Subtitle(0, true),
+                            cx,
+                        )),
+                );
+            for track in &self.media.snapshot.tracks {
+                if track["type"] == "sub" {
+                    let key = track["id"].as_i64().unwrap_or(0);
+                    let label = track["title"]
+                        .as_str()
+                        .or(track["lang"].as_str())
+                        .unwrap_or(ui.text("字幕", "Subtítulos"));
+                    tracks = tracks.child(
+                        div()
+                            .flex()
+                            .gap_2()
+                            .child(self.button(
+                                format!("sub-{key}"),
+                                format!("{} {label}", ui.text("主：", "Principal:")),
+                                Action::Subtitle(key, false),
+                                cx,
+                            ))
+                            .child(self.button(
+                                format!("secondary-{key}"),
+                                format!("{} {label}", ui.text("副：", "Secundaria:")),
+                                Action::Subtitle(key, true),
+                                cx,
+                            )),
+                    );
+                }
+            }
+            content = content
+                .child(tracks)
+                .child(self.study_clip_editor_fields(false, "Texto del fragmento"));
+        }
+        content
+    }
+
+    pub(crate) fn video_study_panel_content(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let ui = self.ui_lang;
         let count = self.video.series.as_ref().map_or(0, |s| s.parts.len());
         let tabs = div()
             .flex()
@@ -194,6 +366,7 @@ impl AppView {
                 }),
             );
         let mut study = div()
+            .size_full()
             .flex()
             .flex_col()
             .overflow_hidden()
@@ -201,10 +374,6 @@ impl AppView {
             .border_1()
             .border_color(cx.theme().border)
             .bg(cx.theme().background)
-            .when(stacked, |v| v.w_full().h(px(480.)))
-            .when(!stacked, |v| {
-                v.w(px(side_width)).h(px(board_height)).flex_shrink_0()
-            })
             .child(tabs);
         match self.video.tab {
             3 => {
@@ -220,13 +389,9 @@ impl AppView {
                                 let Some(cue) = this.video.cues.get(i) else {
                                     return div().into_any_element();
                                 };
-                                let active = Some(i)
-                                    == video_subtitles::active(
-                                        &this.video.cues,
-                                        this.media.snapshot.position,
-                                    );
+                                let active = Some(i) == this.video.active;
                                 let saved = this.saved_at(false, cue.start, cue.end);
-                                let (cue_front, _) =
+                                let (cue_front, cue_translation) =
                                     subtitles::languages(std::slice::from_ref(cue));
                                 div()
                                     .id(("video-cue", i))
@@ -278,10 +443,9 @@ impl AppView {
                                                             .child(ui.text("盲听 · 本句字幕暂时隐藏", "Escucha sin subtítulos · Frase oculta"))
                                                             .into_any_element()
                                                     } else {
-                                                        let (_,translation)=subtitles::languages(std::slice::from_ref(cue));
                                                         div().flex().flex_col().gap_1()
                                                             .child(this.video_cue_text(i,cue,14.,cx))
-                                                            .when(!translation.is_empty(),|v|v.child(div().text_sm().text_color(cx.theme().muted_foreground).child(this.subtitle_fragment(subtitle_text_ui::Surface::Video,i,None,cx))))
+                                                            .when(!cue_translation.is_empty(),|v|v.child(div().text_sm().text_color(cx.theme().muted_foreground).child(this.subtitle_fragment(subtitle_text_ui::Surface::Video,i,None,cx))))
                                                             .into_any_element()
                                                     }
                                                 },
@@ -535,8 +699,9 @@ impl AppView {
                                                             )
                                                             .unwrap_or_default();
                                                         let starred =
-                                                            clarora_gpui::video_stars::is_starred(
-                                                                &this.lib, &star_key,
+                                                            clarora_gpui::video_stars::is_starred_in(
+                                                                &this.video.starred_keys,
+                                                                &star_key,
                                                             );
                                                         div()
                                                             .id(("bili-part-star", i))
@@ -675,125 +840,6 @@ impl AppView {
             }
             _ => {}
         }
-        let divider = div()
-            .id("video-panel-resize")
-            .w(px(12.))
-            .h(px(board_height))
-            .flex_shrink_0()
-            .cursor(CursorStyle::ResizeLeftRight)
-            .flex()
-            .justify_center()
-            .items_center()
-            .child(
-                div()
-                    .w(px(3.))
-                    .h(px(40.))
-                    .rounded_full()
-                    .bg(cx.theme().border),
-            )
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(move |this, event: &MouseDownEvent, _, _| {
-                    this.video.resize = Some((event.position.x, side_width));
-                }),
-            )
-            .on_mouse_up(
-                MouseButton::Left,
-                cx.listener(|this, _, _, _| this.video.resize = None),
-            )
-            .on_mouse_up_out(
-                MouseButton::Left,
-                cx.listener(|this, _, _, _| this.video.resize = None),
-            );
-        content = content.child(
-            div()
-                .flex()
-                .items_start()
-                .when(stacked, |v| v.flex_col().gap_3())
-                .child(stage)
-                .when(!stacked, |v| v.child(divider))
-                .child(study),
-        );
-        if self.video.tools_open {
-            content = content.child(
-                self.button(
-                    "video-export-srt",
-                    ui.text("导出 SRT", "Exportar SRT"),
-                    Action::VideoSubtitleExport,
-                    cx,
-                )
-                .disabled(self.video.cues.is_empty()),
-            );
-            let mut tracks = div()
-                .flex()
-                .flex_col()
-                .gap_2()
-                .child(ui.text(
-                    "字幕轨道 · 主字幕 / 第二字幕",
-                    "Pistas de subtítulos · Principal y secundaria",
-                ))
-                .child(
-                    self.surface_menu(
-                        "video-external-sub",
-                        self.ui_lang
-                            .text("加载外部字幕", "Cargar subtítulos externos")
-                            .into(),
-                        self.subtitle_import_options(true)
-                            .into_iter()
-                            .map(|(label, action)| {
-                                (label, action, false, self.tasks.video_job.is_some())
-                            })
-                            .collect(),
-                        cx,
-                    ),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .gap_2()
-                        .child(self.button(
-                            "sub-off",
-                            ui.text("关闭主字幕", "Ocultar subtítulos principales"),
-                            Action::Subtitle(0, false),
-                            cx,
-                        ))
-                        .child(self.button(
-                            "secondary-off",
-                            ui.text("关闭第二字幕", "Ocultar subtítulos secundarios"),
-                            Action::Subtitle(0, true),
-                            cx,
-                        )),
-                );
-            for track in &self.media.snapshot.tracks {
-                if track["type"] == "sub" {
-                    let key = track["id"].as_i64().unwrap_or(0);
-                    let label = track["title"]
-                        .as_str()
-                        .or(track["lang"].as_str())
-                        .unwrap_or(ui.text("字幕", "Subtítulos"));
-                    tracks = tracks.child(
-                        div()
-                            .flex()
-                            .gap_2()
-                            .child(self.button(
-                                format!("sub-{key}"),
-                                format!("{} {label}", ui.text("主：", "Principal:")),
-                                Action::Subtitle(key, false),
-                                cx,
-                            ))
-                            .child(self.button(
-                                format!("secondary-{key}"),
-                                format!("{} {label}", ui.text("副：", "Secundaria:")),
-                                Action::Subtitle(key, true),
-                                cx,
-                            )),
-                    );
-                }
-            }
-            content = content
-                .child(tracks)
-                .child(self.study_clip_editor_fields(false, "Texto del fragmento"));
-        }
-        content
+        study
     }
 }

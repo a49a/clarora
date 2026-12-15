@@ -310,6 +310,17 @@ impl Drop for FrameChanged {
     }
 }
 #[derive(Clone, Default)]
+pub struct FrameSnapshot {
+    pub load_revision: u64,
+    pub path: String,
+    pub frame: Option<Arc<gpui::RenderImage>>,
+    pub frame_revision: u64,
+    pub frame_width: u32,
+    pub frame_height: u32,
+    pub render_stats: RenderStats,
+}
+
+#[derive(Clone, Default)]
 pub struct Playback {
     pub initialized: bool,
     /// Advances only when libmpv confirms a new file has loaded, even for the same path.
@@ -528,6 +539,22 @@ impl Player {
     pub fn snapshot(&self) -> Playback {
         self.state.lock().map(|s| s.clone()).unwrap_or_default()
     }
+    /// Lightweight snapshot for the 30-60 FPS frame-delivery loop so it never
+    /// deep-clones track JSON lists, subtitles, or error strings on the UI thread.
+    pub fn frame_snapshot(&self) -> FrameSnapshot {
+        self.state
+            .lock()
+            .map(|s| FrameSnapshot {
+                load_revision: s.load_revision,
+                path: s.path.clone(),
+                frame: s.frame.clone(),
+                frame_revision: s.frame_revision,
+                frame_width: s.frame_width,
+                frame_height: s.frame_height,
+                render_stats: s.render_stats.clone(),
+            })
+            .unwrap_or_default()
+    }
 }
 impl Default for Player {
     fn default() -> Self {
@@ -644,6 +671,61 @@ fn render_dimensions(target: VideoTarget, source: (u32, u32)) -> Option<(u32, u3
         (sh * scale).floor().max(1.) as u32,
     ))
 }
+/// Set the alpha byte (`pixel[3] = 255`) on every packed 4-byte `bgr0` pixel.
+/// Uses SIMD on aarch64/x86_64 so even unoptimized dev builds sustain 60 FPS at 1080p+.
+fn fill_opaque_alpha(buffer: &mut [u8]) {
+    let mut offset = 0usize;
+    #[cfg(all(target_arch = "aarch64", target_endian = "little"))]
+    unsafe {
+        use std::arch::aarch64::{vdupq_n_u32, vld1q_u32, vorrq_u32, vst1q_u32};
+        let mask = vdupq_n_u32(0xFF00_0000);
+        let len = buffer.len();
+        let ptr = buffer.as_mut_ptr();
+        while offset + 64 <= len {
+            let p0 = ptr.add(offset) as *mut u32;
+            let p1 = ptr.add(offset + 16) as *mut u32;
+            let p2 = ptr.add(offset + 32) as *mut u32;
+            let p3 = ptr.add(offset + 48) as *mut u32;
+            vst1q_u32(p0, vorrq_u32(vld1q_u32(p0), mask));
+            vst1q_u32(p1, vorrq_u32(vld1q_u32(p1), mask));
+            vst1q_u32(p2, vorrq_u32(vld1q_u32(p2), mask));
+            vst1q_u32(p3, vorrq_u32(vld1q_u32(p3), mask));
+            offset += 64;
+        }
+        while offset + 16 <= len {
+            let p = ptr.add(offset) as *mut u32;
+            vst1q_u32(p, vorrq_u32(vld1q_u32(p), mask));
+            offset += 16;
+        }
+    }
+    #[cfg(all(target_arch = "x86_64", target_endian = "little"))]
+    unsafe {
+        use std::arch::x86_64::{_mm_loadu_si128, _mm_or_si128, _mm_set1_epi32, _mm_storeu_si128};
+        let mask = _mm_set1_epi32(0xFF00_0000_u32 as i32);
+        let len = buffer.len();
+        let ptr = buffer.as_mut_ptr();
+        while offset + 64 <= len {
+            let p0 = ptr.add(offset) as *mut _;
+            let p1 = ptr.add(offset + 16) as *mut _;
+            let p2 = ptr.add(offset + 32) as *mut _;
+            let p3 = ptr.add(offset + 48) as *mut _;
+            _mm_storeu_si128(p0, _mm_or_si128(_mm_loadu_si128(p0), mask));
+            _mm_storeu_si128(p1, _mm_or_si128(_mm_loadu_si128(p1), mask));
+            _mm_storeu_si128(p2, _mm_or_si128(_mm_loadu_si128(p2), mask));
+            _mm_storeu_si128(p3, _mm_or_si128(_mm_loadu_si128(p3), mask));
+            offset += 64;
+        }
+        while offset + 16 <= len {
+            let p = ptr.add(offset) as *mut _;
+            _mm_storeu_si128(p, _mm_or_si128(_mm_loadu_si128(p), mask));
+            offset += 16;
+        }
+    }
+    for pixel in buffer[offset..].chunks_exact_mut(4) {
+        pixel[3] = 255;
+    }
+}
+
 struct RenderWorker {
     signal: Arc<RenderSignal>,
     thread: Option<thread::JoinHandle<()>>,
@@ -758,9 +840,10 @@ impl RenderWorker {
                         let mut dimensions = [width as i32, height as i32];
                         let mut stride = width as usize * 4;
                         let mut block = 0i32;
-                        // Write directly into the immutable image's eventual owner.
-                        // There is no scratch-frame -> image full-frame copy.
-                        let mut buffer = vec![0u8; stride * height as usize];
+                        // Write directly into the immutable image's eventual owner
+                        // without zero-filling 8-15 MiB that libmpv immediately overwrites.
+                        let byte_len = stride * height as usize;
+                        let mut buffer: Vec<u8> = Vec::with_capacity(byte_len);
                         ensure!(
                             (buffer.as_ptr() as usize).is_multiple_of(4),
                             "视频帧像素未对齐"
@@ -793,11 +876,12 @@ impl RenderWorker {
                         ];
                         let status = (api.render)(render, params.as_mut_ptr());
                         ensure!(status >= 0, "视频帧渲染失败 ({status})");
+                        // Safety: MPV_RENDER_PARAM_SW_POINTER overwrites all `stride * height`
+                        // bytes on success, and `fill_opaque_alpha` sets every 4th padding byte.
+                        buffer.set_len(byte_len);
                         // libmpv's bgr0 padding byte is undefined. The GPUI
                         // video surface is opaque, including any letterboxing.
-                        for pixel in buffer.chunks_exact_mut(4) {
-                            pixel[3] = 255;
-                        }
+                        fill_opaque_alpha(&mut buffer);
                         let image = image::RgbaImage::from_raw(width, height, buffer)
                             .context("视频帧大小")?;
                         let image =
@@ -1090,7 +1174,17 @@ fn worker(
             ("vo", "libmpv"),
             ("hwdec", "auto-copy"),
             ("hwdec-software-fallback", "yes"),
-            ("profile", "sw-fast"),
+            // Keep sharp Lanczos scaling with zimg SIMD fast path enabled
+            // (instead of `profile=sw-fast`, which forces blurry bilinear scaling).
+            ("sws-scaler", "lanczos"),
+            ("sws-fast", "no"),
+            ("zimg-scaler", "lanczos"),
+            ("zimg-dither", "ordered"),
+            ("zimg-fast", "yes"),
+            // Paired with MPV_RENDER_PARAM_BLOCK_FOR_TARGET_TIME = 0 so libmpv
+            // wakes RenderWorker at the target display timestamp instead of up
+            // to 50 ms early.
+            ("video-timing-offset", "0"),
             ("terminal", "no"),
             ("idle", "yes"),
             ("keep-open", "yes"),

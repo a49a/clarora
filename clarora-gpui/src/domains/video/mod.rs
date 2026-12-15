@@ -489,6 +489,11 @@ impl Command {
 
             Command::VideoStar(key) => {
                 let starred = clarora_gpui::video_stars::toggle(&app.lib, &key)?;
+                if starred {
+                    app.video.starred_keys.insert(key);
+                } else {
+                    app.video.starred_keys.remove(&key);
+                }
                 app.refresh();
                 app.report_status(
                     FeedbackKind::Info,

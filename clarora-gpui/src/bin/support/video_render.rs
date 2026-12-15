@@ -122,6 +122,23 @@ pub fn run(lib: &Library, results: &mut Vec<Value>) -> Result<()> {
         |s| s.paused && s.frame_width == 1920 && s.frame_height == 1080,
     )?;
     save(&root.join("1080p.png"), &full)?;
+    let frame_snap = player.frame_snapshot();
+    let full_now = player.snapshot();
+    ensure!(
+        frame_snap.frame_width == full_now.frame_width
+            && frame_snap.frame_height == full_now.frame_height
+            && frame_snap.load_revision == full_now.load_revision
+            && frame_snap.path == full_now.path
+            && frame_snap.frame_revision >= full.frame_revision
+            && frame_snap.frame.is_some(),
+        "lightweight frame_snapshot diverged from Playback snapshot (frame_snap={}x{} rev={}, full_now={}x{} rev={})",
+        frame_snap.frame_width,
+        frame_snap.frame_height,
+        frame_snap.frame_revision,
+        full_now.frame_width,
+        full_now.frame_height,
+        full_now.frame_revision,
+    );
     let held = full.frame.clone().unwrap();
     let held_bytes = held.as_bytes(0).unwrap().to_vec();
     let events = player.frame_events();

@@ -34,7 +34,7 @@ impl AppView {
             self.audio.waveform_rx = None;
             cx.notify();
         }
-        let playback_changed = self.media.poll();
+        let poll_delta = self.media.poll();
         let card_playback_changed = self.poll_card_playback();
         // Windows shutdown/restart does not always run the normal close hook.
         // Checkpoint the current media position periodically so at most a few
@@ -58,10 +58,12 @@ impl AppView {
                 }
             }
         }
+        let mut video_active_changed = false;
         if self.page == "video" {
-            let active = video_subtitles::active(&self.video.cues, self.media.snapshot.position);
+            let active = self.video.active_at(self.media.snapshot.position);
             if active != self.video.active {
                 self.video.active = active;
+                video_active_changed = true;
                 if self.video.follow
                     && !self.has_subtitle_selection()
                     && let Some(i) = active
@@ -70,6 +72,37 @@ impl AppView {
                 }
             }
         }
+        let playback_changed = match poll_delta {
+            app_state::PollDelta::Unchanged => video_active_changed,
+            app_state::PollDelta::Full => {
+                self.video.last_ui_position = self.media.snapshot.position;
+                true
+            }
+            app_state::PollDelta::PositionOnly => {
+                if self.page == "video"
+                    && !video_active_changed
+                    && !self.video.seek_dragging
+                    && self.media.session.mode == PlaybackMode::Normal
+                    && self.media.session.video_sentence().is_none()
+                {
+                    let pos = self.media.snapshot.position;
+                    let dur = self.media.snapshot.duration;
+                    let step = (dur / 400.0).clamp(0.25, 1.0);
+                    let ui_position_changed = !self.video.last_ui_position.is_finite()
+                        || (pos - self.video.last_ui_position).abs() >= step
+                        || pos.floor() as i64 != self.video.last_ui_position.floor() as i64;
+                    if ui_position_changed {
+                        self.video.last_ui_position = pos;
+                        true
+                    } else {
+                        false
+                    }
+                } else {
+                    self.video.last_ui_position = self.media.snapshot.position;
+                    true
+                }
+            }
+        };
         let mut blind_changed = false;
         if self.audio.blind.enabled {
             if let Some((started, audio, target)) = self.audio.blind_pending.clone() {

@@ -3,7 +3,7 @@
 mod flashcard;
 mod media_study_panel;
 mod ocr;
-mod video_page;
+pub(crate) mod video_page;
 
 /// Clamp a chip label so one long saved name cannot push a 340px settings
 /// column past its width. CJK characters count as two columns.

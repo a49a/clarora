@@ -229,7 +229,7 @@ impl AppView {
         let Some(key) = self.video_current_star_key() else {
             return div().into_any_element();
         };
-        let starred = clarora_gpui::video_stars::is_starred(&self.lib, &key);
+        let starred = clarora_gpui::video_stars::is_starred_in(&self.video.starred_keys, &key);
         let star = design::star_accent(cx);
         self.button(
             "video-current-star",
@@ -365,12 +365,12 @@ impl AppView {
         for video in self.video.collection.items.iter().filter(|video| {
             video_library::matches_group(video, &filter)
                 && (!self.video.star_only
-                    || clarora_gpui::video_stars::video_starred(&self.lib, video))
+                    || clarora_gpui::video_stars::video_starred_in(&self.video.starred_keys, video))
         }) {
             shown += 1;
             let key = video.id.clone();
             let selected = self.video.collection.selected.as_ref() == Some(&key);
-            let missing = video.playable_path().is_none();
+            let missing = !self.video.is_playable_cached(video);
             let can_download = video.can_download();
             let resume = self.resume_state(video);
             let primary = if missing && can_download {
@@ -577,7 +577,10 @@ impl AppView {
                             .child(path_label),
                     )
                     .child(if let Some(series) = &video.series {
-                        let starred = clarora_gpui::video_stars::starred_parts(&self.lib, series);
+                        let starred = clarora_gpui::video_stars::starred_parts_in(
+                            &self.video.starred_keys,
+                            series,
+                        );
                         div()
                             .text_xs()
                             .text_color(if starred > 0 {
@@ -599,7 +602,10 @@ impl AppView {
                             })
                     } else {
                         let key = clarora_gpui::video_stars::video_key(video);
-                        let starred = clarora_gpui::video_stars::is_starred(&self.lib, &key);
+                        let starred = clarora_gpui::video_stars::is_starred_in(
+                            &self.video.starred_keys,
+                            &key,
+                        );
                         let star = design::star_accent(cx);
                         div().child(
                             self.button(
@@ -689,12 +695,9 @@ impl AppView {
             );
         }
         if self.video.star_only
-            && self
-                .video
-                .collection
-                .items
-                .iter()
-                .all(|video| !clarora_gpui::video_stars::video_starred(&self.lib, video))
+            && self.video.collection.items.iter().all(|video| {
+                !clarora_gpui::video_stars::video_starred_in(&self.video.starred_keys, video)
+            })
         {
             return div()
                 .p_5()

@@ -107,7 +107,10 @@ impl AppView {
             .filter(|video| {
                 video_library::matches_group(video, &self.video.group)
                     && (!self.video.star_only
-                        || clarora_gpui::video_stars::video_starred(&self.lib, video))
+                        || clarora_gpui::video_stars::video_starred_in(
+                            &self.video.starred_keys,
+                            video,
+                        ))
             })
             .collect();
         let current_index = self
@@ -1268,7 +1271,7 @@ impl AppView {
             .session
             .video_sentence()
             .map(|session| session.index)
-            .or_else(|| video_subtitles::active(&self.video.cues, self.media.snapshot.position))
+            .or_else(|| self.video.active_at(self.media.snapshot.position))
             .filter(|index| self.video.cues.get(*index).is_some())
     }
     /// True while a 4/6-play sentence request is in its no-subtitle half.

@@ -269,6 +269,9 @@ struct AppView {
     speaking: speaking_ui::SpeakingLibrary,
     timer_chimes: timer_chimes::Chimes,
     rendered_images: clarora_gpui::render_images::RenderedImages,
+    video_frame_surface: Entity<video_player_ui::VideoFrameSurface>,
+    video_study_panel: Entity<ui::video_page::VideoStudyPanel>,
+    last_synced_video_frame_id: Option<gpui::ImageId>,
     timer: focus_timer::Timer,
     timer_seconds: u64,
     timer_retry: Option<Instant>,
@@ -334,6 +337,10 @@ impl AppView {
             // Leaving the app while a flashcard is open must keep the place.
             let _ = this.save_flashcard_position();
             this.rendered_images.clear(cx);
+            this.last_synced_video_frame_id = None;
+            this.video_frame_surface.update(cx, |surface, cx| {
+                surface.clear(cx);
+            });
         })
         .detach();
         let ui_lang = UiLang::from_library(&lib);
@@ -386,7 +393,7 @@ impl AppView {
             card_playback: Default::default(),
             card_play_mode,
             position_checkpoint: Instant::now(),
-            video: app_state::VideoState::new(cx),
+            video: app_state::VideoState::new(&lib, cx),
             video_progress,
             audio: app_state::AudioState::new(&lib),
             card_notes: app_state::CardNotesState::default(),
@@ -395,6 +402,12 @@ impl AppView {
             sentences: Default::default(),
             timer_chimes: timer_chimes::Chimes::new(lib.root.join("cache/timer-chimes")),
             rendered_images: Default::default(),
+            video_frame_surface: cx.new(|_| video_player_ui::VideoFrameSurface::new()),
+            video_study_panel: {
+                let app = cx.entity().downgrade();
+                cx.new(|_| ui::video_page::VideoStudyPanel::new(app))
+            },
+            last_synced_video_frame_id: None,
             tts: app_state::TtsState::new(&lib),
             review_loop: lib
                 .setting("review_loop")
@@ -484,17 +497,30 @@ impl AppView {
                             if !std::sync::Arc::ptr_eq(&source, &this.media.player.state) {
                                 return;
                             }
-                            let snapshot = this.media.player.snapshot();
-                            if !this.media.matches_snapshot(&snapshot) {
+                            let snapshot = this.media.player.frame_snapshot();
+                            if !this
+                                .media
+                                .matches_media(&snapshot.path, snapshot.load_revision)
+                            {
                                 return;
                             }
+                            let had_frame = this.media.snapshot.frame.is_some();
+                            let has_frame = snapshot.frame.is_some();
                             this.media.snapshot.frame = snapshot.frame;
                             this.media.snapshot.frame_revision = snapshot.frame_revision;
                             this.media.snapshot.frame_width = snapshot.frame_width;
                             this.media.snapshot.frame_height = snapshot.frame_height;
                             this.media.snapshot.render_stats = snapshot.render_stats;
                             if this.video_frame_path().is_some() {
-                                cx.notify();
+                                let next_frame = this.media.snapshot.frame.clone();
+                                this.last_synced_video_frame_id =
+                                    next_frame.as_ref().map(|frame| frame.id);
+                                this.video_frame_surface.update(cx, |surface, cx| {
+                                    surface.set_frame(next_frame, true, cx);
+                                });
+                                if had_frame != has_frame {
+                                    cx.notify();
+                                }
                             }
                         })
                         .is_err()

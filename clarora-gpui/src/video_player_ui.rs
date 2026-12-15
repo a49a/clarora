@@ -2,6 +2,64 @@
 use super::*;
 use clarora_gpui::media::SEEK_STEP;
 
+pub(super) struct VideoFrameSurface {
+    frame: Option<std::sync::Arc<RenderImage>>,
+    rendered: clarora_gpui::render_images::RenderedImages,
+}
+
+impl VideoFrameSurface {
+    pub(super) fn new() -> Self {
+        Self {
+            frame: None,
+            rendered: Default::default(),
+        }
+    }
+
+    pub(super) fn set_frame(
+        &mut self,
+        frame: Option<std::sync::Arc<RenderImage>>,
+        notify: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let same = match (&self.frame, &frame) {
+            (Some(a), Some(b)) => a.id == b.id,
+            (None, None) => true,
+            _ => false,
+        };
+        if same {
+            return;
+        }
+        self.frame = frame;
+        if notify {
+            cx.notify();
+        }
+    }
+
+    pub(super) fn clear(&mut self, cx: &mut Context<Self>) {
+        self.frame = None;
+        self.rendered.clear(cx);
+    }
+}
+
+impl Render for VideoFrameSurface {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.rendered.retain(self.frame.clone(), window, cx);
+        div().absolute().top_0().left_0().size_full().when_some(
+            self.frame.clone(),
+            |view, image| {
+                view.child(
+                    img(image)
+                        .absolute()
+                        .top_0()
+                        .left_0()
+                        .size_full()
+                        .object_fit(ObjectFit::Contain),
+                )
+            },
+        )
+    }
+}
+
 impl AppView {
     pub(super) fn video_timeline(&self, cx: &Context<Self>) -> impl IntoElement {
         let bounds = std::rc::Rc::new(std::cell::Cell::new(Bounds::<Pixels>::default()));
@@ -252,8 +310,10 @@ impl AppView {
         } else if self.video.caption_source == VideoCaptionSource::Track {
             self.media.snapshot.subtitle.clone()
         } else {
-            video_subtitles::active(&self.video.cues, self.media.snapshot.position)
-                .map(|i| self.video.cues[i].text.clone())
+            self.video
+                .active
+                .and_then(|i| self.video.cues.get(i))
+                .map(|cue| cue.text.clone())
                 .filter(|text| !text.is_empty())
                 .unwrap_or_else(|| self.media.snapshot.subtitle.clone())
         }
@@ -267,7 +327,8 @@ impl AppView {
         {
             return None;
         }
-        video_subtitles::active(&self.video.cues, self.media.snapshot.position)
+        self.video
+            .active
             .and_then(|index| self.video.cues.get(index))
     }
     pub(super) fn video_picture(
@@ -332,19 +393,10 @@ impl AppView {
             .overflow_hidden()
             .bg(rgb(0x090e0c))
             .child(self.video_viewport_probe(cx))
-            .when_some(frame.clone(), |v, image| {
-                // Keep the intrinsic image ratio out of the flex flow. The
-                // decoder frame must fit entirely inside the available viewport.
-                v.child(
-                    img(image)
-                        .absolute()
-                        .top_0()
-                        .left_0()
-                        .w_full()
-                        .when_some(height, |image, height| image.h(height))
-                        .when(height.is_none(), |image| image.h_full())
-                        .object_fit(ObjectFit::Contain),
-                )
+            .when(frame.is_some(), |v| {
+                // Dedicated lightweight entity owns per-frame image painting so
+                // 30-60 FPS decoded video frames never rebuild the full AppView tree.
+                v.child(self.video_frame_surface.clone())
             })
             .when(frame.is_none(), |v| {
                 v.child(

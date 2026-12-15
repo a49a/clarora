@@ -232,6 +232,12 @@ pub(super) struct VideoState {
     pub(super) series: Option<bilibili::Series>,
     pub(super) auto_next_part: bool,
     pub(super) cues: Vec<Cue>,
+    /// Cached translation presence flags updated in `set_cues`, avoiding
+    /// O(N) full-transcript scans on every render frame of long videos.
+    pub(super) has_zh_translation: bool,
+    pub(super) has_es_translation: bool,
+    /// True when `cues` are ordered by non-decreasing `start` timestamp.
+    pub(super) cues_sorted: bool,
     /// Timeline annotations of the current video MediaInstance.
     pub(super) annotations: Vec<clarora_gpui::annotations::Annotation>,
     /// Instance whose annotations are cached; empty when the video has none.
@@ -282,6 +288,14 @@ pub(super) struct VideoState {
     pub(super) seek_drag_target: Option<(u64, f64)>,
     pub(super) volume_dragging: bool,
     pub(super) collection: video_library::Collection,
+    /// In-memory mirror of `video_starred_v1` so rendering never opens SQLite.
+    pub(super) starred_keys: std::collections::HashSet<String>,
+    /// Short-lived TTL cache for `video.playable_path().is_some()` so rendering
+    /// never runs per-video `fs::metadata` syscalls at 30-60 FPS.
+    pub(super) playable_cache:
+        std::cell::RefCell<(Instant, std::collections::HashMap<PathBuf, bool>)>,
+    /// Last playback position that triggered a video-page UI redraw.
+    pub(super) last_ui_position: f64,
     pub(super) youtube_browser: Option<process::YoutubeBrowser>,
     pub(super) group: String,
     pub(super) progress_key: Option<String>,
@@ -365,6 +379,11 @@ impl VideoState {
         self.transcript_drag_anchor = None;
         self.active = None;
         let empty = cues.is_empty();
+        self.has_zh_translation =
+            subtitles::has_translation(&cues, clarora_gpui::language::TargetLang::Zh);
+        self.has_es_translation =
+            subtitles::has_translation(&cues, clarora_gpui::language::TargetLang::Es);
+        self.cues_sorted = cues.windows(2).all(|w| w[0].start <= w[1].start);
         self.cues = cues;
         self.rebuild_annotation_cues();
         // Subtitles are loaded in a second step after the player opens. Keep a
@@ -441,6 +460,58 @@ impl VideoState {
         }
     }
 
+    pub(super) fn has_translation(&self, target: clarora_gpui::language::TargetLang) -> bool {
+        match target {
+            clarora_gpui::language::TargetLang::Zh => self.has_zh_translation,
+            clarora_gpui::language::TargetLang::Es => self.has_es_translation,
+        }
+    }
+
+    /// Resolve the active cue index at `time`, using an O(1) fast path for
+    /// sequential playback over sorted cues before falling back to `active()`.
+    pub(super) fn active_at(&self, time: f64) -> Option<usize> {
+        if self.cues_sorted
+            && let Some(i) = self.active
+            && let Some(cue) = self.cues.get(i)
+        {
+            if time >= cue.start
+                && time < cue.end
+                && self.cues.get(i + 1).is_none_or(|next| next.start > time)
+            {
+                return Some(i);
+            }
+            if let Some(next) = self.cues.get(i + 1)
+                && time >= next.start
+                && time < next.end
+                && self.cues.get(i + 2).is_none_or(|n2| n2.start > time)
+            {
+                return Some(i + 1);
+            }
+        }
+        video_subtitles::active(&self.cues, time)
+    }
+
+    pub(super) fn refresh_stars(&mut self, lib: &Library) {
+        self.starred_keys = clarora_gpui::video_stars::load(lib);
+    }
+
+    pub(super) fn is_playable_cached(&self, video: &video_library::Video) -> bool {
+        if video.series.is_some() {
+            return true;
+        }
+        let mut cache = self.playable_cache.borrow_mut();
+        if cache.0.elapsed() >= Duration::from_secs(2) {
+            cache.0 = Instant::now();
+            cache.1.clear();
+        }
+        if let Some(&playable) = cache.1.get(&video.path) {
+            return playable;
+        }
+        let playable = video.playable_path().is_some();
+        cache.1.insert(video.path.clone(), playable);
+        playable
+    }
+
     /// Rebuild the cue → annotation maps after cues or annotations change.
     pub(super) fn rebuild_annotation_cues(&mut self) {
         self.annotation_placements =
@@ -454,7 +525,7 @@ impl VideoState {
         self.annotation_cues = by_cue;
     }
 
-    pub(super) fn new(cx: &mut Context<AppView>) -> Self {
+    pub(super) fn new(lib: &Library, cx: &mut Context<AppView>) -> Self {
         Self {
             path: None,
             series: None,
@@ -468,6 +539,9 @@ impl VideoState {
             annotation_subscription: None,
             caption_source: VideoCaptionSource::Transcript,
             transcript: Default::default(),
+            has_zh_translation: false,
+            has_es_translation: false,
+            cues_sorted: true,
             transcript_open: false,
             transcript_paragraphs: std::rc::Rc::new(Vec::new()),
             transcript_revision: 0,
@@ -501,6 +575,12 @@ impl VideoState {
             seek_drag_target: None,
             volume_dragging: false,
             collection: Default::default(),
+            starred_keys: clarora_gpui::video_stars::load(lib),
+            playable_cache: std::cell::RefCell::new((
+                Instant::now(),
+                std::collections::HashMap::new(),
+            )),
+            last_ui_position: f64::NAN,
             youtube_browser: None,
             group: String::new(),
             progress_key: None,
@@ -573,8 +653,15 @@ pub(super) struct PlaybackState {
     pub(super) stats_owner: String,
     pub(super) card_bar_bounds: std::rc::Rc<std::cell::Cell<Bounds<Pixels>>>,
 }
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum PollDelta {
+    Unchanged,
+    PositionOnly,
+    Full,
+}
+
 impl PlaybackState {
-    pub(super) fn poll(&mut self) -> bool {
+    pub(super) fn poll(&mut self) -> PollDelta {
         let snapshot = self.player.snapshot();
         let snapshot = if self.matches_snapshot(&snapshot) {
             snapshot
@@ -590,19 +677,38 @@ impl PlaybackState {
                 ..Playback::default()
             }
         };
-        let changed = clarora_gpui::media::controls_changed(&self.snapshot, &snapshot);
+        let non_position_changed = self.snapshot.initialized != snapshot.initialized
+            || self.snapshot.duration != snapshot.duration
+            || self.snapshot.paused != snapshot.paused
+            || self.snapshot.eof != snapshot.eof
+            || self.snapshot.path != snapshot.path
+            || self.snapshot.subtitle != snapshot.subtitle
+            || self.snapshot.subtitle_is_bitmap != snapshot.subtitle_is_bitmap
+            || self.snapshot.primary_subtitles_visible != snapshot.primary_subtitles_visible
+            || self.snapshot.secondary_subtitles_visible != snapshot.secondary_subtitles_visible
+            || self.snapshot.tracks != snapshot.tracks
+            || self.snapshot.sentence_repeat != snapshot.sentence_repeat
+            || self.snapshot.error != snapshot.error;
+        let position_changed = (self.snapshot.position - snapshot.position).abs() > 0.01;
+        let delta = if non_position_changed {
+            PollDelta::Full
+        } else if position_changed {
+            PollDelta::PositionOnly
+        } else {
+            PollDelta::Unchanged
+        };
         self.snapshot = snapshot;
-        changed
+        delta
     }
     pub(super) fn matches_snapshot(&self, snapshot: &Playback) -> bool {
-        self.session.path.as_ref().is_some_and(|path| {
-            clarora_gpui::video_progress::same_media_path(
-                path,
-                std::path::Path::new(&snapshot.path),
-            )
+        self.matches_media(&snapshot.path, snapshot.load_revision)
+    }
+    pub(super) fn matches_media(&self, path: &str, load_revision: u64) -> bool {
+        self.session.path.as_ref().is_some_and(|session_path| {
+            clarora_gpui::video_progress::same_media_path(session_path, std::path::Path::new(path))
         }) && self
             .load_after
-            .is_none_or(|revision| snapshot.load_revision > revision)
+            .is_none_or(|revision| load_revision > revision)
     }
     pub(super) fn activate(&mut self, owner: PlaybackOwner, path: PathBuf, mode: PlaybackMode) {
         self.player.clear_sentence_repeat();

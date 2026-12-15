@@ -372,8 +372,8 @@ impl AppView {
         let busy = self.tasks.foreground.is_running() || self.tasks.video_job.is_some();
         let no_media = !self.media.session.is_video() || self.media.session.path.is_none();
         let no_cues = self.video.cues.is_empty();
-        let target = clarora_gpui::language::TargetLang::from_library(&self.lib);
-        let has_translation = subtitles::has_translation(&self.video.cues, target);
+        let target = self.settings.target_lang;
+        let has_translation = self.video.has_translation(target);
         let no_english = self.video.transcript.text.is_empty();
         let scope = self
             .video

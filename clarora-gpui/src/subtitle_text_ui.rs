@@ -195,6 +195,17 @@ impl State {
             self.probe_audio_copy = None;
         }
     }
+    pub fn begin_non_video_frame(&mut self) {
+        self.layouts
+            .retain(|fragment| fragment.surface == Surface::Video);
+        #[cfg(debug_assertions)]
+        {
+            self.probe_audio_copy = None;
+        }
+    }
+    pub fn begin_surface(&mut self, surface: Surface) {
+        self.layouts.retain(|fragment| fragment.surface != surface);
+    }
     #[cfg(debug_assertions)]
     pub(super) fn probe_audio_bounds(&self) -> Vec<Bounds<Pixels>> {
         self.layouts

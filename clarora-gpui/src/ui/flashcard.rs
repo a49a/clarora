@@ -1574,22 +1574,10 @@ impl AppView {
                                     this.handle(Action::Play, window, cx);
                                 }))
                                 .child(self.video_viewport_probe(cx))
-                                .when_some(
-                                    self.media
-                                        .snapshot
-                                        .frame
-                                        .clone()
-                                        .filter(|_| self.media.snapshot.path == card.media),
-                                    |view, image| {
-                                        view.child(
-                                            img(image)
-                                                .absolute()
-                                                .top_0()
-                                                .left_0()
-                                                .size_full()
-                                                .object_fit(ObjectFit::Contain),
-                                        )
-                                    },
+                                .when(
+                                    self.media.snapshot.frame.is_some()
+                                        && self.media.snapshot.path == card.media,
+                                    |view| view.child(self.video_frame_surface.clone()),
                                 )
                                 .when(!video_caption.is_empty(), |view| {
                                     let caption_size = f32::from(self.video.subtitle_size);

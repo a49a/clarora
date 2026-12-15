@@ -6,8 +6,15 @@ impl Render for AppView {
         #[cfg(debug_assertions)]
         self.capture_chatgpt_settings_layouts(window, cx);
         let mut images = Vec::new();
-        if self.video_frame_path().is_some() {
-            images.extend(self.media.snapshot.frame.clone());
+        let active_video_frame = self
+            .video_frame_path()
+            .and_then(|_| self.media.snapshot.frame.clone());
+        let active_video_frame_id = active_video_frame.as_ref().map(|frame| frame.id);
+        if active_video_frame_id != self.last_synced_video_frame_id {
+            self.last_synced_video_frame_id = active_video_frame_id;
+            self.video_frame_surface.update(cx, |surface, cx| {
+                surface.set_frame(active_video_frame, false, cx);
+            });
         }
         if self.page == "pdf" {
             if let Some(reading) = &self.reading.ebook_reading {
@@ -28,7 +35,13 @@ impl Render for AppView {
         );
         images.extend(self.focus_note_thumbs.borrow().values().flatten().cloned());
         self.rendered_images.retain(images, window, cx);
-        self.subtitle_text.borrow_mut().begin_frame();
+        if self.page == "video" && !self.video.fullscreen {
+            // VideoStudyPanel is cached across 30-60 FPS video frames and owns
+            // clearing Surface::Video when it actually re-renders.
+            self.subtitle_text.borrow_mut().begin_non_video_frame();
+        } else {
+            self.subtitle_text.borrow_mut().begin_frame();
+        }
         let ui = self.ui_lang;
         let (title, subtitle) = if self.page == "assistant" {
             ("Clarora", "")
@@ -1344,8 +1357,8 @@ impl AppView {
                                                         video_library::matches_group(
                                                             video,
                                                             &self.video.group,
-                                                        ) && clarora_gpui::video_stars::video_starred(
-                                                            &self.lib,
+                                                        ) && clarora_gpui::video_stars::video_starred_in(
+                                                            &self.video.starred_keys,
                                                             video,
                                                         )
                                                     })

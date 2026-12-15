@@ -249,6 +249,7 @@ impl Completed {
                 app.settings.backup_estimate_error = None;
                 context.cancelled = false;
                 app.video.collection = videos;
+                app.video.refresh_stars(&app.lib);
                 if app.video.group != video_library::UNGROUPED
                     && !app.video.collection.has_group(&app.video.group)
                 {
@@ -322,6 +323,7 @@ impl Completed {
                     app.video.series = video.series.clone();
                 }
                 app.video.collection = videos;
+                app.video.refresh_stars(&app.lib);
                 if app
                     .reading
                     .pdf_path
