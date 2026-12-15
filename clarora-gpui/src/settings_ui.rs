@@ -284,10 +284,7 @@ impl AppView {
         media = media.child(
             self.button(
                 "preview-unreferenced-video-cache",
-                ui.text(
-                    "清理未引用的视频缓存",
-                    "Limpiar caché de vídeo sin referencias",
-                ),
+                ui.text("清理未引用的缓存", "Limpiar caché sin referencias"),
                 Action::PreviewUnreferencedVideoCache,
                 cx,
             )

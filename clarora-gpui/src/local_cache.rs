@@ -436,11 +436,24 @@ fn stamp(lib: &Library, path: &Path) -> Result<Stamp> {
     file_stamp(path)
 }
 
+fn subtitle_stamp(lib: &Library, path: &Path) -> Result<Stamp> {
+    managed(lib, path)?;
+    ensure!(
+        path.is_absolute() && is_managed_video_srt(&lib.root.join("media"), path),
+        "字幕缓存路径无效"
+    );
+    regular_file_stamp(path)
+}
+
 fn file_stamp(path: &Path) -> Result<Stamp> {
     ensure!(
         path.is_absolute() && media_extension(path),
         "媒体路径或格式不受支持"
     );
+    regular_file_stamp(path)
+}
+
+fn regular_file_stamp(path: &Path) -> Result<Stamp> {
     let meta = fs::symlink_metadata(path)?;
     ensure!(
         meta.is_file() && !is_link(&meta) && meta.len() > 0,
@@ -542,12 +555,369 @@ fn media_uses(
     (uses, complete)
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum UnreferencedKind {
+    Video,
+    Subtitle,
+    Media,
+    Recording,
+    Temp,
+}
+
 #[derive(Clone)]
 pub struct UnreferencedVideo {
+    pub kind: UnreferencedKind,
     pub path: PathBuf,
     pub name: String,
     pub bytes: u64,
     stamp: Stamp,
+    subtitle_keys: Vec<String>,
+}
+
+fn is_hex_len(value: &str, len: usize) -> bool {
+    value.len() == len && value.bytes().all(|byte| byte.is_ascii_hexdigit())
+}
+
+fn is_video_extension(path: &Path) -> bool {
+    path.extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| {
+            [
+                "mp4", "mkv", "webm", "mov", "m4v", "flv", "avi", "wmv", "ts",
+            ]
+            .iter()
+            .any(|known| ext.eq_ignore_ascii_case(known))
+        })
+}
+
+fn legacy_download_cache_stamp(lib: &Library, path: &Path) -> Result<Stamp> {
+    let directory = path.parent().context("下载缓存目录无效")?;
+    ensure!(
+        directory
+            .parent()
+            .is_some_and(|parent| same_path(parent, &lib.root.join("downloads"))),
+        "不是旧版下载缓存"
+    );
+    let dir_name = directory
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or_default();
+    ensure!(is_hex_len(dir_name, 32), "不是旧版下载缓存目录");
+    ensure!(is_video_extension(path), "不是视频缓存");
+    stamp(lib, path)
+}
+
+fn is_managed_media_cache_file(media_dir: &Path, path: &Path) -> bool {
+    if !path
+        .parent()
+        .is_some_and(|parent| same_path(parent, media_dir))
+    {
+        return false;
+    }
+    let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
+        return false;
+    };
+    if name.starts_with("focus-note-") || (name.starts_with("video-") && name.ends_with(".srt")) {
+        return false;
+    }
+    if (name.starts_with("tts-") && name.ends_with(".wav"))
+        || (name.starts_with("video-asr-") && name.ends_with(".mp3"))
+        || (name.starts_with(".pending-video-") && name.ends_with(".srt"))
+    {
+        return true;
+    }
+    if let Some(rest) = name.strip_prefix("merged-")
+        && let Some((stem, ext)) = rest.rsplit_once('.')
+        && is_hex_len(stem, 32)
+        && matches!(ext.to_ascii_lowercase().as_str(), "m4a" | "mp3" | "wav")
+    {
+        return true;
+    }
+    let Some((stem, ext)) = name.rsplit_once('.') else {
+        return false;
+    };
+    let ext_lower = ext.to_ascii_lowercase();
+    if is_hex_len(stem, 32) && matches!(ext_lower.as_str(), "mp3" | "m4a" | "wav" | "mp4" | "srt") {
+        return true;
+    }
+    ext_lower == "srt"
+        && (stem
+            .strip_suffix("-zh")
+            .or_else(|| stem.strip_suffix("-es")))
+        .is_some_and(|base| is_hex_len(base, 32))
+}
+
+fn is_managed_recording_file(recordings_dir: &Path, path: &Path) -> bool {
+    if !path
+        .parent()
+        .is_some_and(|parent| same_path(parent, recordings_dir))
+    {
+        return false;
+    }
+    let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
+        return false;
+    };
+    let Some((stem, ext)) = name.rsplit_once('.') else {
+        return false;
+    };
+    is_hex_len(stem, 32) && matches!(ext.to_ascii_lowercase().as_str(), "wav" | "m4a" | "mp3")
+}
+
+fn is_managed_temp_file(lib: &Library, path: &Path) -> bool {
+    let migration_backup = lib.root.join("clarora.db.video-model-pre-v2");
+    if same_path(path, &migration_backup) && lib.root.join("clarora.db").is_file() {
+        return true;
+    }
+    let waveforms_dir = lib.root.join("waveforms");
+    path.parent()
+        .is_some_and(|parent| same_path(parent, &waveforms_dir))
+}
+
+fn managed_cache_file_stamp(lib: &Library, path: &Path) -> Result<Stamp> {
+    let root = canonical(&lib.root);
+    let parent = path.parent().context("文件路径无效")?;
+    ensure!(
+        canonical(parent).starts_with(&root) && path.is_absolute(),
+        "缓存路径无效"
+    );
+    regular_file_stamp(path)
+}
+
+fn referenced_file_basenames(lib: &Library) -> Result<BTreeSet<String>> {
+    let mut referenced = BTreeSet::new();
+    let db = lib.db()?;
+    let tables = [
+        "listening_audios",
+        "cards",
+        "ai_records",
+        "speaking_attempts",
+        "focus_notes",
+    ];
+    for table in tables {
+        let exists: i64 = db.query_row(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name=?",
+            rusqlite::params![table],
+            |row| row.get(0),
+        )?;
+        if exists == 0 {
+            continue;
+        }
+        let mut stmt = db.prepare(&format!("SELECT * FROM \"{table}\""))?;
+        let col_count = stmt.column_count();
+        let mut rows = stmt.query([])?;
+        while let Some(row) = rows.next()? {
+            for index in 0..col_count {
+                if let Ok(value) = row.get::<_, String>(index)
+                    && (value.contains("media/")
+                        || value.contains("media\\")
+                        || value.contains("recordings/")
+                        || value.contains("recordings\\"))
+                {
+                    for token in value.split(|ch: char| {
+                        ch.is_whitespace() || matches!(ch, '"' | '\'' | ',' | '}' | ']' | ')')
+                    }) {
+                        if let Some(name) = Path::new(token)
+                            .file_name()
+                            .and_then(|name| name.to_str())
+                            .filter(|name| !name.is_empty())
+                        {
+                            referenced.insert(name.to_owned());
+                        }
+                    }
+                }
+            }
+        }
+    }
+    Ok(referenced)
+}
+
+fn cleanup_empty_legacy_download_dir(dir: &Path) {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    let mut sidecars = Vec::new();
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        if matches!(name.as_ref(), ".clarora-video-source.json" | "completed")
+            || name.ends_with(".clarora-video-source.json")
+        {
+            sidecars.push(path);
+        } else {
+            return;
+        }
+    }
+    for sidecar in sidecars {
+        let _ = fs::remove_file(sidecar);
+    }
+    let _ = fs::remove_dir(dir);
+}
+
+struct ProtectedSubtitles {
+    plan: crate::video_subtitles::ClearPlan,
+    srt_paths: BTreeSet<PathBuf>,
+    orphaned_keys_by_srt: BTreeMap<PathBuf, BTreeSet<String>>,
+}
+
+fn is_managed_video_srt(media_dir: &Path, path: &Path) -> bool {
+    path.starts_with(media_dir)
+        && path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .is_some_and(|name| name.starts_with("video-") && name.ends_with(".srt"))
+}
+
+fn subtitle_preview_name(path: &Path, fallback: &str) -> String {
+    use std::io::Read;
+    let Ok(mut file) = fs::File::open(path) else {
+        return fallback.to_owned();
+    };
+    let mut buf = vec![0u8; 4096];
+    let Ok(read) = file.read(&mut buf) else {
+        return fallback.to_owned();
+    };
+    buf.truncate(read);
+    let text = String::from_utf8_lossy(&buf);
+    for raw in text.lines() {
+        let line = raw.trim().trim_start_matches('\u{feff}');
+        if line.is_empty()
+            || line.chars().all(|ch| ch.is_ascii_digit())
+            || line.contains("-->")
+            || line.starts_with("WEBVTT")
+            || line.starts_with("NOTE")
+            || line.starts_with("clarora:")
+        {
+            continue;
+        }
+        let preview: String = line.chars().take(36).collect();
+        let suffix = if line.chars().count() > 36 { "…" } else { "" };
+        return format!("{preview}{suffix} ({fallback})");
+    }
+    fallback.to_owned()
+}
+
+fn protected_subtitle_state(lib: &Library, active: &[PathBuf]) -> Result<ProtectedSubtitles> {
+    let videos = crate::video_library::Collection::load_read_only(lib)?;
+    let mut referenced_paths = Vec::new();
+    for video in &videos.items {
+        referenced_paths.push(video.path.clone());
+        if let Some(playable) = video.playable_path() {
+            referenced_paths.push(playable);
+        }
+        if let Some(series) = &video.series {
+            for part in &series.parts {
+                if let Some(path) = &part.path {
+                    referenced_paths.push(path.clone());
+                }
+            }
+        }
+    }
+    referenced_paths.extend(active.iter().cloned());
+    if let Some(series) = crate::bilibili::Series::load(lib)? {
+        for part in series.parts {
+            if let Some(path) = part.path {
+                referenced_paths.push(path);
+            }
+        }
+    }
+    referenced_paths.extend(crate::video_model::referenced_locations(lib)?);
+
+    let mut plan = crate::video_subtitles::ClearPlan::for_paths(lib, &referenced_paths)?;
+    let db = lib.db()?;
+    {
+        let mut stmt = db.prepare(
+            "SELECT instance_id FROM video_favorite_parts
+             UNION SELECT active_instance_id FROM video_device_state WHERE singleton=1 AND active_instance_id <> ''",
+        )?;
+        let instances = stmt
+            .query_map([], |row| row.get::<_, String>(0))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        for instance in instances {
+            plan.add_instance(&instance);
+        }
+    }
+
+    let media_dir = lib.root.join("media");
+    let mut srt_paths = BTreeSet::new();
+    let mut orphaned_keys_by_srt: BTreeMap<PathBuf, BTreeSet<String>> = BTreeMap::new();
+    let mut orphaned_v2_active: BTreeMap<String, String> = BTreeMap::new();
+    let mut orphaned_v2_instances_by_srt: BTreeMap<PathBuf, BTreeSet<String>> = BTreeMap::new();
+
+    {
+        let mut stmt = db.prepare(
+            "SELECT key, value FROM app_settings WHERE key LIKE 'video_subtitles_%' OR key LIKE 'sub:v2:%'",
+        )?;
+        let rows = stmt
+            .query_map([], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        for (key, value) in rows {
+            if plan.matches_key(&key) {
+                if !value.is_empty() {
+                    let path = PathBuf::from(&value);
+                    if is_managed_video_srt(&media_dir, &path) {
+                        srt_paths.insert(canonical(&path));
+                    }
+                }
+                continue;
+            }
+            if let Some(rest) = key.strip_prefix("sub:v2:")
+                && let Some((instance, suffix)) = rest.split_once(':')
+            {
+                let instance = instance.to_owned();
+                if suffix == "active" {
+                    orphaned_v2_active.insert(instance, key);
+                    continue;
+                }
+                if !value.is_empty() {
+                    let path = PathBuf::from(&value);
+                    if is_managed_video_srt(&media_dir, &path) {
+                        let canon = canonical(&path);
+                        orphaned_keys_by_srt
+                            .entry(canon.clone())
+                            .or_default()
+                            .insert(key);
+                        orphaned_v2_instances_by_srt
+                            .entry(canon)
+                            .or_default()
+                            .insert(instance);
+                    }
+                }
+                continue;
+            }
+            if !value.is_empty() {
+                let path = PathBuf::from(&value);
+                if is_managed_video_srt(&media_dir, &path) {
+                    orphaned_keys_by_srt
+                        .entry(canonical(&path))
+                        .or_default()
+                        .insert(key);
+                }
+            }
+        }
+    }
+    for (canon, instances) in orphaned_v2_instances_by_srt {
+        let keys = orphaned_keys_by_srt.entry(canon).or_default();
+        for instance in instances {
+            if let Some(active_key) = orphaned_v2_active.get(&instance) {
+                keys.insert(active_key.clone());
+            }
+        }
+    }
+    for row in lib.list("listening_audios")? {
+        let subtitle_uri = text(&row, "subtitle_uri");
+        if !subtitle_uri.is_empty() {
+            srt_paths.insert(canonical(Path::new(&subtitle_uri)));
+        }
+    }
+
+    Ok(ProtectedSubtitles {
+        plan,
+        srt_paths,
+        orphaned_keys_by_srt,
+    })
 }
 
 fn protected_cache_paths(lib: &Library, active: &[PathBuf]) -> Result<BTreeSet<PathBuf>> {
@@ -684,51 +1054,192 @@ pub fn preview_unreferenced_video(
     cancel: &Cancel,
 ) -> Result<Vec<UnreferencedVideo>> {
     let protected = protected_cache_paths(lib, active)?;
-    let root = lib.root.join("downloads");
-    let Ok(metadata) = fs::symlink_metadata(&root) else {
-        return Ok(Vec::new());
-    };
-    ensure!(
-        metadata.is_dir() && !is_link(&metadata),
-        "下载缓存目录不可用"
-    );
     let mut candidates = Vec::new();
-    for provider in fs::read_dir(root)?.flatten() {
-        check_cancel(cancel)?;
-        if !fs::symlink_metadata(provider.path()).is_ok_and(|meta| meta.is_dir() && !is_link(&meta))
-        {
-            continue;
-        }
-        let Ok(entries) = fs::read_dir(provider.path()) else {
-            continue;
-        };
-        for entry in entries.flatten() {
+    let root = lib.root.join("downloads");
+    if let Ok(metadata) = fs::symlink_metadata(&root) {
+        ensure!(
+            metadata.is_dir() && !is_link(&metadata),
+            "下载缓存目录不可用"
+        );
+        for provider in fs::read_dir(root)?.flatten() {
             check_cancel(cancel)?;
-            if !fs::symlink_metadata(entry.path())
+            let provider_path = provider.path();
+            if !fs::symlink_metadata(&provider_path)
                 .is_ok_and(|meta| meta.is_dir() && !is_link(&meta))
             {
                 continue;
             }
-            let Ok(files) = fs::read_dir(entry.path()) else {
+            let Ok(entries) = fs::read_dir(&provider_path) else {
                 continue;
             };
-            for file in files.flatten() {
+            let legacy_dir = provider
+                .file_name()
+                .to_str()
+                .is_some_and(|name| is_hex_len(name, 32));
+            for entry in entries.flatten() {
                 check_cancel(cancel)?;
-                let path = file.path();
-                if protected.contains(&canonical(&path)) {
+                let entry_path = entry.path();
+                if legacy_dir {
+                    if protected.contains(&canonical(&entry_path)) {
+                        continue;
+                    }
+                    if let Ok(stamp) = legacy_download_cache_stamp(lib, &entry_path) {
+                        candidates.push(UnreferencedVideo {
+                            kind: UnreferencedKind::Video,
+                            path: entry_path,
+                            name: entry.file_name().to_string_lossy().into_owned(),
+                            bytes: stamp.bytes,
+                            stamp,
+                            subtitle_keys: Vec::new(),
+                        });
+                    }
                     continue;
                 }
-                if let Ok(stamp) = download_cache_stamp(lib, &path) {
-                    candidates.push(UnreferencedVideo {
-                        path,
-                        name: file.file_name().to_string_lossy().into_owned(),
-                        bytes: stamp.bytes,
-                        stamp,
-                    });
+                if !fs::symlink_metadata(&entry_path)
+                    .is_ok_and(|meta| meta.is_dir() && !is_link(&meta))
+                {
+                    continue;
+                }
+                let Ok(files) = fs::read_dir(&entry_path) else {
+                    continue;
+                };
+                for file in files.flatten() {
+                    check_cancel(cancel)?;
+                    let path = file.path();
+                    if protected.contains(&canonical(&path)) {
+                        continue;
+                    }
+                    if let Ok(stamp) = download_cache_stamp(lib, &path) {
+                        candidates.push(UnreferencedVideo {
+                            kind: UnreferencedKind::Video,
+                            path,
+                            name: file.file_name().to_string_lossy().into_owned(),
+                            bytes: stamp.bytes,
+                            stamp,
+                            subtitle_keys: Vec::new(),
+                        });
+                    }
                 }
             }
         }
     }
+
+    let protected_subtitles = protected_subtitle_state(lib, active)?;
+    let referenced_names = referenced_file_basenames(lib)?;
+    let media_dir = lib.root.join("media");
+    if fs::symlink_metadata(&media_dir).is_ok_and(|meta| meta.is_dir() && !is_link(&meta)) {
+        for file in fs::read_dir(&media_dir)?.flatten() {
+            check_cancel(cancel)?;
+            let path = file.path();
+            if is_managed_video_srt(&media_dir, &path) {
+                let canon = canonical(&path);
+                if protected_subtitles.srt_paths.contains(&canon) {
+                    continue;
+                }
+                let Ok(stamp) = subtitle_stamp(lib, &path) else {
+                    continue;
+                };
+                let file_name = file.file_name().to_string_lossy().into_owned();
+                let subtitle_keys = protected_subtitles
+                    .orphaned_keys_by_srt
+                    .get(&canon)
+                    .map(|keys| keys.iter().cloned().collect())
+                    .unwrap_or_default();
+                candidates.push(UnreferencedVideo {
+                    kind: UnreferencedKind::Subtitle,
+                    name: subtitle_preview_name(&path, &file_name),
+                    path,
+                    bytes: stamp.bytes,
+                    stamp,
+                    subtitle_keys,
+                });
+            } else if is_managed_media_cache_file(&media_dir, &path) {
+                let canon = canonical(&path);
+                let file_name = file.file_name().to_string_lossy().into_owned();
+                if protected.contains(&canon)
+                    || protected_subtitles.srt_paths.contains(&canon)
+                    || referenced_names.contains(&file_name)
+                {
+                    continue;
+                }
+                let Ok(stamp) = managed_cache_file_stamp(lib, &path) else {
+                    continue;
+                };
+                candidates.push(UnreferencedVideo {
+                    kind: UnreferencedKind::Media,
+                    path,
+                    name: file_name,
+                    bytes: stamp.bytes,
+                    stamp,
+                    subtitle_keys: Vec::new(),
+                });
+            }
+        }
+    }
+
+    let recordings_dir = lib.root.join("recordings");
+    if fs::symlink_metadata(&recordings_dir).is_ok_and(|meta| meta.is_dir() && !is_link(&meta)) {
+        for file in fs::read_dir(&recordings_dir)?.flatten() {
+            check_cancel(cancel)?;
+            let path = file.path();
+            if !is_managed_recording_file(&recordings_dir, &path) {
+                continue;
+            }
+            let canon = canonical(&path);
+            let file_name = file.file_name().to_string_lossy().into_owned();
+            if protected.contains(&canon) || referenced_names.contains(&file_name) {
+                continue;
+            }
+            let Ok(stamp) = managed_cache_file_stamp(lib, &path) else {
+                continue;
+            };
+            candidates.push(UnreferencedVideo {
+                kind: UnreferencedKind::Recording,
+                path,
+                name: file_name,
+                bytes: stamp.bytes,
+                stamp,
+                subtitle_keys: Vec::new(),
+            });
+        }
+    }
+
+    let migration_backup = lib.root.join("clarora.db.video-model-pre-v2");
+    if is_managed_temp_file(lib, &migration_backup)
+        && let Ok(stamp) = managed_cache_file_stamp(lib, &migration_backup)
+    {
+        candidates.push(UnreferencedVideo {
+            kind: UnreferencedKind::Temp,
+            path: migration_backup,
+            name: "clarora.db.video-model-pre-v2".into(),
+            bytes: stamp.bytes,
+            stamp,
+            subtitle_keys: Vec::new(),
+        });
+    }
+
+    let waveforms_dir = lib.root.join("waveforms");
+    if fs::symlink_metadata(&waveforms_dir).is_ok_and(|meta| meta.is_dir() && !is_link(&meta)) {
+        for file in fs::read_dir(&waveforms_dir)?.flatten() {
+            check_cancel(cancel)?;
+            let path = file.path();
+            if !is_managed_temp_file(lib, &path) {
+                continue;
+            }
+            let Ok(stamp) = managed_cache_file_stamp(lib, &path) else {
+                continue;
+            };
+            candidates.push(UnreferencedVideo {
+                kind: UnreferencedKind::Temp,
+                name: format!("waveform/{}", file.file_name().to_string_lossy()),
+                path,
+                bytes: stamp.bytes,
+                stamp,
+                subtitle_keys: Vec::new(),
+            });
+        }
+    }
+
     candidates.sort_by(|left, right| {
         right
             .bytes
@@ -764,23 +1275,175 @@ pub fn clean_unreferenced_video(
 ) -> Result<ResultSummary> {
     check_cancel(cancel)?;
     let protected = protected_cache_paths(lib, active)?;
+    let needs_subtitles = candidates.iter().any(|entry| {
+        matches!(
+            entry.kind,
+            UnreferencedKind::Subtitle | UnreferencedKind::Media
+        )
+    });
+    let protected_subtitles = if needs_subtitles {
+        Some(protected_subtitle_state(lib, active)?)
+    } else {
+        None
+    };
+    let needs_names = candidates.iter().any(|entry| {
+        matches!(
+            entry.kind,
+            UnreferencedKind::Media | UnreferencedKind::Recording
+        )
+    });
+    let referenced_names = if needs_names {
+        Some(referenced_file_basenames(lib)?)
+    } else {
+        None
+    };
+    let media_dir = lib.root.join("media");
+    let recordings_dir = lib.root.join("recordings");
     let mut summary = ResultSummary::default();
     for entry in candidates {
         check_cancel(cancel)?;
-        // Match the downloader lock where present, and revalidate the path and
-        // the file stamp while holding it through the unlink.
-        let Ok(_lock) = cache_publish_lock(lib, &entry.path) else {
-            summary.skipped += 1;
-            continue;
-        };
-        if protected.contains(&canonical(&entry.path))
-            || download_cache_stamp(lib, &entry.path).ok().as_ref() != Some(&entry.stamp)
-            || fs::remove_file(&entry.path).is_err()
-        {
-            summary.skipped += 1;
-        } else {
-            summary.files += 1;
-            summary.bytes += entry.bytes;
+        match entry.kind {
+            UnreferencedKind::Video => {
+                if legacy_download_cache_stamp(lib, &entry.path).ok().as_ref() == Some(&entry.stamp)
+                {
+                    if protected.contains(&canonical(&entry.path))
+                        || fs::remove_file(&entry.path).is_err()
+                    {
+                        summary.skipped += 1;
+                    } else {
+                        if let Some(parent) = entry.path.parent() {
+                            cleanup_empty_legacy_download_dir(parent);
+                        }
+                        summary.files += 1;
+                        summary.bytes += entry.bytes;
+                    }
+                    continue;
+                }
+                // Match the downloader lock where present, and revalidate the path and
+                // the file stamp while holding it through the unlink.
+                let Ok(_lock) = cache_publish_lock(lib, &entry.path) else {
+                    summary.skipped += 1;
+                    continue;
+                };
+                if protected.contains(&canonical(&entry.path))
+                    || download_cache_stamp(lib, &entry.path).ok().as_ref() != Some(&entry.stamp)
+                    || fs::remove_file(&entry.path).is_err()
+                {
+                    summary.skipped += 1;
+                } else {
+                    summary.files += 1;
+                    summary.bytes += entry.bytes;
+                }
+            }
+            UnreferencedKind::Subtitle => {
+                let Some(protected_subtitles) = protected_subtitles.as_ref() else {
+                    summary.skipped += 1;
+                    continue;
+                };
+                let canon = canonical(&entry.path);
+                if !is_managed_video_srt(&media_dir, &entry.path)
+                    || protected_subtitles.srt_paths.contains(&canon)
+                    || subtitle_stamp(lib, &entry.path).ok().as_ref() != Some(&entry.stamp)
+                {
+                    summary.skipped += 1;
+                    continue;
+                }
+                let mut keys_to_delete = BTreeSet::new();
+                for key in &entry.subtitle_keys {
+                    if !protected_subtitles.plan.matches_key(key) {
+                        keys_to_delete.insert(key.clone());
+                    }
+                }
+                if let Some(current_keys) = protected_subtitles.orphaned_keys_by_srt.get(&canon) {
+                    for key in current_keys {
+                        if !protected_subtitles.plan.matches_key(key) {
+                            keys_to_delete.insert(key.clone());
+                        }
+                    }
+                }
+                if !keys_to_delete.is_empty() {
+                    let mut db = lib.db()?;
+                    let tx = db.transaction()?;
+                    for key in &keys_to_delete {
+                        tx.execute(
+                            "DELETE FROM app_settings WHERE key=?",
+                            rusqlite::params![key],
+                        )?;
+                    }
+                    tx.commit()?;
+                }
+                if fs::remove_file(&entry.path).is_err() {
+                    summary.skipped += 1;
+                } else {
+                    summary.files += 1;
+                    summary.bytes += entry.bytes;
+                }
+            }
+            UnreferencedKind::Media => {
+                let Some(protected_subtitles) = protected_subtitles.as_ref() else {
+                    summary.skipped += 1;
+                    continue;
+                };
+                let Some(referenced_names) = referenced_names.as_ref() else {
+                    summary.skipped += 1;
+                    continue;
+                };
+                let canon = canonical(&entry.path);
+                let file_name = entry
+                    .path
+                    .file_name()
+                    .and_then(|name| name.to_str())
+                    .unwrap_or_default();
+                if !is_managed_media_cache_file(&media_dir, &entry.path)
+                    || protected.contains(&canon)
+                    || protected_subtitles.srt_paths.contains(&canon)
+                    || referenced_names.contains(file_name)
+                    || managed_cache_file_stamp(lib, &entry.path).ok().as_ref()
+                        != Some(&entry.stamp)
+                    || fs::remove_file(&entry.path).is_err()
+                {
+                    summary.skipped += 1;
+                } else {
+                    summary.files += 1;
+                    summary.bytes += entry.bytes;
+                }
+            }
+            UnreferencedKind::Recording => {
+                let Some(referenced_names) = referenced_names.as_ref() else {
+                    summary.skipped += 1;
+                    continue;
+                };
+                let canon = canonical(&entry.path);
+                let file_name = entry
+                    .path
+                    .file_name()
+                    .and_then(|name| name.to_str())
+                    .unwrap_or_default();
+                if !is_managed_recording_file(&recordings_dir, &entry.path)
+                    || protected.contains(&canon)
+                    || referenced_names.contains(file_name)
+                    || managed_cache_file_stamp(lib, &entry.path).ok().as_ref()
+                        != Some(&entry.stamp)
+                    || fs::remove_file(&entry.path).is_err()
+                {
+                    summary.skipped += 1;
+                } else {
+                    summary.files += 1;
+                    summary.bytes += entry.bytes;
+                }
+            }
+            UnreferencedKind::Temp => {
+                if !is_managed_temp_file(lib, &entry.path)
+                    || managed_cache_file_stamp(lib, &entry.path).ok().as_ref()
+                        != Some(&entry.stamp)
+                    || fs::remove_file(&entry.path).is_err()
+                {
+                    summary.skipped += 1;
+                } else {
+                    summary.files += 1;
+                    summary.bytes += entry.bytes;
+                }
+            }
         }
     }
     Ok(summary)

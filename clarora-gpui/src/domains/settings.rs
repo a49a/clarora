@@ -421,10 +421,7 @@ impl Command {
                 let ui = app.ui_lang;
                 app.begin_scoped(
                     TaskScope::Application,
-                    ui.text(
-                        "正在查找未引用的视频缓存…",
-                        "Buscando caché de vídeo sin referencias…",
-                    ),
+                    ui.text("正在查找未引用的缓存…", "Buscando caché sin referencias…"),
                     move |lib, cancel, _| {
                         let entries = clarora_gpui::local_cache::preview_unreferenced_video(
                             &lib, &active, &cancel,
