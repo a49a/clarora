@@ -13,6 +13,7 @@ fn reading_paragraph_with_skill(text: AnyElement, hint: Option<AnyElement>) -> A
     div()
         .w_full()
         .flex()
+        .flex_shrink_0()
         .items_end()
         .gap_2()
         .child(div().flex_1().min_w_0().child(text))
@@ -26,7 +27,13 @@ impl AppView {
         let busy = self.tasks.foreground.is_running();
         let reading = self.reading.ebook_reading.as_ref();
         let selected = reading.is_some() || self.reading.pdf_path.is_some();
-        let mut view = div().relative().w_full().flex().flex_col().gap_4();
+        let mut view = div()
+            .relative()
+            .w_full()
+            .flex()
+            .flex_col()
+            .flex_shrink_0()
+            .gap_4();
         if !selected {
             view = view.child(
                 div()
@@ -371,7 +378,7 @@ impl AppView {
             panel = panel.child(
                 div()
                     .id("reading-library-list")
-                    .max_h(px(500.))
+                    .max_h(px(360.))
                     .overflow_y_scroll()
                     .child(books),
             );
@@ -692,7 +699,7 @@ impl AppView {
         cx: &mut Context<Self>,
     ) -> Div {
         let ui = self.ui_lang;
-        let mut body = panel(cx).w_full().gap_4().p_6();
+        let mut body = panel(cx).w_full().flex_shrink_0().gap_4().p_6();
         for (page_index, page) in reading.book.pages.iter().enumerate() {
             if page_index > 0 {
                 body = body.child(div().w_full().h(px(1.)).bg(cx.theme().border));

@@ -78,6 +78,7 @@ pub(crate) struct Probe {
     cases: Vec<Value>,
     page_index: usize,
     viewport: Option<(f32, f32)>,
+    reader_scroll_retries: usize,
     finished: bool,
 }
 impl Probe {
@@ -89,6 +90,7 @@ impl Probe {
             cases: vec![],
             page_index: 0,
             viewport: None,
+            reader_scroll_retries: 0,
             finished: false,
         }
     }
@@ -831,6 +833,78 @@ impl Probe {
                     "video flashcard with subtitles and blind-listening mode draws cleanly",
                     app,
                 )?;
+                self.advance();
+            }
+            17 => {
+                // Regression: long reflowing EPUB pages inside the document reader
+                // must stay bounded by the viewport and scroll vertically.
+                let mut html = String::from(
+                    "<!doctype html><html><head><title>Long EPUB Scroll Regression</title></head><body><article><h1>Long EPUB Scroll Regression</h1>",
+                );
+                for i in 0..40 {
+                    html.push_str(&format!(
+                        "<p>Paragraph {i} keeps enough words in this article so that the reflowing document reader grows taller than the viewport and must scroll vertically instead of stretching to its full content height.</p>"
+                    ));
+                }
+                html.push_str("</article></body></html>");
+                let cancel = clarora_gpui::process::cancel_token();
+                let epub = clarora_gpui::web_doc::build_epub_from_html(
+                    &app.lib,
+                    &html,
+                    "https://example.com/long-epub-scroll-regression",
+                    false,
+                    &cancel,
+                )?;
+                let reading = clarora_gpui::ebook::open(&app.lib, &epub, false, &cancel)?;
+                ensure!(
+                    reading
+                        .book
+                        .pages
+                        .iter()
+                        .map(|page| page.blocks.len())
+                        .sum::<usize>()
+                        >= 40,
+                    "long EPUB fixture did not preserve its 40 paragraphs"
+                );
+                app.reading.document_text = reading.full_text();
+                app.reading.pdf_path = Some(epub);
+                app.reading.pdf_image = None;
+                app.reading.pdf_bookmarks.clear();
+                app.reading.library_open = false;
+                app.reading.toc_open = false;
+                app.reading.ebook_reading = Some(reading);
+                app.page = "pdf".into();
+                app.page_scroll.set_offset(point(px(0.), px(0.)));
+                Self::draw(window, cx);
+                self.note("long EPUB document reader opens", app)?;
+                self.advance();
+            }
+            18 => {
+                let max_h = app.page_scroll.max_offset().y;
+                if max_h <= px(100.) {
+                    if self.reader_scroll_retries < 60 {
+                        self.reader_scroll_retries += 1;
+                        Self::draw(window, cx);
+                        return Ok(false);
+                    }
+                    ensure!(
+                        max_h > px(100.),
+                        "long EPUB document reader cannot scroll vertically (max_offset.y={max_h:?}, bounds={:?}, retries={})",
+                        app.page_scroll.bounds(),
+                        self.reader_scroll_retries
+                    );
+                }
+                app.page_scroll.set_offset(point(px(0.), px(-80.)));
+                Self::draw(window, cx);
+                self.advance();
+            }
+            19 => {
+                let offset_y = app.page_scroll.offset().y;
+                ensure!(
+                    offset_y <= px(-40.),
+                    "long EPUB document reader scroll offset did not persist after scroll (y={offset_y:?})"
+                );
+                self.note("long EPUB document reader scrolls vertically", app)?;
                 self.advance();
             }
             _ => {

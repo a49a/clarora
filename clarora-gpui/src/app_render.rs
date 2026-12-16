@@ -166,7 +166,10 @@ impl Render for AppView {
                 .min_w_0()
                 .min_h_0()
                 .overflow_y_scroll()
-                .when(self.page == "pdf", |view| view.overflow_x_scroll())
+                .when(
+                    self.page == "pdf" && self.reading.ebook_reading.is_none(),
+                    |view| view.overflow_x_scroll(),
+                )
                 .p_8()
                 .when(self.page == "video" || self.page == "listening", |v| {
                     v.p_4()
@@ -183,6 +186,8 @@ impl Render for AppView {
             {
                 div()
                     .relative()
+                    .flex()
+                    .flex_col()
                     .flex_1()
                     .min_w_0()
                     .min_h_0()
