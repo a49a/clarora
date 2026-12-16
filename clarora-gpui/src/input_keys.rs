@@ -333,8 +333,8 @@ impl InputKey {
             ),
             Self::DocumentUrl => (
                 ui.text(
-                    "X / Twitter 链接，例如 https://x.com/user/status/…",
-                    "Enlace de X / Twitter, p. ej. https://x.com/user/status/…",
+                    "网页文章或 X / Twitter 链接，例如 https://example.com/article 或 https://x.com/user/status/…",
+                    "Artículo web o enlace de X / Twitter, p. ej. https://example.com/article o https://x.com/user/status/…",
                 ),
                 false,
                 false,

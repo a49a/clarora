@@ -39,11 +39,16 @@ impl Command {
                     "已有任务正在执行，请完成或取消后重试"
                 );
                 let url = url.trim().to_owned();
-                ensure!(!url.is_empty(), "请先粘贴 X / Twitter 链接");
+                ensure!(!url.is_empty(), "请先粘贴网页文章或 X / Twitter 链接");
+                app.reading.library_open = false;
                 app.begin(
-                    "正在导入 X / Twitter 链接…",
+                    "正在导入网页文章或 X / Twitter 链接…",
                     move |lib, cancel, _| {
-                        let path = clarora_gpui::twitter_doc::import(&lib, &url, &cancel)?;
+                        let path = if clarora_gpui::twitter_doc::status_id(&url).is_some() {
+                            clarora_gpui::twitter_doc::import(&lib, &url, &cancel)?
+                        } else {
+                            clarora_gpui::web_doc::import(&lib, &url, &cancel)?
+                        };
                         Ok(Outcome::Ebook(ebook::open(&lib, &path, false, &cancel)?))
                     },
                 );
@@ -60,10 +65,15 @@ impl Command {
                     .unwrap_or_default();
                 ensure!(!url.trim().is_empty(), "剪贴板里没有文本链接");
                 let url = url.trim().to_owned();
+                app.reading.library_open = false;
                 app.begin(
-                    "正在导入 X / Twitter 链接…",
+                    "正在导入网页文章或 X / Twitter 链接…",
                     move |lib, cancel, _| {
-                        let path = clarora_gpui::twitter_doc::import(&lib, &url, &cancel)?;
+                        let path = if clarora_gpui::twitter_doc::status_id(&url).is_some() {
+                            clarora_gpui::twitter_doc::import(&lib, &url, &cancel)?
+                        } else {
+                            clarora_gpui::web_doc::import(&lib, &url, &cancel)?
+                        };
                         Ok(Outcome::Ebook(ebook::open(&lib, &path, false, &cancel)?))
                     },
                 );

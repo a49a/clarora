@@ -54,9 +54,6 @@ impl AppView {
             view = view.child(self.document_link_import_panel(busy, cx));
             view = view.child(self.document_library(busy, cx));
         } else {
-            if reading.is_none() && self.reading.pdf_path.is_none() {
-                view = view.child(self.document_link_import_panel(busy, cx));
-            }
             let content = if let Some(reading) = reading {
                 div()
                     .w_full()
@@ -73,7 +70,7 @@ impl AppView {
                 let panel = if self.reading.toc_open {
                     self.reading_toc_panel(reading, busy, cx)
                 } else {
-                    self.reading_library_panel(cx)
+                    self.reading_library_panel(busy, cx)
                 };
                 view = view.child(self.reading_panel_backdrop(cx)).child(panel);
             }
@@ -87,15 +84,21 @@ impl AppView {
             .child(
                 div()
                     .font_weight(FontWeight::SEMIBOLD)
-                    .child(ui.text("从 X / Twitter 链接导入", "Importar enlace de X / Twitter")),
+                    .child(ui.text("从网页文章或 X / Twitter 链接导入", "Importar artículo web o enlace de X / Twitter")),
             )
             .child(
                 div()
                     .text_sm()
                     .text_color(cx.theme().muted_foreground)
-                    .child(ui.text("粘贴公开推文链接，把正文保存为本机书籍；长文或带图推文会生成图文 EPUB 并下载插图，视频不会下载。", "Pega el enlace de una publicación pública para guardarla como libro. Los textos largos o con imágenes se guardan en EPUB con ilustraciones.")),
+                    .child(ui.text("粘贴公开网页文章或推文链接，把正文保存为本机书籍；网页文章会生成 EPUB，长文或带图推文也会生成图文 EPUB 并下载插图，视频不会下载。", "Pega el enlace de un artículo público o de una publicación para guardarlo como libro. Los artículos web se guardan como EPUB con ilustraciones, igual que los textos largos o con imágenes de X / Twitter. Los videos no se descargan.")),
             )
-            .child(self.field(crate::InputKey::DocumentUrl, "https://x.com/user/status/…"))
+            .child(self.field(
+                crate::InputKey::DocumentUrl,
+                ui.text(
+                    "https://example.com/article 或 https://x.com/user/status/…",
+                    "https://example.com/article o https://x.com/user/status/…",
+                ),
+            ))
             .child(
                 div()
                     .flex()
@@ -277,7 +280,7 @@ impl AppView {
             .into_any_element()
     }
 
-    fn reading_library_panel(&self, cx: &Context<Self>) -> AnyElement {
+    fn reading_library_panel(&self, busy: bool, cx: &Context<Self>) -> AnyElement {
         let ui = self.ui_lang;
         let selected = self.reading.pdf_path.as_deref();
         let mut books = div().flex().flex_col().gap_1();
@@ -290,9 +293,61 @@ impl AppView {
                 cx,
             ));
         }
+        let link_import = div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .pb_2()
+            .border_b_1()
+            .border_color(cx.theme().border)
+            .child(
+                div()
+                    .text_xs()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(cx.theme().muted_foreground)
+                    .child(ui.text(
+                        "从网页文章或 X 链接导入",
+                        "Importar artículo web o enlace de X",
+                    )),
+            )
+            .child(self.field(
+                crate::InputKey::DocumentUrl,
+                ui.text(
+                    "https://example.com/article 或 https://x.com/…",
+                    "https://example.com/article o https://x.com/…",
+                ),
+            ))
+            .child(
+                div()
+                    .flex()
+                    .gap_2()
+                    .flex_wrap()
+                    .child(
+                        self.button(
+                            "library-document-url-import",
+                            ui.text("导入链接", "Importar enlace"),
+                            Action::ImportDocumentUrl(self.value(crate::InputKey::DocumentUrl, cx)),
+                            cx,
+                        )
+                        .primary()
+                        .small()
+                        .disabled(busy),
+                    )
+                    .child(
+                        self.button(
+                            "library-document-clipboard-import",
+                            ui.text("粘贴剪贴板", "Pegar enlace"),
+                            Action::ImportDocumentClipboard,
+                            cx,
+                        )
+                        .outline()
+                        .small()
+                        .disabled(busy),
+                    ),
+            );
         let mut panel = panel(cx)
-            .w(px(340.))
-            .max_h(px(560.))
+            .w(px(380.))
+            .max_h(px(620.))
             .p_3()
             .shadow_lg()
             .child(
@@ -300,7 +355,8 @@ impl AppView {
                     .text_sm()
                     .font_weight(FontWeight::SEMIBOLD)
                     .child(ui.text("书库", "Biblioteca de libros")),
-            );
+            )
+            .child(link_import);
         if self.data.document_files.is_empty() {
             panel = panel.child(
                 div()

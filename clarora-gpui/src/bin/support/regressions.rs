@@ -558,6 +558,133 @@ pub fn run(output: &Path, results: &mut Vec<Value>) -> Result<()> {
         }));
     }
 
+    // -------------------------------------------------------------------------
+    // Case 8: Universal web article import (validation + WordPress EPUB)
+    // -------------------------------------------------------------------------
+    {
+        let cancel = clarora_gpui::process::cancel_token();
+        for rejected in [
+            "http://127.0.0.1/test",
+            "http://localhost:8080/a",
+            "file:///etc/passwd",
+        ] {
+            ensure!(
+                clarora_gpui::web_doc::validate_web_url(rejected).is_err(),
+                "unsafe or unsupported URL was accepted: {rejected}"
+            );
+        }
+        let article_url = "https://dailypapert.com/eight-big-ideas-behind-the-constructionist-learning-lab/?utm_source=chatgpt.com";
+        ensure!(
+            clarora_gpui::web_doc::validate_web_url(article_url).is_ok(),
+            "valid public article URL was rejected: {article_url}"
+        );
+
+        let fixture_html = r#"<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"/>
+<title>Building a Constructionist Learning Lab | Daily Papert</title>
+<meta property="og:site_name" content="Daily Papert"/>
+<meta name="author" content="Seymour Papert"/>
+<link rel="canonical" href="https://dailypapert.com/eight-big-ideas-behind-the-constructionist-learning-lab/"/>
+</head>
+<body>
+<nav>NAV_MENU_BOILERPLATE Home About</nav>
+<header>HEADER_BOILERPLATE Site header</header>
+<article>
+<div class="entry-content">
+<h1>Building a Constructionist Learning Lab</h1>
+<p>The constructionist learning lab is a place where learners build real things with real tools and share their work with the community.</p>
+<h2>Eight big ideas</h2>
+<p>Every idea in the lab connects making, thinking and reflecting so that projects grow naturally from the interests of the students.</p>
+<blockquote>Learning happens best when people build something meaningful that they can discuss with others.</blockquote>
+<ul>
+<li>Use technology as building material.</li>
+<li>Support learning by doing.</li>
+</ul>
+<aside class="sidebar">SIDEBAR_BOILERPLATE Related links</aside>
+<div class="comments">COMMENT_BOILERPLATE Great article</div>
+<script>window.__SCRIPT_BOILERPLATE__ = "SCRIPT_BOILERPLATE";</script>
+</div>
+</article>
+<footer>FOOTER_BOILERPLATE copyright</footer>
+</body>
+</html>"#;
+        let epub = clarora_gpui::web_doc::build_epub_from_html(
+            &lib,
+            fixture_html,
+            article_url,
+            false,
+            &cancel,
+        )?;
+        ensure!(
+            epub.is_file()
+                && epub.extension().and_then(|ext| ext.to_str()) == Some("epub")
+                && epub.parent() == Some(lib.root.join("pdf").as_path()),
+            "web article EPUB was not written into the library pdf directory: {}",
+            epub.display()
+        );
+        let reading = clarora_gpui::ebook::open(&lib, &epub, false, &cancel)?;
+        ensure!(
+            reading.book.title == "Building a Constructionist Learning Lab",
+            "web article title mismatch: {:?}",
+            reading.book.title
+        );
+        ensure!(
+            reading.book.author == "Seymour Papert",
+            "web article author mismatch: {:?}",
+            reading.book.author
+        );
+        let text = reading
+            .book
+            .pages
+            .iter()
+            .map(|page| page.text())
+            .collect::<Vec<_>>()
+            .join("\n");
+        ensure!(
+            text.contains(
+                "The constructionist learning lab is a place where learners build real things"
+            ),
+            "web article paragraph missing from EPUB"
+        );
+        ensure!(
+            reading.book.pages.iter().any(|page| {
+                page.blocks
+                    .iter()
+                    .any(|block| block.heading == 2 && block.text == "Eight big ideas")
+            }),
+            "web article heading missing from EPUB"
+        );
+        ensure!(
+            text.contains("Learning happens best when people build something meaningful"),
+            "web article quote missing from EPUB"
+        );
+        ensure!(
+            text.contains("Use technology as building material.")
+                && text.contains("Support learning by doing."),
+            "web article list items missing from EPUB"
+        );
+        for boilerplate in [
+            "NAV_MENU_BOILERPLATE",
+            "HEADER_BOILERPLATE",
+            "SIDEBAR_BOILERPLATE",
+            "COMMENT_BOILERPLATE",
+            "SCRIPT_BOILERPLATE",
+            "FOOTER_BOILERPLATE",
+        ] {
+            ensure!(
+                !text.contains(boilerplate),
+                "web article boilerplate leaked into EPUB: {boilerplate}"
+            );
+        }
+        cases.push(json!({
+            "case": "web_doc validates URLs and imports a WordPress article into EPUB without boilerplate",
+            "title": reading.book.title,
+            "passed": true
+        }));
+    }
+
     let evidence = root.join("regressions-evidence.json");
     fs::write(
         &evidence,

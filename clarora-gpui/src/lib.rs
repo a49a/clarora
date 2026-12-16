@@ -55,6 +55,7 @@ pub mod video_model;
 pub mod video_progress;
 pub mod video_source;
 pub mod video_stars;
+pub mod web_doc;
 
 pub mod video_jobs;
 
