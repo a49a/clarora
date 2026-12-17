@@ -168,6 +168,7 @@ impl Render for AppView {
                 .min_w_0()
                 .min_h_0()
                 .overflow_y_scroll()
+                .restrict_scroll_to_axis()
                 .when(
                     self.page == "pdf" && self.reading.ebook_reading.is_none(),
                     |view| view.overflow_x_scroll(),

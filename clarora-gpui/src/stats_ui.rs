@@ -1699,6 +1699,7 @@ fn focus_calendar_panel(
                 .flex_1()
                 .min_w(px(0.))
                 .overflow_x_scroll()
+                .restrict_scroll_to_axis()
                 .track_scroll(scroll_handle)
                 .child(calendar_grid)
                 .children(calendar_probe_child("cal-scroll")),
