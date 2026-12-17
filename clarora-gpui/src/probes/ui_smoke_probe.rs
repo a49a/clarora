@@ -353,6 +353,7 @@ pub(crate) struct Probe {
     calendar_date_anchor: Option<Bounds<Pixels>>,
     calendar_track_anchor: Option<Bounds<Pixels>>,
     calendar_offset_anchor: Option<f32>,
+    calendar_page_scrolled: bool,
     dst_mode: Option<String>,
     finished: bool,
 }
@@ -378,6 +379,7 @@ impl Probe {
             calendar_date_anchor: None,
             calendar_track_anchor: None,
             calendar_offset_anchor: None,
+            calendar_page_scrolled: false,
             dst_mode,
             finished: false,
         }
@@ -3030,16 +3032,17 @@ impl Probe {
                 let step = self.settings_draw_step;
                 let compact = step >= 5;
                 let tab = crate::app_state::SettingsTab::ALL[step % 5];
-                let (nav, embedded, width) =
-                    self.settings_draw_restore.unwrap_or((true, false, 0.));
                 if compact {
                     app.navigation_open = true;
                     app.open_assistant(window, cx);
                     app.assistant.settle_slide(true);
                 } else {
-                    app.navigation_open = nav;
-                    app.assistant_embedded = embedded;
-                    app.assistant_width = width;
+                    // Keep the normal-layout pass independent of the CI
+                    // runner's desktop width: closing the navigation slot
+                    // leaves >=940 px available on 1024 px Windows screens.
+                    app.navigation_open = false;
+                    app.assistant_embedded = false;
+                    app.assistant_width = 0.;
                     if app.assistant_open {
                         app.handle(Action::Assistant, window, cx);
                     }
@@ -3060,7 +3063,7 @@ impl Probe {
                     app.handle(Action::Assistant, window, cx);
                 }
                 app.assistant.settle_slide(false);
-                window.resize(size(px(700.), px(1500.)));
+                window.resize(size(px(700.), px(749.)));
                 app.navigation_open = true;
                 reset_calendar_probe_bounds();
                 app.stats.calendar_days = 7;
@@ -3340,12 +3343,25 @@ impl Probe {
                     app.stats.calendar_days == 7,
                     "pointer click did not switch the calendar back to 7 days"
                 );
+                if !self.calendar_page_scrolled {
+                    let max_page_y = f32::from(app.page_scroll.max_offset().y);
+                    let current_header_y = f32::from(probe_calendar_bounds("cal-date-5")?.origin.y);
+                    let target_y = (current_header_y - 300.).clamp(0., max_page_y);
+                    app.page_scroll.set_offset(point(px(0.), px(-target_y)));
+                    self.calendar_page_scrolled = true;
+                    Self::draw(window, cx);
+                    return Ok(false);
+                }
                 let grid = probe_calendar_bounds("cal-grid")?;
                 let column_width = f32::from(grid.size.width) / 7.;
                 ensure!(
                     (column_width - crate::stats_ui::calendar_probe_day_width()).abs() <= 0.6,
                     "7-day calendar column width drifted after toggling: {column_width}"
                 );
+                self.calendar_axis_anchor = Some(probe_calendar_bounds("cal-axis")?);
+                self.calendar_grid_anchor = Some(grid);
+                self.calendar_date_anchor = Some(probe_calendar_bounds("cal-date-0")?);
+                self.calendar_track_anchor = Some(probe_calendar_bounds("cal-track-0")?);
                 let point = probe_calendar_bounds("cal-date-5")?.center();
                 let handle = window.window_handle();
                 cx.defer(move |cx| {
@@ -3663,7 +3679,7 @@ impl Probe {
                     }),
                 )?;
                 app.navigation_open = false;
-                window.resize(size(px(260.), px(1500.)));
+                window.resize(size(px(260.), px(749.)));
                 self.stats_probe_retries = 0;
                 Self::draw(window, cx);
                 self.advance();
@@ -3700,13 +3716,25 @@ impl Probe {
                     f32::from(grid.size.width)
                 );
                 let scroll_bounds = scroll.bounds();
-                let point = probe_calendar_bounds("cal-date-6")?.center();
+                let mut center = probe_calendar_bounds("cal-date-6")?.center();
+                let window_height = f32::from(window.viewport_size().height);
+                if f32::from(center.y) < 40. || f32::from(center.y) > window_height - 40. {
+                    let max_page_y = f32::from(app.page_scroll.max_offset().y);
+                    let current_y = -f32::from(app.page_scroll.offset().y);
+                    let desired_y = (current_y + f32::from(center.y) - 200.).clamp(0., max_page_y);
+                    if (desired_y - current_y).abs() > 0.5 {
+                        app.page_scroll.set_offset(point(px(0.), px(-desired_y)));
+                        Self::draw(window, cx);
+                        return Ok(false);
+                    }
+                    center = probe_calendar_bounds("cal-date-6")?.center();
+                }
                 ensure!(
-                    point.x >= scroll_bounds.origin.x
-                        && point.x <= scroll_bounds.origin.x + scroll_bounds.size.width
-                        && point.y >= scroll_bounds.origin.y
-                        && point.y <= scroll_bounds.origin.y + scroll_bounds.size.height,
-                    "revealed today column is outside the 260px calendar viewport: point={point:?}, viewport={scroll_bounds:?}"
+                    center.x >= scroll_bounds.origin.x
+                        && center.x <= scroll_bounds.origin.x + scroll_bounds.size.width
+                        && center.y >= scroll_bounds.origin.y
+                        && center.y <= scroll_bounds.origin.y + scroll_bounds.size.height,
+                    "revealed today column is outside the 260px calendar viewport: point={center:?}, viewport={scroll_bounds:?}"
                 );
                 self.note_with_details(
                     "260px narrow calendar keeps measured scroll range and revealed target visible",
@@ -3722,7 +3750,7 @@ impl Probe {
                 let handle = window.window_handle();
                 cx.defer(move |cx| {
                     let _ = handle.update(cx, move |_, window, cx| {
-                        probe_mouse_click(window, cx, point);
+                        probe_mouse_click(window, cx, center);
                         window.draw(cx).clear(cx);
                     });
                 });
