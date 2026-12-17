@@ -468,7 +468,7 @@ impl AppView {
             timer,
             timer_retry: None,
             focus_mode: focus_mode_ui::Mode::default(),
-            stats: app_state::StatsState::default(),
+            stats: app_state::StatsState::with_focus(cx.focus_handle()),
             focus_notes,
             focus_note_images: Vec::new(),
             focus_note_edit_images: Vec::new(),
@@ -497,7 +497,12 @@ impl AppView {
         if assistant_templates_warning {
             this.report_status(
                 FeedbackKind::Info,
-                "未读取自定义提问模板，已临时使用默认模板".into(),
+                ui_lang
+                    .text(
+                        "未读取自定义提问模板，已临时使用默认模板",
+                        "No se pudo leer la plantilla personalizada; se usa la plantilla predeterminada temporalmente",
+                    )
+                    .into(),
             );
         }
         if let Some(warning) = timer_warning {
@@ -784,6 +789,7 @@ impl AppView {
             InputKey::Reference,
             InputKey::SpeakingTitle,
             InputKey::SkillSearch,
+            InputKey::Provider,
         ] {
             this.inputs
                 .subscribe(key, cx, |_, event, cx| {

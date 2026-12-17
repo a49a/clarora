@@ -917,11 +917,11 @@ impl AppView {
     ) -> Option<String> {
         let ui = self.ui_lang;
         let target = self.settings.target_lang;
+        self.assistant.pending_auto_template = None;
         let template = prompt_templates::default_template(&self.assistant.templates, ui, target)?;
         let rendered =
             prompt_templates::render_template(template, Some(selected_text), ui, target)?;
         if !self.chat.is_loading() && self.chat.context == self.chat_context_key(cx) {
-            self.assistant.pending_auto_template = None;
             self.apply_rendered_default_template(rendered, window, cx)
         } else {
             self.assistant.pending_auto_template = Some(rendered);

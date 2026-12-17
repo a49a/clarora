@@ -14,6 +14,15 @@ pub(super) struct Loads {
     pub(super) discover_due: HashSet<String>,
     pub(super) discover_favorites: HashSet<String>,
     pub(super) error: String,
+    #[cfg(debug_assertions)]
+    refresh_count: u64,
+}
+
+impl Loads {
+    #[cfg(debug_assertions)]
+    pub(super) fn refresh_count(&self) -> u64 {
+        self.refresh_count
+    }
 }
 
 impl AppView {
@@ -46,6 +55,10 @@ impl AppView {
     }
 
     pub(super) fn refresh(&mut self) {
+        #[cfg(debug_assertions)]
+        {
+            self.loads.refresh_count = self.loads.refresh_count.wrapping_add(1);
+        }
         self.media.preloaded_index = None;
         let key = self.data_key();
         let runtime = self.page == "settings" || self.settings.runtime.components.is_empty();

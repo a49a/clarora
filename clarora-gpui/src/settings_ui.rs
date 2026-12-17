@@ -288,7 +288,7 @@ impl AppView {
             self.button(
                 "settings-manage-templates",
                 ui.text("管理模板 →", "Gestionar plantillas →"),
-                Action::AssistantTemplatesToggle,
+                Action::AssistantTemplatesOpen,
                 cx,
             )
             .outline()
@@ -481,6 +481,9 @@ impl AppView {
                         )
                         .when(active, |v| {
                             v.child(settings_badge(cx, ui.text("✓ 使用中", "✓ Activo"), false))
+                        })
+                        .when(present && !active, |v| {
+                            v.child(settings_badge(cx, ui.text("已下载", "Descargado"), false))
                         }),
                 )
                 .child(div().text_xs().text_color(muted).child(details));
@@ -494,7 +497,7 @@ impl AppView {
                                 Action::SelectModel(model.into()),
                                 cx,
                             )
-                            .outline()
+                            .primary()
                             .disabled(self.tasks.foreground.is_running()),
                         ),
                     );
@@ -1410,7 +1413,17 @@ impl AppView {
                 .gap_2()
                 .border_t_1()
                 .border_color(cx.theme().border)
-                .pt_3();
+                .pt_3()
+                .child(
+                    div()
+                        .text_xs()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(cx.theme().muted_foreground)
+                        .child(ui.text(
+                            "可从备份恢复的本机副本",
+                            "Copias locales recuperables desde la copia de seguridad",
+                        )),
+                );
             for (index, item) in self.settings.released_media.iter().enumerate() {
                 released = released.child(
                     div()

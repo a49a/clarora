@@ -968,7 +968,7 @@ impl SettingsState {
             runtime_details_open: None,
             secure_credentials: credentials::secure_mode(lib).unwrap_or(false),
             target_lang: clarora_gpui::language::TargetLang::from_library(lib),
-            runtime: clarora_gpui::runtime::Report::default(),
+            runtime: clarora_gpui::runtime::inspect(),
             backup_scope: match lib.setting("backup_scope_v1").ok().as_deref() {
                 Some("full") => clarora_gpui::backup::BackupScope::Full,
                 _ => clarora_gpui::backup::BackupScope::Light,
@@ -1036,6 +1036,19 @@ pub(super) struct StatsState {
     pub(super) focus_block: Option<(String, u64, u64)>,
     /// Collapsible secondary sections: heatmap, speaking, audio ranking, daily detail.
     pub(super) sections: [bool; 4],
+    pub(super) calendar_scroll: ScrollHandle,
+    pub(super) calendar_reveal_key: std::cell::RefCell<String>,
+    pub(super) calendar_focus: Option<FocusHandle>,
+    pub(super) calendar_record_focus: std::cell::RefCell<Vec<FocusHandle>>,
+    pub(super) calendar_keyboard: Option<(usize, usize)>,
+}
+impl StatsState {
+    pub(super) fn with_focus(focus: FocusHandle) -> Self {
+        Self {
+            calendar_focus: Some(focus),
+            ..Self::default()
+        }
+    }
 }
 impl Default for StatsState {
     fn default() -> Self {
@@ -1046,6 +1059,11 @@ impl Default for StatsState {
             calendar_days: 7,
             focus_block: None,
             sections: [false; 4],
+            calendar_scroll: ScrollHandle::new(),
+            calendar_reveal_key: Default::default(),
+            calendar_focus: None,
+            calendar_record_focus: Default::default(),
+            calendar_keyboard: None,
         }
     }
 }

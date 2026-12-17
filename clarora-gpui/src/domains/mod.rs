@@ -193,6 +193,7 @@ pub(super) enum Action {
     #[allow(dead_code)]
     AssistantPrompt(String),
     AssistantTemplatesToggle,
+    AssistantTemplatesOpen,
     AssistantTemplateApply(String),
     AssistantTemplateStartNew,
     AssistantTemplateStartEdit(String),
@@ -566,6 +567,9 @@ impl From<Action> for Command {
             }
             Action::AssistantTemplatesToggle => {
                 Routed::Assistant(assistant::Command::AssistantTemplatesToggle)
+            }
+            Action::AssistantTemplatesOpen => {
+                Routed::Assistant(assistant::Command::AssistantTemplatesOpen)
             }
             Action::AssistantTemplateApply(v0) => {
                 Routed::Assistant(assistant::Command::AssistantTemplateApply(v0))

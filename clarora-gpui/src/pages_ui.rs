@@ -136,6 +136,7 @@ impl AppView {
                 content = content.child(super::stats_ui::content(
                     self,
                     f32::from(window.viewport_size().width),
+                    window,
                     cx,
                 ))
             }

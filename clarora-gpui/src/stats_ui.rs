@@ -10,7 +10,7 @@ use crate::gpui_component::{
     table::{Table, TableBody, TableCell, TableHead, TableHeader, TableRow},
     tag::Tag,
 };
-use chrono::Datelike;
+use chrono::{Datelike, Offset};
 use std::collections::BTreeMap;
 
 #[derive(Clone, Copy, Default)]
@@ -227,7 +227,12 @@ fn speaking_accuracy(record: &Value) -> Option<f64> {
     value.is_finite().then_some(value.clamp(0., 100.))
 }
 
-pub(super) fn content(app: &AppView, viewport_width: f32, cx: &mut Context<AppView>) -> Div {
+pub(super) fn content(
+    app: &AppView,
+    viewport_width: f32,
+    window: &Window,
+    cx: &mut Context<AppView>,
+) -> Div {
     let ui = app.ui_lang;
     let compact = viewport_width < 940.;
     let mut content = div().flex().flex_col().gap_5().w_full();
@@ -455,7 +460,15 @@ pub(super) fn content(app: &AppView, viewport_width: f32, cx: &mut Context<AppVi
     };
     let selected_date =
         chrono::NaiveDate::parse_from_str(&selected_day, "%Y-%m-%d").unwrap_or(today);
-    content = content.child(focus_calendar_panel(app, today, &selected_day, ui, cx));
+    content = content.child(focus_calendar_panel(
+        app,
+        today,
+        &selected_day,
+        ui,
+        compact,
+        window,
+        cx,
+    ));
 
     let last14 = (0..14)
         .rev()
@@ -909,15 +922,21 @@ const CALENDAR_BOTTOM_LABEL: f32 = 18.;
 const CALENDAR_BODY_HEIGHT: f32 = 24. * CALENDAR_HOUR_HEIGHT;
 
 fn calendar_duration(ui: UiLang, ms: u64) -> String {
+    if ms == 0 {
+        return match ui {
+            UiLang::Zh => "0 秒".into(),
+            UiLang::Es => "0 s".into(),
+        };
+    }
     if ms < 60_000 {
-        let seconds = ms.div_ceil(1000).max(1);
+        let seconds = ms.div_ceil(1000);
         return match ui {
             UiLang::Zh => format!("{seconds} 秒"),
             UiLang::Es => format!("{seconds} s"),
         };
     }
     let minutes = ms as f64 / 60_000.;
-    if minutes >= 60. {
+    if minutes >= 59.95 {
         let total = minutes.round() as u64;
         let hours = total / 60;
         let mins = total % 60;
@@ -935,6 +954,227 @@ fn calendar_duration(ui: UiLang, ms: u64) -> String {
         UiLang::Es if rounded => format!("{minutes:.0} min"),
         UiLang::Es => format!("{:.1} min", minutes).replace('.', ","),
     }
+}
+
+fn calendar_full_date(ui: UiLang, date: &str, naive: chrono::NaiveDate) -> String {
+    match ui {
+        UiLang::Zh => date.to_string(),
+        UiLang::Es => naive.format("%d/%m/%Y").to_string(),
+    }
+}
+
+fn calendar_local_time(ms: u64) -> Option<chrono::DateTime<chrono::Local>> {
+    chrono::DateTime::from_timestamp_millis(i64::try_from(ms).ok()?)
+        .map(|time| time.with_timezone(&chrono::Local))
+}
+
+fn calendar_wall_start(day: &str) -> Option<chrono::NaiveDateTime> {
+    chrono::NaiveDate::parse_from_str(day, "%Y-%m-%d")
+        .ok()?
+        .and_hms_opt(4, 0, 0)
+}
+
+fn calendar_wall_minutes(ms: u64, day: &str) -> Option<f64> {
+    let start = calendar_wall_start(day)?;
+    let local = calendar_local_time(ms)?.naive_local();
+    Some((local - start).num_milliseconds() as f64 / 60_000.)
+}
+
+fn calendar_wall_fraction(ms: u64, day: &str) -> f32 {
+    calendar_wall_minutes(ms, day)
+        .map(|minutes| (minutes / 1440.) as f32)
+        .unwrap_or(0.)
+        .clamp(0., 1.)
+}
+
+fn calendar_local_offset_seconds(ms: u64) -> Option<i32> {
+    Some(calendar_local_time(ms)?.offset().fix().local_minus_utc())
+}
+
+fn calendar_wall_minutes_of_local(
+    local: chrono::NaiveDateTime,
+    day_wall_start: chrono::NaiveDateTime,
+) -> f64 {
+    (local - day_wall_start).num_milliseconds() as f64 / 60_000.
+}
+
+/// Repeated wall-clock window on a fall-back day:
+/// `(start_minutes, end_minutes, first_occurrence_offset, second_occurrence_offset)`.
+fn calendar_repeated_window(day: &str) -> Option<(f64, f64, i32, i32)> {
+    let day_wall_start = calendar_wall_start(day)?;
+    let (day_start, day_end) = clarora_gpui::focus_periods::day_bounds(day)?;
+    if day_end <= day_start + 1 {
+        return None;
+    }
+    let start_offset = calendar_local_offset_seconds(day_start)?;
+    let end_offset = calendar_local_offset_seconds(day_end - 1)?;
+    if end_offset >= start_offset {
+        return None;
+    }
+    let (mut lo, mut hi) = (day_start, day_end - 1);
+    while hi - lo > 1 {
+        let middle = lo + (hi - lo) / 2;
+        if calendar_local_offset_seconds(middle)? == start_offset {
+            lo = middle;
+        } else {
+            hi = middle;
+        }
+    }
+    let before = calendar_local_offset_seconds(hi - 1)?;
+    let after = calendar_local_offset_seconds(hi)?;
+    if after >= before {
+        return None;
+    }
+    let after_wall =
+        calendar_wall_minutes_of_local(calendar_local_time(hi)?.naive_local(), day_wall_start);
+    let repeated_minutes = f64::from(before - after) / 60.;
+    Some((after_wall, after_wall + repeated_minutes, before, after))
+}
+
+fn calendar_push_piece(
+    pieces: &mut Vec<(f32, f32, Option<u8>)>,
+    start: f64,
+    end: f64,
+    lane: Option<u8>,
+) {
+    if end > start {
+        pieces.push(((start / 1440.) as f32, (end / 1440.) as f32, lane));
+    }
+}
+
+/// Project an actual interval onto the fixed 24-hour wall-clock axis used by
+/// the grid. Split only at UTC offset changes; ordinary multi-hour blocks stay
+/// one continuous piece. On a fall-back day, first and second occurrences of
+/// the repeated hour receive separate half-lanes.
+fn calendar_wall_pieces(start_ms: u64, end_ms: u64, day: &str) -> Vec<(f32, f32, Option<u8>)> {
+    let Some(day_wall_start) = calendar_wall_start(day) else {
+        return Vec::new();
+    };
+    if end_ms <= start_ms {
+        return Vec::new();
+    }
+    let repeated = calendar_repeated_window(day);
+    let mut raw: Vec<(f64, f64, i32)> = Vec::new();
+    let mut at = start_ms;
+    while at < end_ms {
+        let Some(local) = calendar_local_time(at) else {
+            break;
+        };
+        let offset = local.offset().fix().local_minus_utc();
+        let mut limit = end_ms;
+        if calendar_local_offset_seconds(end_ms - 1) != Some(offset) {
+            let (mut lo, mut hi) = (at, end_ms - 1);
+            while hi - lo > 1 {
+                let middle = lo + (hi - lo) / 2;
+                if calendar_local_offset_seconds(middle) == Some(offset) {
+                    lo = middle;
+                } else {
+                    hi = middle;
+                }
+            }
+            limit = hi;
+        }
+        let wall_start = calendar_wall_minutes_of_local(local.naive_local(), day_wall_start);
+        let wall_end = wall_start + (limit - at) as f64 / 60_000.;
+        if wall_end > wall_start && wall_end > 0. && wall_start < 1440. {
+            raw.push((wall_start.max(0.), wall_end.min(1440.), offset));
+        }
+        if limit <= at {
+            break;
+        }
+        at = limit;
+    }
+    let mut pieces = Vec::new();
+    for (wall_start, wall_end, offset) in raw {
+        if let Some((window_start, window_end, first, second)) = repeated {
+            let inside_start = wall_start.max(window_start);
+            let inside_end = wall_end.min(window_end);
+            if inside_start >= inside_end {
+                calendar_push_piece(&mut pieces, wall_start, wall_end, None);
+            } else {
+                calendar_push_piece(&mut pieces, wall_start, inside_start, None);
+                let lane = if offset == first {
+                    0
+                } else if offset == second {
+                    1
+                } else {
+                    0
+                };
+                calendar_push_piece(&mut pieces, inside_start, inside_end, Some(lane));
+                calendar_push_piece(&mut pieces, inside_end, wall_end, None);
+            }
+        } else {
+            calendar_push_piece(&mut pieces, wall_start, wall_end, None);
+        }
+    }
+    pieces
+}
+
+fn calendar_reveal_offset(viewport_width: f32, days: u8, column: usize, current: f32) -> f32 {
+    let grid_width = f32::from(days) * CALENDAR_DAY_WIDTH;
+    let max_offset = (grid_width - viewport_width).max(0.);
+    let left = column as f32 * CALENDAR_DAY_WIDTH;
+    let right = left + CALENDAR_DAY_WIDTH;
+    let desired = if left < current {
+        left
+    } else if right > current + viewport_width {
+        right - viewport_width
+    } else {
+        current
+    };
+    desired.clamp(0., max_offset)
+}
+
+#[cfg(debug_assertions)]
+pub(super) fn calendar_probe_day_width() -> f32 {
+    CALENDAR_DAY_WIDTH
+}
+
+#[cfg(debug_assertions)]
+pub(super) fn calendar_probe_self_check() -> anyhow::Result<()> {
+    anyhow::ensure!(
+        calendar_duration(UiLang::Zh, 0) == "0 秒" && calendar_duration(UiLang::Es, 0) == "0 s",
+        "zero focus duration did not render as zero"
+    );
+    anyhow::ensure!(
+        calendar_duration(UiLang::Zh, 3_598_980) == "1 小时",
+        "59.983 minutes did not roll into one hour"
+    );
+    let date = chrono::NaiveDate::from_ymd_opt(2026, 12, 17).expect("valid probe date");
+    anyhow::ensure!(
+        calendar_full_date(UiLang::Zh, "2026-12-17", date) == "2026-12-17"
+            && calendar_full_date(UiLang::Es, "2026-12-17", date) == "17/12/2026",
+        "calendar full-date localization mismatch"
+    );
+    anyhow::ensure!(
+        (CALENDAR_DAY_WIDTH / (2. * CALENDAR_HOUR_HEIGHT) - GOLDEN_RATIO).abs() < 1e-5
+            && (CALENDAR_DAY_WIDTH - 64.72136).abs() < 0.01,
+        "calendar golden geometry constants drifted"
+    );
+    if let Some((start, end)) = clarora_gpui::focus_periods::day_bounds("2026-12-17") {
+        anyhow::ensure!(
+            calendar_wall_fraction(start, "2026-12-17").abs() < 0.001
+                && (calendar_wall_fraction(end, "2026-12-17") - 1.).abs() < 0.001,
+            "calendar wall projection did not map study-day bounds to 0..1"
+        );
+        let pieces = calendar_wall_pieces(start + 3_600_000, start + 7_200_000, "2026-12-17");
+        anyhow::ensure!(
+            !pieces.is_empty() && pieces.iter().all(|(top, bottom, _)| bottom > top),
+            "calendar wall pieces were empty or inverted"
+        );
+        let long_pieces =
+            calendar_wall_pieces(start + 2 * 3_600_000, start + 5 * 3_600_000, "2026-12-17");
+        anyhow::ensure!(
+            long_pieces.len() == 1 && long_pieces[0].2.is_none(),
+            "multi-hour continuous block was split into multiple wall pieces"
+        );
+    }
+    let target = calendar_reveal_offset(319., 7, 6, 0.);
+    anyhow::ensure!(
+        (target - (7. * CALENDAR_DAY_WIDTH - 319.)).abs() < 0.01,
+        "calendar reveal offset for the newest column drifted: {target}"
+    );
+    Ok(())
 }
 
 fn calendar_display_time(ui: UiLang, ms: u64, study_day: &str) -> String {
@@ -987,10 +1227,7 @@ fn calendar_day_tooltip(
     is_today: bool,
     has_legacy: bool,
 ) -> String {
-    let formatted = match ui {
-        UiLang::Zh => date.to_string(),
-        UiLang::Es => naive.format("%d/%m/%Y").to_string(),
-    };
+    let formatted = calendar_full_date(ui, date, naive);
     let mut parts = vec![formatted, weekday_label(ui, naive).to_string()];
     if is_today {
         parts.push(ui.text("今天", "Hoy").to_string());
@@ -1009,6 +1246,8 @@ fn focus_calendar_panel(
     today: chrono::NaiveDate,
     selected_day: &str,
     ui: UiLang,
+    compact: bool,
+    window: &Window,
     cx: &mut Context<AppView>,
 ) -> Div {
     use clarora_gpui::focus_periods::{
@@ -1044,7 +1283,66 @@ fn focus_calendar_panel(
         .format("%Y-%m-%d")
         .to_string();
     let is_today = selected_day == today_label;
-    let selected_in_range = dates.iter().any(|(date, _)| date == selected_day);
+    let selected_column = dates.iter().position(|(date, _)| date == selected_day);
+    let selected_in_range = selected_column.is_some();
+    let default_keyboard_col = selected_column.unwrap_or_else(|| dates.len().saturating_sub(1));
+    let calendar_keyboard = app
+        .stats
+        .calendar_keyboard
+        .map(|(column, row)| (column.min(dates.len().saturating_sub(1)), row.min(24)))
+        .unwrap_or((default_keyboard_col, 0));
+    let calendar_focused = app
+        .stats
+        .calendar_focus
+        .as_ref()
+        .is_some_and(|focus| focus.is_focused(window));
+    let reveal_column = if calendar_focused {
+        Some(calendar_keyboard.0)
+    } else {
+        selected_column
+    };
+    let scroll_handle = &app.stats.calendar_scroll;
+    let measured_width = f32::from(scroll_handle.bounds().size.width);
+    let viewport_width = if measured_width > 1. {
+        measured_width
+    } else {
+        // Page p_8 (56px total) + panel p_5 (35px total) + 2px borders, then
+        // remove this card's fixed time axis and gap. Matches measured layout.
+        let content_width = f32::from(window.viewport_size().width)
+            - if app.navigation_open { 224. } else { 0. }
+            - if app.assistant_embedded {
+                app.assistant_width
+            } else {
+                0.
+            }
+            - 93.;
+        (content_width - CALENDAR_AXIS_WIDTH - CALENDAR_AXIS_GAP).max(CALENDAR_DAY_WIDTH)
+    };
+    let reveal_signature = format!(
+        "{days}:{:?}:{selected_day}:{viewport_width:.1}",
+        reveal_column
+    );
+    let (reveal_changed, first_reveal) = {
+        let mut key = app.stats.calendar_reveal_key.borrow_mut();
+        let first = key.is_empty();
+        if *key != reveal_signature {
+            *key = reveal_signature;
+            (true, first)
+        } else {
+            (false, false)
+        }
+    };
+    if reveal_changed {
+        let current = -f32::from(scroll_handle.offset().x);
+        let target = if let Some(column) = reveal_column {
+            calendar_reveal_offset(viewport_width, days, column, current)
+        } else if first_reveal {
+            (f32::from(days) * CALENDAR_DAY_WIDTH - viewport_width).max(0.)
+        } else {
+            current
+        };
+        scroll_handle.set_offset(point(px(-target), px(0.)));
+    }
 
     let mut toggle = div().flex().items_center().gap_1();
     for choice in [7u8, 14u8] {
@@ -1214,6 +1512,18 @@ fn focus_calendar_panel(
                     .bg(theme.primary),
             );
         }
+        if calendar_focused && calendar_keyboard == (index, 0) {
+            cell = cell.child(
+                div()
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .size_full()
+                    .rounded(px(6.))
+                    .border_2()
+                    .border_color(theme.foreground),
+            );
+        }
         header = header.child(cell);
     }
 
@@ -1231,6 +1541,9 @@ fn focus_calendar_panel(
             body_height,
             &theme,
             ui,
+            calendar_focused,
+            calendar_keyboard,
+            window,
             cx,
         ));
     }
@@ -1244,7 +1557,7 @@ fn focus_calendar_panel(
         .child(div().h(px(CALENDAR_BOTTOM_LABEL)));
     let calendar_width =
         CALENDAR_AXIS_WIDTH + CALENDAR_AXIS_GAP + f32::from(days) * CALENDAR_DAY_WIDTH;
-    let calendar_body = div()
+    let mut calendar_body = div()
         .flex()
         .items_start()
         .gap(px(CALENDAR_AXIS_GAP))
@@ -1254,10 +1567,60 @@ fn focus_calendar_panel(
             div()
                 .id("focus-calendar-scroll")
                 .flex_1()
-                .min_w_0()
+                .min_w(px(0.))
                 .overflow_x_scroll()
+                .track_scroll(scroll_handle)
                 .child(calendar_grid),
         );
+    if let Some(focus) = app.stats.calendar_focus.as_ref() {
+        let date_keys = dates
+            .iter()
+            .map(|(date, _)| date.clone())
+            .collect::<Vec<_>>();
+        let default_col = default_keyboard_col;
+        calendar_body = calendar_body
+            .track_focus(focus)
+            .tab_index(0)
+            .on_key_down(cx.listener(move |this, event: &KeyDownEvent, window, cx| {
+                let key = event.keystroke.key.as_str();
+                let current = this
+                    .stats
+                    .calendar_keyboard
+                    .map(|(column, row)| {
+                        (column.min(date_keys.len().saturating_sub(1)), row.min(24))
+                    })
+                    .unwrap_or((default_col, 0));
+                match key {
+                    "left" | "right" | "up" | "down" => {
+                        let (mut column, mut row) = current;
+                        match key {
+                            "left" => column = column.saturating_sub(1),
+                            "right" => column = (column + 1).min(date_keys.len().saturating_sub(1)),
+                            "up" => row = row.saturating_sub(1),
+                            "down" => row = (row + 1).min(24),
+                            _ => {}
+                        }
+                        this.stats.calendar_keyboard = Some((column, row));
+                        cx.notify();
+                        cx.stop_propagation();
+                    }
+                    "enter" | "space" => {
+                        let (column, row) = current;
+                        if let Some(date) = date_keys.get(column).cloned() {
+                            this.handle(Action::StatsDay(date), window, cx);
+                            this.stats.calendar_keyboard = Some((column, row));
+                            if row > 0 {
+                                this.stats.hour = Some(row - 1);
+                                this.stats.focus_block = None;
+                            }
+                            cx.notify();
+                            cx.stop_propagation();
+                        }
+                    }
+                    _ => {}
+                }
+            }));
+    }
 
     let mut selected_rounds = std::collections::BTreeSet::new();
     let mut selected_pause_ms = 0u64;
@@ -1298,7 +1661,8 @@ fn focus_calendar_panel(
                         .text_sm()
                         .font_weight(FontWeight::SEMIBOLD)
                         .child(format!(
-                            "{selected_day} · {}",
+                            "{} · {}",
+                            calendar_full_date(ui, selected_day, selected_date),
                             weekday_label(ui, selected_date)
                         )),
                 )
@@ -1468,30 +1832,37 @@ fn focus_calendar_panel(
     let feedback = div()
         .flex()
         .flex_col()
-        .gap_1()
         .border_t_1()
         .border_color(theme.border)
         .pt_2()
-        .min_h(px(36.))
         .child(
             div()
-                .text_sm()
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(if feedback_selected {
-                    theme.foreground
-                } else {
-                    theme.muted_foreground
-                })
-                .child(feedback_title),
-        )
-        .when(!feedback_body.is_empty(), |v| {
-            v.child(
-                div()
-                    .text_xs()
-                    .text_color(theme.muted_foreground)
-                    .child(feedback_body),
-            )
-        });
+                .h(px(if compact { 54. } else { 36. }))
+                .flex()
+                .flex_col()
+                .gap_1()
+                .child(
+                    div()
+                        .text_sm()
+                        .line_height(px(18.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(if feedback_selected {
+                            theme.foreground
+                        } else {
+                            theme.muted_foreground
+                        })
+                        .child(feedback_title),
+                )
+                .when(!feedback_body.is_empty(), |v| {
+                    v.child(
+                        div()
+                            .text_xs()
+                            .line_height(px(14.))
+                            .text_color(theme.muted_foreground)
+                            .child(feedback_body),
+                    )
+                }),
+        );
 
     let has_visible_legacy = !selected_legacy.is_empty()
         || dates.iter().any(|(date, _)| {
@@ -1609,11 +1980,22 @@ fn focus_calendar_panel(
                     .is_some_and(|(block_day, start, _)| {
                         block_day == selected_day && *start == block.start_ms
                     });
+            let record_focus = {
+                let mut handles = app.stats.calendar_record_focus.borrow_mut();
+                while handles.len() <= index {
+                    handles.push(cx.focus_handle());
+                }
+                handles[index].clone()
+            };
+            let record_focused = record_focus.is_focused(window);
             let date_to_select = selected_day.to_string();
+            let key_date = selected_day.to_string();
             let (block_start, block_end) = (block.start_ms, block.end_ms);
             records = records.child(
                 div()
                     .id(("focus-cal-record-block", index))
+                    .track_focus(&record_focus)
+                    .tab_index(0)
                     .flex()
                     .items_center()
                     .gap_2()
@@ -1627,6 +2009,9 @@ fn focus_calendar_panel(
                         v.bg(theme.primary.opacity(0.10))
                             .border_1()
                             .border_color(theme.accent_foreground)
+                    })
+                    .when(record_focused, |v| {
+                        v.border_1().border_color(theme.foreground)
                     })
                     .hover(|v| v.bg(theme.muted.opacity(0.35)))
                     .child(div().size(px(7.)).rounded_full().bg(theme.primary))
@@ -1646,6 +2031,17 @@ fn focus_calendar_panel(
                             Some((date_to_select.clone(), block_start, block_end));
                         this.stats.hour = None;
                         cx.notify();
+                    }))
+                    .on_key_down(cx.listener(move |this, event: &KeyDownEvent, window, cx| {
+                        if matches!(event.keystroke.key.as_str(), "enter" | "space") {
+                            this.handle(Action::StatsDay(key_date.clone()), window, cx);
+                            this.stats.focus_block =
+                                Some((key_date.clone(), block_start, block_end));
+                            this.stats.hour = None;
+                            this.stats.calendar_keyboard = None;
+                            cx.notify();
+                            cx.stop_propagation();
+                        }
                     })),
             );
         }
@@ -1760,21 +2156,28 @@ fn calendar_day_track(
     body_height: f32,
     theme: &Theme,
     ui: UiLang,
+    keyboard_focused: bool,
+    keyboard_pos: (usize, usize),
+    window: &Window,
     cx: &mut Context<AppView>,
-) -> Div {
+) -> AnyElement {
     use clarora_gpui::focus_periods::{
-        continuous_focus_blocks, day_bounds, hourly_focus, legacy_rounds_for_day,
+        clip_to_day, continuous_focus_blocks, day_bounds, hourly_focus, legacy_rounds_for_day,
     };
     let Some((day_start, day_end)) = day_bounds(date) else {
-        return div();
+        return div().into_any_element();
     };
-    let span = (day_end - day_start).max(1) as f64;
+    let date_naive = chrono::NaiveDate::parse_from_str(date, "%Y-%m-%d").ok();
+    let date_text = date_naive
+        .map(|naive| calendar_full_date(ui, date, naive))
+        .unwrap_or_else(|| date.to_string());
     let selected = date == selected_day;
     let is_current_day = now >= day_start && now < day_end;
     let hours = hourly_focus(segments, date, now);
     let blocks = continuous_focus_blocks(segments, date, now);
     let legacy = legacy_rounds_for_day(&app.data.focus_sessions, date, segmented);
     let mut track = div()
+        .id(SharedString::from(format!("focus-cal-track-{date}")))
         .relative()
         .w(px(CALENDAR_DAY_WIDTH))
         .flex_shrink_0()
@@ -1787,7 +2190,7 @@ fn calendar_day_track(
         .overflow_hidden();
 
     if is_current_day && now > day_start {
-        let fraction = ((now - day_start) as f64 / span) as f32;
+        let fraction = calendar_wall_fraction(now, date);
         track = track.child(
             div()
                 .absolute()
@@ -1876,8 +2279,9 @@ fn calendar_day_track(
                 ),
             }
         };
-        let tooltip = format!("{date} · {range} · {status}");
+        let tooltip = format!("{date_text} · {range} · {status}");
         let active = selected && app.stats.focus_block.is_none() && app.stats.hour == Some(hour);
+        let keyboard_hour = keyboard_focused && keyboard_pos == (column, hour + 1);
         let date_to_select = date.to_string();
         track = track.child(
             div()
@@ -1895,6 +2299,17 @@ fn calendar_day_track(
                         .border_color(theme.accent_foreground)
                 })
                 .hover(|cell| cell.bg(theme.secondary_hover.opacity(0.5)))
+                .when(keyboard_hour, |cell| {
+                    cell.child(
+                        div()
+                            .absolute()
+                            .top_0()
+                            .left_0()
+                            .size_full()
+                            .border_2()
+                            .border_color(theme.foreground),
+                    )
+                })
                 .on_click(cx.listener(move |this, _, window, cx| {
                     this.handle(Action::StatsDay(date_to_select.clone()), window, cx);
                     this.stats.hour = Some(hour);
@@ -1915,10 +2330,28 @@ fn calendar_day_track(
                 .bg(theme.primary.opacity(0.52)),
         );
     }
+    let block_pieces: Vec<_> = blocks
+        .iter()
+        .map(|block| calendar_wall_pieces(block.start_ms, block.end_ms, date))
+        .collect();
+    let block_spans: Vec<(f32, f32)> = block_pieces
+        .iter()
+        .map(|pieces| {
+            let top = pieces
+                .iter()
+                .map(|(top, _, _)| *top)
+                .fold(f32::INFINITY, f32::min);
+            let bottom = pieces
+                .iter()
+                .map(|(_, bottom, _)| *bottom)
+                .fold(f32::NEG_INFINITY, f32::max);
+            (
+                if top.is_finite() { top } else { 0. },
+                if bottom.is_finite() { bottom } else { 0. },
+            )
+        })
+        .collect();
     for (block_index, block) in blocks.iter().enumerate() {
-        let top = (block.start_ms - day_start) as f64 / span;
-        let height = (block.end_ms - block.start_ms) as f64 / span;
-        let height_px = body_height * height as f32;
         let selected_block = selected
             && app
                 .stats
@@ -1949,79 +2382,170 @@ fn calendar_day_track(
         };
         let date_to_select = date.to_string();
         let (block_start, block_end) = (block.start_ms, block.end_ms);
-        let mut band = div()
-            .id(("focus-cal-block", column * 100 + block_index))
-            .absolute()
-            .top(relative(top as f32))
-            .left(px(8.))
-            .w(px(CALENDAR_DAY_WIDTH - 26.))
-            .h(relative(height as f32))
-            .min_h(px(2.))
-            .rounded(px(3.))
-            .overflow_hidden()
-            .bg(if block.ongoing {
-                theme.primary.opacity(0.32)
-            } else {
-                theme.primary.opacity(0.20)
-            })
-            .when(selected_block, |v| {
-                v.border_1().border_color(theme.accent_foreground)
-            })
-            .cursor_pointer()
-            .tooltip(move |window, cx| Tooltip::new(tooltip.clone()).build(window, cx))
-            .on_click(cx.listener(move |this, _, window, cx| {
-                cx.stop_propagation();
-                this.handle(Action::StatsDay(date_to_select.clone()), window, cx);
-                this.stats.focus_block = Some((date_to_select.clone(), block_start, block_end));
-                this.stats.hour = None;
-                cx.notify();
-            }))
-            .child(
-                div()
-                    .absolute()
-                    .left_0()
-                    .top_0()
-                    .bottom_0()
-                    .w(px(2.))
-                    .bg(theme.primary),
-            )
-            .when(block.ongoing, |v| {
-                v.child(
+        let clipped_start = block.start_ms == day_start
+            && segments
+                .iter()
+                .filter(|segment| segment.is_focus())
+                .filter_map(|segment| clip_to_day(segment, date, now))
+                .any(|view| view.clipped_start && view.start_ms <= block.start_ms);
+        let clipped_end = block.end_ms == day_end
+            && segments
+                .iter()
+                .filter(|segment| segment.is_focus())
+                .filter_map(|segment| clip_to_day(segment, date, now))
+                .any(|view| view.clipped_end && view.end_ms >= block.end_ms.saturating_sub(1_000));
+        let pieces = block_pieces[block_index].clone();
+        let piece_count = pieces.len();
+        for (piece_index, (top, bottom, lane)) in pieces.into_iter().enumerate() {
+            let band_width = CALENDAR_DAY_WIDTH - 26.;
+            let (left, width, available_inner) = match lane {
+                Some(lane) => {
+                    let gap = 2.;
+                    let half = (band_width - gap) / 2.;
+                    (
+                        8. + if lane == 0 { 0. } else { half + gap },
+                        half,
+                        half - 8.,
+                    )
+                }
+                None => (8., band_width, band_width - 8.),
+            };
+            let top_px = top * body_height;
+            let height_px = ((bottom - top) * body_height).max(2.);
+            let extra = ((12. - height_px) / 2.).max(0.);
+            let prev_bottom = block_index
+                .checked_sub(1)
+                .and_then(|index| block_spans.get(index))
+                .map(|(_, bottom)| *bottom)
+                .filter(|bottom| *bottom <= top);
+            let next_top = block_spans
+                .get(block_index + 1)
+                .map(|(top, _)| *top)
+                .filter(|top| *top >= bottom);
+            let mut hit_top = (top_px - extra).max(0.);
+            if let Some(prev) = prev_bottom {
+                hit_top = hit_top.max(((prev + top) * 0.5) * body_height);
+            }
+            let mut hit_bottom = (top_px + height_px + extra).min(body_height);
+            if let Some(next) = next_top {
+                hit_bottom = hit_bottom.min(((bottom + next) * 0.5) * body_height);
+            }
+            let hit_top = hit_top.min(top_px).max(0.);
+            let hit_bottom = hit_bottom
+                .max(top_px + height_px.min(body_height))
+                .min(body_height);
+            let hit_height = (hit_bottom - hit_top)
+                .max(height_px.min(body_height))
+                .max(2.);
+            let mut inner = div()
+                .absolute()
+                .left_0()
+                .right_0()
+                .top(px(top_px - hit_top))
+                .h(px(height_px))
+                .overflow_hidden()
+                .rounded(px(if height_px < 6. {
+                    (height_px / 2.).min(3.)
+                } else {
+                    3.
+                }))
+                .when(clipped_start, |v| v.rounded_t(px(0.)))
+                .when(clipped_end, |v| v.rounded_b(px(0.)))
+                .bg(if block.ongoing {
+                    theme.primary.opacity(0.32)
+                } else {
+                    theme.primary.opacity(0.20)
+                })
+                .when(selected_block, |v| {
+                    v.border_1().border_color(theme.accent_foreground)
+                })
+                .child(
                     div()
                         .absolute()
-                        .right_0()
+                        .left_0()
                         .top_0()
                         .bottom_0()
                         .w(px(2.))
                         .bg(theme.primary),
                 )
-            });
-        if height_px >= 24. {
-            let minutes = (block.duration_ms as f64 / 60_000.).round() as u64;
-            if (1..=99).contains(&minutes) {
-                let label = match ui {
-                    UiLang::Zh => format!("{minutes} 分"),
-                    UiLang::Es => format!("{minutes} min"),
-                };
-                band = band.child(
-                    div().w_full().flex().justify_center().pt(px(4.)).child(
+                .when(block.ongoing, |v| {
+                    v.child(
                         div()
-                            .text_size(px(9.))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(theme.foreground)
-                            .child(label),
-                    ),
-                );
+                            .absolute()
+                            .right_0()
+                            .top_0()
+                            .bottom_0()
+                            .w(px(2.))
+                            .bg(theme.primary),
+                    )
+                });
+            if piece_count == 1 && height_px >= 24. {
+                let minutes = (block.duration_ms as f64 / 60_000.).round() as u64;
+                if minutes >= 1 {
+                    let label = match ui {
+                        UiLang::Zh => format!("{minutes} 分"),
+                        UiLang::Es => format!("{minutes} min"),
+                    };
+                    let mut style = window.text_style();
+                    style.font_weight = FontWeight::SEMIBOLD;
+                    let run = TextRun {
+                        len: label.len(),
+                        font: style.font(),
+                        color: theme.foreground,
+                        background_color: None,
+                        underline: None,
+                        strikethrough: None,
+                    };
+                    let measured = window
+                        .text_system()
+                        .layout_line(SharedString::from(label.clone()), px(10.), &[run], None)
+                        .width;
+                    if f32::from(measured) <= available_inner {
+                        inner = inner.child(
+                            div().w_full().flex().justify_center().pt(px(5.)).child(
+                                div()
+                                    .text_size(px(10.))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(theme.foreground)
+                                    .child(label),
+                            ),
+                        );
+                    }
+                }
             }
+            let id = if piece_index == 0 {
+                ("focus-cal-block", column * 100 + block_index)
+            } else {
+                ("focus-cal-block-piece", block_index * 100 + piece_index)
+            };
+            let piece_tooltip = tooltip.clone();
+            let piece_date = date_to_select.clone();
+            let hit = div()
+                .id(id)
+                .absolute()
+                .top(px(hit_top))
+                .left(px(left))
+                .w(px(width))
+                .h(px(hit_height))
+                .cursor_pointer()
+                .tooltip(move |window, cx| Tooltip::new(piece_tooltip.clone()).build(window, cx))
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    cx.stop_propagation();
+                    this.handle(Action::StatsDay(piece_date.clone()), window, cx);
+                    this.stats.focus_block = Some((piece_date.clone(), block_start, block_end));
+                    this.stats.hour = None;
+                    cx.notify();
+                }))
+                .child(inner);
+            track = track.child(hit);
         }
-        track = track.child(band);
     }
     for (legacy_index, (_, ended, actual)) in legacy.iter().enumerate() {
         if *ended < day_start || *ended >= day_end {
             continue;
         }
-        let top = (*ended - day_start) as f64 / span;
-        let dot_y = top as f32 * body_height - 3.5;
+        let center_y = calendar_wall_fraction(*ended, date) * body_height;
+        let hit_top = (center_y - 7.).clamp(0., (body_height - 14.).max(0.));
         let tooltip = format!(
             "{} · {} · {}",
             ui.text("旧记录", "Registro antiguo"),
@@ -2032,20 +2556,26 @@ fn calendar_day_track(
             div()
                 .id(("focus-cal-legacy", column * 100 + legacy_index))
                 .absolute()
-                .top(px(dot_y))
-                .left(px(CALENDAR_DAY_WIDTH - 12.5))
-                .size(px(7.))
-                .rounded_full()
-                .border_1()
-                .border_color(theme.muted_foreground)
-                .bg(theme.background)
-                .hover(|v| v.border_color(theme.foreground))
-                .tooltip(move |window, cx| Tooltip::new(tooltip.clone()).build(window, cx)),
+                .top(px(hit_top))
+                .left(px(CALENDAR_DAY_WIDTH - 16.))
+                .size(px(14.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .tooltip(move |window, cx| Tooltip::new(tooltip.clone()).build(window, cx))
+                .child(
+                    div()
+                        .size(px(7.))
+                        .rounded_full()
+                        .border_1()
+                        .border_color(theme.muted_foreground)
+                        .bg(theme.background),
+                ),
         );
     }
     if is_current_day {
-        let top = (now - day_start) as f64 / span;
-        let y = top as f32 * body_height;
+        let top = calendar_wall_fraction(now, date);
+        let y = top * body_height;
         let mut line = div()
             .absolute()
             .top(px(y - 2.))
@@ -2066,7 +2596,7 @@ fn calendar_day_track(
         }
         track = track.child(line);
     }
-    track
+    track.into_any_element()
 }
 
 fn audio_playback_stats(app: &AppView, ui: UiLang, cx: &Context<AppView>) -> Div {

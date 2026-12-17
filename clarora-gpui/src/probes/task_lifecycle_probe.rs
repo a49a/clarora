@@ -198,6 +198,24 @@ impl Probe {
             "chat_running":app.chat.running,"status":app.status}));
         self.report(None, None)
     }
+    fn install_skill_fixture(&mut self, app: &mut AppView) -> Result<()> {
+        if let Some(mut fixture) = self.skill_fixture.take() {
+            fixture.stop();
+        }
+        let fixture = SkillFixture::start()?;
+        let host = fixture.host.clone();
+        self.skill_fixture = Some(fixture);
+        app.lib.set_setting(
+            "ai_config",
+            &json!({
+                "engine": "compatible",
+                "base_url": host,
+                "model": "skill-fixture"
+            })
+            .to_string(),
+        )?;
+        Ok(())
+    }
     fn wait_for_cancel(
         _lib: Library,
         token: Cancel,
@@ -911,7 +929,330 @@ impl Probe {
                     "reopened background Skill drafts can be confirmed and saved",
                     app,
                 )?;
-                if let Some(fixture) = self.skill_fixture.as_mut() {
+            }
+            10 => {
+                self.install_skill_fixture(app)?;
+                app.chat.history = vec![
+                    json!({"role": "user", "content": "reference desk 是什么？"}),
+                    json!({"role": "assistant", "content": "reference desk 指图书馆或机构的问询台、服务台。"}),
+                ];
+                app.learning_skill_generation_start_chat(1, cx)?;
+                ensure!(
+                    app.tasks.learning_skill.is_running()
+                        && !app.tasks.foreground.is_running()
+                        && !app.learning_skill_generation.is_open()
+                        && app
+                            .tasks
+                            .skill_notice
+                            .as_ref()
+                            .is_some_and(|n| n.state == TaskState::Running),
+                    "pending-preview fixture did not start a hidden background extraction"
+                );
+            }
+            11 => {
+                let Some(fixture) = self.skill_fixture.as_ref() else {
+                    anyhow::bail!("skill fixture missing");
+                };
+                if !fixture.arrived() {
+                    return Ok(false);
+                }
+                fixture.release();
+            }
+            12 => {
+                app.poll_tasks(window, cx);
+                if app.tasks.learning_skill.is_running() {
+                    return Ok(false);
+                }
+                ensure!(
+                    !app.tasks.foreground.is_running()
+                        && !app.learning_skill_generation.is_open()
+                        && app.learning_skill_generation.has_pending_drafts()
+                        && app
+                            .tasks
+                            .skill_notice
+                            .as_ref()
+                            .is_some_and(|n| n.state == TaskState::Succeeded && !n.active()),
+                    "background preview flow did not finish hidden with pending drafts"
+                );
+                let before_notice = app
+                    .tasks
+                    .skill_notice
+                    .as_ref()
+                    .map(|notice| notice.detail.clone());
+                let long_answer =
+                    "x".repeat(clarora_gpui::learning_skill_extract::MAX_INPUT_CHARS + 1);
+                app.chat.history = vec![
+                    json!({"role": "user", "content": "解释 reference desk"}),
+                    json!({"role": "assistant", "content": long_answer}),
+                ];
+                let rejected = app.learning_skill_generation_start_chat(1, cx);
+                ensure!(
+                    rejected.is_err()
+                        && app.learning_skill_generation.has_pending_drafts()
+                        && app.learning_skill_generation.is_open()
+                        && app
+                            .tasks
+                            .skill_notice
+                            .as_ref()
+                            .is_some_and(|n| n.state == TaskState::Succeeded
+                                && !n.active()
+                                && Some(n.detail.as_str()) == before_notice.as_deref())
+                        && app
+                            .learning_skill_generation
+                            .reopen_notice_label(app.ui_lang)
+                            .is_some(),
+                    "pending Skill drafts were lost or hidden after long StartChat: open={}, pending={}, notice={:?}",
+                    app.learning_skill_generation.is_open(),
+                    app.learning_skill_generation.has_pending_drafts(),
+                    before_notice,
+                );
+                self.record("pending Skill drafts survive a long StartChat request", app)?;
+                app.handle(
+                    Action::Skill(crate::domains::skills::Command::CloseGeneration),
+                    window,
+                    cx,
+                );
+                ensure!(
+                    !app.learning_skill_generation.is_open()
+                        && !app.learning_skill_generation.has_pending_drafts()
+                        && app.tasks.skill_notice.is_none(),
+                    "closing the remaining preview did not clear its pending state"
+                );
+
+                let max_chars = clarora_gpui::learning_skill_extract::MAX_INPUT_CHARS.to_string();
+                let rejected = app.learning_skill_generation_start_chat(1, cx);
+                let materials_label = app.ui_lang.text("查看资料", "Ver materiales");
+                ensure!(
+                    rejected.is_err()
+                        && app.learning_skill_generation.is_open()
+                        && !app.learning_skill_generation.has_pending_drafts()
+                        && app.learning_skill_generation.pending_sources_selection()
+                            == Some((1, 1))
+                        && app
+                            .learning_skill_generation
+                            .reopen_notice_label(app.ui_lang)
+                            == Some(materials_label)
+                        && app.tasks.skill_notice.is_none()
+                        && app.status.contains(max_chars.as_str()),
+                    "idle long StartChat did not open a visible Sources validation error: open={}, status={:?}",
+                    app.learning_skill_generation.is_open(),
+                    app.status,
+                );
+                self.record(
+                    "idle long StartChat opens visible source selection with validation error",
+                    app,
+                )?;
+                app.handle(
+                    Action::Skill(crate::domains::skills::Command::CloseGeneration),
+                    window,
+                    cx,
+                );
+                ensure!(
+                    !app.learning_skill_generation.is_open()
+                        && app
+                            .learning_skill_generation
+                            .pending_sources_selection()
+                            .is_none()
+                        && app.tasks.skill_notice.is_none(),
+                    "closing the idle validation Sources modal left it open or kept state"
+                );
+            }
+            13 => {
+                self.install_skill_fixture(app)?;
+                app.chat.history = vec![
+                    json!({"role": "user", "content": "reference desk 是什么？"}),
+                    json!({"role": "assistant", "content": "reference desk 指图书馆或机构的问询台、服务台。"}),
+                ];
+                app.learning_skill_generation_start_chat(1, cx)?;
+                ensure!(
+                    app.tasks.learning_skill.is_running()
+                        && !app.learning_skill_generation.is_open()
+                        && app
+                            .tasks
+                            .skill_notice
+                            .as_ref()
+                            .is_some_and(|n| n.state == TaskState::Running),
+                    "dismissal fixture did not start a running background extraction"
+                );
+                app.handle(
+                    Action::Skill(crate::domains::skills::Command::DismissBackground),
+                    window,
+                    cx,
+                );
+                ensure!(
+                    app.tasks.learning_skill.is_running()
+                        && app
+                            .tasks
+                            .skill_notice
+                            .as_ref()
+                            .is_some_and(|n| n.state == TaskState::Running)
+                        && !app.learning_skill_generation.is_open(),
+                    "DismissBackground closed or dismissed a still-running Skill extraction"
+                );
+            }
+            14 => {
+                let Some(fixture) = self.skill_fixture.as_ref() else {
+                    anyhow::bail!("skill fixture missing");
+                };
+                if !fixture.arrived() {
+                    return Ok(false);
+                }
+                fixture.release();
+            }
+            15 => {
+                app.poll_tasks(window, cx);
+                if app.tasks.learning_skill.is_running() {
+                    return Ok(false);
+                }
+                ensure!(
+                    !app.learning_skill_generation.is_open()
+                        && app.learning_skill_generation.has_pending_drafts()
+                        && app
+                            .tasks
+                            .skill_notice
+                            .as_ref()
+                            .is_some_and(|n| n.state == TaskState::Succeeded && !n.active()),
+                    "background preview for dismissal did not finish hidden with pending drafts"
+                );
+                app.handle(
+                    Action::Skill(crate::domains::skills::Command::DismissBackground),
+                    window,
+                    cx,
+                );
+                ensure!(
+                    app.tasks.skill_notice.is_none()
+                        && !app.learning_skill_generation.is_open()
+                        && !app.learning_skill_generation.has_pending_drafts()
+                        && app
+                            .learning_skill_generation
+                            .reopen_notice_label(app.ui_lang)
+                            .is_none(),
+                    "DismissBackground did not clear completed hidden Skill drafts and notice: notice={:?}, pending={}, open={}",
+                    app.tasks.skill_notice.as_ref().map(|n| n.detail.clone()),
+                    app.learning_skill_generation.has_pending_drafts(),
+                    app.learning_skill_generation.is_open(),
+                );
+                self.record(
+                    "DismissBackground clears hidden completed Skill drafts and notice",
+                    app,
+                )?;
+            }
+            16 => {
+                self.install_skill_fixture(app)?;
+                app.chat.history = vec![
+                    json!({"role": "user", "content": "reference desk 是什么？"}),
+                    json!({"role": "assistant", "content": "reference desk 指图书馆或机构的问询台、服务台。"}),
+                ];
+                app.learning_skill_generation_start_chat(1, cx)?;
+                ensure!(
+                    app.tasks.learning_skill.is_running()
+                        && !app.tasks.foreground.is_running()
+                        && !app.learning_skill_generation.is_open()
+                        && app
+                            .tasks
+                            .skill_notice
+                            .as_ref()
+                            .is_some_and(|n| n.state == TaskState::Running),
+                    "cancellation fixture did not start a hidden background extraction"
+                );
+            }
+            17 => {
+                let arrived = self
+                    .skill_fixture
+                    .as_ref()
+                    .is_some_and(|fixture| fixture.arrived());
+                if !arrived {
+                    return Ok(false);
+                }
+                let foreground = app.tasks.foreground.begin(TaskScope::Application)?;
+                let foreground_id = app.tasks.foreground.current_id();
+                app.handle(
+                    Action::Skill(crate::domains::skills::Command::CancelBackground),
+                    window,
+                    cx,
+                );
+                ensure!(
+                    app.tasks.learning_skill.is_running()
+                        && app
+                            .tasks
+                            .skill_notice
+                            .as_ref()
+                            .is_some_and(|n| n.state == TaskState::Cancelling)
+                        && app.tasks.foreground.is_running()
+                        && app.tasks.foreground.current_id() == foreground_id,
+                    "CancelBackground did not mark cancellation or disturbed the foreground task"
+                );
+                foreground.complete(Ok(Outcome::Output("foreground survived cancel".into())));
+                app.poll_tasks(window, cx);
+                ensure!(
+                    !app.tasks.foreground.is_running(),
+                    "foreground task did not complete while background Skill extraction cancelled"
+                );
+                if let Some(fixture) = self.skill_fixture.as_ref() {
+                    fixture.release();
+                }
+            }
+            18 => {
+                app.poll_tasks(window, cx);
+                if app.tasks.learning_skill.is_running() {
+                    return Ok(false);
+                }
+                let materials_label = app.ui_lang.text("查看资料", "Ver materiales");
+                let cancel_message = app.ui_lang.text(
+                    "已取消提炼，已保留所选资料。",
+                    "Extracción cancelada. Se mantiene la selección.",
+                );
+                ensure!(
+                    !app.tasks.foreground.is_running()
+                        && !app.learning_skill_generation.is_open()
+                        && !app.learning_skill_generation.has_pending_drafts()
+                        && app.learning_skill_generation.pending_sources_selection()
+                            == Some((1, 1))
+                        && app
+                            .learning_skill_generation
+                            .reopen_notice_label(app.ui_lang)
+                            == Some(materials_label)
+                        && app.tasks.skill_notice.as_ref().is_some_and(|n| {
+                            n.state == TaskState::Cancelled
+                                && !n.active()
+                                && n.detail == cancel_message
+                        })
+                        && app.status == cancel_message,
+                    "CancelBackground did not preserve sources/selection or surface Cancelled source notice: open={}, selection={:?}, reopen={:?}, notice={:?}, status={:?}",
+                    app.learning_skill_generation.is_open(),
+                    app.learning_skill_generation.pending_sources_selection(),
+                    app.learning_skill_generation
+                        .reopen_notice_label(app.ui_lang),
+                    app.tasks.skill_notice.as_ref().map(|n| n.detail.clone()),
+                    app.status,
+                );
+                self.record(
+                    "CancelBackground preserves sources and foreground work with source retrieval notice",
+                    app,
+                )?;
+                app.handle(
+                    Action::Skill(crate::domains::skills::Command::DismissBackground),
+                    window,
+                    cx,
+                );
+                ensure!(
+                    app.tasks.skill_notice.is_none()
+                        && !app.learning_skill_generation.is_open()
+                        && app
+                            .learning_skill_generation
+                            .reopen_notice_label(app.ui_lang)
+                            .is_none()
+                        && app
+                            .learning_skill_generation
+                            .pending_sources_selection()
+                            .is_none(),
+                    "DismissBackground did not clear hidden cancelled Skill sources and notice"
+                );
+                self.record(
+                    "DismissBackground clears hidden cancelled Skill sources and notice",
+                    app,
+                )?;
+                if let Some(mut fixture) = self.skill_fixture.take() {
                     fixture.stop();
                 }
                 self.report(Some(true), None)?;

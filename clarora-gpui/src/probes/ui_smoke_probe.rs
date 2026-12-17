@@ -123,6 +123,10 @@ pub(crate) struct Probe {
     viewport: Option<(f32, f32)>,
     reader_scroll_retries: usize,
     zh_fallback_back: Option<(usize, String)>,
+    settings_draw_step: usize,
+    settings_draw_wait: bool,
+    settings_draw_restore: Option<(bool, bool, f32)>,
+    stats_probe_retries: usize,
     finished: bool,
 }
 impl Probe {
@@ -136,6 +140,10 @@ impl Probe {
             viewport: None,
             reader_scroll_retries: 0,
             zh_fallback_back: None,
+            settings_draw_step: 0,
+            settings_draw_wait: false,
+            settings_draw_restore: None,
+            stats_probe_retries: 0,
             finished: false,
         }
     }
@@ -212,6 +220,15 @@ impl Probe {
                 let target = PAGES[self.page_index];
                 app.handle(Action::Page(target.into()), window, cx);
                 ensure!(app.page == target, "page navigation failed: {target}");
+                if target == "stats" {
+                    crate::stats_ui::calendar_probe_self_check()?;
+                    if let Some(calendar_focus) = app.stats.calendar_focus.as_ref() {
+                        ensure!(
+                            !calendar_focus.is_focused(window),
+                            "calendar grid focus handle is shared with the page root focus"
+                        );
+                    }
+                }
                 self.note(&format!("navigate to {target}"), app)?;
                 self.page_index += 1;
                 if self.page_index == PAGES.len() {
@@ -1658,6 +1675,11 @@ impl Probe {
                         && app.settings.active_tab == crate::app_state::SettingsTab::General,
                     "settings page did not open on the General tab"
                 );
+                ensure!(
+                    !app.settings.runtime.components.is_empty(),
+                    "settings runtime state initialised empty instead of inspecting the environment"
+                );
+                let refreshes_before = app.loads.refresh_count();
                 for tab in crate::app_state::SettingsTab::ALL {
                     app.handle(Action::SettingsTab(tab), window, cx);
                     ensure!(
@@ -1665,28 +1687,164 @@ impl Probe {
                         "settings tab action did not select {}",
                         tab.key()
                     );
+                    ensure!(
+                        app.loads.refresh_count() == refreshes_before,
+                        "settings tab switch triggered a data reload"
+                    );
+                    let viewport_size = window.viewport_size();
+                    ensure!(
+                        viewport_size.width > px(0.) && viewport_size.height > px(0.),
+                        "settings viewport is empty"
+                    );
+                    let _ = app.settings_view(window, cx);
+                    Self::draw(window, cx);
                 }
+                let (nav, embedded, width) = (
+                    app.navigation_open,
+                    app.assistant_embedded,
+                    app.assistant_width,
+                );
+                app.assistant_embedded = true;
+                app.assistant_width = 900.;
+                app.navigation_open = true;
+                for tab in crate::app_state::SettingsTab::ALL {
+                    app.handle(Action::SettingsTab(tab), window, cx);
+                    let _ = app.settings_view(window, cx);
+                }
+                app.navigation_open = nav;
+                app.assistant_embedded = embedded;
+                app.assistant_width = width;
                 app.handle(
                     Action::SettingsTab(crate::app_state::SettingsTab::Backup),
                     window,
                     cx,
                 );
-                let storage_effective = app
-                    .settings
-                    .storage_form_open
-                    .unwrap_or(app.data.storage_profiles.is_empty());
+                use crate::app_state::SettingsDisclosure as Disclosure;
+                let saved_ai_before = app.data.saved_ai.clone();
+                let advanced_before = app.settings.transcription_advanced_open;
+                for (config, auto_open) in [
+                    (
+                        Some(ai::Config {
+                            engine: "local".into(),
+                            local_model: "base.en".into(),
+                            ..Default::default()
+                        }),
+                        false,
+                    ),
+                    (
+                        Some(ai::Config {
+                            engine: "compatible".into(),
+                            local_model: "base.en".into(),
+                            ..Default::default()
+                        }),
+                        true,
+                    ),
+                    (
+                        Some(ai::Config {
+                            engine: "local".into(),
+                            local_model: "custom-model".into(),
+                            ..Default::default()
+                        }),
+                        true,
+                    ),
+                ] {
+                    app.data.saved_ai = config;
+                    app.settings.transcription_advanced_open = None;
+                    app.handle(
+                        Action::SettingsToggle(Disclosure::TranscriptionAdvanced),
+                        window,
+                        cx,
+                    );
+                    ensure!(
+                        app.settings.transcription_advanced_open == Some(!auto_open),
+                        "transcription advanced disclosure did not apply its auto default"
+                    );
+                    app.handle(
+                        Action::SettingsToggle(Disclosure::TranscriptionAdvanced),
+                        window,
+                        cx,
+                    );
+                    ensure!(
+                        app.settings.transcription_advanced_open == Some(auto_open),
+                        "transcription advanced manual override did not flip back"
+                    );
+                }
+                app.data.saved_ai = saved_ai_before;
+                app.settings.transcription_advanced_open = advanced_before;
+                let help_before = app.settings.transcription_help_open;
                 app.handle(
-                    Action::SettingsToggle(crate::app_state::SettingsDisclosure::StorageForm),
+                    Action::SettingsToggle(Disclosure::TranscriptionHelp),
                     window,
                     cx,
                 );
                 ensure!(
-                    app.settings.storage_form_open == Some(!storage_effective),
-                    "storage form toggle did not flip its effective state"
+                    app.settings.transcription_help_open == !help_before,
+                    "transcription help disclosure did not toggle"
                 );
+                let profiles_before = app.data.storage_profiles.clone();
+                let storage_before = app.settings.storage_form_open;
+                app.data.storage_profiles.clear();
+                app.settings.storage_form_open = None;
+                app.handle(Action::SettingsToggle(Disclosure::StorageForm), window, cx);
+                ensure!(
+                    app.settings.storage_form_open == Some(false),
+                    "empty storage profiles did not start with an expanded form that collapses"
+                );
+                if profiles_before.is_empty() {
+                    app.data
+                        .storage_profiles
+                        .push(clarora_gpui::backup::StorageProfile {
+                            id: "fixture-profile".into(),
+                            name: "fixture profile".into(),
+                            config: Default::default(),
+                        });
+                } else {
+                    app.data.storage_profiles = profiles_before.clone();
+                }
+                app.settings.storage_form_open = None;
+                app.handle(Action::SettingsToggle(Disclosure::StorageForm), window, cx);
+                ensure!(
+                    app.settings.storage_form_open == Some(true),
+                    "saved storage profiles did not start with a collapsed form that expands"
+                );
+                app.data.storage_profiles = profiles_before;
+                app.settings.storage_form_open = storage_before;
+                let plan_before = app.cloud.plan.take();
+                let retention_before = app.settings.cloud_retention_open;
+                app.settings.cloud_retention_open = None;
+                app.handle(
+                    Action::SettingsToggle(Disclosure::CloudRetention),
+                    window,
+                    cx,
+                );
+                ensure!(
+                    app.settings.cloud_retention_open == Some(true),
+                    "cloud retention disclosure did not start collapsed without a cleanup plan"
+                );
+                app.cloud.plan = Some(serde_json::from_value(json!({
+                    "retention": clarora_gpui::backup::Retention::default(),
+                    "snapshots": [],
+                    "objects": [],
+                    "bytes": 0,
+                    "prepared_at": "",
+                    "catalog_etag": null,
+                    "scope": ""
+                }))?);
+                app.settings.cloud_retention_open = None;
+                app.handle(
+                    Action::SettingsToggle(Disclosure::CloudRetention),
+                    window,
+                    cx,
+                );
+                ensure!(
+                    app.settings.cloud_retention_open == Some(false),
+                    "cleanup plan did not start with retention expanded that collapses"
+                );
+                app.cloud.plan = plan_before;
+                app.settings.cloud_retention_open = retention_before;
                 let protocol_before = app.settings.backup_protocol_open;
                 app.handle(
-                    Action::SettingsToggle(crate::app_state::SettingsDisclosure::BackupProtocol),
+                    Action::SettingsToggle(Disclosure::BackupProtocol),
                     window,
                     cx,
                 );
@@ -1694,6 +1852,93 @@ impl Probe {
                     app.settings.backup_protocol_open == !protocol_before,
                     "backup protocol disclosure did not toggle"
                 );
+                let runtime_before = app.settings.runtime.clone();
+                let runtime_open_before = app.settings.runtime_details_open;
+                app.settings.runtime = clarora_gpui::runtime::Report {
+                    passed: true,
+                    packaged: false,
+                    components: vec![clarora_gpui::runtime::Component {
+                        name: "ffmpeg".into(),
+                        path: None,
+                        passed: true,
+                        detail: String::new(),
+                    }],
+                };
+                app.settings.runtime_details_open = None;
+                app.handle(
+                    Action::SettingsToggle(Disclosure::RuntimeDetails),
+                    window,
+                    cx,
+                );
+                ensure!(
+                    app.settings.runtime_details_open == Some(true),
+                    "all-pass runtime did not start collapsed and expand on toggle"
+                );
+                app.settings.runtime = clarora_gpui::runtime::Report {
+                    passed: false,
+                    packaged: false,
+                    components: vec![clarora_gpui::runtime::Component {
+                        name: "ffmpeg".into(),
+                        path: None,
+                        passed: false,
+                        detail: "missing".into(),
+                    }],
+                };
+                app.settings.runtime_details_open = None;
+                app.handle(
+                    Action::SettingsToggle(Disclosure::RuntimeDetails),
+                    window,
+                    cx,
+                );
+                ensure!(
+                    app.settings.runtime_details_open == Some(false),
+                    "missing runtime did not start expanded and collapse on toggle"
+                );
+                app.settings.runtime = runtime_before;
+                app.settings.runtime_details_open = runtime_open_before;
+                ensure!(
+                    app.loads.refresh_count() == refreshes_before,
+                    "settings view-only disclosures triggered a data reload"
+                );
+                let prior_saved_ai = ai::load_config(&app.lib)?;
+                let prior_engine = app.value(crate::InputKey::Engine, cx);
+                let prior_local_model = app.value(crate::InputKey::LocalModel, cx);
+                app.set(crate::InputKey::Engine, "local", window, cx);
+                app.set(crate::InputKey::LocalModel, "base.en", window, cx);
+                app.handle(Action::SaveTranscription, window, cx);
+                let saved_local = ai::load_config(&app.lib)?;
+                ensure!(
+                    saved_local.engine == "local"
+                        && saved_local.local_model == "base.en"
+                        && app.data.saved_ai.as_ref().is_some_and(|config| {
+                            config.engine == "local" && config.local_model == "base.en"
+                        })
+                        && app.status.contains("base.en"),
+                    "SaveTranscription did not persist the local model selection: status={:?}",
+                    app.status
+                );
+                let models_dir = app.lib.root.join("models");
+                fs::create_dir_all(&models_dir)?;
+                let model_path = models_dir.join("ggml-tiny.en.bin");
+                fs::write(&model_path, b"fixture")?;
+                app.handle(Action::SelectModel("tiny.en".into()), window, cx);
+                let selected = ai::load_config(&app.lib)?;
+                ensure!(
+                    selected.engine == "local"
+                        && selected.local_model == "tiny.en"
+                        && app.value(crate::InputKey::Engine, cx) == "local"
+                        && app.value(crate::InputKey::LocalModel, cx) == "tiny.en"
+                        && app.data.saved_ai.as_ref().is_some_and(|config| {
+                            config.engine == "local" && config.local_model == "tiny.en"
+                        }),
+                    "SelectModel did not persist and activate the downloaded model"
+                );
+                let _ = fs::remove_file(&model_path);
+                app.lib
+                    .set_setting("ai_config", &serde_json::to_string(&prior_saved_ai)?)?;
+                app.data.saved_ai = Some(prior_saved_ai);
+                app.set(crate::InputKey::Engine, prior_engine, window, cx);
+                app.set(crate::InputKey::LocalModel, prior_local_model, window, cx);
                 self.note(
                     "settings sections and view-only disclosures route without data reload",
                     app,
@@ -1708,7 +1953,7 @@ impl Probe {
                             == crate::assistant_ui::TemplateEditorMode::Closed,
                     "settings tab state was lost before opening template management"
                 );
-                app.handle(Action::AssistantTemplatesToggle, window, cx);
+                app.handle(Action::AssistantTemplatesOpen, window, cx);
                 ensure!(
                     app.assistant_open
                         && app.assistant.templates_open
@@ -1896,6 +2141,122 @@ impl Probe {
                             .iter()
                             .any(|template| template.id == custom_id),
                     "restore builtins did not preserve the custom template"
+                );
+                let custom_template = app
+                    .assistant
+                    .templates
+                    .templates
+                    .iter()
+                    .find(|template| template.id == custom_id)
+                    .cloned()
+                    .context("custom template missing for delimiter collision check")?;
+                for (selection, expected_fragment) in [
+                    ("foo\n\n\n<reference>bar", "foo\n<reference>bar"),
+                    ("foo\n\n\n\n<reference>bar", "foo\n<reference>bar"),
+                    ("foo\r\n\r\n\r\n<reference>bar", "foo\n<reference>bar"),
+                    (
+                        "foo\n\n\n<reference>{selection}",
+                        "foo\n<reference>{selection}",
+                    ),
+                ] {
+                    let rendered = clarora_gpui::prompt_templates::render_template(
+                        &custom_template,
+                        Some(selection),
+                        UiLang::Zh,
+                        clarora_gpui::language::TargetLang::Zh,
+                    )
+                    .context("delimiter collision render failed")?;
+                    ensure!(
+                        !rendered.text.contains("\n\n<reference>")
+                            && rendered.text.contains(expected_fragment)
+                            && rendered.text.matches("请拆解").count() == 1,
+                        "selection delimiter collision guard failed for {selection:?}: {:?}",
+                        rendered.text
+                    );
+                }
+                // Capacity: restore must reject a full store instead of
+                // silently truncating the built-ins it was asked to restore.
+                let mut capacity_index = 1;
+                while app.assistant.templates.templates.len()
+                    < clarora_gpui::prompt_templates::MAX_TEMPLATES
+                {
+                    let name = format!("Capacity {capacity_index}");
+                    capacity_index += 1;
+                    app.handle(Action::AssistantTemplateStartNew, window, cx);
+                    app.set(crate::InputKey::TemplateName, name.clone(), window, cx);
+                    app.set(
+                        crate::InputKey::TemplateBody,
+                        "Please handle {selection}",
+                        window,
+                        cx,
+                    );
+                    app.handle(Action::AssistantTemplateSave, window, cx);
+                    ensure!(
+                        app.assistant.template_form_error.is_empty(),
+                        "capacity template save failed: {}",
+                        app.assistant.template_form_error
+                    );
+                }
+                app.handle(
+                    Action::AssistantTemplateDelete(
+                        clarora_gpui::prompt_templates::BUILTIN_EXPLAIN_ID.into(),
+                    ),
+                    window,
+                    cx,
+                );
+                let overflow_name = "Capacity overflow";
+                app.handle(Action::AssistantTemplateStartNew, window, cx);
+                app.set(crate::InputKey::TemplateName, overflow_name, window, cx);
+                app.set(
+                    crate::InputKey::TemplateBody,
+                    "Please handle {selection}",
+                    window,
+                    cx,
+                );
+                app.handle(Action::AssistantTemplateSave, window, cx);
+                let overflow_id = app
+                    .assistant
+                    .templates
+                    .templates
+                    .iter()
+                    .find(|template| template.name == overflow_name)
+                    .context("capacity overflow template missing after save")?
+                    .id
+                    .clone();
+                ensure!(
+                    app.assistant.templates.templates.len()
+                        == clarora_gpui::prompt_templates::MAX_TEMPLATES
+                        && app.assistant.templates.needs_builtin_restore(),
+                    "capacity fixture did not reach a full store with a missing builtin"
+                );
+                app.handle(Action::AssistantTemplateRestoreDefaults, window, cx);
+                ensure!(
+                    app.status.contains("请先删除 1 条自定义模板")
+                        && app
+                            .assistant
+                            .template_form_error
+                            .contains("请先删除 1 条自定义模板")
+                        && app.assistant.templates.templates.len()
+                            == clarora_gpui::prompt_templates::MAX_TEMPLATES
+                        && app.assistant.templates.needs_builtin_restore()
+                        && app.assistant.templates.default_id.as_deref()
+                            == Some(custom_id.as_str()),
+                    "restore builtins did not reject capacity or silently truncated templates: status={:?}, error={:?}, len={}, needs={}",
+                    app.status,
+                    app.assistant.template_form_error,
+                    app.assistant.templates.templates.len(),
+                    app.assistant.templates.needs_builtin_restore(),
+                );
+                app.handle(Action::AssistantTemplateDelete(overflow_id), window, cx);
+                app.handle(Action::AssistantTemplateRestoreDefaults, window, cx);
+                ensure!(
+                    !app.assistant.templates.needs_builtin_restore()
+                        && app.assistant.templates.templates.len()
+                            == clarora_gpui::prompt_templates::MAX_TEMPLATES
+                        && app.assistant.template_form_error.is_empty()
+                        && app.assistant.templates.default_id.as_deref()
+                            == Some(custom_id.as_str()),
+                    "restore builtins did not recover after freeing one custom slot"
                 );
                 app.handle(Action::AssistantTemplatesToggle, window, cx);
                 ensure!(
@@ -2173,6 +2534,428 @@ impl Probe {
                     app,
                 )?;
                 self.advance();
+            }
+            43 => {
+                let stale = |text: &str| clarora_gpui::prompt_templates::RenderedTemplate {
+                    text: text.into(),
+                    selection_truncated: false,
+                };
+                ensure!(
+                    app.assistant_open && !app.assistant.templates_open,
+                    "assistant state wrong before template open guard checks"
+                );
+                app.handle(Action::AssistantTemplatesOpen, window, cx);
+                ensure!(
+                    app.assistant_open
+                        && app.assistant.templates_open
+                        && !app.assistant.sessions_open,
+                    "AssistantTemplatesOpen did not open the templates drawer"
+                );
+                app.handle(Action::AssistantTemplatesOpen, window, cx);
+                ensure!(
+                    app.assistant_open && app.assistant.templates_open,
+                    "AssistantTemplatesOpen closed an already-open templates drawer"
+                );
+                app.assistant.template_editor = crate::assistant_ui::TemplateEditorMode::New;
+                app.assistant.template_form_error = "stale drawer error".into();
+                app.handle(Action::Assistant, window, cx);
+                ensure!(
+                    !app.assistant_open
+                        && !app.assistant.templates_open
+                        && app.assistant.template_editor
+                            == crate::assistant_ui::TemplateEditorMode::Closed
+                        && app.assistant.template_form_error.is_empty(),
+                    "closing the assistant left stale template drawer state"
+                );
+                app.handle(Action::AssistantTemplatesOpen, window, cx);
+                ensure!(
+                    app.assistant_open
+                        && app.assistant.templates_open
+                        && !app.assistant.sessions_open,
+                    "opening templates from settings after closing the assistant failed"
+                );
+                app.handle(Action::AssistantTemplatesToggle, window, cx);
+                ensure!(
+                    !app.assistant.templates_open,
+                    "closing template drawer after open guard checks failed"
+                );
+
+                ensure!(
+                    !app.assistant.references.is_empty(),
+                    "reference fixture missing before pending-template invalidation checks"
+                );
+                app.assistant.pending_auto_template = Some(stale("stale remove"));
+                app.handle(Action::AssistantRemove(0), window, cx);
+                ensure!(
+                    app.assistant.pending_auto_template.is_none(),
+                    "AssistantRemove kept a deferred auto template"
+                );
+                app.assistant.references.push(Reference {
+                    text: "clear fixture".into(),
+                    kind: ReferenceKind::Plain,
+                    ..Default::default()
+                });
+                app.assistant.pending_auto_template = Some(stale("stale clear"));
+                app.handle(Action::AssistantClearReferences, window, cx);
+                ensure!(
+                    app.assistant.references.is_empty()
+                        && app.assistant.pending_auto_template.is_none(),
+                    "AssistantClearReferences kept a deferred auto template"
+                );
+                app.assistant.pending_auto_template = Some(stale("stale default"));
+                app.handle(Action::AssistantTemplateSetDefault(None), window, cx);
+                ensure!(
+                    app.assistant.templates.default_id.is_none()
+                        && app.assistant.pending_auto_template.is_none(),
+                    "clearing the default template kept a deferred auto template"
+                );
+                app.set(crate::InputKey::Question, "", window, cx);
+                app.assistant.auto_applied_template = None;
+                app.assistant.pending_auto_template = Some(stale("stale quote"));
+                app.handle(
+                    Action::AssistantQuote(Reference {
+                        text: "no-default quote".into(),
+                        kind: ReferenceKind::Plain,
+                        ..Default::default()
+                    }),
+                    window,
+                    cx,
+                );
+                ensure!(
+                    app.assistant.pending_auto_template.is_none()
+                        && app.value(crate::InputKey::Question, cx).is_empty(),
+                    "quote without a default template applied or kept a stale pending template"
+                );
+
+                let candidate = app
+                    .assistant
+                    .templates
+                    .templates
+                    .iter()
+                    .find(|template| template.name == "词根 + 例句")
+                    .cloned()
+                    .context("custom template missing for pending invalidation checks")?;
+                let candidate_id = candidate.id.clone();
+                app.handle(
+                    Action::AssistantTemplateSetDefault(Some(candidate_id.clone())),
+                    window,
+                    cx,
+                );
+                ensure!(
+                    app.assistant.templates.default_id.as_deref() == Some(candidate_id.as_str()),
+                    "failed to restore default template for pending invalidation checks"
+                );
+                app.handle(
+                    Action::AssistantTemplateStartEdit(candidate_id.clone()),
+                    window,
+                    cx,
+                );
+                app.set(
+                    crate::InputKey::TemplateBody,
+                    "更新后「{selection}」",
+                    window,
+                    cx,
+                );
+                app.assistant.pending_auto_template = Some(stale("stale save"));
+                app.handle(Action::AssistantTemplateSave, window, cx);
+                ensure!(
+                    app.assistant.pending_auto_template.is_none()
+                        && app.assistant.template_form_error.is_empty(),
+                    "saving a template kept a deferred auto template: {}",
+                    app.assistant.template_form_error
+                );
+                app.assistant.pending_auto_template = Some(stale("stale restore"));
+                app.handle(Action::AssistantTemplateRestoreDefaults, window, cx);
+                ensure!(
+                    app.assistant.pending_auto_template.is_none()
+                        && app.assistant.template_form_error.is_empty()
+                        && app.assistant.templates.default_id.as_deref()
+                            == Some(candidate_id.as_str())
+                        && app.status.contains("已恢复内置模板"),
+                    "restoring builtins kept a deferred auto template: status={:?}, error={:?}",
+                    app.status,
+                    app.assistant.template_form_error,
+                );
+                app.assistant.pending_auto_template = Some(stale("stale delete"));
+                app.handle(
+                    Action::AssistantTemplateDelete(candidate_id.clone()),
+                    window,
+                    cx,
+                );
+                ensure!(
+                    app.assistant.pending_auto_template.is_none()
+                        && app.assistant.templates.default_id.is_none()
+                        && !app
+                            .assistant
+                            .templates
+                            .templates
+                            .iter()
+                            .any(|template| template.id == candidate_id),
+                    "deleting the default template kept a deferred auto template or default"
+                );
+
+                let previous_lang = app.ui_lang;
+                app.ui_lang = clarora_gpui::ui_language::UiLang::Es;
+                app.handle(
+                    Action::AssistantTemplateSetDefault(Some("missing-template".into())),
+                    window,
+                    cx,
+                );
+                let spanish_error = app.status.clone();
+                app.ui_lang = previous_lang;
+                ensure!(
+                    spanish_error.contains("La plantilla ya no existe")
+                        && !spanish_error.contains("模板不存在"),
+                    "Spanish template error was not localized: {spanish_error:?}"
+                );
+                self.note(
+                    "template open-from-settings, capacity restore, delimiter and deferred invalidation guards work",
+                    app,
+                )?;
+                self.advance();
+            }
+            44 => {
+                const STEPS: usize = 10;
+                if self.settings_draw_wait {
+                    let step = self.settings_draw_step;
+                    let compact = step >= 5;
+                    let available = f32::from(window.viewport_size().width)
+                        - if app.navigation_open { 224. } else { 0. }
+                        - if app.assistant_embedded {
+                            app.assistant_width
+                        } else {
+                            0.
+                        }
+                        - 32.;
+                    ensure!(
+                        if compact {
+                            available < 940.
+                        } else {
+                            available >= 940. && !app.assistant_open
+                        },
+                        "settings frame draw layout mismatch at step {step}: available={available}, compact={compact}, assistant_open={}, embedded={}, width={}",
+                        app.assistant_open,
+                        app.assistant_embedded,
+                        app.assistant_width,
+                    );
+                    self.settings_draw_wait = false;
+                    self.settings_draw_step += 1;
+                }
+                if self.settings_draw_step >= STEPS {
+                    if let Some((nav, embedded, width)) = self.settings_draw_restore.take() {
+                        app.navigation_open = nav;
+                        app.assistant_embedded = embedded;
+                        app.assistant_width = width;
+                    }
+                    self.note(
+                        "settings tabs render in normal and compact layouts across full frames",
+                        app,
+                    )?;
+                    self.advance();
+                    Self::draw(window, cx);
+                    return Ok(false);
+                }
+                if self.settings_draw_restore.is_none() {
+                    app.handle(Action::Page("settings".into()), window, cx);
+                    ensure!(
+                        app.page == "settings",
+                        "failed to open settings for frame draws"
+                    );
+                    self.settings_draw_restore = Some((
+                        app.navigation_open,
+                        app.assistant_embedded,
+                        app.assistant_width,
+                    ));
+                    if app.assistant_open {
+                        app.handle(Action::Assistant, window, cx);
+                    }
+                    app.assistant.settle_slide(false);
+                }
+                let step = self.settings_draw_step;
+                let compact = step >= 5;
+                let tab = crate::app_state::SettingsTab::ALL[step % 5];
+                let (nav, embedded, width) =
+                    self.settings_draw_restore.unwrap_or((true, false, 0.));
+                if compact {
+                    app.navigation_open = true;
+                    app.open_assistant(window, cx);
+                    app.assistant.settle_slide(true);
+                } else {
+                    app.navigation_open = nav;
+                    app.assistant_embedded = embedded;
+                    app.assistant_width = width;
+                    if app.assistant_open {
+                        app.handle(Action::Assistant, window, cx);
+                    }
+                    app.assistant.settle_slide(false);
+                }
+                app.handle(Action::SettingsTab(tab), window, cx);
+                ensure!(
+                    app.settings.active_tab == tab,
+                    "settings tab did not select {} before frame draw",
+                    tab.key()
+                );
+                Self::draw(window, cx);
+                self.settings_draw_wait = true;
+                return Ok(false);
+            }
+            45 => {
+                if app.assistant_open {
+                    app.handle(Action::Assistant, window, cx);
+                }
+                app.assistant.settle_slide(false);
+                window.resize(size(px(700.), px(860.)));
+                app.navigation_open = true;
+                app.stats.calendar_days = 7;
+                app.stats.day.clear();
+                app.stats.hour = None;
+                app.stats.focus_block = None;
+                app.stats.calendar_keyboard = None;
+                *app.stats.calendar_reveal_key.borrow_mut() = String::new();
+                app.stats.calendar_scroll.set_offset(point(px(0.), px(0.)));
+                app.handle(Action::Page("stats".into()), window, cx);
+                ensure!(
+                    app.page == "stats",
+                    "failed to open stats for calendar probe"
+                );
+                Self::draw(window, cx);
+                self.advance();
+                return Ok(false);
+            }
+            46 => {
+                let scroll = &app.stats.calendar_scroll;
+                let viewport = f32::from(scroll.bounds().size.width);
+                let max = f32::from(scroll.max_offset().x);
+                let offset = -f32::from(scroll.offset().x);
+                if !app.stats_loaded()
+                    || app.stats_loading()
+                    || viewport <= 1.
+                    || max <= 1.
+                    || (offset - max).abs() > 1.5
+                {
+                    if self.stats_probe_retries < 60 {
+                        self.stats_probe_retries += 1;
+                        Self::draw(window, cx);
+                        return Ok(false);
+                    }
+                    anyhow::bail!(
+                        "narrow calendar did not reveal today with measured width: loaded={}, loading={}, viewport={viewport}, max={max}, offset={offset}",
+                        app.stats_loaded(),
+                        app.stats_loading()
+                    );
+                }
+                let grid_width = viewport + max;
+                let expected_grid = 7. * crate::stats_ui::calendar_probe_day_width();
+                ensure!(
+                    (grid_width - expected_grid).abs() <= 2.,
+                    "measured 7-day calendar grid width drifted: measured={grid_width}, expected={expected_grid}"
+                );
+                self.note(
+                    "narrow calendar auto-reveals today using the measured scroll viewport",
+                    app,
+                )?;
+                self.advance();
+                Self::draw(window, cx);
+                return Ok(false);
+            }
+            47 => {
+                let focus = app
+                    .stats
+                    .calendar_focus
+                    .clone()
+                    .context("calendar focus handle missing")?;
+                ensure!(
+                    !focus.is_focused(window),
+                    "calendar grid started focused before explicit focus"
+                );
+                app.stats.calendar_keyboard = Some((6, 0));
+                app.stats.hour = None;
+                app.stats.focus_block = None;
+                let handle = window.window_handle();
+                let os = cx.platform_info().os;
+                let keys = ["left", "down", "enter"]
+                    .into_iter()
+                    .map(|key| Keystroke::parse_with_os(key, os).expect("calendar probe key"))
+                    .collect::<Vec<_>>();
+                cx.defer(move |cx| {
+                    let _ = handle.update(cx, move |_, window, cx| {
+                        window.focus(&focus, cx);
+                        for key in keys {
+                            window.dispatch_keystroke(key, cx);
+                        }
+                        window.draw(cx).clear(cx);
+                    });
+                });
+                self.advance();
+                return Ok(false);
+            }
+            48 => {
+                let today = clarora_gpui::data::current_study_date();
+                let expected_day = (today - chrono::Duration::days(1))
+                    .format("%Y-%m-%d")
+                    .to_string();
+                ensure!(
+                    app.stats.day == expected_day
+                        && app.stats.hour == Some(0)
+                        && app.stats.focus_block.is_none()
+                        && app.stats.calendar_keyboard == Some((5, 1)),
+                    "keyboard arrows/Enter did not select the hour and date: day={}, hour={:?}, block={:?}, keyboard={:?}",
+                    app.stats.day,
+                    app.stats.hour,
+                    app.stats.focus_block,
+                    app.stats.calendar_keyboard
+                );
+                app.handle(Action::StatsDay(String::new()), window, cx);
+                app.stats.calendar_keyboard = None;
+                app.stats.focus_block = None;
+                app.stats.hour = None;
+                Self::draw(window, cx);
+                self.advance();
+                return Ok(false);
+            }
+            49 => {
+                let record_focus = app
+                    .stats
+                    .calendar_record_focus
+                    .borrow()
+                    .first()
+                    .cloned()
+                    .context("no keyboard-focusable daily record row in the fixture")?;
+                ensure!(
+                    !record_focus.is_focused(window),
+                    "daily record row started focused before explicit focus"
+                );
+                let handle = window.window_handle();
+                let stroke = Keystroke::parse_with_os("space", cx.platform_info().os)
+                    .expect("calendar probe space key");
+                cx.defer(move |cx| {
+                    let _ = handle.update(cx, move |_, window, cx| {
+                        window.focus(&record_focus, cx);
+                        window.dispatch_keystroke(stroke, cx);
+                        window.draw(cx).clear(cx);
+                    });
+                });
+                self.advance();
+                return Ok(false);
+            }
+            50 => {
+                let today = clarora_gpui::data::current_study_date();
+                ensure!(
+                    app.stats.focus_block.is_some()
+                        && app.stats.hour.is_none()
+                        && app.stats.day == today.format("%Y-%m-%d").to_string(),
+                    "daily record Space did not select a continuous block: day={}, hour={:?}, block={:?}",
+                    app.stats.day,
+                    app.stats.hour,
+                    app.stats.focus_block
+                );
+                self.note(
+                    "calendar keyboard navigation and daily record activation update selection state",
+                    app,
+                )?;
+                self.report(Some(true), None)?;
+                self.finished = true;
+                return Ok(true);
             }
             _ => {
                 self.report(Some(true), None)?;

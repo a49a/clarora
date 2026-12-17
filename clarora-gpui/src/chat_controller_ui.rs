@@ -116,15 +116,19 @@ impl AppView {
         for error in update.errors {
             self.report_status(FeedbackKind::Error, error);
         }
-        if self.assistant.pending_auto_template.is_some()
-            && !self.chat.is_loading()
-            && self.chat.context == self.chat_context_key(cx)
-            && let Some(rendered) = self.assistant.pending_auto_template.take()
-        {
-            if let Some(notice) = self.apply_rendered_default_template(rendered, window, cx) {
-                self.report_status(FeedbackKind::Info, notice);
+        if self.assistant.pending_auto_template.is_some() && !self.chat.is_loading() {
+            if self.chat.context == self.chat_context_key(cx) {
+                if let Some(rendered) = self.assistant.pending_auto_template.take() {
+                    if let Some(notice) = self.apply_rendered_default_template(rendered, window, cx)
+                    {
+                        self.report_status(FeedbackKind::Info, notice);
+                    }
+                    changed = true;
+                }
+            } else {
+                self.assistant.pending_auto_template = None;
+                changed = true;
             }
-            changed = true;
         }
         if self.assistant.enabled
             && !self.chat.running

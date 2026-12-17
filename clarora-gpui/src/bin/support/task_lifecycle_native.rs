@@ -41,6 +41,11 @@ pub fn run(root: &Path, results: &mut Vec<Value>) -> Result<()> {
         "background Skill extraction reaches the model while keeping the modal hidden",
         "completed background Skill extraction surfaces drafts without stealing the current page",
         "reopened background Skill drafts can be confirmed and saved",
+        "pending Skill drafts survive a long StartChat request",
+        "idle long StartChat opens visible source selection with validation error",
+        "DismissBackground clears hidden completed Skill drafts and notice",
+        "CancelBackground preserves sources and foreground work with source retrieval notice",
+        "DismissBackground clears hidden cancelled Skill sources and notice",
     ];
     ensure!(
         status.success()

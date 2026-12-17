@@ -191,9 +191,12 @@ impl TemplateStore {
     }
 
     /// Restore missing or edited built-ins without touching user templates.
-    pub fn restore_builtins(&mut self) {
+    /// Returns the number of templates that must be removed when the restored
+    /// set would exceed `MAX_TEMPLATES`; on error the store is left unchanged.
+    pub fn restore_builtins(&mut self) -> Result<(), usize> {
         let defaults = builtin_templates();
-        for template in &mut self.templates {
+        let mut restored = self.templates.clone();
+        for template in &mut restored {
             if let Some(default) = defaults
                 .iter()
                 .find(|default| default.builtin == template.builtin)
@@ -202,15 +205,19 @@ impl TemplateStore {
             }
         }
         for default in defaults {
-            if !self
-                .templates
+            if !restored
                 .iter()
                 .any(|template| template.builtin == default.builtin)
             {
-                self.templates.push(default);
+                restored.push(default);
             }
         }
+        if restored.len() > MAX_TEMPLATES {
+            return Err(restored.len() - MAX_TEMPLATES);
+        }
+        self.templates = restored;
         self.sanitize();
+        Ok(())
     }
 }
 
@@ -264,7 +271,10 @@ fn bounded_chars(text: &str, limit: usize) -> String {
 fn clean_selection(text: &str) -> (String, bool) {
     let normalized = text.replace("\r\n", "\n").replace('\r', "\n");
     let trimmed = normalized.trim();
-    let protected = trimmed.replace("\n\n<reference>", "\n<reference>");
+    let mut protected = trimmed.to_string();
+    while protected.contains("\n\n<reference>") {
+        protected = protected.replace("\n\n<reference>", "\n<reference>");
+    }
     let truncated = protected.chars().count() > MAX_INTERPOLATED_SELECTION_CHARS;
     let text = if truncated {
         let mut out: String = protected

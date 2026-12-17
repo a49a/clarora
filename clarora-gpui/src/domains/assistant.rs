@@ -18,6 +18,7 @@ pub(super) enum Command {
     AssistantCopy(String),
     AssistantPrompt(String),
     AssistantTemplatesToggle,
+    AssistantTemplatesOpen,
     AssistantTemplateApply(String),
     AssistantTemplateStartNew,
     AssistantTemplateStartEdit(String),
@@ -46,6 +47,9 @@ impl Command {
             Command::Assistant => {
                 if app.assistant_open {
                     app.assistant_open = false;
+                    app.assistant.templates_open = false;
+                    app.assistant.template_editor = crate::assistant_ui::TemplateEditorMode::Closed;
+                    app.assistant.template_form_error.clear();
                     if let Some(focus) = app.assistant.return_focus.take() {
                         window.focus(&focus, cx);
                     } else {
@@ -179,6 +183,7 @@ impl Command {
                     app.assistant.references.remove(index);
                     app.assistant.auto_background = false;
                     app.assistant.pending_auto_background = false;
+                    app.assistant.pending_auto_template = None;
                     app.assistant.draft_initialized = true;
                     app.persist_assistant_references()?;
                 }
@@ -189,6 +194,7 @@ impl Command {
                 app.assistant.expanded = false;
                 app.assistant.auto_background = false;
                 app.assistant.pending_auto_background = false;
+                app.assistant.pending_auto_template = None;
                 app.assistant.draft_initialized = true;
                 app.persist_assistant_references()?;
             }
@@ -253,7 +259,16 @@ impl Command {
                 }
             }
 
+            Command::AssistantTemplatesOpen => {
+                if !app.assistant_open {
+                    app.open_assistant(window, cx);
+                }
+                app.assistant.templates_open = true;
+                app.assistant.sessions_open = false;
+            }
+
             Command::AssistantTemplateApply(id) => {
+                let ui = app.ui_lang;
                 let template = app
                     .assistant
                     .templates
@@ -261,15 +276,15 @@ impl Command {
                     .iter()
                     .find(|template| template.id == id)
                     .cloned()
-                    .context("模板不存在，请刷新后重试")?;
+                    .ok_or_else(|| template_missing_error(ui))?;
                 let selection = app.assistant_template_selection();
                 let rendered = prompt_templates::render_template(
                     &template,
                     selection.as_deref(),
-                    app.ui_lang,
+                    ui,
                     app.settings.target_lang,
                 )
-                .context("模板正文为空")?;
+                .ok_or_else(|| template_empty_error(ui))?;
                 app.assistant.auto_applied_template = None;
                 app.assistant.pending_auto_template = None;
                 app.set(crate::InputKey::Question, rendered.text, window, cx);
@@ -279,12 +294,11 @@ impl Command {
                 if rendered.selection_truncated {
                     app.report_status(
                         FeedbackKind::Info,
-                        app.ui_lang
-                            .text(
-                                "选中文字较长，模板内仅展示前 500 字，完整原文已附在下方引用",
-                                "Selección larga: la plantilla muestra los primeros 500 car.; el texto completo sigue citado",
-                            )
-                            .into(),
+                        ui.text(
+                            "选中文字较长，模板内仅展示前 500 字，完整原文已附在下方引用",
+                            "Selección larga: la plantilla muestra los primeros 500 car.; el texto completo sigue citado",
+                        )
+                        .into(),
                     );
                 }
             }
@@ -306,6 +320,7 @@ impl Command {
             }
 
             Command::AssistantTemplateStartEdit(id) => {
+                let ui = app.ui_lang;
                 let template = app
                     .assistant
                     .templates
@@ -313,9 +328,9 @@ impl Command {
                     .iter()
                     .find(|template| template.id == id)
                     .cloned()
-                    .context("模板不存在，请刷新后重试")?;
-                let name = template.effective_name(app.ui_lang, app.settings.target_lang);
-                let body = template.effective_body(app.ui_lang, app.settings.target_lang);
+                    .ok_or_else(|| template_missing_error(ui))?;
+                let name = template.effective_name(ui, app.settings.target_lang);
+                let body = template.effective_body(ui, app.settings.target_lang);
                 app.assistant.templates_open = true;
                 app.assistant.sessions_open = false;
                 app.assistant.template_editor = crate::assistant_ui::TemplateEditorMode::Edit(id);
@@ -383,6 +398,7 @@ impl Command {
                 match prompt_templates::save(&app.lib, &store) {
                     Ok(()) => {
                         app.assistant.templates = store;
+                        app.assistant.pending_auto_template = None;
                         app.assistant.template_editor =
                             crate::assistant_ui::TemplateEditorMode::Closed;
                         app.assistant.template_form_error.clear();
@@ -408,7 +424,7 @@ impl Command {
                         .templates
                         .iter()
                         .find(|template| template.id == *id)
-                        .context("模板不存在，请刷新后重试")?;
+                        .ok_or_else(|| template_missing_error(ui))?;
                     ensure!(
                         !template
                             .effective_body(ui, app.settings.target_lang)
@@ -436,17 +452,19 @@ impl Command {
                         .to_string()
                 };
                 app.assistant.templates = store;
+                app.assistant.pending_auto_template = None;
                 app.report_status(FeedbackKind::Info, message);
             }
 
             Command::AssistantTemplateMove(id, up) => {
+                let ui = app.ui_lang;
                 let index = app
                     .assistant
                     .templates
                     .templates
                     .iter()
                     .position(|template| template.id == id)
-                    .context("模板不存在，请刷新后重试")?;
+                    .ok_or_else(|| template_missing_error(ui))?;
                 let target = if up {
                     index.checked_sub(1)
                 } else {
@@ -461,15 +479,21 @@ impl Command {
             }
 
             Command::AssistantTemplateDelete(id) => {
+                let ui = app.ui_lang;
                 let mut store = app.assistant.templates.clone();
                 let before = store.templates.len();
                 store.templates.retain(|template| template.id != id);
-                ensure!(store.templates.len() < before, "模板不存在，请刷新后重试");
+                ensure!(
+                    store.templates.len() < before,
+                    "{}",
+                    ui.text("模板不存在，请刷新后重试", "La plantilla ya no existe")
+                );
                 if store.default_id.as_deref() == Some(id.as_str()) {
                     store.default_id = None;
                 }
                 prompt_templates::save(&app.lib, &store)?;
                 app.assistant.templates = store;
+                app.assistant.pending_auto_template = None;
                 if matches!(
                     &app.assistant.template_editor,
                     crate::assistant_ui::TemplateEditorMode::Edit(editing) if editing == &id
@@ -482,18 +506,44 @@ impl Command {
             Command::AssistantTemplateRestoreDefaults => {
                 let ui = app.ui_lang;
                 let mut store = app.assistant.templates.clone();
-                store.restore_builtins();
+                if let Err(removals) = store.restore_builtins() {
+                    let message = match ui {
+                        UiLang::Zh => {
+                            format!("请先删除 {removals} 条自定义模板，再恢复内置模板")
+                        }
+                        UiLang::Es => format!(
+                            "Elimina primero {removals} plantilla(s) personalizada(s) para restaurar las predefinidas"
+                        ),
+                    };
+                    app.assistant.template_form_error = message.clone();
+                    app.report_status(FeedbackKind::Error, message);
+                    return Ok(());
+                }
                 prompt_templates::save(&app.lib, &store)?;
                 app.assistant.templates = store;
+                app.assistant.pending_auto_template = None;
                 app.assistant.template_form_error.clear();
-                app.report_status(
-                    FeedbackKind::Info,
-                    ui.text(
-                        "已恢复内置模板，自定义模板保持不变",
-                        "Plantillas predefinidas restauradas; las personalizadas se conservan",
+                let restored = !app.assistant.templates.needs_builtin_restore();
+                let (kind, message) = if restored {
+                    (
+                        FeedbackKind::Info,
+                        ui.text(
+                            "已恢复内置模板，自定义模板保持不变",
+                            "Plantillas predefinidas restauradas; las personalizadas se conservan",
+                        )
+                        .to_string(),
                     )
-                    .into(),
-                );
+                } else {
+                    (
+                        FeedbackKind::Error,
+                        ui.text(
+                            "未能恢复全部内置模板，请检查模板列表",
+                            "No se pudieron restaurar todas las plantillas predefinidas; revisa la lista",
+                        )
+                        .to_string(),
+                    )
+                };
+                app.report_status(kind, message);
             }
 
             Command::AssistantTemplateInsertVar => {
@@ -772,6 +822,14 @@ impl AppView {
             self.tasks.foreground.cancel();
         }
     }
+}
+
+fn template_missing_error(ui: UiLang) -> anyhow::Error {
+    anyhow::anyhow!(ui.text("模板不存在，请刷新后重试", "La plantilla ya no existe"))
+}
+
+fn template_empty_error(ui: UiLang) -> anyhow::Error {
+    anyhow::anyhow!(ui.text("模板正文为空", "La plantilla está vacía"))
 }
 
 fn template_field_message(ui: UiLang, error: TemplateFieldError) -> String {

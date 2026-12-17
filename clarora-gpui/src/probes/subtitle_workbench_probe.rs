@@ -971,6 +971,55 @@ impl Probe {
                     "SQLite reopen retains exact explicit question and English reference",
                     app,
                 )?;
+                app.handle(Action::AssistantClearReferences, window, cx);
+                app.video.set_cues(vec![Cue {
+                    track: None,
+                    start: 0.,
+                    end: 4.,
+                    text: "a".repeat(620),
+                }]);
+                let paragraph = app
+                    .video
+                    .transcript
+                    .paragraphs
+                    .first()
+                    .cloned()
+                    .context("long transcript paragraph missing")?;
+                ensure!(
+                    paragraph.chars().count() >= 600,
+                    "long transcript fixture too short: {}",
+                    paragraph.chars().count()
+                );
+                app.video.transcript_selection = Some(crate::app_state::TranscriptSelection {
+                    anchor: (0, 0),
+                    focus: (0, paragraph.len()),
+                });
+                let selected = app
+                    .transcript_selection_text()
+                    .context("long transcript selection text missing")?;
+                let template = clarora_gpui::prompt_templates::PromptTemplate {
+                    id: "probe-long-selection".into(),
+                    name: "Long selection probe".into(),
+                    body: "Q {selection}".into(),
+                    builtin: None,
+                    customized: true,
+                };
+                app.assistant.templates.templates.push(template);
+                app.assistant.templates.default_id = Some("probe-long-selection".into());
+                app.handle(Action::VideoAskTranscript, window, cx);
+                let expected = format!("Q {}…", selected.chars().take(500).collect::<String>());
+                ensure!(
+                    app.value(crate::InputKey::Question, cx) == expected
+                        && app.video.transcript_selection.is_none()
+                        && app.status.contains("选中文字较长"),
+                    "VideoAskTranscript lost long-selection template notice or rendered text: status={:?}, question={:?}",
+                    app.status,
+                    app.value(crate::InputKey::Question, cx),
+                );
+                self.note(
+                    "VideoAskTranscript preserves long-selection template truncation notice",
+                    app,
+                )?;
                 self.report(Some(true), None)?;
                 return Ok(true);
             }

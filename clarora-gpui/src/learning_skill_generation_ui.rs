@@ -97,6 +97,19 @@ impl State {
             _ => None,
         }
     }
+
+    #[cfg(debug_assertions)]
+    pub(super) fn pending_sources_selection(&self) -> Option<(usize, usize)> {
+        match &self.mode {
+            Mode::Sources {
+                sources, selected, ..
+            } => Some((
+                sources.len(),
+                selected.iter().filter(|checked| **checked).count(),
+            )),
+            _ => None,
+        }
+    }
 }
 
 fn kind_label(ui: UiLang, kind: SourceKind) -> &'static str {

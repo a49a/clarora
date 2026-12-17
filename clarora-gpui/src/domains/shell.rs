@@ -108,6 +108,7 @@ impl Command {
                 app.stats.day = day;
                 app.stats.hour = None;
                 app.stats.focus_block = None;
+                app.stats.calendar_keyboard = None;
                 cx.notify();
             }
 

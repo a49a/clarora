@@ -750,12 +750,12 @@ impl Command {
                     "暂无英文全文，请先生成或导入英文字幕"
                 );
                 if let Some(selected) = app.transcript_selection_text() {
-                    app.add_transcript_question(selected, window, cx)?;
-                    app.video.transcript_selection = None;
                     app.report_status(
                         FeedbackKind::Info,
                         "已添加选中文字和同一视频的英文全文背景".into(),
                     );
+                    app.add_transcript_question(selected, window, cx)?;
+                    app.video.transcript_selection = None;
                 } else {
                     // Use the exact cached English copy text. VideoAsk(All)
                     // includes bilingual cues, timestamps and legacy wrappers.
