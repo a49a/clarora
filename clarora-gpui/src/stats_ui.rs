@@ -921,6 +921,11 @@ const CALENDAR_HEADER_HEIGHT: f32 = 44.;
 const CALENDAR_BOTTOM_LABEL: f32 = 18.;
 const CALENDAR_BODY_HEIGHT: f32 = 24. * CALENDAR_HOUR_HEIGHT;
 
+#[cfg(debug_assertions)]
+fn calendar_probe_child(key: impl Into<String>) -> Option<AnyElement> {
+    crate::probes::ui_smoke_probe::calendar_probe_marker(&key.into())
+}
+
 fn calendar_duration(ui: UiLang, ms: u64) -> String {
     if ms == 0 {
         return match ui {
@@ -961,6 +966,71 @@ fn calendar_full_date(ui: UiLang, date: &str, naive: chrono::NaiveDate) -> Strin
         UiLang::Zh => date.to_string(),
         UiLang::Es => naive.format("%d/%m/%Y").to_string(),
     }
+}
+
+fn calendar_hour_status(ui: UiLang, view: &clarora_gpui::focus_periods::FocusHour) -> String {
+    if view.duration_ms == 0 {
+        return t(
+            ui,
+            "本地时钟跳过了这一时段",
+            "Esta franja no existe por el cambio de hora",
+        )
+        .to_owned();
+    }
+    if view.elapsed_ms == 0 {
+        return t(ui, "尚未到达", "Franja futura").to_owned();
+    }
+    let partial = if view.elapsed_ms < view.duration_ms {
+        t(ui, "截至现在 · ", "Hasta ahora · ")
+    } else {
+        ""
+    };
+    match ui {
+        UiLang::Zh => format!(
+            "{partial}专注 {} · 未记录 {}",
+            calendar_duration(ui, view.focus_ms),
+            calendar_duration(ui, view.elapsed_ms.saturating_sub(view.focus_ms)),
+        ),
+        UiLang::Es => format!(
+            "{partial}Enfoque {} · Sin registrar {}",
+            calendar_duration(ui, view.focus_ms),
+            calendar_duration(ui, view.elapsed_ms.saturating_sub(view.focus_ms)),
+        ),
+    }
+}
+
+fn calendar_hour_tooltip(
+    ui: UiLang,
+    date_text: &str,
+    hour_index: usize,
+    view: &clarora_gpui::focus_periods::FocusHour,
+) -> String {
+    format!(
+        "{date_text} · {} · {}",
+        calendar_hour_range(ui, hour_index),
+        calendar_hour_status(ui, view)
+    )
+}
+
+fn calendar_block_tooltip(ui: UiLang, range: &str, duration_ms: u64, ongoing: bool) -> String {
+    let duration = calendar_duration(ui, duration_ms);
+    let ongoing = if ongoing {
+        ui.text(" · 进行中", " · En curso")
+    } else {
+        ""
+    };
+    match ui {
+        UiLang::Zh => format!("连续专注 · {range} · {duration}{ongoing}"),
+        UiLang::Es => format!("Enfoque continuo · {range} · {duration}{ongoing}"),
+    }
+}
+
+fn calendar_legacy_tooltip(ui: UiLang, ended_text: &str, actual_ms: u64) -> String {
+    format!(
+        "{} · {ended_text} · {}",
+        ui.text("旧记录", "Registro antiguo"),
+        calendar_duration(ui, actual_ms)
+    )
 }
 
 fn calendar_local_time(ms: u64) -> Option<chrono::DateTime<chrono::Local>> {
@@ -1174,6 +1244,50 @@ pub(super) fn calendar_probe_self_check() -> anyhow::Result<()> {
         (target - (7. * CALENDAR_DAY_WIDTH - 319.)).abs() < 0.01,
         "calendar reveal offset for the newest column drifted: {target}"
     );
+    let zh_day = calendar_day_tooltip(UiLang::Zh, "2026-12-17", date, true, true);
+    let es_day = calendar_day_tooltip(UiLang::Es, "2026-12-17", date, true, true);
+    anyhow::ensure!(
+        zh_day == "2026-12-17 · 周四 · 今天 · 含旧记录"
+            && es_day == "17/12/2026 · jue · Hoy · Incluye registros antiguos",
+        "calendar day tooltip localization mismatch: {zh_day} / {es_day}"
+    );
+    anyhow::ensure!(
+        calendar_hour_range(UiLang::Zh, 19) == "23:00–次日 00:00"
+            && calendar_hour_range(UiLang::Es, 19) == "23:00–00:00 del día siguiente",
+        "cross-midnight hour range localization mismatch"
+    );
+    let skipped = clarora_gpui::focus_periods::FocusHour::default();
+    let future = clarora_gpui::focus_periods::FocusHour {
+        duration_ms: 3_600_000,
+        elapsed_ms: 0,
+        focus_ms: 0,
+        ..Default::default()
+    };
+    let partial = clarora_gpui::focus_periods::FocusHour {
+        duration_ms: 3_600_000,
+        elapsed_ms: 1_800_000,
+        focus_ms: 600_000,
+        ..Default::default()
+    };
+    anyhow::ensure!(
+        calendar_hour_status(UiLang::Zh, &skipped) == "本地时钟跳过了这一时段"
+            && calendar_hour_status(UiLang::Es, &future) == "Franja futura"
+            && calendar_hour_status(UiLang::Es, &partial)
+                == "Hasta ahora · Enfoque 10 min · Sin registrar 20 min"
+            && calendar_hour_tooltip(UiLang::Zh, "2026-12-17", 19, &future)
+                == "2026-12-17 · 23:00–次日 00:00 · 尚未到达",
+        "calendar hour tooltip/status localization mismatch"
+    );
+    anyhow::ensure!(
+        calendar_block_tooltip(UiLang::Zh, "08:00–10:30", 9_000_000, true)
+            == "连续专注 · 08:00–10:30 · 2 小时 30 分 · 进行中"
+            && calendar_block_tooltip(UiLang::Es, "08:00–10:30", 9_000_000, false)
+                == "Enfoque continuo · 08:00–10:30 · 2 h 30 min"
+            && calendar_legacy_tooltip(UiLang::Zh, "14:00", 720_000) == "旧记录 · 14:00 · 12 分钟"
+            && calendar_legacy_tooltip(UiLang::Es, "14:00", 720_000)
+                == "Registro antiguo · 14:00 · 12 min",
+        "calendar block/legacy tooltip localization mismatch"
+    );
     Ok(())
 }
 
@@ -1346,20 +1460,24 @@ fn focus_calendar_panel(
 
     let mut toggle = div().flex().items_center().gap_1();
     for choice in [7u8, 14u8] {
+        let button = Button::new(ElementId::Name(format!("stats-calendar-{choice}").into()))
+            .label(if ui == UiLang::Zh {
+                format!("近 {choice} 天")
+            } else {
+                format!("{choice} días")
+            })
+            .small()
+            .outline()
+            .selected(days == choice)
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.stats.calendar_days = choice;
+                cx.notify();
+            }));
         toggle = toggle.child(
-            Button::new(ElementId::Name(format!("stats-calendar-{choice}").into()))
-                .label(if ui == UiLang::Zh {
-                    format!("近 {choice} 天")
-                } else {
-                    format!("{choice} días")
-                })
-                .small()
-                .outline()
-                .selected(days == choice)
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.stats.calendar_days = choice;
-                    cx.notify();
-                })),
+            div()
+                .relative()
+                .child(button)
+                .children(calendar_probe_child(format!("cal-days-{choice}"))),
         );
     }
 
@@ -1420,7 +1538,9 @@ fn focus_calendar_panel(
         }
     }
 
+    axis = axis.children(calendar_probe_child("cal-axis"));
     let mut header = div()
+        .relative()
         .flex()
         .h(px(CALENDAR_HEADER_HEIGHT))
         .border_b_1()
@@ -1524,8 +1644,10 @@ fn focus_calendar_panel(
                     .border_color(theme.foreground),
             );
         }
+        cell = cell.children(calendar_probe_child(format!("cal-date-{index}")));
         header = header.child(cell);
     }
+    header = header.children(calendar_probe_child("cal-header"));
 
     let mut body = div().flex().h(px(body_height));
     for (index, (date, _)) in dates.iter().enumerate() {
@@ -1549,12 +1671,14 @@ fn focus_calendar_panel(
     }
 
     let calendar_grid = div()
+        .relative()
         .flex()
         .flex_col()
         .min_w(px(f32::from(days) * CALENDAR_DAY_WIDTH))
         .child(header)
         .child(body)
-        .child(div().h(px(CALENDAR_BOTTOM_LABEL)));
+        .child(div().h(px(CALENDAR_BOTTOM_LABEL)))
+        .children(calendar_probe_child("cal-grid"));
     let calendar_width =
         CALENDAR_AXIS_WIDTH + CALENDAR_AXIS_GAP + f32::from(days) * CALENDAR_DAY_WIDTH;
     let mut calendar_body = div()
@@ -1566,11 +1690,13 @@ fn focus_calendar_panel(
         .child(
             div()
                 .id("focus-calendar-scroll")
+                .relative()
                 .flex_1()
                 .min_w(px(0.))
                 .overflow_x_scroll()
                 .track_scroll(scroll_handle)
-                .child(calendar_grid),
+                .child(calendar_grid)
+                .children(calendar_probe_child("cal-scroll")),
         );
     if let Some(focus) = app.stats.calendar_focus.as_ref() {
         let date_keys = dates
@@ -1800,33 +1926,7 @@ fn focus_calendar_panel(
         if let Some(view) = hours.get(hour) {
             feedback_selected = true;
             feedback_title = calendar_hour_range(ui, hour);
-            feedback_body = if view.duration_ms == 0 {
-                ui.text(
-                    "本地时钟跳过了这一时段",
-                    "Esta franja no existe por el cambio de hora",
-                )
-                .to_string()
-            } else if view.elapsed_ms == 0 {
-                ui.text("尚未到达", "Franja futura").to_string()
-            } else {
-                let partial = if view.elapsed_ms < view.duration_ms {
-                    t(ui, "截至现在 · ", "Hasta ahora · ")
-                } else {
-                    ""
-                };
-                match ui {
-                    UiLang::Zh => format!(
-                        "{partial}专注 {} · 未记录 {}",
-                        calendar_duration(ui, view.focus_ms),
-                        calendar_duration(ui, view.elapsed_ms.saturating_sub(view.focus_ms)),
-                    ),
-                    UiLang::Es => format!(
-                        "{partial}Enfoque {} · Sin registrar {}",
-                        calendar_duration(ui, view.focus_ms),
-                        calendar_duration(ui, view.elapsed_ms.saturating_sub(view.focus_ms)),
-                    ),
-                }
-            };
+            feedback_body = calendar_hour_status(ui, view);
         }
     }
     let feedback = div()
@@ -1983,7 +2083,7 @@ fn focus_calendar_panel(
             let record_focus = {
                 let mut handles = app.stats.calendar_record_focus.borrow_mut();
                 while handles.len() <= index {
-                    handles.push(cx.focus_handle());
+                    handles.push(cx.focus_handle().tab_index(0).tab_stop(true));
                 }
                 handles[index].clone()
             };
@@ -2250,36 +2350,7 @@ fn calendar_day_track(
             .bg(theme.border),
     );
     for (hour, view) in hours.iter().enumerate() {
-        let range = calendar_hour_range(ui, hour);
-        let status = if view.duration_ms == 0 {
-            t(
-                ui,
-                "本地时钟跳过了这一时段",
-                "Esta franja no existe por el cambio de hora",
-            )
-            .to_owned()
-        } else if view.elapsed_ms == 0 {
-            t(ui, "尚未到达", "Franja futura").to_owned()
-        } else {
-            let partial = if view.elapsed_ms < view.duration_ms {
-                t(ui, "截至现在 · ", "Hasta ahora · ")
-            } else {
-                ""
-            };
-            match ui {
-                UiLang::Zh => format!(
-                    "{partial}专注 {} · 未记录 {}",
-                    calendar_duration(ui, view.focus_ms),
-                    calendar_duration(ui, view.elapsed_ms.saturating_sub(view.focus_ms)),
-                ),
-                UiLang::Es => format!(
-                    "{partial}Enfoque {} · Sin registrar {}",
-                    calendar_duration(ui, view.focus_ms),
-                    calendar_duration(ui, view.elapsed_ms.saturating_sub(view.focus_ms)),
-                ),
-            }
-        };
-        let tooltip = format!("{date_text} · {range} · {status}");
+        let tooltip = calendar_hour_tooltip(ui, &date_text, hour, view);
         let active = selected && app.stats.focus_block.is_none() && app.stats.hour == Some(hour);
         let keyboard_hour = keyboard_focused && keyboard_pos == (column, hour + 1);
         let date_to_select = date.to_string();
@@ -2316,7 +2387,8 @@ fn calendar_day_track(
                     this.stats.focus_block = None;
                     cx.notify();
                 }))
-                .tooltip(move |window, cx| Tooltip::new(tooltip.clone()).build(window, cx)),
+                .tooltip(move |window, cx| Tooltip::new(tooltip.clone()).build(window, cx))
+                .children(calendar_probe_child(format!("cal-hour-{column}-{hour}"))),
         );
     }
     if selected {
@@ -2365,21 +2437,7 @@ fn calendar_day_track(
             calendar_display_time(ui, block.start_ms, date),
             calendar_display_time(ui, block.end_ms, date),
         );
-        let ongoing = if block.ongoing {
-            ui.text(" · 进行中", " · En curso")
-        } else {
-            ""
-        };
-        let tooltip = match ui {
-            UiLang::Zh => format!(
-                "连续专注 · {range} · {}{ongoing}",
-                calendar_duration(ui, block.duration_ms)
-            ),
-            UiLang::Es => format!(
-                "Enfoque continuo · {range} · {}{ongoing}",
-                calendar_duration(ui, block.duration_ms)
-            ),
-        };
+        let tooltip = calendar_block_tooltip(ui, &range, block.duration_ms, block.ongoing);
         let date_to_select = date.to_string();
         let (block_start, block_end) = (block.start_ms, block.end_ms);
         let clipped_start = block.start_ms == day_start
@@ -2431,12 +2489,8 @@ fn calendar_day_track(
                 hit_bottom = hit_bottom.min(((bottom + next) * 0.5) * body_height);
             }
             let hit_top = hit_top.min(top_px).max(0.);
-            let hit_bottom = hit_bottom
-                .max(top_px + height_px.min(body_height))
-                .min(body_height);
-            let hit_height = (hit_bottom - hit_top)
-                .max(height_px.min(body_height))
-                .max(2.);
+            let hit_bottom = hit_bottom.max(hit_top).min(body_height);
+            let hit_height = (hit_bottom - hit_top).max(0.5);
             let mut inner = div()
                 .absolute()
                 .left_0()
@@ -2536,7 +2590,10 @@ fn calendar_day_track(
                     this.stats.hour = None;
                     cx.notify();
                 }))
-                .child(inner);
+                .child(inner)
+                .children(calendar_probe_child(format!(
+                    "cal-block-{column}-{block_index}-{piece_index}"
+                )));
             track = track.child(hit);
         }
     }
@@ -2546,12 +2603,8 @@ fn calendar_day_track(
         }
         let center_y = calendar_wall_fraction(*ended, date) * body_height;
         let hit_top = (center_y - 7.).clamp(0., (body_height - 14.).max(0.));
-        let tooltip = format!(
-            "{} · {} · {}",
-            ui.text("旧记录", "Registro antiguo"),
-            calendar_display_time(ui, *ended, date),
-            calendar_duration(ui, *actual),
-        );
+        let tooltip =
+            calendar_legacy_tooltip(ui, &calendar_display_time(ui, *ended, date), *actual);
         track = track.child(
             div()
                 .id(("focus-cal-legacy", column * 100 + legacy_index))
@@ -2570,7 +2623,10 @@ fn calendar_day_track(
                         .border_1()
                         .border_color(theme.muted_foreground)
                         .bg(theme.background),
-                ),
+                )
+                .children(calendar_probe_child(format!(
+                    "cal-legacy-{column}-{legacy_index}"
+                ))),
         );
     }
     if is_current_day {
@@ -2594,8 +2650,10 @@ fn calendar_day_track(
         for _ in 0..5 {
             line = line.child(div().w(px(4.)).h(px(1.)).bg(theme.foreground.opacity(0.82)));
         }
+        line = line.children(calendar_probe_child(format!("cal-now-{column}")));
         track = track.child(line);
     }
+    track = track.children(calendar_probe_child(format!("cal-track-{column}")));
     track.into_any_element()
 }
 

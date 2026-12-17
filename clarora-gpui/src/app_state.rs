@@ -1045,7 +1045,7 @@ pub(super) struct StatsState {
 impl StatsState {
     pub(super) fn with_focus(focus: FocusHandle) -> Self {
         Self {
-            calendar_focus: Some(focus),
+            calendar_focus: Some(focus.tab_index(0).tab_stop(true)),
             ..Self::default()
         }
     }

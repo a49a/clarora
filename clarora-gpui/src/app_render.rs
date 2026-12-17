@@ -933,6 +933,20 @@ impl AppView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if event.keystroke.key == "tab"
+            && !window
+                .context_stack()
+                .iter()
+                .any(|context| context.contains("Input") || context.contains("PopupMenu"))
+        {
+            if event.keystroke.modifiers.shift {
+                window.focus_prev(cx);
+            } else {
+                window.focus_next(cx);
+            }
+            cx.stop_propagation();
+            return;
+        }
         if self.learning_skill_generation.is_open() && event.keystroke.key == "escape" {
             self.handle(
                 Action::Skill(crate::domains::skills::Command::CloseGeneration),
