@@ -16,6 +16,10 @@ const CHECKPOINT_MS: u64 = 15_000;
 const RECENT_ROUNDS: usize = 8;
 
 pub fn now_ms() -> u64 {
+    #[cfg(debug_assertions)]
+    if let Some(ms) = crate::data::probe_fixed_now_ms() {
+        return ms;
+    }
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()

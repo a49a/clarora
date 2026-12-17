@@ -36,3 +36,53 @@ pub fn run(root: &Path, results: &mut Vec<Value>) -> Result<()> {
     }));
     Ok(())
 }
+
+pub fn run_focus_calendar_dst(root: &Path, results: &mut Vec<Value>) -> Result<()> {
+    let workflow = "专注日历 DST 23/25 小时原生界面夹具";
+    if !cfg!(debug_assertions)
+        || !cfg!(any(target_os = "macos", target_os = "windows"))
+        || cfg!(target_os = "windows")
+    {
+        results.push(json!({
+            "workflow": workflow,
+            "passed": true,
+            "skipped": true,
+            "reason": "Requires a Unix debug desktop session with TZ fixture support"
+        }));
+        return Ok(());
+    }
+    for (mode, now) in [("spring", "1772985600000"), ("fall", "1793552400000")] {
+        let run = fixtures::run_native_probe(
+            root,
+            &format!("native-focus-calendar-dst-{mode}"),
+            "--ui-smoke-check",
+            "ui-smoke-report.json",
+            Duration::from_secs(90),
+            move |command, _, out| {
+                command
+                    .env("TZ", "America/New_York")
+                    .env("CLARORA_UI_SMOKE_NOW_MS", now)
+                    .env("CLARORA_UI_SMOKE_DST", mode);
+                command.arg("--data-dir").arg(out.join("library"));
+                Ok(())
+            },
+        )?;
+        ensure!(
+            run.status.success()
+                && run.report["passed"] == true
+                && run.report["actual_window"] == true
+                && run.report["cases"]
+                    .as_array()
+                    .is_some_and(|cases| !cases.is_empty()),
+            "专注日历 DST 原生界面夹具失败（{mode}）：{}",
+            run.report_path.display()
+        );
+        results.push(json!({
+            "workflow": format!("{workflow} · {mode}"),
+            "passed": true,
+            "report": run.report_path,
+            "seconds": run.elapsed.as_secs_f64()
+        }));
+    }
+    Ok(())
+}

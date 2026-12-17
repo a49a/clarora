@@ -65,11 +65,27 @@ fn study_date_at(time: DateTime<Local>) -> chrono::NaiveDate {
     }
     date
 }
+#[cfg(debug_assertions)]
+pub fn probe_fixed_now_ms() -> Option<u64> {
+    if !std::env::args().any(|arg| arg == "--ui-smoke-check") {
+        return None;
+    }
+    std::env::var("CLARORA_UI_SMOKE_NOW_MS").ok()?.parse().ok()
+}
+fn current_local_time() -> DateTime<Local> {
+    #[cfg(debug_assertions)]
+    if let Some(ms) = probe_fixed_now_ms()
+        && let Some(time) = chrono::DateTime::from_timestamp_millis(ms as i64)
+    {
+        return time.with_timezone(&Local);
+    }
+    Local::now()
+}
 pub fn current_study_day() -> String {
-    study_day(Local::now())
+    study_day(current_local_time())
 }
 pub fn current_study_date() -> chrono::NaiveDate {
-    study_date_at(Local::now())
+    study_date_at(current_local_time())
 }
 fn sql(v: &Value) -> SqlValue {
     match v {

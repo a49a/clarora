@@ -3,6 +3,7 @@
 //! handler smoke, not mouse/keyboard/visual acceptance.
 use crate::*;
 use clarora_gpui::assistant::{Reference, ReferenceKind};
+use std::collections::HashMap;
 use std::io::Cursor;
 use std::sync::{Mutex, OnceLock};
 
@@ -16,9 +17,59 @@ const PAGES: &[&str] = &[
 ];
 
 static CAPTION_BOUNDS: OnceLock<Mutex<Option<Bounds<Pixels>>>> = OnceLock::new();
+static CALENDAR_BOUNDS: OnceLock<Mutex<HashMap<String, Bounds<Pixels>>>> = OnceLock::new();
 
 fn caption_bounds_cell() -> &'static Mutex<Option<Bounds<Pixels>>> {
     CAPTION_BOUNDS.get_or_init(Default::default)
+}
+
+fn calendar_bounds_cell() -> &'static Mutex<HashMap<String, Bounds<Pixels>>> {
+    CALENDAR_BOUNDS.get_or_init(Default::default)
+}
+
+pub(crate) fn reset_calendar_probe_bounds() {
+    calendar_bounds_cell().lock().unwrap().clear();
+}
+
+pub(crate) fn calendar_probe_bounds(key: &str) -> Option<Bounds<Pixels>> {
+    calendar_bounds_cell().lock().unwrap().get(key).copied()
+}
+
+pub(crate) fn calendar_probe_keys() -> Vec<String> {
+    let mut keys = calendar_bounds_cell()
+        .lock()
+        .unwrap()
+        .keys()
+        .cloned()
+        .collect::<Vec<_>>();
+    keys.sort();
+    keys
+}
+
+/// Debug-only layout probe for focus-calendar elements. It records actual
+/// painted bounds in the hidden-window UI smoke so pointer input can be
+/// dispatched relative to the rendered calendar rather than fixed offsets.
+pub(crate) fn calendar_probe_marker(key: &str) -> Option<AnyElement> {
+    if !std::env::args().any(|arg| arg == "--ui-smoke-check") {
+        return None;
+    }
+    let key = key.to_owned();
+    Some(
+        canvas(
+            |_, _, _| (),
+            move |bounds, _, _, _| {
+                calendar_bounds_cell()
+                    .lock()
+                    .unwrap()
+                    .insert(key.clone(), bounds);
+            },
+        )
+        .absolute()
+        .top_0()
+        .left_0()
+        .size_full()
+        .into_any_element(),
+    )
 }
 
 pub(crate) fn reset_caption_probe() {
@@ -48,6 +99,96 @@ pub(crate) fn caption_probe() -> Option<AnyElement> {
         .size_full()
         .into_any_element(),
     )
+}
+
+struct ProbeYesterdayFixture {
+    date: String,
+    long_start: u64,
+    long_end: u64,
+    short_a_start: u64,
+    short_a_end: u64,
+    short_b_start: u64,
+    short_b_end: u64,
+}
+
+fn probe_yesterday_fixture() -> Option<ProbeYesterdayFixture> {
+    let date = (clarora_gpui::data::current_study_date() - chrono::Duration::days(1))
+        .format("%Y-%m-%d")
+        .to_string();
+    let (day_start, _) = clarora_gpui::focus_periods::day_bounds(&date)?;
+    let long_start = day_start + 4 * 3_600_000;
+    let long_end = long_start + 2 * 3_600_000 + 1_800_000;
+    let short_a_start = day_start + 7 * 3_600_000;
+    let short_a_end = short_a_start + 25_000;
+    let short_b_start = short_a_end + 2_000;
+    let short_b_end = short_b_start + 23_000;
+    Some(ProbeYesterdayFixture {
+        date,
+        long_start,
+        long_end,
+        short_a_start,
+        short_a_end,
+        short_b_start,
+        short_b_end,
+    })
+}
+
+fn probe_legacy_only_end() -> Option<u64> {
+    let date = (clarora_gpui::data::current_study_date() - chrono::Duration::days(2))
+        .format("%Y-%m-%d")
+        .to_string();
+    let (day_start, _) = clarora_gpui::focus_periods::day_bounds(&date)?;
+    Some(day_start + 8 * 3_600_000 + 600_000)
+}
+
+fn probe_calendar_bounds(key: &str) -> Result<Bounds<Pixels>> {
+    calendar_probe_bounds(key).with_context(|| format!("calendar probe bounds missing: {key}"))
+}
+
+fn probe_mouse_click(window: &mut Window, cx: &mut App, position: Point<Pixels>) {
+    window.dispatch_event(
+        PlatformInput::MouseDown(MouseDownEvent {
+            button: MouseButton::Left,
+            position,
+            modifiers: Modifiers::default(),
+            click_count: 1,
+            first_mouse: false,
+        }),
+        cx,
+    );
+    window.dispatch_event(
+        PlatformInput::MouseUp(MouseUpEvent {
+            button: MouseButton::Left,
+            position,
+            modifiers: Modifiers::default(),
+            click_count: 1,
+        }),
+        cx,
+    );
+}
+
+fn probe_mouse_scroll(
+    window: &mut Window,
+    cx: &mut App,
+    position: Point<Pixels>,
+    delta: Point<Pixels>,
+) {
+    window.dispatch_event(
+        PlatformInput::Scroll(ScrollEvent {
+            position,
+            delta: ScrollDelta::Pixels(delta),
+            modifiers: Modifiers::default(),
+            touch_phase: TouchPhase::Moved,
+            source: ScrollSource::Pointer,
+        }),
+        cx,
+    );
+}
+
+fn probe_dst_mode() -> Option<String> {
+    std::env::var("CLARORA_UI_SMOKE_DST")
+        .ok()
+        .filter(|mode| matches!(mode.as_str(), "spring" | "fall"))
 }
 
 fn prepared_focus_note_image(rgb: [u8; 4]) -> Result<focus_notes::PreparedImage> {
@@ -101,6 +242,86 @@ pub(crate) fn prepare(out: &Path) -> Result<Library> {
         "INSERT INTO focus_sessions(id,ended_ms,goal_ms,actual_ms,distractions,review_pending) VALUES('ui-smoke-legacy-round',?,?,?,0,0)",
         rusqlite::params![now - 60 * 60_000, 25 * 60_000, 12 * 60_000],
     )?;
+    if let Some(fixture) = probe_yesterday_fixture() {
+        for (round_id, ended_ms, started_ms) in [
+            (
+                "ui-smoke-yesterday-long",
+                fixture.long_end,
+                fixture.long_start,
+            ),
+            (
+                "ui-smoke-yesterday-short-a",
+                fixture.short_a_end,
+                fixture.short_a_start,
+            ),
+            (
+                "ui-smoke-yesterday-short-b",
+                fixture.short_b_end,
+                fixture.short_b_start,
+            ),
+        ] {
+            tx.execute(
+                "INSERT INTO focus_sessions(id,ended_ms,goal_ms,actual_ms,distractions,review_pending) VALUES(?,?,?,?,0,0)",
+                rusqlite::params![round_id, ended_ms as i64, 0i64, (ended_ms - started_ms) as i64],
+            )?;
+            tx.execute(
+                "INSERT INTO focus_segments(id,round_id,kind,started_ms,ended_ms,checkpoint_ms) VALUES(?,?,'focus',?,?,?)",
+                rusqlite::params![
+                    format!("{round_id}-focus"),
+                    round_id,
+                    started_ms as i64,
+                    ended_ms as i64,
+                    ended_ms as i64
+                ],
+            )?;
+        }
+    }
+    if let Some(legacy_end) = probe_legacy_only_end() {
+        tx.execute(
+            "INSERT INTO focus_sessions(id,ended_ms,goal_ms,actual_ms,distractions,review_pending) VALUES('ui-smoke-legacy-only',?,?,?,0,0)",
+            rusqlite::params![legacy_end as i64, 0i64, 15 * 60_000i64],
+        )?;
+    }
+    if let Some(mode) = probe_dst_mode() {
+        let segments: Vec<(&str, &str, &str)> = match mode.as_str() {
+            "fall" => vec![
+                (
+                    "ui-smoke-dst-first",
+                    "2026-11-01T05:10:00Z",
+                    "2026-11-01T05:30:00Z",
+                ),
+                (
+                    "ui-smoke-dst-second",
+                    "2026-11-01T06:10:00Z",
+                    "2026-11-01T06:30:00Z",
+                ),
+            ],
+            "spring" => vec![(
+                "ui-smoke-dst-spring",
+                "2026-03-08T06:30:00Z",
+                "2026-03-08T07:30:00Z",
+            )],
+            _ => Vec::new(),
+        };
+        for (round_id, start, end) in segments {
+            let start = chrono::DateTime::parse_from_rfc3339(start)?.timestamp_millis() as u64;
+            let end = chrono::DateTime::parse_from_rfc3339(end)?.timestamp_millis() as u64;
+            tx.execute(
+                "INSERT INTO focus_sessions(id,ended_ms,goal_ms,actual_ms,distractions,review_pending) VALUES(?,?,?,?,0,0)",
+                rusqlite::params![round_id, end as i64, 0i64, (end - start) as i64],
+            )?;
+            tx.execute(
+                "INSERT INTO focus_segments(id,round_id,kind,started_ms,ended_ms,checkpoint_ms) VALUES(?,?,'focus',?,?,?)",
+                rusqlite::params![
+                    format!("{round_id}-focus"),
+                    round_id,
+                    start as i64,
+                    end as i64,
+                    end as i64
+                ],
+            )?;
+        }
+    }
     tx.commit()?;
     // A note with an image so the preview command path is exercised with a real
     // library-relative media file.
@@ -127,14 +348,22 @@ pub(crate) struct Probe {
     settings_draw_wait: bool,
     settings_draw_restore: Option<(bool, bool, f32)>,
     stats_probe_retries: usize,
+    calendar_axis_anchor: Option<Bounds<Pixels>>,
+    calendar_grid_anchor: Option<Bounds<Pixels>>,
+    calendar_date_anchor: Option<Bounds<Pixels>>,
+    calendar_track_anchor: Option<Bounds<Pixels>>,
+    calendar_offset_anchor: Option<f32>,
+    dst_mode: Option<String>,
     finished: bool,
 }
 impl Probe {
     pub(crate) fn new(out: &Path) -> Self {
+        let dst_mode = probe_dst_mode();
+        let stage = if dst_mode.is_some() { 100 } else { 0 };
         Self {
             out: out.to_path_buf(),
             started: Instant::now(),
-            stage: 0,
+            stage,
             cases: vec![],
             page_index: 0,
             viewport: None,
@@ -144,6 +373,12 @@ impl Probe {
             settings_draw_wait: false,
             settings_draw_restore: None,
             stats_probe_retries: 0,
+            calendar_axis_anchor: None,
+            calendar_grid_anchor: None,
+            calendar_date_anchor: None,
+            calendar_track_anchor: None,
+            calendar_offset_anchor: None,
+            dst_mode,
             finished: false,
         }
     }
@@ -174,6 +409,16 @@ impl Probe {
         }));
         self.report(None, None)
     }
+    fn note_with_details(&mut self, name: &str, app: &AppView, details: Value) -> Result<()> {
+        self.cases.push(json!({
+            "case": name,
+            "passed": true,
+            "elapsed_ms": self.started.elapsed().as_millis(),
+            "page": app.page,
+            "details": details
+        }));
+        self.report(None, None)
+    }
     fn advance(&mut self) {
         self.stage += 1;
     }
@@ -195,17 +440,28 @@ impl Probe {
             "UI smoke timeout at stage {}",
             self.stage
         );
+        if self.stage >= 100 {
+            return self.step_focus_calendar_dst(app, window, cx);
+        }
         match self.stage {
             0 => {
                 if !app.cards_ready() {
                     return Ok(false);
                 }
-                let size = window.viewport_size();
-                ensure!(
-                    size.width > px(0.) && size.height > px(0.),
-                    "UI smoke window has no viewport"
-                );
-                self.viewport = Some((f32::from(size.width), f32::from(size.height)));
+                let viewport_size = window.viewport_size();
+                if viewport_size.width <= px(0.) || viewport_size.height <= px(0.) {
+                    if self.stats_probe_retries < 40 {
+                        self.stats_probe_retries += 1;
+                        window.resize(size(px(1240.), px(860.)));
+                        Self::draw(window, cx);
+                        return Ok(false);
+                    }
+                    anyhow::bail!("UI smoke window has no viewport: {viewport_size:?}");
+                }
+                self.viewport = Some((
+                    f32::from(viewport_size.width),
+                    f32::from(viewport_size.height),
+                ));
                 self.note(
                     "hidden GPUI window created and first AppView frame rendered",
                     app,
@@ -2804,8 +3060,9 @@ impl Probe {
                     app.handle(Action::Assistant, window, cx);
                 }
                 app.assistant.settle_slide(false);
-                window.resize(size(px(700.), px(860.)));
+                window.resize(size(px(700.), px(1500.)));
                 app.navigation_open = true;
+                reset_calendar_probe_bounds();
                 app.stats.calendar_days = 7;
                 app.stats.day.clear();
                 app.stats.hour = None;
@@ -2827,8 +3084,10 @@ impl Probe {
                 let viewport = f32::from(scroll.bounds().size.width);
                 let max = f32::from(scroll.max_offset().x);
                 let offset = -f32::from(scroll.offset().x);
+                let window_width = f32::from(window.viewport_size().width);
                 if !app.stats_loaded()
                     || app.stats_loading()
+                    || (window_width - 700.).abs() > 1.
                     || viewport <= 1.
                     || max <= 1.
                     || (offset - max).abs() > 1.5
@@ -2953,6 +3212,639 @@ impl Probe {
                     "calendar keyboard navigation and daily record activation update selection state",
                     app,
                 )?;
+                self.advance();
+                Self::draw(window, cx);
+                return Ok(false);
+            }
+            51 => {
+                let track0 = probe_calendar_bounds("cal-track-0")?;
+                let track6 = probe_calendar_bounds("cal-track-6")?;
+                let date0 = probe_calendar_bounds("cal-date-0")?;
+                let grid = probe_calendar_bounds("cal-grid")?;
+                let header = probe_calendar_bounds("cal-header")?;
+                let axis = probe_calendar_bounds("cal-axis")?;
+                let scroll = probe_calendar_bounds("cal-scroll")?;
+                let hour0 = probe_calendar_bounds("cal-hour-6-0")?;
+                let hour1 = probe_calendar_bounds("cal-hour-6-1")?;
+                let column_width = f32::from(grid.size.width) / 7.;
+                let content_width = f32::from(track0.size.width);
+                let hour_height = f32::from(hour0.size.height);
+                let body_height = f32::from(track0.size.height);
+                let golden = (1. + 5f32.sqrt()) / 2.;
+                ensure!(
+                    (column_width - crate::stats_ui::calendar_probe_day_width()).abs() <= 0.6
+                        && (f32::from(date0.size.width) - column_width).abs() <= 0.6
+                        && (content_width + 1. - column_width).abs() <= 0.6,
+                    "measured calendar column width drifted: column={column_width}, track={content_width}, date={}, grid={}, track0={track0:?}, date0={date0:?}, grid={grid:?}, header={header:?}",
+                    f32::from(date0.size.width),
+                    f32::from(grid.size.width)
+                );
+                ensure!(
+                    (column_width / (2. * hour_height) - golden).abs() <= 0.001,
+                    "measured calendar golden ratio drifted: width={column_width}, hour={hour_height}"
+                );
+                ensure!(
+                    (body_height - 24. * hour_height).abs() <= 0.5
+                        && (f32::from(hour1.origin.y) - f32::from(hour0.origin.y) - hour_height)
+                            .abs()
+                            <= 0.5,
+                    "measured calendar hour grid drifted: body={body_height}, hour={hour_height}"
+                );
+                ensure!(
+                    (f32::from(grid.size.width) - 7. * column_width).abs() <= 0.5
+                        && (f32::from(grid.size.height) - 542.).abs() <= 0.5
+                        && (f32::from(header.size.height) + 1. - 44.).abs() <= 0.5
+                        && (f32::from(axis.size.width) - 56.).abs() <= 0.5,
+                    "calendar header/grid/axis geometry drifted: grid={:?}, header={:?}, axis={:?}",
+                    grid.size,
+                    header.size,
+                    axis.size
+                );
+                let scroll_viewport = app.stats.calendar_scroll.bounds();
+                ensure!(
+                    (f32::from(date0.origin.x) + 1. - f32::from(track0.origin.x)).abs() <= 0.6
+                        && (f32::from(track6.origin.x)
+                            - f32::from(track0.origin.x)
+                            - 6. * column_width)
+                            .abs()
+                            <= 1.5
+                        && (f32::from(scroll_viewport.origin.x)
+                            - f32::from(axis.origin.x)
+                            - f32::from(axis.size.width)
+                            - 8.)
+                            .abs()
+                            <= 0.6
+                        && (f32::from(scroll_viewport.size.width) - f32::from(scroll.size.width))
+                            .abs()
+                            <= 0.6,
+                    "calendar header/body/axis alignment drifted: date0={date0:?}, track0={track0:?}, track6={track6:?}, scroll={scroll:?}, viewport={scroll_viewport:?}, axis={axis:?}"
+                );
+                let visible_columns = f32::from(scroll.size.width) / column_width;
+                self.calendar_axis_anchor = Some(axis);
+                self.calendar_grid_anchor = Some(grid);
+                self.calendar_date_anchor = Some(date0);
+                self.calendar_track_anchor = Some(track0);
+                self.note_with_details(
+                    "calendar golden geometry and pointer targets match measured layout",
+                    app,
+                    json!({
+                        "day_width": column_width,
+                        "track_content_width": content_width,
+                        "hour_height": hour_height,
+                        "body_height": body_height,
+                        "grid_width": f32::from(grid.size.width),
+                        "grid_height": f32::from(grid.size.height),
+                        "header_height": f32::from(header.size.height) + 1.,
+                        "axis_width": f32::from(axis.size.width),
+                        "viewport_width": f32::from(scroll.size.width),
+                        "visible_columns": visible_columns,
+                        "golden_ratio": column_width / (2. * hour_height)
+                    }),
+                )?;
+                let point = probe_calendar_bounds("cal-days-14")?.center();
+                let handle = window.window_handle();
+                cx.defer(move |cx| {
+                    let _ = handle.update(cx, move |_, window, cx| {
+                        probe_mouse_click(window, cx, point);
+                        window.draw(cx).clear(cx);
+                    });
+                });
+                self.advance();
+                return Ok(false);
+            }
+            52 => {
+                ensure!(
+                    app.stats.calendar_days == 14,
+                    "pointer click did not switch the calendar to 14 days"
+                );
+                let grid = probe_calendar_bounds("cal-grid")?;
+                let column_width = f32::from(grid.size.width) / 14.;
+                ensure!(
+                    (column_width - crate::stats_ui::calendar_probe_day_width()).abs() <= 0.6,
+                    "14-day calendar column width drifted: {column_width}"
+                );
+                probe_calendar_bounds("cal-track-13")?;
+                let point = probe_calendar_bounds("cal-days-7")?.center();
+                let handle = window.window_handle();
+                cx.defer(move |cx| {
+                    let _ = handle.update(cx, move |_, window, cx| {
+                        probe_mouse_click(window, cx, point);
+                        window.draw(cx).clear(cx);
+                    });
+                });
+                self.advance();
+                return Ok(false);
+            }
+            53 => {
+                ensure!(
+                    app.stats.calendar_days == 7,
+                    "pointer click did not switch the calendar back to 7 days"
+                );
+                let grid = probe_calendar_bounds("cal-grid")?;
+                let column_width = f32::from(grid.size.width) / 7.;
+                ensure!(
+                    (column_width - crate::stats_ui::calendar_probe_day_width()).abs() <= 0.6,
+                    "7-day calendar column width drifted after toggling: {column_width}"
+                );
+                let point = probe_calendar_bounds("cal-date-5")?.center();
+                let handle = window.window_handle();
+                cx.defer(move |cx| {
+                    let _ = handle.update(cx, move |_, window, cx| {
+                        probe_mouse_click(window, cx, point);
+                        window.draw(cx).clear(cx);
+                    });
+                });
+                self.advance();
+                return Ok(false);
+            }
+            54 => {
+                let fixture = probe_yesterday_fixture().context("yesterday fixture missing")?;
+                ensure!(
+                    app.stats.day == fixture.date
+                        && app.stats.hour.is_none()
+                        && app.stats.focus_block.is_none()
+                        && app.stats.calendar_keyboard.is_none(),
+                    "date header pointer click did not select yesterday exclusively: day={}, hour={:?}, block={:?}, keyboard={:?}",
+                    app.stats.day,
+                    app.stats.hour,
+                    app.stats.focus_block,
+                    app.stats.calendar_keyboard
+                );
+                let point = probe_calendar_bounds("cal-hour-5-1")?.center();
+                let handle = window.window_handle();
+                cx.defer(move |cx| {
+                    let _ = handle.update(cx, move |_, window, cx| {
+                        probe_mouse_click(window, cx, point);
+                        window.draw(cx).clear(cx);
+                    });
+                });
+                self.advance();
+                return Ok(false);
+            }
+            55 => {
+                let fixture = probe_yesterday_fixture().context("yesterday fixture missing")?;
+                let hour_bounds = probe_calendar_bounds("cal-hour-5-1")?;
+                let scroll_bounds = app.stats.calendar_scroll.bounds();
+                ensure!(
+                    app.stats.day == fixture.date
+                        && app.stats.hour == Some(1)
+                        && app.stats.focus_block.is_none(),
+                    "empty hour pointer click did not select the hour exclusively: day={}, hour={:?}, block={:?}, hour_bounds={hour_bounds:?}, center={:?}, viewport={scroll_bounds:?}",
+                    app.stats.day,
+                    app.stats.hour,
+                    app.stats.focus_block,
+                    hour_bounds.center()
+                );
+                let point = probe_calendar_bounds("cal-block-5-0-0")?.center();
+                let handle = window.window_handle();
+                cx.defer(move |cx| {
+                    let _ = handle.update(cx, move |_, window, cx| {
+                        probe_mouse_click(window, cx, point);
+                        window.draw(cx).clear(cx);
+                    });
+                });
+                self.advance();
+                return Ok(false);
+            }
+            56 => {
+                let fixture = probe_yesterday_fixture().context("yesterday fixture missing")?;
+                ensure!(
+                    app.stats.day == fixture.date
+                        && app.stats.hour.is_none()
+                        && app.stats.focus_block
+                            == Some((fixture.date.clone(), fixture.long_start, fixture.long_end)),
+                    "cross-hour block pointer click did not select the block exclusively: day={}, hour={:?}, block={:?}",
+                    app.stats.day,
+                    app.stats.hour,
+                    app.stats.focus_block
+                );
+                let a = probe_calendar_bounds("cal-block-5-1-0")?;
+                let b = probe_calendar_bounds("cal-block-5-2-0")?;
+                let a_bottom = a.origin.y + a.size.height;
+                ensure!(
+                    a_bottom <= b.origin.y + px(0.01),
+                    "adjacent short block hit regions overlap: a_bottom={a_bottom:?}, b_top={:?}",
+                    b.origin.y
+                );
+                let point = point(a.center().x, a_bottom - px(0.05));
+                let handle = window.window_handle();
+                cx.defer(move |cx| {
+                    let _ = handle.update(cx, move |_, window, cx| {
+                        probe_mouse_click(window, cx, point);
+                        window.draw(cx).clear(cx);
+                    });
+                });
+                self.advance();
+                return Ok(false);
+            }
+            57 => {
+                let fixture = probe_yesterday_fixture().context("yesterday fixture missing")?;
+                ensure!(
+                    app.stats.focus_block
+                        == Some((
+                            fixture.date.clone(),
+                            fixture.short_a_start,
+                            fixture.short_a_end
+                        ))
+                        && app.stats.hour.is_none(),
+                    "clicking the first short block edge selected the wrong target: hour={:?}, block={:?}",
+                    app.stats.hour,
+                    app.stats.focus_block
+                );
+                let b = probe_calendar_bounds("cal-block-5-2-0")?;
+                let point = point(b.center().x, b.origin.y + px(0.05));
+                let handle = window.window_handle();
+                cx.defer(move |cx| {
+                    let _ = handle.update(cx, move |_, window, cx| {
+                        probe_mouse_click(window, cx, point);
+                        window.draw(cx).clear(cx);
+                    });
+                });
+                self.advance();
+                return Ok(false);
+            }
+            58 => {
+                let fixture = probe_yesterday_fixture().context("yesterday fixture missing")?;
+                ensure!(
+                    app.stats.focus_block
+                        == Some((
+                            fixture.date.clone(),
+                            fixture.short_b_start,
+                            fixture.short_b_end
+                        ))
+                        && app.stats.hour.is_none(),
+                    "clicking the second short block edge selected the wrong target: hour={:?}, block={:?}",
+                    app.stats.hour,
+                    app.stats.focus_block
+                );
+                let point = probe_calendar_bounds("cal-date-4")?.center();
+                let handle = window.window_handle();
+                cx.defer(move |cx| {
+                    let _ = handle.update(cx, move |_, window, cx| {
+                        probe_mouse_click(window, cx, point);
+                        window.draw(cx).clear(cx);
+                    });
+                });
+                self.advance();
+                return Ok(false);
+            }
+            59 => {
+                let legacy_day = (clarora_gpui::data::current_study_date()
+                    - chrono::Duration::days(2))
+                .format("%Y-%m-%d")
+                .to_string();
+                ensure!(
+                    app.stats.day == legacy_day
+                        && app.stats.hour.is_none()
+                        && app.stats.focus_block.is_none(),
+                    "legacy-only date header click did not select the day exclusively: day={}, hour={:?}, block={:?}",
+                    app.stats.day,
+                    app.stats.hour,
+                    app.stats.focus_block
+                );
+                let point = probe_calendar_bounds("cal-legacy-4-0")?.center();
+                let handle = window.window_handle();
+                cx.defer(move |cx| {
+                    let _ = handle.update(cx, move |_, window, cx| {
+                        probe_mouse_click(window, cx, point);
+                        window.draw(cx).clear(cx);
+                    });
+                });
+                self.advance();
+                return Ok(false);
+            }
+            60 => {
+                let legacy_day = (clarora_gpui::data::current_study_date()
+                    - chrono::Duration::days(2))
+                .format("%Y-%m-%d")
+                .to_string();
+                ensure!(
+                    app.stats.day == legacy_day
+                        && app.stats.hour == Some(8)
+                        && app.stats.focus_block.is_none(),
+                    "clicking the legacy dot did not pass through to the underlying hour: day={}, hour={:?}, block={:?}",
+                    app.stats.day,
+                    app.stats.hour,
+                    app.stats.focus_block
+                );
+                let point = probe_calendar_bounds("cal-date-6")?.center();
+                let handle = window.window_handle();
+                cx.defer(move |cx| {
+                    let _ = handle.update(cx, move |_, window, cx| {
+                        probe_mouse_click(window, cx, point);
+                        window.draw(cx).clear(cx);
+                    });
+                });
+                self.advance();
+                return Ok(false);
+            }
+            61 => {
+                let today = clarora_gpui::data::current_study_date()
+                    .format("%Y-%m-%d")
+                    .to_string();
+                ensure!(
+                    app.stats.day == today
+                        && app.stats.hour.is_none()
+                        && app.stats.focus_block.is_none(),
+                    "returning to today's date header did not clear hour/block: day={}, hour={:?}, block={:?}",
+                    app.stats.day,
+                    app.stats.hour,
+                    app.stats.focus_block
+                );
+                let track = probe_calendar_bounds("cal-track-6")?;
+                let now = probe_calendar_bounds("cal-now-6")?;
+                let point = point(track.center().x, now.center().y);
+                let handle = window.window_handle();
+                cx.defer(move |cx| {
+                    let _ = handle.update(cx, move |_, window, cx| {
+                        probe_mouse_click(window, cx, point);
+                        window.draw(cx).clear(cx);
+                    });
+                });
+                self.advance();
+                return Ok(false);
+            }
+            62 => {
+                let now = focus_timer::now_ms();
+                let local = chrono::DateTime::from_timestamp_millis(now as i64)
+                    .context("current timestamp out of range")?
+                    .with_timezone(&chrono::Local);
+                let offset =
+                    chrono::Timelike::num_seconds_from_midnight(&local.time()) as i64 - 4 * 3600;
+                let expected_hour = (offset.rem_euclid(24 * 3600) / 3600) as usize;
+                ensure!(
+                    app.stats.hour == Some(expected_hour)
+                        && app.stats.focus_block.is_none()
+                        && app.stats.calendar_keyboard.is_none(),
+                    "clicking through the current-time line did not select the underlying hour: expected={expected_hour}, hour={:?}, block={:?}",
+                    app.stats.hour,
+                    app.stats.focus_block
+                );
+                let axis = probe_calendar_bounds("cal-axis")?;
+                let grid = probe_calendar_bounds("cal-grid")?;
+                let date = probe_calendar_bounds("cal-date-0")?;
+                let track = probe_calendar_bounds("cal-track-0")?;
+                let initial_grid = self
+                    .calendar_grid_anchor
+                    .context("initial calendar grid anchor missing")?;
+                let initial_date = self
+                    .calendar_date_anchor
+                    .context("initial calendar date anchor missing")?;
+                ensure!(
+                    (f32::from(grid.origin.y) - f32::from(initial_grid.origin.y)).abs() <= 0.5
+                        && (f32::from(date.origin.y) - f32::from(initial_date.origin.y)).abs()
+                            <= 0.5,
+                    "selection feedback resized the calendar layout: grid y {}→{}, date y {}→{}",
+                    f32::from(initial_grid.origin.y),
+                    f32::from(grid.origin.y),
+                    f32::from(initial_date.origin.y),
+                    f32::from(date.origin.y)
+                );
+                self.calendar_axis_anchor = Some(axis);
+                self.calendar_grid_anchor = Some(grid);
+                self.calendar_date_anchor = Some(date);
+                self.calendar_track_anchor = Some(track);
+                self.calendar_offset_anchor =
+                    Some(-f32::from(app.stats.calendar_scroll.offset().x));
+                let center = app.stats.calendar_scroll.bounds().center();
+                let handle = window.window_handle();
+                cx.defer(move |cx| {
+                    let _ = handle.update(cx, move |_, window, cx| {
+                        probe_mouse_scroll(window, cx, center, point(px(120.), px(0.)));
+                        window.draw(cx).clear(cx);
+                    });
+                });
+                self.advance();
+                return Ok(false);
+            }
+            63 => {
+                let axis_before = self.calendar_axis_anchor.context("axis anchor missing")?;
+                let grid_before = self.calendar_grid_anchor.context("grid anchor missing")?;
+                let date_before = self.calendar_date_anchor.context("date anchor missing")?;
+                let track_before = self.calendar_track_anchor.context("track anchor missing")?;
+                let offset_before = self
+                    .calendar_offset_anchor
+                    .context("scroll offset anchor missing")?;
+                let axis_after = probe_calendar_bounds("cal-axis")?;
+                let grid_after = probe_calendar_bounds("cal-grid")?;
+                let date_after = probe_calendar_bounds("cal-date-0")?;
+                let track_after = probe_calendar_bounds("cal-track-0")?;
+                let offset_after = -f32::from(app.stats.calendar_scroll.offset().x);
+                let offset_delta = offset_after - offset_before;
+                let grid_dx = f32::from(grid_after.origin.x) - f32::from(grid_before.origin.x);
+                ensure!(
+                    offset_delta.abs() >= 1.0
+                        && (grid_dx + offset_delta).abs() <= 1.5
+                        && (f32::from(date_after.origin.x)
+                            - f32::from(date_before.origin.x)
+                            - grid_dx)
+                            .abs()
+                            <= 0.5
+                        && (f32::from(track_after.origin.x)
+                            - f32::from(track_before.origin.x)
+                            - grid_dx)
+                            .abs()
+                            <= 0.5
+                        && (f32::from(axis_after.origin.x) - f32::from(axis_before.origin.x)).abs()
+                            <= 0.5
+                        && (f32::from(axis_after.origin.y) - f32::from(axis_before.origin.y)).abs()
+                            <= 0.5,
+                    "manual horizontal scroll moved the fixed axis or misaligned header/body: offset {}→{}, grid dx={grid_dx}",
+                    offset_before,
+                    offset_after
+                );
+                self.note_with_details(
+                    "manual calendar scroll keeps the time axis fixed and header/body aligned",
+                    app,
+                    json!({
+                        "offset_before": offset_before,
+                        "offset_after": offset_after,
+                        "grid_dx": grid_dx
+                    }),
+                )?;
+                app.navigation_open = false;
+                window.resize(size(px(260.), px(1500.)));
+                self.stats_probe_retries = 0;
+                Self::draw(window, cx);
+                self.advance();
+                return Ok(false);
+            }
+            64 => {
+                let scroll = &app.stats.calendar_scroll;
+                let viewport = f32::from(scroll.bounds().size.width);
+                let max = f32::from(scroll.max_offset().x);
+                let offset = -f32::from(scroll.offset().x);
+                if !app.stats_loaded()
+                    || app.stats_loading()
+                    || viewport <= 1.
+                    || viewport >= 220.
+                    || (offset - max).abs() > 1.5
+                {
+                    if self.stats_probe_retries < 60 {
+                        self.stats_probe_retries += 1;
+                        Self::draw(window, cx);
+                        return Ok(false);
+                    }
+                    anyhow::bail!(
+                        "260px calendar did not settle after resize: loaded={}, loading={}, viewport={viewport}, max={max}, offset={offset}",
+                        app.stats_loaded(),
+                        app.stats_loading()
+                    );
+                }
+                let grid = probe_calendar_bounds("cal-grid")?;
+                let day_width = f32::from(grid.size.width) / 7.;
+                ensure!(
+                    (viewport + max - f32::from(grid.size.width)).abs() <= 2.
+                        && (offset - max).abs() <= 1.5,
+                    "260px calendar scroll range drifted: viewport={viewport}, max={max}, offset={offset}, grid={}",
+                    f32::from(grid.size.width)
+                );
+                let scroll_bounds = scroll.bounds();
+                let point = probe_calendar_bounds("cal-date-6")?.center();
+                ensure!(
+                    point.x >= scroll_bounds.origin.x
+                        && point.x <= scroll_bounds.origin.x + scroll_bounds.size.width
+                        && point.y >= scroll_bounds.origin.y
+                        && point.y <= scroll_bounds.origin.y + scroll_bounds.size.height,
+                    "revealed today column is outside the 260px calendar viewport: point={point:?}, viewport={scroll_bounds:?}"
+                );
+                self.note_with_details(
+                    "260px narrow calendar keeps measured scroll range and revealed target visible",
+                    app,
+                    json!({
+                        "viewport_width": viewport,
+                        "max_offset": max,
+                        "offset": offset,
+                        "visible_columns": viewport / day_width,
+                        "grid_width": f32::from(grid.size.width)
+                    }),
+                )?;
+                let handle = window.window_handle();
+                cx.defer(move |cx| {
+                    let _ = handle.update(cx, move |_, window, cx| {
+                        probe_mouse_click(window, cx, point);
+                        window.draw(cx).clear(cx);
+                    });
+                });
+                self.advance();
+                return Ok(false);
+            }
+            65 => {
+                let today = clarora_gpui::data::current_study_date()
+                    .format("%Y-%m-%d")
+                    .to_string();
+                ensure!(
+                    app.stats.day == today
+                        && app.stats.hour.is_none()
+                        && app.stats.focus_block.is_none(),
+                    "header click after 260px resize did not select today exclusively: day={}, hour={:?}, block={:?}, date6={:?}, center={:?}, scroll={:?}, viewport={:?}",
+                    app.stats.day,
+                    app.stats.hour,
+                    app.stats.focus_block,
+                    probe_calendar_bounds("cal-date-6")?,
+                    probe_calendar_bounds("cal-date-6")?.center(),
+                    app.stats.calendar_scroll.bounds(),
+                    window.viewport_size()
+                );
+                let root_focus = app.focus.clone();
+                let calendar_focus = app
+                    .stats
+                    .calendar_focus
+                    .clone()
+                    .context("calendar focus handle missing")?;
+                let handle = window.window_handle();
+                let tab = Keystroke::parse_with_os("tab", cx.platform_info().os)
+                    .expect("calendar tab key");
+                cx.defer(move |cx| {
+                    let _ = handle.update(cx, move |_, window, cx| {
+                        window.focus(&root_focus, cx);
+                        window.draw(cx).clear(cx);
+                        for _ in 0..200 {
+                            window.dispatch_keystroke(tab.clone(), cx);
+                            window.draw(cx).clear(cx);
+                            if calendar_focus.is_focused(window) {
+                                break;
+                            }
+                        }
+                    });
+                });
+                self.advance();
+                return Ok(false);
+            }
+            66 => {
+                let calendar_focus = app
+                    .stats
+                    .calendar_focus
+                    .clone()
+                    .context("calendar focus handle missing")?;
+                ensure!(
+                    calendar_focus.is_focused(window) && app.stats.calendar_keyboard.is_none(),
+                    "real Tab traversal did not reach the calendar grid with default keyboard position: focused={}, keyboard={:?}, window_focus={:?}, context={:?}",
+                    calendar_focus.is_focused(window),
+                    app.stats.calendar_keyboard,
+                    window.focused(cx),
+                    window.context_stack()
+                );
+                let handle = window.window_handle();
+                let os = cx.platform_info().os;
+                let keys = ["down", "enter"]
+                    .into_iter()
+                    .map(|key| Keystroke::parse_with_os(key, os).expect("calendar nav key"))
+                    .collect::<Vec<_>>();
+                cx.defer(move |cx| {
+                    let _ = handle.update(cx, move |_, window, cx| {
+                        for key in keys {
+                            window.dispatch_keystroke(key, cx);
+                        }
+                        window.draw(cx).clear(cx);
+                    });
+                });
+                self.advance();
+                return Ok(false);
+            }
+            67 => {
+                let today = clarora_gpui::data::current_study_date()
+                    .format("%Y-%m-%d")
+                    .to_string();
+                ensure!(
+                    app.stats.day == today
+                        && app.stats.hour == Some(0)
+                        && app.stats.focus_block.is_none()
+                        && app.stats.calendar_keyboard == Some((6, 1)),
+                    "calendar keyboard navigation after real Tab failed: day={}, hour={:?}, block={:?}, keyboard={:?}",
+                    app.stats.day,
+                    app.stats.hour,
+                    app.stats.focus_block,
+                    app.stats.calendar_keyboard
+                );
+                let handle = window.window_handle();
+                let tab = Keystroke::parse_with_os("tab", cx.platform_info().os)
+                    .expect("calendar tab key");
+                cx.defer(move |cx| {
+                    let _ = handle.update(cx, move |_, window, cx| {
+                        window.dispatch_keystroke(tab, cx);
+                        window.draw(cx).clear(cx);
+                    });
+                });
+                self.advance();
+                return Ok(false);
+            }
+            68 => {
+                let record_focus = app
+                    .stats
+                    .calendar_record_focus
+                    .borrow()
+                    .first()
+                    .cloned()
+                    .context("no focusable daily record after tabbing out of the calendar")?;
+                ensure!(
+                    record_focus.is_focused(window),
+                    "Tab did not leave the calendar grid for the daily record row"
+                );
+                self.note(
+                    "real Tab enters the calendar grid, preserves default keyboard position, and exits to the daily record",
+                    app,
+                )?;
                 self.report(Some(true), None)?;
                 self.finished = true;
                 return Ok(true);
@@ -2964,6 +3856,174 @@ impl Probe {
             }
         }
         Ok(false)
+    }
+    fn step_focus_calendar_dst(
+        &mut self,
+        app: &mut AppView,
+        window: &mut Window,
+        cx: &mut Context<AppView>,
+    ) -> Result<bool> {
+        let mode = self.dst_mode.clone().context("DST probe mode missing")?;
+        match self.stage {
+            100 => {
+                if !app.cards_ready() {
+                    return Ok(false);
+                }
+                window.resize(size(px(700.), px(1500.)));
+                app.navigation_open = true;
+                reset_calendar_probe_bounds();
+                app.stats.calendar_days = 7;
+                app.stats.day.clear();
+                app.stats.hour = None;
+                app.stats.focus_block = None;
+                app.stats.calendar_keyboard = None;
+                *app.stats.calendar_reveal_key.borrow_mut() = String::new();
+                app.stats.calendar_scroll.set_offset(point(px(0.), px(0.)));
+                app.handle(Action::Page("stats".into()), window, cx);
+                ensure!(app.page == "stats", "failed to open stats for DST probe");
+                self.advance();
+                Self::draw(window, cx);
+                Ok(false)
+            }
+            101 => {
+                let ready = app.stats_loaded()
+                    && !app.stats_loading()
+                    && calendar_probe_bounds("cal-track-5").is_some()
+                    && match mode.as_str() {
+                        "fall" => {
+                            calendar_probe_bounds("cal-block-5-0-0").is_some()
+                                && calendar_probe_bounds("cal-block-5-3-0").is_some()
+                                && calendar_probe_bounds("cal-block-5-4-0").is_some()
+                        }
+                        "spring" => {
+                            calendar_probe_bounds("cal-block-5-3-0").is_some()
+                                && calendar_probe_bounds("cal-block-5-3-1").is_some()
+                        }
+                        _ => false,
+                    };
+                if !ready {
+                    if self.stats_probe_retries < 60 {
+                        self.stats_probe_retries += 1;
+                        Self::draw(window, cx);
+                        return Ok(false);
+                    }
+                    anyhow::bail!(
+                        "DST calendar fixtures did not render: mode={mode}, page={}, loaded={}, loading={}, viewport={:?}, keys={:?}",
+                        app.page,
+                        app.stats_loaded(),
+                        app.stats_loading(),
+                        window.viewport_size(),
+                        calendar_probe_keys()
+                    );
+                }
+                let yesterday = (clarora_gpui::data::current_study_date()
+                    - chrono::Duration::days(1))
+                .format("%Y-%m-%d")
+                .to_string();
+                let (day_start, day_end) = clarora_gpui::focus_periods::day_bounds(&yesterday)
+                    .context("DST study-day bounds missing")?;
+                let day_hours = (day_end - day_start) / 3_600_000;
+                let segments = clarora_gpui::focus_periods::parse(&app.data.focus_segments);
+                let hours = clarora_gpui::focus_periods::hourly_focus(
+                    &segments,
+                    &yesterday,
+                    focus_timer::now_ms(),
+                );
+                let track = probe_calendar_bounds("cal-track-5")?;
+                let track_y = f32::from(track.origin.y);
+                let body_height = f32::from(track.size.height);
+                match mode.as_str() {
+                    "fall" => {
+                        ensure!(
+                            day_hours == 25
+                                && hours[21].duration_ms == 2 * 3_600_000
+                                && hours[21].focus_ms == 40 * 60_000,
+                            "fall-back study day did not expose the repeated hour: hours={day_hours}, duration={}, focus={}",
+                            hours[21].duration_ms,
+                            hours[21].focus_ms
+                        );
+                        let first = probe_calendar_bounds("cal-block-5-3-0")?;
+                        let second = probe_calendar_bounds("cal-block-5-4-0")?;
+                        let long = probe_calendar_bounds("cal-block-5-0-0")?;
+                        let first_width = f32::from(first.size.width);
+                        let long_width = f32::from(long.size.width);
+                        let expected_top = track_y + (1270. / 1440.) * body_height
+                            - ((12. - (20. / 1440.) * body_height) / 2.).max(0.);
+                        let gap_x =
+                            f32::from(second.origin.x) - (f32::from(first.origin.x) + first_width);
+                        ensure!(
+                            (f32::from(first.origin.y) - expected_top).abs() <= 1.5
+                                && (f32::from(second.origin.y) - f32::from(first.origin.y)).abs()
+                                    <= 0.75
+                                && first_width > 0.4 * long_width
+                                && first_width < 0.65 * long_width
+                                && (f32::from(second.size.width) - first_width).abs() <= 1.0
+                                && f32::from(second.origin.x)
+                                    > f32::from(first.origin.x) + first_width - 0.5
+                                && gap_x >= 1.0,
+                            "fall-back repeated blocks did not split into two lanes at the same wall time: first={first:?}, second={second:?}, long={long:?}, expected_top={expected_top}"
+                        );
+                        self.note_with_details(
+                            "DST fall-back native calendar renders repeated hour in two half-lanes",
+                            app,
+                            json!({
+                                "day_hours": day_hours,
+                                "repeated_hour_duration_ms": hours[21].duration_ms,
+                                "repeated_hour_focus_ms": hours[21].focus_ms,
+                                "first_top": f32::from(first.origin.y),
+                                "second_top": f32::from(second.origin.y),
+                                "first_x": f32::from(first.origin.x),
+                                "second_x": f32::from(second.origin.x),
+                                "lane_width": first_width,
+                                "full_width": long_width,
+                                "lane_gap": gap_x
+                            }),
+                        )?;
+                    }
+                    "spring" => {
+                        ensure!(
+                            day_hours == 23 && hours[22].duration_ms == 0,
+                            "spring-forward study day did not skip the missing hour: hours={day_hours}, duration={}",
+                            hours[22].duration_ms
+                        );
+                        let piece0 = probe_calendar_bounds("cal-block-5-3-0")?;
+                        let piece1 = probe_calendar_bounds("cal-block-5-3-1")?;
+                        let expected0 = track_y + (1290. / 1440.) * body_height
+                            - ((12. - (30. / 1440.) * body_height) / 2.).max(0.);
+                        let expected1 = track_y + (1380. / 1440.) * body_height
+                            - ((12. - (30. / 1440.) * body_height) / 2.).max(0.);
+                        let piece0_bottom = piece0.origin.y + piece0.size.height;
+                        let gap_y = piece1.origin.y - piece0_bottom;
+                        ensure!(
+                            (f32::from(piece0.origin.y) - expected0).abs() <= 1.5
+                                && (f32::from(piece1.origin.y) - expected1).abs() <= 1.5
+                                && gap_y >= px(16.),
+                            "spring-forward block did not split across the skipped hour: piece0={piece0:?}, piece1={piece1:?}, expected0={expected0}, expected1={expected1}, gap={gap_y:?}"
+                        );
+                        self.note_with_details(
+                            "DST spring-forward native calendar splits a crossing block around the skipped hour",
+                            app,
+                            json!({
+                                "day_hours": day_hours,
+                                "skipped_hour_duration_ms": hours[22].duration_ms,
+                                "piece0_top": f32::from(piece0.origin.y),
+                                "piece1_top": f32::from(piece1.origin.y),
+                                "gap_px": f32::from(gap_y)
+                            }),
+                        )?;
+                    }
+                    _ => anyhow::bail!("unsupported DST probe mode: {mode}"),
+                }
+                self.report(Some(true), None)?;
+                self.finished = true;
+                Ok(true)
+            }
+            _ => {
+                self.report(Some(true), None)?;
+                self.finished = true;
+                Ok(true)
+            }
+        }
     }
 }
 impl diagnostics::Probe for Probe {
