@@ -926,6 +926,11 @@ fn calendar_probe_child(key: impl Into<String>) -> Option<AnyElement> {
     crate::probes::ui_smoke_probe::calendar_probe_marker(&key.into())
 }
 
+#[cfg(not(debug_assertions))]
+fn calendar_probe_child(_key: impl Into<String>) -> Option<AnyElement> {
+    None
+}
+
 fn calendar_duration(ui: UiLang, ms: u64) -> String {
     if ms == 0 {
         return match ui {
