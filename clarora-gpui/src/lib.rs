@@ -21,6 +21,7 @@ pub mod media_stats;
 mod network;
 mod object_storage;
 pub mod process;
+pub mod prompt_templates;
 pub mod recording;
 pub mod runtime;
 pub mod subtitles;

@@ -1,10 +1,12 @@
 //! Assistant commands own their action effects and execution.
 use super::*;
 use clarora_gpui::assistant::{Reference, ReferenceKind, plain_reference};
+use clarora_gpui::prompt_templates::{self, PromptTemplate, TemplateFieldError};
 pub(super) enum Command {
     Assistant,
     Chat,
     AssistantQuote(clarora_gpui::assistant::Reference),
+    AssistantQuoteContext(clarora_gpui::assistant::Reference),
     AssistantCurrent,
     AssistantRemove(usize),
     AssistantClearReferences,
@@ -15,6 +17,17 @@ pub(super) enum Command {
     AssistantLegacy,
     AssistantCopy(String),
     AssistantPrompt(String),
+    AssistantTemplatesToggle,
+    AssistantTemplateApply(String),
+    AssistantTemplateStartNew,
+    AssistantTemplateStartEdit(String),
+    AssistantTemplateCancelEdit,
+    AssistantTemplateSave,
+    AssistantTemplateSetDefault(Option<String>),
+    AssistantTemplateMove(String, bool),
+    AssistantTemplateDelete(String),
+    AssistantTemplateRestoreDefaults,
+    AssistantTemplateInsertVar,
     SaveAnswer,
     ChatSession(String),
     ToggleReasoning,
@@ -127,10 +140,14 @@ impl Command {
                             .selection_matches(&key, &reference.text),
                         "字幕选区已变化，请重新选择"
                     );
-                    app.add_subtitle_question(reference.text, window, cx)?;
+                    app.add_subtitle_question(reference.text, true, window, cx)?;
                 } else {
-                    app.add_assistant_reference(reference, window, cx)?;
+                    app.add_assistant_reference_with_template(reference, true, window, cx)?;
                 }
+            }
+
+            Command::AssistantQuoteContext(reference) => {
+                app.add_assistant_reference(reference, window, cx)?;
             }
 
             Command::AssistantCurrent => {
@@ -144,7 +161,7 @@ impl Command {
                 }
                 let text = plain_reference(&app.reference(cx));
                 if app.page == "video" {
-                    app.add_subtitle_question(text, window, cx)?;
+                    app.add_subtitle_question(text, false, window, cx)?;
                 } else {
                     app.add_assistant_reference(
                         Reference {
@@ -187,7 +204,13 @@ impl Command {
             }
 
             Command::AssistantSessions => {
-                app.assistant.sessions_open = !app.assistant.sessions_open
+                let open = !app.assistant.sessions_open;
+                app.assistant.sessions_open = open;
+                if open {
+                    app.assistant.templates_open = false;
+                    app.assistant.template_editor = crate::assistant_ui::TemplateEditorMode::Closed;
+                    app.assistant.template_form_error.clear();
+                }
             }
 
             Command::AssistantWide => app.assistant.width_mode = app.assistant.width_mode.next(),
@@ -196,6 +219,8 @@ impl Command {
                 ensure!(!app.chat.running, "请先停止当前回答");
                 app.assistant.legacy = !app.assistant.legacy;
                 app.assistant.pending = None;
+                app.assistant.auto_applied_template = None;
+                app.assistant.pending_auto_template = None;
                 app.assistant.error.clear();
                 app.chat_requested_context.clear();
                 app.sync_chat(window, cx);
@@ -206,10 +231,290 @@ impl Command {
             }
 
             Command::AssistantPrompt(question) => {
+                app.assistant.auto_applied_template = None;
+                app.assistant.pending_auto_template = None;
                 app.set(crate::InputKey::Question, question, window, cx);
                 app.inputs
                     .textarea(crate::InputKey::Question)
                     .update(cx, |state, cx| state.focus(window, cx));
+            }
+
+            Command::AssistantTemplatesToggle => {
+                if !app.assistant_open {
+                    app.open_assistant(window, cx);
+                }
+                let opening = !app.assistant.templates_open;
+                app.assistant.templates_open = opening;
+                if opening {
+                    app.assistant.sessions_open = false;
+                } else {
+                    app.assistant.template_editor = crate::assistant_ui::TemplateEditorMode::Closed;
+                    app.assistant.template_form_error.clear();
+                }
+            }
+
+            Command::AssistantTemplateApply(id) => {
+                let template = app
+                    .assistant
+                    .templates
+                    .templates
+                    .iter()
+                    .find(|template| template.id == id)
+                    .cloned()
+                    .context("模板不存在，请刷新后重试")?;
+                let selection = app.assistant_template_selection();
+                let rendered = prompt_templates::render_template(
+                    &template,
+                    selection.as_deref(),
+                    app.ui_lang,
+                    app.settings.target_lang,
+                )
+                .context("模板正文为空")?;
+                app.assistant.auto_applied_template = None;
+                app.assistant.pending_auto_template = None;
+                app.set(crate::InputKey::Question, rendered.text, window, cx);
+                app.inputs
+                    .textarea(crate::InputKey::Question)
+                    .update(cx, |state, cx| state.focus(window, cx));
+                if rendered.selection_truncated {
+                    app.report_status(
+                        FeedbackKind::Info,
+                        app.ui_lang
+                            .text(
+                                "选中文字较长，模板内仅展示前 500 字，完整原文已附在下方引用",
+                                "Selección larga: la plantilla muestra los primeros 500 car.; el texto completo sigue citado",
+                            )
+                            .into(),
+                    );
+                }
+            }
+
+            Command::AssistantTemplateStartNew => {
+                ensure!(
+                    app.assistant.templates.templates.len() < prompt_templates::MAX_TEMPLATES,
+                    "{}",
+                    app.ui_lang
+                        .text("最多保存 12 条模板", "Máximo 12 plantillas",)
+                );
+                app.assistant.templates_open = true;
+                app.assistant.sessions_open = false;
+                app.assistant.template_editor = crate::assistant_ui::TemplateEditorMode::New;
+                app.assistant.template_form_error.clear();
+                app.set(crate::InputKey::TemplateName, "", window, cx);
+                app.set(crate::InputKey::TemplateBody, "", window, cx);
+                app.inputs.focus(crate::InputKey::TemplateName, window, cx);
+            }
+
+            Command::AssistantTemplateStartEdit(id) => {
+                let template = app
+                    .assistant
+                    .templates
+                    .templates
+                    .iter()
+                    .find(|template| template.id == id)
+                    .cloned()
+                    .context("模板不存在，请刷新后重试")?;
+                let name = template.effective_name(app.ui_lang, app.settings.target_lang);
+                let body = template.effective_body(app.ui_lang, app.settings.target_lang);
+                app.assistant.templates_open = true;
+                app.assistant.sessions_open = false;
+                app.assistant.template_editor = crate::assistant_ui::TemplateEditorMode::Edit(id);
+                app.assistant.template_form_error.clear();
+                app.set(crate::InputKey::TemplateName, name, window, cx);
+                app.set(crate::InputKey::TemplateBody, body, window, cx);
+                app.inputs.focus(crate::InputKey::TemplateName, window, cx);
+            }
+
+            Command::AssistantTemplateCancelEdit => {
+                app.assistant.template_editor = crate::assistant_ui::TemplateEditorMode::Closed;
+                app.assistant.template_form_error.clear();
+            }
+
+            Command::AssistantTemplateSave => {
+                let ui = app.ui_lang;
+                let name = app.value(crate::InputKey::TemplateName, cx);
+                let body = app.value(crate::InputKey::TemplateBody, cx);
+                if let Err(error) = prompt_templates::validate_fields(&name, &body) {
+                    app.assistant.template_form_error = template_field_message(ui, error);
+                    return Ok(());
+                }
+                let mode = app.assistant.template_editor.clone();
+                let mut store = app.assistant.templates.clone();
+                let name = name.trim().to_string();
+                let body = body.trim().to_string();
+                match mode {
+                    crate::assistant_ui::TemplateEditorMode::New => {
+                        if store.templates.len() >= prompt_templates::MAX_TEMPLATES {
+                            app.assistant.template_form_error = ui
+                                .text("最多保存 12 条模板", "Máximo 12 plantillas")
+                                .to_string();
+                            return Ok(());
+                        }
+                        store.templates.push(PromptTemplate {
+                            id: format!("tpl-{}", id()),
+                            name,
+                            body,
+                            builtin: None,
+                            customized: true,
+                        });
+                    }
+                    crate::assistant_ui::TemplateEditorMode::Edit(template_id) => {
+                        let Some(template) = store
+                            .templates
+                            .iter_mut()
+                            .find(|template| template.id == template_id)
+                        else {
+                            app.assistant.template_form_error = ui
+                                .text("模板不存在，请刷新后重试", "La plantilla ya no existe")
+                                .to_string();
+                            return Ok(());
+                        };
+                        template.name = name;
+                        template.body = body;
+                        template.customized = true;
+                    }
+                    crate::assistant_ui::TemplateEditorMode::Closed => {
+                        app.assistant.template_form_error = ui
+                            .text("请先新建或编辑模板", "Crea o edita una plantilla primero")
+                            .to_string();
+                        return Ok(());
+                    }
+                }
+                match prompt_templates::save(&app.lib, &store) {
+                    Ok(()) => {
+                        app.assistant.templates = store;
+                        app.assistant.template_editor =
+                            crate::assistant_ui::TemplateEditorMode::Closed;
+                        app.assistant.template_form_error.clear();
+                        app.report_status(
+                            FeedbackKind::Info,
+                            ui.text("模板已保存", "Plantilla guardada").into(),
+                        );
+                    }
+                    Err(error) => {
+                        app.assistant.template_form_error = match ui {
+                            UiLang::Zh => format!("保存模板失败：{error:#}"),
+                            UiLang::Es => format!("No se pudo guardar la plantilla: {error:#}"),
+                        };
+                    }
+                }
+            }
+
+            Command::AssistantTemplateSetDefault(default) => {
+                let ui = app.ui_lang;
+                let mut store = app.assistant.templates.clone();
+                if let Some(id) = &default {
+                    let template = store
+                        .templates
+                        .iter()
+                        .find(|template| template.id == *id)
+                        .context("模板不存在，请刷新后重试")?;
+                    ensure!(
+                        !template
+                            .effective_body(ui, app.settings.target_lang)
+                            .trim()
+                            .is_empty(),
+                        "{}",
+                        ui.text("模板正文为空，无法设为默认", "La plantilla está vacía")
+                    );
+                }
+                store.default_id = default;
+                prompt_templates::save(&app.lib, &store)?;
+                let message = if let Some(id) = store.default_id.as_deref() {
+                    let name = store
+                        .templates
+                        .iter()
+                        .find(|template| template.id == id)
+                        .map(|template| template.effective_name(ui, app.settings.target_lang))
+                        .unwrap_or_default();
+                    match ui {
+                        UiLang::Zh => format!("已将“{name}”设为划词默认模板"),
+                        UiLang::Es => format!("«{name}» se usará al preguntar con selección"),
+                    }
+                } else {
+                    ui.text("已取消划词默认模板", "Plantilla predeterminada desactivada")
+                        .to_string()
+                };
+                app.assistant.templates = store;
+                app.report_status(FeedbackKind::Info, message);
+            }
+
+            Command::AssistantTemplateMove(id, up) => {
+                let index = app
+                    .assistant
+                    .templates
+                    .templates
+                    .iter()
+                    .position(|template| template.id == id)
+                    .context("模板不存在，请刷新后重试")?;
+                let target = if up {
+                    index.checked_sub(1)
+                } else {
+                    (index + 1 < app.assistant.templates.templates.len()).then_some(index + 1)
+                };
+                if let Some(target) = target {
+                    let mut store = app.assistant.templates.clone();
+                    store.templates.swap(index, target);
+                    prompt_templates::save(&app.lib, &store)?;
+                    app.assistant.templates = store;
+                }
+            }
+
+            Command::AssistantTemplateDelete(id) => {
+                let mut store = app.assistant.templates.clone();
+                let before = store.templates.len();
+                store.templates.retain(|template| template.id != id);
+                ensure!(store.templates.len() < before, "模板不存在，请刷新后重试");
+                if store.default_id.as_deref() == Some(id.as_str()) {
+                    store.default_id = None;
+                }
+                prompt_templates::save(&app.lib, &store)?;
+                app.assistant.templates = store;
+                if matches!(
+                    &app.assistant.template_editor,
+                    crate::assistant_ui::TemplateEditorMode::Edit(editing) if editing == &id
+                ) {
+                    app.assistant.template_editor = crate::assistant_ui::TemplateEditorMode::Closed;
+                    app.assistant.template_form_error.clear();
+                }
+            }
+
+            Command::AssistantTemplateRestoreDefaults => {
+                let ui = app.ui_lang;
+                let mut store = app.assistant.templates.clone();
+                store.restore_builtins();
+                prompt_templates::save(&app.lib, &store)?;
+                app.assistant.templates = store;
+                app.assistant.template_form_error.clear();
+                app.report_status(
+                    FeedbackKind::Info,
+                    ui.text(
+                        "已恢复内置模板，自定义模板保持不变",
+                        "Plantillas predefinidas restauradas; las personalizadas se conservan",
+                    )
+                    .into(),
+                );
+            }
+
+            Command::AssistantTemplateInsertVar => {
+                ensure!(
+                    app.assistant.template_editor
+                        != crate::assistant_ui::TemplateEditorMode::Closed,
+                    "{}",
+                    app.ui_lang
+                        .text("请先新建或编辑模板", "Crea o edita una plantilla primero")
+                );
+                let body = app.value(crate::InputKey::TemplateBody, cx);
+                let updated = if body.trim().is_empty() {
+                    prompt_templates::SELECTION_VARIABLE.to_string()
+                } else if body.chars().last().is_some_and(|ch| ch.is_whitespace()) {
+                    format!("{body}{}", prompt_templates::SELECTION_VARIABLE)
+                } else {
+                    format!("{body} {}", prompt_templates::SELECTION_VARIABLE)
+                };
+                app.set(crate::InputKey::TemplateBody, updated, window, cx);
+                app.assistant.template_form_error.clear();
+                app.inputs.focus(crate::InputKey::TemplateBody, window, cx);
             }
 
             Command::ToggleReasoning => app.chat.reasoning_open = !app.chat.reasoning_open,
@@ -229,6 +534,8 @@ impl Command {
                 app.assistant.error.clear();
                 app.assistant.expanded_turn = None;
                 app.assistant.sessions_open = false;
+                app.assistant.auto_applied_template = None;
+                app.assistant.pending_auto_template = None;
                 if session.is_empty() {
                     app.assistant.references.clear();
                     app.assistant.auto_background = false;
@@ -299,6 +606,8 @@ impl Command {
                 };
                 let history = app.outbound_chat_history();
                 ensure!(!question.trim().is_empty(), "请输入问题");
+                app.assistant.auto_applied_template = None;
+                app.assistant.pending_auto_template = None;
                 app.chat.output.clear();
                 app.chat.reasoning.clear();
                 if global {
@@ -437,6 +746,8 @@ impl AppView {
             }
             return false;
         }
+        self.assistant.auto_applied_template = None;
+        self.assistant.pending_auto_template = None;
         if self.assistant.enabled {
             if cancelled || result.is_err() {
                 self.assistant.failed_output = self.chat.output.clone();
@@ -460,5 +771,22 @@ impl AppView {
         {
             self.tasks.foreground.cancel();
         }
+    }
+}
+
+fn template_field_message(ui: UiLang, error: TemplateFieldError) -> String {
+    match error {
+        TemplateFieldError::Name => ui
+            .text(
+                "请输入模板名称（最多 24 字）",
+                "Introduce un nombre (máx. 24 caracteres)",
+            )
+            .to_string(),
+        TemplateFieldError::Body => ui
+            .text(
+                "请输入提问内容（最多 2,000 字）",
+                "Introduce la pregunta (máx. 2.000 caracteres)",
+            )
+            .to_string(),
     }
 }

@@ -483,7 +483,7 @@ impl Command {
                 if scope == video_qa::Scope::All {
                     app.add_material_background(text, window, cx)?;
                 } else {
-                    app.add_subtitle_question(text, window, cx)?;
+                    app.add_subtitle_question(text, true, window, cx)?;
                 }
             }
 

@@ -16,7 +16,7 @@ pub fn quote_review(
 ) {
     match context {
         Ok(text) => app.handle(
-            Action::AssistantQuote(clarora_gpui::assistant::Reference {
+            Action::AssistantQuoteContext(clarora_gpui::assistant::Reference {
                 text,
                 ..Default::default()
             }),
