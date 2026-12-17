@@ -12,6 +12,19 @@ Languages / Idiomas: [简体中文](README.md) · **English** · [Español](READ
 - **Document Reader (macOS / Windows)**: Built-in PDF / EPUB / TXT reader with sidebar TOC, crisp rendering, zoom, and direct "Ask AI" on selected passages.
 - **Self-Hosted Sync & Backup**: Connect directly to S3-compatible storage (e.g., Cloudflare R2) or Alibaba Cloud OSS, or export local ZIP archives — no proprietary cloud server required.
 
+## What You Provide vs. What Clarora Provides
+
+Clarora is a free, open-source client-only app. It does not run a content library, model credits/proxy, or official cloud storage. The split is:
+
+| You provide | Clarora client provides |
+| --- | --- |
+| **Your own learning materials**: upload/import your audio, video, podcasts, PDF/EPUB/TXT, subtitles, or word lists. Desktop can import local files or download supported single videos; the website only offers short starter samples and does not bundle courses or copyrighted material. | **Open-source client and local study workflow**: GPUI desktop app for macOS / Windows and React Native mobile apps for Android / iOS; sentence-by-sentence audio/video intensive listening, blind listening and multi-pass repeat, A/B clips, subtitle import/export, pattern search, SM-2 flashcards, PDF/EPUB/TXT reader, speaking and writing practice, OCR, focus timer, and stats. |
+| **Your own translation and AI models**: subtitle translation, the study assistant, writing/speaking feedback, and vision OCR require your own OpenAI-compatible API (Base URL, model ID, API key) or a supported model account authorization (availability depends on the installed version). Clarora does not provide model credits, API keys, or a proxy; fees and terms are between you and your provider. | **AI request orchestration and local speech**: the client builds context, attaches citations, streams and saves answers; it can download Whisper / SenseVoice local transcription and Kokoro local speech synthesis models inside the app (model weights are not bundled in the installer and need network access plus disk space). Local import, playback, review, local transcription, and local speech still work without a remote AI service. |
+| **Your own cloud storage**: multi-device backup/sync requires your S3-compatible object storage (such as Cloudflare R2 or MinIO) or Alibaba Cloud OSS bucket, endpoint, region, and access keys. Clarora does not provide official cloud space, an account, or a backend server. | **Backup and sync client**: local ZIP import/export, attachment verification, versioned cloud backup and merge restore; desktop incremental sync on S3/R2 and OSS-compatible backup. Data stays on your device or in your bucket; cloud transfers use HTTPS and do not yet provide end-to-end encryption. |
+
+- The website only provides a few starter samples for the first practice; Clarora does not host your learning materials, model service, or cloud storage.
+- The items above describe the overall client range; desktop vs. mobile and different versions may expose different features and entry points. See the platform notes below.
+
 ## Platforms
 
 Clarora has two products: the GPUI native desktop app for macOS / Windows, and the React Native mobile app for Android / iOS. Desktop flashcards, audio, and progress can be merged on mobile through Sync & Backup.
@@ -40,7 +53,7 @@ GPUI desktop development has one cross-platform launcher:
 npm run gpui
 ```
 
-It requires Node.js plus Rust 1.93.1. On Windows use the MSVC toolchain, Visual Studio 2022's Desktop development with C++ workload, and the Windows SDK. The launcher automatically calls `clarora-gpui/scripts/dev.sh` on macOS or `dev.ps1` on Windows. macOS can still use `make gpui` without Node; Windows can run `powershell -File clarora-gpui/scripts/dev.ps1` directly.
+It requires Node.js plus Rust 1.100.1. On Windows use the MSVC toolchain, Visual Studio 2022's Desktop development with C++ workload, and the Windows SDK. The launcher automatically calls `clarora-gpui/scripts/dev.sh` on macOS or `dev.ps1` on Windows. macOS can still use `make gpui` without Node; Windows can run `powershell -File clarora-gpui/scripts/dev.ps1` directly.
 
 Requires Node.js 24 plus Android Studio or Xcode:
 

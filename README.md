@@ -12,6 +12,19 @@
 - **文档阅读（macOS / Windows）**：内置 PDF / EPUB / TXT 阅读器，目录侧栏、整页渲染与缩放，选段直接问 AI。
 - **自有存储备份**：客户端直连 S3 兼容存储（如 Cloudflare R2）或阿里云 OSS，支持本地 ZIP 与版本化云端合并，不依赖官方服务器。
 
+## 你需要自备什么，Clarora 提供什么
+
+Clarora 是开源免费的纯客户端应用，不运营内容库、模型额度／代理或官方云存储。开始前请先分清以下分工：
+
+| 需要你自备 | Clarora 客户端提供 |
+| --- | --- |
+| **学习资料自己上传／导入**：自己的音频、视频、播客、PDF/EPUB/TXT、字幕或词表。桌面端可导入本地文件或按支持的方式下载单视频；官网仅提供少量首次练习样例，不附带课程或版权素材。 | **开源客户端与本地学习功能**：macOS / Windows GPUI 桌面主版本与 Android / iOS 移动客户端；音频/视频精听、盲听与多遍重复、A/B 片段、字幕导入与导出、句型搜索、SM-2 闪卡、PDF/EPUB/TXT 阅读、写作与口语练习、图转文字、专注与统计。 |
+| **翻译与 AI 模型自备**：字幕翻译、学习助手、写作/口语批改、视觉 OCR 等需要你自己的 OpenAI 兼容 API（Base URL、模型 ID、API Key），或当前版本支持的模型账号授权。Clarora 不提供模型额度、API Key 或代理，费用和条款由你选择的模型服务商决定。 | **AI 请求编排与本地语音**：客户端负责组装上下文、引用原文、流式显示与保存结果；支持应用内下载 Whisper / SenseVoice 本地转写模型与 Kokoro 本地语音合成模型（模型权重不随安装包内置，需联网下载和磁盘空间）。未配置远端 AI 时，本地导入、播放、复习、本地转写和本地语音合成仍可用。 |
+| **云端存储自备**：多设备备份／同步需要你自己的 S3 兼容对象存储（如 Cloudflare R2、MinIO）或阿里云 OSS 的 Bucket、Endpoint、区域与访问密钥。Clarora 不提供官方云空间、账号或后端服务器。 | **备份与同步客户端**：本机 ZIP 导入／导出、附件校验、版本化云备份与合并恢复；桌面端支持 S3/R2 增量同步与 OSS 兼容备份。资料保存在本机或你配置的存储桶；云传输使用 HTTPS，暂无端到端加密。 |
+
+- 官网只提供少量首次练习样例；学习资料、模型服务与云存储不会由 Clarora 代管。
+- 以上为客户端整体能力范围；桌面与移动端、不同版本的功能和入口可能不同，详见下文模块表与平台说明。
+
 ## 学习模块
 
 | 模块 | 功能概览 |
@@ -68,7 +81,7 @@ brew install mpv ffmpeg yt-dlp cmake whisper.cpp
 
 直接 `cargo run` 打开 PDF 时如果提示缺少 `libpdfium.dylib`，执行 `python3 clarora-gpui/scripts/install-pdfium.py clarora-gpui/target/debug`，或改用会自动准备 PDFium 的 `npm run gpui`。
 
-Android / iOS 的 RN 构建步骤和平台限制见[平台说明](docs/platform-builds.md)。桌面 GPUI 需要 Rust 1.93.1；Windows 还需要 Visual Studio 2022 的 C++ 桌面工作负载与 Windows SDK。`.github/workflows/` 中的 CI 在推送与 PR 时运行共享代码的类型检查和测试，编译验证 Android / iOS，并在 Android emulator 上启动带 JS bundle 的 APK、在 Windows GPUI 上运行隐藏窗口导航 smoke。共享代码、模拟器和隐藏窗口检查不等同于真机或完整桌面验收。
+Android / iOS 的 RN 构建步骤和平台限制见[平台说明](docs/platform-builds.md)。桌面 GPUI 需要 Rust 1.100.1；Windows 还需要 Visual Studio 2022 的 C++ 桌面工作负载与 Windows SDK。`.github/workflows/` 中的 CI 在推送与 PR 时运行共享代码的类型检查和测试，编译验证 Android / iOS，并在 Android emulator 上启动带 JS bundle 的 APK、在 Windows GPUI 上运行隐藏窗口导航 smoke。共享代码、模拟器和隐藏窗口检查不等同于真机或完整桌面验收。
 
 ```sh
 npm run typecheck
@@ -97,7 +110,7 @@ grep '^version' clarora-gpui/Cargo.toml
 
 ### macOS
 
-要求 macOS 14+ Apple Silicon、Xcode Command Line Tools、Rust 1.93.1、Node.js、Python 3、Homebrew 和 CMake：
+要求 macOS 14+ Apple Silicon、Xcode Command Line Tools、Rust 1.100.1、Node.js、Python 3、Homebrew 和 CMake：
 
 ```sh
 brew install mpv ffmpeg yt-dlp cmake whisper.cpp
@@ -171,7 +184,7 @@ python3 scripts/verify-macos-package.py \
 
 ### Windows
 
-要求 Windows 10 1809+ / 11 x64、Rust 1.93.1 MSVC、Visual Studio 2022 的 C++ 桌面开发工作负载、Windows SDK、Node.js、CMake、Python 3、7-Zip 和 Inno Setup 6。使用 x64 开发者 PowerShell 或 Native Tools 命令提示符：
+要求 Windows 10 1809+ / 11 x64、Rust 1.100.1 MSVC、Visual Studio 2022 的 C++ 桌面开发工作负载、Windows SDK、Node.js、CMake、Python 3、7-Zip 和 Inno Setup 6。使用 x64 开发者 PowerShell 或 Native Tools 命令提示符：
 
 ```powershell
 git clone https://github.com/a49a/clarora.git

@@ -1,6 +1,6 @@
 # 自有对象存储同步与备份
 
-Clarora 是纯客户端应用。对象存储只保存备份 JSON 和附件，不执行应用逻辑；不需要 Clarora 账号、后端、数据库或 Redis。
+Clarora 是纯客户端应用，不提供官方云存储、账号或后端服务。你需要自行准备对象存储 Bucket 与访问密钥（也可以只使用本机 ZIP 备份）；客户端负责上传、校验、版本化恢复与合并。对象存储只保存备份 JSON 和附件，不执行应用逻辑；不需要 Clarora 账号、后端、数据库或 Redis。
 
 ## 配置
 
@@ -11,7 +11,7 @@ Clarora 是纯客户端应用。对象存储只保存备份 JSON 和附件，不
 5. S3 默认使用虚拟主机式地址；MinIO 或其他服务要求路径式地址时启用 Path-style。OSS 使用 OSS V4 原生签名，而非假设所有 OSS Endpoint 都兼容 S3 签名。
 6. “保存并读取备份”检查列表读取权限。“备份本机资料”还需要对象写入权限，恢复需要对象读取权限。
 
-客户端要求对象存储使用 HTTPS。凭证在 macOS / Windows 存于系统凭证保险库（钥匙串 / 凭据库），不随备份上传；移动端暂存本机应用 SQLite。备份没有端到端加密；存储商的服务端加密由用户在 Bucket 侧配置。
+客户端要求对象存储使用 HTTPS。凭证在 macOS / Windows 存于系统凭证保险库（钥匙串 / 凭据库），不随备份上传；移动端保存在系统安全存储（iOS 钥匙串 / Android Keystore 加密的本地存储）。备份没有端到端加密；存储商的服务端加密由用户在 Bucket 侧配置。
 
 所需操作为 ListObjectsV2、GetObject、PutObject，不需要应用主动删除对象或管理 Bucket。S3 权限通常对应 `s3:ListBucket`、`s3:GetObject`、`s3:PutObject`；OSS 对应 `oss:ListObjects`、`oss:GetObject`、`oss:PutObject`。列表授权应限定资料库前缀，读写对象授权限定该前缀下的对象。
 

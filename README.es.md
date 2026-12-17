@@ -12,6 +12,19 @@ Idiomas: [简体中文](README.md) · [English](README.en.md) · **Español**
 - **Lector de documentos (macOS / Windows)**: lector integrado de PDF / EPUB / TXT con índice lateral, zoom y consultas directas a la IA sobre cualquier pasaje.
 - **Copia de seguridad bajo tu control**: conecta directamente a almacenamiento S3 (como Cloudflare R2), Alibaba Cloud OSS o exporta archivos ZIP locales, sin depender de servidores cerrados.
 
+## Qué aportas tú y qué ofrece Clarora
+
+Clarora es una aplicación de código abierto y solo cliente: no opera una biblioteca de contenidos, cuotas o proxy de modelos ni almacenamiento en la nube oficial. El reparto es el siguiente:
+
+| Tú aportas | El cliente Clarora ofrece |
+| --- | --- |
+| **Tus propios materiales de estudio**: sube o importa tus audios, vídeos, pódcasts, PDF/EPUB/TXT, subtítulos o listas de vocabulario. En escritorio puedes importar archivos locales o descargar vídeos individuales compatibles; la web solo ofrece unas muestras breves para la primera práctica y no incluye cursos ni material con derechos de terceros. | **Cliente libre y flujo de estudio local**: escritorio GPUI para macOS / Windows y apps móviles React Native para Android / iOS; escucha intensiva de audio/vídeo frase por frase, escucha a ciegas y repeticiones, fragmentos A/B, importación/exportación de subtítulos, búsqueda de patrones, tarjetas SM-2, lector PDF/EPUB/TXT, práctica oral y escrita, OCR, temporizador de enfoque y estadísticas. |
+| **Tu propio modelo de traducción e IA**: la traducción de subtítulos, el asistente, la corrección de escritura/expresión oral y el OCR requieren tu propia API compatible con OpenAI (Base URL, ID del modelo, API Key) o una cuenta de modelo autorizada compatible con la versión instalada. Clarora no ofrece cuotas, claves ni proxy; las tarifas y condiciones las fija el proveedor que elijas. | **Gestión de solicitudes de IA y voz local**: el cliente prepara el contexto, adjunta citas, muestra respuestas en streaming y las guarda; permite descargar dentro de la app modelos locales Whisper / SenseVoice para transcripción y Kokoro para síntesis de voz (los pesos no están en el instalador y requieren internet y espacio en disco). Sin IA remota siguen funcionando la importación, reproducción, repaso, transcripción local y voz local. |
+| **Tu propio almacenamiento en la nube**: las copias y la sincronización entre dispositivos requieren almacenamiento de objetos compatible con S3 (como Cloudflare R2 o MinIO) o un Bucket, Endpoint, región y claves de Alibaba Cloud OSS. Clarora no ofrece espacio en la nube, cuenta ni servidor oficial. | **Cliente de copias y sincronización**: exportación e importación ZIP local, verificación de adjuntos, copias en la nube por versiones y fusión al restaurar; sincronización incremental S3/R2 en escritorio y copias compatibles con OSS. Los datos permanecen en tu equipo o en tu bucket; el transporte usa HTTPS y aún no ofrece cifrado de extremo a extremo. |
+
+- La web solo ofrece unas muestras para la primera práctica; Clarora no aloja tus materiales, el servicio de modelos ni tu almacenamiento en la nube.
+- El alcance anterior resume el conjunto del cliente; escritorio y móvil, o versiones distintas, pueden mostrar funciones y accesos diferentes. Consulta las notas de plataforma más abajo.
+
 ## Plataformas
 
 Clarora tiene dos productos: la aplicación nativa de escritorio GPUI para macOS / Windows y la aplicación móvil React Native para Android / iOS. Las tarjetas, el audio y el progreso del escritorio se pueden combinar en móvil mediante Sincronización y copia de seguridad.
@@ -44,7 +57,7 @@ El escritorio GPUI tiene un lanzador multiplataforma:
 npm run gpui
 ```
 
-Requiere Node.js y Rust 1.93.1. En Windows usa el toolchain MSVC, la carga «Desktop development with C++» de Visual Studio 2022 y el Windows SDK. El lanzador ejecuta automáticamente `clarora-gpui/scripts/dev.sh` en macOS o `dev.ps1` en Windows. macOS también puede usar `make gpui` sin Node; Windows puede ejecutar directamente `powershell -File clarora-gpui/scripts/dev.ps1`.
+Requiere Node.js y Rust 1.100.1. En Windows usa el toolchain MSVC, la carga «Desktop development with C++» de Visual Studio 2022 y el Windows SDK. El lanzador ejecuta automáticamente `clarora-gpui/scripts/dev.sh` en macOS o `dev.ps1` en Windows. macOS también puede usar `make gpui` sin Node; Windows puede ejecutar directamente `powershell -File clarora-gpui/scripts/dev.ps1`.
 
 Para móvil, requiere Node.js 24 y Android Studio o Xcode:
 
