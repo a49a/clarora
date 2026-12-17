@@ -74,9 +74,7 @@ jobs:
           emulator-options: >-
             -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none -no-snapshot-save
           script: |
-            cd clarora-app
-            CLARORA_ANDROID_SMOKE_OUT="$GITHUB_WORKSPACE/clarora-app/android-smoke" \
-              bash scripts/android-smoke.sh android/app/build/outputs/apk/release/app-release.apk
+            cd clarora-app && CLARORA_ANDROID_SMOKE_OUT="$GITHUB_WORKSPACE/clarora-app/android-smoke" bash scripts/android-smoke.sh android/app/build/outputs/apk/release/app-release.apk
       - uses: actions/upload-artifact@v7
         if: always()
         with:
