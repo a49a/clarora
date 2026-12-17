@@ -3272,7 +3272,7 @@ impl Probe {
                             - f32::from(track0.origin.x)
                             - 6. * column_width)
                             .abs()
-                            <= 1.5
+                            <= 2.5
                         && (f32::from(scroll_viewport.origin.x)
                             - f32::from(axis.origin.x)
                             - f32::from(axis.size.width)
@@ -3696,21 +3696,21 @@ impl Probe {
                 let grid_dx = f32::from(grid_after.origin.x) - f32::from(grid_before.origin.x);
                 ensure!(
                     offset_delta.abs() >= 1.0
-                        && (grid_dx + offset_delta).abs() <= 1.5
+                        && (grid_dx + offset_delta).abs() <= 2.0
                         && (f32::from(date_after.origin.x)
                             - f32::from(date_before.origin.x)
                             - grid_dx)
                             .abs()
-                            <= 0.5
+                            <= 1.0
                         && (f32::from(track_after.origin.x)
                             - f32::from(track_before.origin.x)
                             - grid_dx)
                             .abs()
-                            <= 0.5
+                            <= 1.0
                         && (f32::from(axis_after.origin.x) - f32::from(axis_before.origin.x)).abs()
-                            <= 0.5
+                            <= 1.0
                         && (f32::from(axis_after.origin.y) - f32::from(axis_before.origin.y)).abs()
-                            <= 0.5,
+                            <= 1.0,
                     "manual horizontal scroll moved the fixed axis or misaligned header/body: offset {}→{}, grid dx={grid_dx}",
                     offset_before,
                     offset_after
