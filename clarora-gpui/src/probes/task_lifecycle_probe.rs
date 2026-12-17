@@ -1,6 +1,151 @@
 //! Actual AppView task delivery and navigation with an isolated SQLite library.
 //! Failure cases A-01..T-10 were recorded before implementation.
 use crate::*;
+use std::{
+    io::{Read, Write},
+    net::{TcpListener, TcpStream},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
+    thread,
+};
+
+/// Loopback chat completion fixture that holds a Skill extraction request
+/// open until the test releases it, so background behavior can be asserted
+/// while the task is genuinely in flight.
+struct SkillFixture {
+    host: String,
+    address: String,
+    arrived: Arc<AtomicBool>,
+    release: Arc<AtomicBool>,
+    stop: Arc<AtomicBool>,
+    error: Arc<Mutex<Option<String>>>,
+    worker: Option<thread::JoinHandle<()>>,
+}
+impl SkillFixture {
+    fn start() -> Result<Self> {
+        let listener = TcpListener::bind("127.0.0.1:0")?;
+        listener.set_nonblocking(true)?;
+        let address = listener.local_addr()?.to_string();
+        let host = format!("http://{address}");
+        let arrived = Arc::new(AtomicBool::new(false));
+        let release = Arc::new(AtomicBool::new(false));
+        let stop = Arc::new(AtomicBool::new(false));
+        let error = Arc::new(Mutex::new(None));
+        let (seen, go, end) = (arrived.clone(), release.clone(), stop.clone());
+        let error_out = error.clone();
+        let worker = thread::spawn(move || {
+            let result = (|| -> Result<()> {
+                while !end.load(Ordering::SeqCst) {
+                    let (mut stream, _) = match listener.accept() {
+                        Ok(pair) => pair,
+                        Err(_) => {
+                            thread::sleep(Duration::from_millis(5));
+                            continue;
+                        }
+                    };
+                    let _ = stream.set_nonblocking(false);
+                    let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
+                    let _ = stream.set_write_timeout(Some(Duration::from_secs(5)));
+                    let mut input = vec![];
+                    let mut block = [0; 16384];
+                    let split = loop {
+                        let n = stream.read(&mut block)?;
+                        ensure!(n > 0, "skill fixture request closed");
+                        input.extend_from_slice(&block[..n]);
+                        ensure!(
+                            input.len() < 4 * 1024 * 1024,
+                            "skill fixture request too large"
+                        );
+                        if let Some(index) =
+                            input.windows(4).position(|window| window == b"\r\n\r\n")
+                        {
+                            break index + 4;
+                        }
+                    };
+                    let headers = String::from_utf8_lossy(&input[..split]).into_owned();
+                    let length = headers
+                        .lines()
+                        .find_map(|line| {
+                            line.to_ascii_lowercase()
+                                .strip_prefix("content-length:")
+                                .and_then(|value| value.trim().parse::<usize>().ok())
+                        })
+                        .unwrap_or(0);
+                    while input.len() < split + length {
+                        let n = stream.read(&mut block)?;
+                        ensure!(n > 0, "skill fixture body closed");
+                        input.extend_from_slice(&block[..n]);
+                    }
+                    seen.store(true, Ordering::SeqCst);
+                    while !go.load(Ordering::SeqCst) && !end.load(Ordering::SeqCst) {
+                        thread::sleep(Duration::from_millis(5));
+                    }
+                    if end.load(Ordering::SeqCst) {
+                        break;
+                    }
+                    let draft = json!([{
+                        "title": "reference desk",
+                        "summary": "图书馆或机构的问询台、服务台。",
+                        "examples": ["Ask at the reference desk."],
+                        "patterns": ["reference desk"],
+                        "sources": [1]
+                    }]);
+                    let body = json!({
+                        "choices": [{
+                            "message": {"content": serde_json::to_string(&draft)?},
+                            "finish_reason": "stop"
+                        }]
+                    })
+                    .to_string();
+                    write!(
+                        stream,
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                        body.len(),
+                        body
+                    )?;
+                    stream.flush()?;
+                    break;
+                }
+                Ok(())
+            })();
+            if let Err(error) = result {
+                *error_out.lock().unwrap() = Some(format!("{error:#}"));
+            }
+        });
+        Ok(Self {
+            host,
+            address,
+            arrived,
+            release,
+            stop,
+            error,
+            worker: Some(worker),
+        })
+    }
+    fn arrived(&self) -> bool {
+        self.arrived.load(Ordering::SeqCst)
+    }
+    fn release(&self) {
+        self.release.store(true, Ordering::SeqCst);
+    }
+    fn stop(&mut self) {
+        self.stop.store(true, Ordering::SeqCst);
+        let _ = TcpStream::connect(&self.address);
+        if let Some(worker) = self.worker.take() {
+            let _ = worker.join();
+        }
+        if let Some(error) = self.error.lock().unwrap().take() {
+            eprintln!("skill fixture error: {error}");
+        }
+    }
+}
+impl Drop for SkillFixture {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
 
 pub(crate) fn prepare(out: &Path) -> Result<Library> {
     let lib = Library::open(out.join("library"))?;
@@ -20,6 +165,7 @@ pub(crate) struct Probe {
     cases: Vec<Value>,
     request: Option<clarora_gpui::chat_store::Request>,
     token: Option<Cancel>,
+    skill_fixture: Option<SkillFixture>,
 }
 impl Probe {
     pub(crate) fn new(out: &Path) -> Self {
@@ -30,6 +176,7 @@ impl Probe {
             cases: vec![],
             request: None,
             token: None,
+            skill_fixture: None,
         }
     }
     fn report(&self, passed: Option<bool>, error: Option<String>) -> Result<()> {
@@ -582,6 +729,191 @@ impl Probe {
                     app,
                 )?;
                 app.video.fullscreen = false;
+
+                let fixture = SkillFixture::start()?;
+                let host = fixture.host.clone();
+                self.skill_fixture = Some(fixture);
+                app.lib.set_setting(
+                    "ai_config",
+                    &json!({
+                        "engine": "compatible",
+                        "base_url": host,
+                        "model": "skill-fixture"
+                    })
+                    .to_string(),
+                )?;
+                app.chat.history = vec![
+                    json!({"role": "user", "content": "reference desk 是什么？"}),
+                    json!({"role": "assistant", "content": "reference desk 指图书馆或机构的问询台、服务台。"}),
+                ];
+                app.learning_skill_generation_start_chat(1, cx)?;
+                ensure!(
+                    app.tasks.learning_skill.is_running()
+                        && !app.tasks.foreground.is_running()
+                        && !app.learning_skill_generation.is_open()
+                        && app
+                            .tasks
+                            .skill_notice
+                            .as_ref()
+                            .is_some_and(|n| n.state == TaskState::Running)
+                        && app.subtitle_task_banner(cx).is_some(),
+                    "Skill extraction did not move into a non-blocking background lane: skill_running={}, foreground={}, modal_open={}, notice_running={}",
+                    app.tasks.learning_skill.is_running(),
+                    app.tasks.foreground.is_running(),
+                    app.learning_skill_generation.is_open(),
+                    app.tasks
+                        .skill_notice
+                        .as_ref()
+                        .is_some_and(|n| n.state == TaskState::Running),
+                );
+                // Long-answer validation errors must not overwrite the running
+                // extraction mode while it is in flight.
+                let long_answer =
+                    "x".repeat(clarora_gpui::learning_skill_extract::MAX_INPUT_CHARS + 1);
+                app.chat.history = vec![
+                    json!({"role": "user", "content": "解释 reference desk"}),
+                    json!({"role": "assistant", "content": long_answer}),
+                ];
+                let rejected = app.learning_skill_generation_start_chat(1, cx);
+                ensure!(
+                    rejected.is_err()
+                        && app.tasks.learning_skill.is_running()
+                        && !app.tasks.foreground.is_running()
+                        && !app.learning_skill_generation.is_open()
+                        && app
+                            .tasks
+                            .skill_notice
+                            .as_ref()
+                            .is_some_and(|n| n.state == TaskState::Running),
+                    "concurrent long-answer StartChat corrupted the running background extraction"
+                );
+                app.learning_skill_generation_start_materials(cx);
+                ensure!(
+                    app.learning_skill_generation.is_open()
+                        && app.tasks.learning_skill.is_running()
+                        && !app.tasks.foreground.is_running(),
+                    "StartMaterials during background extraction did not reopen progress without cancelling it"
+                );
+                app.handle(
+                    Action::Skill(crate::domains::skills::Command::CloseGeneration),
+                    window,
+                    cx,
+                );
+                ensure!(
+                    !app.learning_skill_generation.is_open()
+                        && app.tasks.learning_skill.is_running(),
+                    "closing the background extraction progress dialog cancelled the task"
+                );
+                app.handle(Action::Page("stats".into()), window, cx);
+                let study = app.tasks.foreground.begin(TaskScope::Material)?;
+                study.complete(Ok(Outcome::Output("study still works".into())));
+                app.poll_tasks(window, cx);
+                ensure!(
+                    !app.tasks.foreground.is_running()
+                        && app.tasks.learning_skill.is_running()
+                        && app.page == "stats"
+                        && !app.learning_skill_generation.is_open(),
+                    "background Skill extraction blocked studying or foreground work"
+                );
+                self.record(
+                    "background Skill extraction leaves navigation, foreground tasks and study usable",
+                    app,
+                )?;
+                self.record(
+                    "concurrent long-answer extraction request keeps background state",
+                    app,
+                )?;
+            }
+            8 => {
+                let Some(fixture) = self.skill_fixture.as_ref() else {
+                    anyhow::bail!("skill fixture missing");
+                };
+                ensure!(
+                    app.tasks.learning_skill.is_running()
+                        && !app.tasks.foreground.is_running()
+                        && !app.learning_skill_generation.is_open()
+                        && app
+                            .tasks
+                            .skill_notice
+                            .as_ref()
+                            .is_some_and(|n| n.state == TaskState::Running)
+                        && app.subtitle_task_banner(cx).is_some(),
+                    "background Skill extraction lost its running notice or blocking state"
+                );
+                if !fixture.arrived() {
+                    return Ok(false);
+                }
+                fixture.release();
+                self.record(
+                    "background Skill extraction reaches the model while keeping the modal hidden",
+                    app,
+                )?;
+            }
+            9 => {
+                app.poll_tasks(window, cx);
+                if app.tasks.learning_skill.is_running() {
+                    return Ok(false);
+                }
+                ensure!(
+                    !app.tasks.foreground.is_running()
+                        && !app.learning_skill_generation.is_open()
+                        && app
+                            .tasks
+                            .skill_notice
+                            .as_ref()
+                            .is_some_and(|n| { n.state == TaskState::Succeeded && !n.active() })
+                        && app.learning_skill_generation.has_pending_drafts()
+                        && app
+                            .learning_skill_generation
+                            .reopen_notice_label(app.ui_lang)
+                            .is_some()
+                        && app.subtitle_task_banner(cx).is_some(),
+                    "completed background Skill extraction did not offer drafts in the task notice: notice_detail={:?}, modal_open={}, pending={}, status={:?}",
+                    app.tasks.skill_notice.as_ref().map(|n| n.detail.clone()),
+                    app.learning_skill_generation.is_open(),
+                    app.learning_skill_generation.has_pending_drafts(),
+                    app.status,
+                );
+                self.record(
+                    "completed background Skill extraction surfaces drafts without stealing the current page",
+                    app,
+                )?;
+                app.handle(
+                    Action::Skill(crate::domains::skills::Command::OpenDraftPreview),
+                    window,
+                    cx,
+                );
+                ensure!(
+                    app.learning_skill_generation.is_open()
+                        && app.learning_skill_generation.has_pending_drafts(),
+                    "opening background Skill drafts did not show the preview"
+                );
+                app.handle(
+                    Action::Skill(crate::domains::skills::Command::ConfirmAllGeneration),
+                    window,
+                    cx,
+                );
+                ensure!(
+                    !app.learning_skill_generation.is_open()
+                        && app.tasks.skill_notice.is_none()
+                        && app
+                            .learning_skills
+                            .book
+                            .skills()
+                            .iter()
+                            .any(|skill| skill.title == "reference desk"),
+                    "background Skill drafts could not be confirmed and saved: notice={:?}, open={}, status={:?}",
+                    app.tasks.skill_notice.as_ref().map(|n| n.detail.clone()),
+                    app.learning_skill_generation.is_open(),
+                    app.status,
+                );
+                self.record(
+                    "reopened background Skill drafts can be confirmed and saved",
+                    app,
+                )?;
+                if let Some(fixture) = self.skill_fixture.as_mut() {
+                    fixture.stop();
+                }
                 self.report(Some(true), None)?;
                 return Ok(true);
             }
@@ -605,6 +937,10 @@ impl diagnostics::Probe for Probe {
     }
     fn cleanup(&mut self, app: &mut AppView, _window: &mut Window, _cx: &mut Context<AppView>) {
         app.tasks.foreground.cancel();
+        app.tasks.learning_skill.cancel();
+        if let Some(fixture) = self.skill_fixture.as_mut() {
+            fixture.stop();
+        }
         if let Some(request) = &self.request {
             app.chat.finish_request(request);
         }

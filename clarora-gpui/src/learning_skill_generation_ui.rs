@@ -54,6 +54,9 @@ enum Mode {
 
 pub(super) struct State {
     mode: Mode,
+    /// Whether the selection/preview modal is on screen. Background
+    /// extraction keeps its `Extracting` mode but hides the modal.
+    visible: bool,
     next_request_id: u64,
 }
 
@@ -61,6 +64,7 @@ impl State {
     pub(super) fn new() -> Self {
         Self {
             mode: Mode::Closed,
+            visible: false,
             next_request_id: 1,
         }
     }
@@ -72,7 +76,26 @@ impl State {
     }
 
     pub(super) fn is_open(&self) -> bool {
-        !matches!(self.mode, Mode::Closed)
+        self.visible && !matches!(self.mode, Mode::Closed)
+    }
+
+    pub(super) fn has_pending_drafts(&self) -> bool {
+        matches!(
+            &self.mode,
+            Mode::Preview { drafts, saved, .. }
+                if drafts
+                    .iter()
+                    .enumerate()
+                    .any(|(index, _)| !saved.get(index).copied().unwrap_or(false))
+        )
+    }
+
+    pub(super) fn reopen_notice_label(&self, ui: UiLang) -> Option<&'static str> {
+        match &self.mode {
+            Mode::Preview { .. } => Some(ui.text("查看草稿", "Ver borradores")),
+            Mode::Sources { .. } => Some(ui.text("查看资料", "Ver materiales")),
+            _ => None,
+        }
     }
 }
 
@@ -157,6 +180,36 @@ fn enforce_sources_filter(
 
 impl AppView {
     pub(super) fn learning_skill_generation_start_materials(&mut self, cx: &mut Context<Self>) {
+        if self.tasks.learning_skill.is_running() {
+            if matches!(self.learning_skill_generation.mode, Mode::Extracting { .. }) {
+                self.learning_skill_generation.visible = true;
+            }
+            self.report_status(
+                FeedbackKind::Error,
+                self.ui_lang
+                    .text(
+                        "正在后台提炼 Skill，请稍候",
+                        "Hay una extracción de Skills en segundo plano en curso.",
+                    )
+                    .into(),
+            );
+            cx.notify();
+            return;
+        }
+        if self.learning_skill_generation.has_pending_drafts() {
+            self.learning_skill_generation.visible = true;
+            self.report_status(
+                FeedbackKind::Info,
+                self.ui_lang
+                    .text(
+                        "请先处理已生成的 Skill 草稿",
+                        "Revisa primero los borradores de Skill ya generados.",
+                    )
+                    .into(),
+            );
+            cx.notify();
+            return;
+        }
         if self.tasks.foreground.is_running() {
             self.report_status(
                 FeedbackKind::Error,
@@ -172,10 +225,12 @@ impl AppView {
         }
         let request_id = self.learning_skill_generation.request_id();
         let root = self.lib.root.clone();
+        self.tasks.skill_notice = None;
         self.learning_skill_generation.mode = Mode::LoadingSources {
             request_id,
             root: root.clone(),
         };
+        self.learning_skill_generation.visible = true;
         let label = self
             .ui_lang
             .text("正在读取可提炼资料…", "Cargando materiales para extraer…");
@@ -241,6 +296,31 @@ impl AppView {
         cx: &mut Context<Self>,
     ) -> Result<()> {
         let ui = self.ui_lang;
+        // Protect any active background extraction or unprocessed drafts before
+        // validation errors can overwrite the mode through sources_error.
+        if self.learning_skill_generation.has_pending_drafts() {
+            self.learning_skill_generation.visible = true;
+            let message = ui
+                .text(
+                    "请先处理已生成的 Skill 草稿",
+                    "Revisa primero los borradores de Skill ya generados.",
+                )
+                .to_string();
+            self.report_status(FeedbackKind::Error, message.clone());
+            cx.notify();
+            return Err(anyhow::anyhow!(message));
+        }
+        if self.tasks.learning_skill.is_running() {
+            let message = ui
+                .text(
+                    "已有 Skill 提炼任务在后台运行，请稍候",
+                    "Ya hay una extracción de Skills en segundo plano en curso.",
+                )
+                .to_string();
+            self.report_status(FeedbackKind::Error, message.clone());
+            cx.notify();
+            return Err(anyhow::anyhow!(message));
+        }
         let chosen = sources
             .iter()
             .zip(selected.iter())
@@ -315,23 +395,6 @@ impl AppView {
                 cx,
             );
         }
-        if self.tasks.foreground.is_running() {
-            let message = ui
-                .text(
-                    "已有任务正在执行，请完成或取消后重试",
-                    "Ya hay una tarea en curso. Termínala o cancélala antes de reintentar.",
-                )
-                .to_string();
-            return self.learning_skill_sources_error(
-                origin,
-                sources,
-                selected,
-                only_unextracted,
-                active_kind,
-                message,
-                cx,
-            );
-        }
         let request_id = self.learning_skill_generation.request_id();
         let root = self.lib.root.clone();
         self.learning_skill_generation.mode = Mode::Extracting {
@@ -343,42 +406,57 @@ impl AppView {
             only_unextracted,
             active_kind,
         };
+        self.learning_skill_generation.visible = false;
         let label = ui.text("正在提炼学习 Skill…", "Extrayendo Skills de estudio…");
         let task_root = root.clone();
-        let started = self.begin_scoped(TaskScope::Application, label, move |lib, cancel, _| {
-            let result = if lib.root != task_root {
-                Err("资料库已切换".to_string())
-            } else if cancel.load(Ordering::SeqCst) {
-                Err("已取消".to_string())
-            } else {
-                match learning_skill_extract::extract(&lib, &chosen, &cancel) {
-                    Ok(drafts) => Ok(drafts),
-                    Err(error) => Err(format!("{error:#}")),
-                }
-            };
-            let result = if cancel.load(Ordering::SeqCst) {
-                Err("已取消".to_string())
-            } else {
-                result
-            };
-            Ok(Outcome::LearningSkillDrafts {
-                request_id,
-                root: task_root,
-                result,
-            })
-        });
-        if !started {
+        let lib = self.lib.clone();
+        let spawn_result =
+            self.tasks
+                .learning_skill
+                .spawn(TaskScope::Application, move |cancel, _| {
+                    let result = if lib.root != task_root {
+                        Err("资料库已切换".to_string())
+                    } else if cancel.load(Ordering::SeqCst) {
+                        Err("已取消".to_string())
+                    } else {
+                        match learning_skill_extract::extract(&lib, &chosen, &cancel) {
+                            Ok(drafts) => Ok(drafts),
+                            Err(error) => Err(format!("{error:#}")),
+                        }
+                    };
+                    let result = if cancel.load(Ordering::SeqCst) {
+                        Err("已取消".to_string())
+                    } else {
+                        result
+                    };
+                    Ok(Outcome::LearningSkillDrafts {
+                        request_id,
+                        root: task_root,
+                        result,
+                    })
+                });
+        if let Err(error) = spawn_result {
+            let message = ui
+                .text("无法启动提炼任务", "No se pudo iniciar la extracción")
+                .to_string();
             self.learning_skill_generation.mode = Mode::Sources {
                 origin,
                 sources,
                 selected,
                 only_unextracted,
                 active_kind,
-                status: ui
-                    .text("无法启动提炼任务", "No se pudo iniciar la extracción")
-                    .to_string(),
+                status: format!("{message}：{error:#}"),
                 status_error: true,
             };
+            self.learning_skill_generation.visible = true;
+            self.tasks.skill_notice = None;
+            self.report_status(FeedbackKind::Error, format!("{message}：{error:#}"));
+        } else {
+            self.tasks.skill_notice = Some(TaskNotice::new(
+                "提炼学习 Skill",
+                "正在后台生成 Skill 草稿，可继续学习其它内容；完成后点击「查看草稿」预览并保存。",
+            ));
+            self.report_status(FeedbackKind::Progress, label.into());
         }
         cx.notify();
         Ok(())
@@ -404,6 +482,7 @@ impl AppView {
             status: message.clone(),
             status_error: true,
         };
+        self.learning_skill_generation.visible = true;
         self.report_status(FeedbackKind::Error, message.clone());
         cx.notify();
         Err(anyhow::anyhow!(message))
@@ -718,6 +797,8 @@ impl AppView {
             (skill, String::new())
         };
         self.learning_skill_generation.mode = Mode::Closed;
+        self.learning_skill_generation.visible = false;
+        self.clear_skill_notice_if_idle();
         self.learning_skills.selected = (!editor_id.is_empty()).then(|| editor_id.clone());
         self.learning_skills.draft_id = editor_id;
         self.learning_skills.editing = true;
@@ -898,6 +979,8 @@ impl AppView {
         }
         if close {
             self.learning_skill_generation.mode = Mode::Closed;
+            self.learning_skill_generation.visible = false;
+            self.clear_skill_notice_if_idle();
             self.learning_skills.draft_sources = None;
             self.learning_skill_select(&saved_id, window, cx);
             self.learning_skills.notice = notice;
@@ -1009,6 +1092,8 @@ impl AppView {
             return Err(anyhow::anyhow!(status));
         }
         self.learning_skill_generation.mode = Mode::Closed;
+        self.learning_skill_generation.visible = false;
+        self.clear_skill_notice_if_idle();
         self.learning_skills.draft_sources = None;
         let message = match ui {
             UiLang::Zh => format!("已保存 {saved_count} 条 Skill"),
@@ -1024,18 +1109,29 @@ impl AppView {
     }
 
     pub(super) fn learning_skill_generation_close(&mut self, cx: &mut Context<Self>) {
-        let running = matches!(
-            self.learning_skill_generation.mode,
-            Mode::LoadingSources { .. } | Mode::Extracting { .. }
-        );
-        if running && self.tasks.foreground.is_running() {
-            self.tasks.foreground.cancel();
-            self.report_status(
-                FeedbackKind::Progress,
-                self.ui_lang.text("正在取消…", "Cancelando…").into(),
-            );
+        match self.learning_skill_generation.mode {
+            Mode::LoadingSources { .. } => {
+                if self.tasks.foreground.is_running() {
+                    self.tasks.foreground.cancel();
+                    self.report_status(
+                        FeedbackKind::Progress,
+                        self.ui_lang.text("正在取消…", "Cancelando…").into(),
+                    );
+                }
+                self.learning_skill_generation.mode = Mode::Closed;
+                self.learning_skill_generation.visible = false;
+            }
+            Mode::Extracting { .. } => {
+                // Closing the progress dialog only hides it: extraction keeps
+                // running in the background so studying is never blocked.
+                self.learning_skill_generation.visible = false;
+            }
+            _ => {
+                self.learning_skill_generation.mode = Mode::Closed;
+                self.learning_skill_generation.visible = false;
+                self.clear_skill_notice_if_idle();
+            }
         }
-        self.learning_skill_generation.mode = Mode::Closed;
         cx.notify();
     }
 
@@ -1058,6 +1154,7 @@ impl AppView {
         }
         if self.lib.root != root {
             self.learning_skill_generation.mode = Mode::Closed;
+            self.learning_skill_generation.visible = false;
             return;
         }
         let ui = self.ui_lang;
@@ -1066,6 +1163,7 @@ impl AppView {
             let message = ui
                 .text("已取消读取资料。", "Lectura de materiales cancelada.")
                 .to_string();
+            self.learning_skill_generation.visible = true;
             self.learning_skill_generation.mode = Mode::Sources {
                 origin: Origin::Library,
                 sources: Vec::new(),
@@ -1094,6 +1192,7 @@ impl AppView {
                 } else {
                     String::new()
                 };
+                self.learning_skill_generation.visible = true;
                 self.learning_skill_generation.mode = Mode::Sources {
                     origin: Origin::Library,
                     sources,
@@ -1109,6 +1208,7 @@ impl AppView {
                     UiLang::Zh => format!("读取资料失败：{error}"),
                     UiLang::Es => format!("Error al leer materiales: {error}"),
                 };
+                self.learning_skill_generation.visible = true;
                 self.learning_skill_generation.mode = Mode::Sources {
                     origin: Origin::Library,
                     sources: Vec::new(),
@@ -1121,6 +1221,112 @@ impl AppView {
                 self.report_status(FeedbackKind::Error, message);
             }
         }
+    }
+
+    fn set_skill_notice_result(&mut self, state: TaskState, detail: String) {
+        if let Some(notice) = self.tasks.skill_notice.as_mut() {
+            notice.state = state;
+            notice.detail = detail;
+            notice.elapsed = notice.started.elapsed().as_secs();
+        }
+    }
+
+    fn clear_skill_notice_if_idle(&mut self) {
+        if !self.tasks.learning_skill.is_running() {
+            self.tasks.skill_notice = None;
+        }
+    }
+
+    pub(super) fn learning_skill_generation_cancel_background(&mut self, cx: &mut Context<Self>) {
+        if self.tasks.learning_skill.is_running() {
+            self.tasks.learning_skill.cancel();
+            if let Some(notice) = self.tasks.skill_notice.as_mut() {
+                notice.state = TaskState::Cancelling;
+                notice.detail = "正在取消提炼…".into();
+            }
+            self.report_status(FeedbackKind::Progress, "正在取消提炼…".into());
+            cx.notify();
+        }
+    }
+
+    pub(super) fn learning_skill_generation_dismiss_background(&mut self, cx: &mut Context<Self>) {
+        if self.tasks.learning_skill.is_running() {
+            return;
+        }
+        self.tasks.skill_notice = None;
+        if !self.learning_skill_generation.is_open()
+            && matches!(
+                self.learning_skill_generation.mode,
+                Mode::Preview { .. } | Mode::Sources { .. }
+            )
+        {
+            self.learning_skill_generation.mode = Mode::Closed;
+            self.learning_skill_generation.visible = false;
+        }
+        cx.notify();
+    }
+
+    pub(super) fn learning_skill_generation_open_pending(&mut self, cx: &mut Context<Self>) {
+        if matches!(
+            self.learning_skill_generation.mode,
+            Mode::Preview { .. } | Mode::Sources { .. } | Mode::Extracting { .. }
+        ) {
+            self.learning_skill_generation.visible = true;
+            cx.notify();
+        }
+    }
+
+    pub(super) fn poll_learning_skill_tasks(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let mut changed = false;
+        if let Some(notice) = &mut self.tasks.skill_notice {
+            if notice.state == TaskState::Running
+                && self
+                    .tasks
+                    .learning_skill
+                    .cancel_token()
+                    .is_some_and(|token| token.load(Ordering::SeqCst))
+            {
+                notice.state = TaskState::Cancelling;
+                notice.detail = "正在取消提炼…".into();
+                changed = true;
+            }
+            changed |= notice.tick();
+        }
+        while let Some(event) = self.tasks.learning_skill.poll() {
+            changed = true;
+            match event {
+                task_runtime::Event::Progress { .. } => {}
+                task_runtime::Event::Completed(done) => {
+                    let cancelled = done.cancelled;
+                    let result = done.result;
+                    let mut completion = domains::Completion {
+                        cancelled,
+                        chat: false,
+                    };
+                    match result {
+                        Ok(outcome) => {
+                            domains::complete(outcome, self, &mut completion, window, cx);
+                        }
+                        Err(error) => {
+                            self.learning_skill_generation.mode = Mode::Closed;
+                            self.learning_skill_generation.visible = false;
+                            let message = match self.ui_lang {
+                                UiLang::Zh => format!("提炼失败：{error}"),
+                                UiLang::Es => format!("Error al extraer: {error}"),
+                            };
+                            self.set_skill_notice_result(TaskState::Failed, message.clone());
+                            self.report_status(FeedbackKind::Error, message);
+                        }
+                    }
+                    cx.notify();
+                }
+            }
+        }
+        changed
     }
 
     pub(super) fn finish_learning_skill_drafts(
@@ -1149,8 +1355,18 @@ impl AppView {
                 ),
                 _ => return,
             };
+        let was_visible = self.learning_skill_generation.visible;
         if self.lib.root != root {
+            let message = match self.ui_lang {
+                UiLang::Zh => "资料库已切换，无法继续提炼".to_string(),
+                UiLang::Es => {
+                    "La biblioteca cambió; no se puede continuar la extracción".to_string()
+                }
+            };
             self.learning_skill_generation.mode = Mode::Closed;
+            self.learning_skill_generation.visible = false;
+            self.set_skill_notice_result(TaskState::Failed, message.clone());
+            self.report_status(FeedbackKind::Error, message);
             return;
         }
         let ui = self.ui_lang;
@@ -1162,6 +1378,7 @@ impl AppView {
                     "Extracción cancelada. Se mantiene la selección.",
                 )
                 .to_string();
+            self.learning_skill_generation.visible = was_visible;
             self.learning_skill_generation.mode = Mode::Sources {
                 origin,
                 sources,
@@ -1171,6 +1388,7 @@ impl AppView {
                 status: message.clone(),
                 status_error: false,
             };
+            self.set_skill_notice_result(TaskState::Cancelled, message.clone());
             self.report_status(FeedbackKind::Info, message);
             return;
         }
@@ -1182,6 +1400,7 @@ impl AppView {
                         "No se encontraron puntos de aprendizaje reutilizables. Prueba con otros materiales.",
                     )
                     .to_string();
+                self.learning_skill_generation.visible = was_visible;
                 self.learning_skill_generation.mode = Mode::Sources {
                     origin,
                     sources,
@@ -1191,16 +1410,19 @@ impl AppView {
                     status: message.clone(),
                     status_error: false,
                 };
+                self.set_skill_notice_result(TaskState::Succeeded, message.clone());
                 self.report_status(FeedbackKind::Info, message);
             }
             Ok(drafts) => {
-                let saved = vec![false; drafts.len()];
+                let count = drafts.len();
+                let saved = vec![false; count];
                 let target_id = drafts.first().and_then(|draft| {
                     learning_skill_extract::suggest_merge_target(
                         draft,
                         self.learning_skills.book.skills(),
                     )
                 });
+                self.learning_skill_generation.visible = was_visible;
                 self.learning_skill_generation.mode = Mode::Preview {
                     root,
                     drafts,
@@ -1210,12 +1432,29 @@ impl AppView {
                     status: String::new(),
                     status_error: false,
                 };
+                let detail = match ui {
+                    UiLang::Zh => {
+                        format!("已生成 {count} 条 Skill 草稿，点击「查看草稿」预览并保存。")
+                    }
+                    UiLang::Es => format!(
+                        "Se generaron {count} borradores de Skill; pulsa «Ver borradores» para revisarlos y guardarlos."
+                    ),
+                };
+                self.set_skill_notice_result(TaskState::Succeeded, detail);
+                self.report_status(
+                    FeedbackKind::Info,
+                    match ui {
+                        UiLang::Zh => format!("Skill 草稿已生成（{count} 条）"),
+                        UiLang::Es => format!("Borradores de Skill generados ({count})"),
+                    },
+                );
             }
             Err(error) => {
                 let message = match ui {
                     UiLang::Zh => format!("提炼失败：{error}"),
                     UiLang::Es => format!("Error al extraer: {error}"),
                 };
+                self.learning_skill_generation.visible = was_visible;
                 self.learning_skill_generation.mode = Mode::Sources {
                     origin,
                     sources,
@@ -1225,6 +1464,7 @@ impl AppView {
                     status: message.clone(),
                     status_error: true,
                 };
+                self.set_skill_notice_result(TaskState::Failed, message.clone());
                 self.report_status(FeedbackKind::Error, message);
             }
         }
@@ -1605,7 +1845,7 @@ impl AppView {
                     && selected_count > 0
                     && selected_count <= MAX_INPUT_SOURCES
                     && selected_chars <= MAX_INPUT_CHARS
-                    && !self.tasks.foreground.is_running()
+                    && !self.tasks.learning_skill.is_running()
                     && sources
                         .iter()
                         .zip(selected.iter())
@@ -1637,35 +1877,48 @@ impl AppView {
                         div()
                             .text_xl()
                             .font_semibold()
-                            .child(ui.text("正在提炼 Skill…", "Extrayendo Skills…")),
+                            .child(ui.text(
+                                "正在后台提炼 Skill…",
+                                "Extrayendo Skills en segundo plano…",
+                            )),
                     )
                     .child(
                         div()
                             .text_sm()
                             .text_color(cx.theme().muted_foreground)
                             .child(ui.text(
-                                "正在根据所选资料生成草稿，请稍候。取消会保留当前选择。",
-                                "Generando borradores con los materiales elegidos. Cancelar conserva la selección.",
+                                "生成期间可以继续学习其它内容；点击「后台运行」关闭此窗口不会中断任务，完成后可从顶部任务提示查看草稿。",
+                                "Puedes seguir estudiando mientras se generan; «Segundo plano» cierra esta ventana sin detener la tarea y al terminar podrás abrir los borradores desde el aviso superior.",
                             )),
                     );
                 let cancelling = self
                     .tasks
-                    .foreground
+                    .learning_skill
                     .cancel_token()
                     .is_some_and(|token| token.load(Ordering::SeqCst));
-                footer = footer.child(
-                    self.button(
-                        "skill-gen-cancel",
-                        if cancelling {
-                            ui.text("正在取消…", "Cancelando…")
-                        } else {
-                            ui.text("取消", "Cancelar")
-                        },
-                        Action::Cancel,
-                        cx,
+                footer = footer
+                    .child(
+                        self.button(
+                            "skill-gen-background",
+                            ui.text("后台运行", "Segundo plano"),
+                            Action::Skill(crate::domains::skills::Command::CloseGeneration),
+                            cx,
+                        )
+                        .outline(),
                     )
-                    .disabled(!self.tasks.foreground.is_running()),
-                );
+                    .child(
+                        self.button(
+                            "skill-gen-cancel",
+                            if cancelling {
+                                ui.text("正在取消…", "Cancelando…")
+                            } else {
+                                ui.text("取消提炼", "Cancelar extracción")
+                            },
+                            Action::Skill(crate::domains::skills::Command::CancelBackground),
+                            cx,
+                        )
+                        .disabled(!self.tasks.learning_skill.is_running() || cancelling),
+                    );
             }
             Mode::Preview {
                 drafts,

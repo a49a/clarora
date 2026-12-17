@@ -36,6 +36,11 @@ pub fn run(root: &Path, results: &mut Vec<Value>) -> Result<()> {
         "deleting a video group can remove its favorites and keeps files",
         "background Bilibili completion caches P2 and preserves the P1 bookmark",
         "fullscreen YouTube verification dialog renders and accepts Escape",
+        "background Skill extraction leaves navigation, foreground tasks and study usable",
+        "concurrent long-answer extraction request keeps background state",
+        "background Skill extraction reaches the model while keeping the modal hidden",
+        "completed background Skill extraction surfaces drafts without stealing the current page",
+        "reopened background Skill drafts can be confirmed and saved",
     ];
     ensure!(
         status.success()

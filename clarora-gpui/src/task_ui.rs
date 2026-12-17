@@ -11,6 +11,7 @@ impl AppView {
             && self.tasks.video_notice.is_none()
             && self.tasks.models.notice.is_none()
             && self.tasks.audio_subtitles.notice.is_none()
+            && self.tasks.skill_notice.is_none()
             && self.video.import_recovery.is_none()
             && !foreground
         {
@@ -58,6 +59,15 @@ impl AppView {
                         "background-model",
                         Action::CancelModel,
                         Action::DismissModelNotice,
+                        cx,
+                    )
+                }))
+                .children(self.tasks.skill_notice.as_ref().map(|n| {
+                    self.task_notice_card(
+                        n,
+                        "learning-skill",
+                        Action::Skill(crate::domains::skills::Command::CancelBackground),
+                        Action::Skill(crate::domains::skills::Command::DismissBackground),
                         cx,
                     )
                 }))
@@ -268,6 +278,12 @@ impl AppView {
             .tasks
             .video_download_progress
             .filter(|_| key == "foreground" && notice.state == TaskState::Running);
+        let reopen = (key == "learning-skill" && !notice.active())
+            .then(|| {
+                self.learning_skill_generation
+                    .reopen_notice_label(self.ui_lang)
+            })
+            .flatten();
         if self.tasks.collapsed {
             let detail = notice.detail.lines().next().unwrap_or_default().to_string();
             let detail = notice
@@ -332,6 +348,18 @@ impl AppView {
                             .color(color),
                     )
                 })
+                .when_some(reopen, |row, label| {
+                    row.child(
+                        self.button(
+                            format!("{key}-compact-open"),
+                            label,
+                            Action::Skill(crate::domains::skills::Command::OpenDraftPreview),
+                            cx,
+                        )
+                        .small()
+                        .outline(),
+                    )
+                })
                 .child(
                     self.button(format!("{key}-compact-action"), action.1, action.0, cx)
                         .small()
@@ -357,26 +385,26 @@ impl AppView {
                 .into_any_element()
         };
         let button = if notice.active() {
-            self.button(
-                format!("{key}-task-cancel"),
-                if notice.state == TaskState::Cancelling {
-                    "正在取消…"
-                } else if key == "background-video" {
-                    "取消后台字幕"
-                } else if key == "cloud-backup" {
-                    "取消备份"
-                } else if key == "background-model" {
-                    "取消模型下载"
-                } else if key == "background-audio" {
-                    "取消字幕任务"
-                } else {
-                    "取消任务"
-                },
-                cancel,
-                cx,
-            )
-            .outline()
-            .disabled(notice.state == TaskState::Cancelling)
+            let label = if notice.state == TaskState::Cancelling {
+                "正在取消…".to_string()
+            } else if key == "background-video" {
+                "取消后台字幕".to_string()
+            } else if key == "cloud-backup" {
+                "取消备份".to_string()
+            } else if key == "background-model" {
+                "取消模型下载".to_string()
+            } else if key == "background-audio" {
+                "取消字幕任务".to_string()
+            } else if key == "learning-skill" {
+                self.ui_lang
+                    .text("取消提炼", "Cancelar extracción")
+                    .to_string()
+            } else {
+                "取消任务".to_string()
+            };
+            self.button(format!("{key}-task-cancel"), label, cancel, cx)
+                .outline()
+                .disabled(notice.state == TaskState::Cancelling)
         } else {
             self.button(format!("{key}-task-dismiss"), "关闭提示", dismiss, cx)
                 .ghost()
@@ -510,6 +538,21 @@ impl AppView {
                     )
                 },
             )
+            .when_some(reopen, |row, label| {
+                row.child(
+                    self.button(
+                        format!("{key}-task-open"),
+                        label,
+                        Action::Skill(crate::domains::skills::Command::OpenDraftPreview),
+                        cx,
+                    )
+                    .outline()
+                    .h(px(40.))
+                    .px_4()
+                    .text_sm()
+                    .font_weight(FontWeight::SEMIBOLD),
+                )
+            })
             .child(
                 button
                     .h(px(40.))

@@ -231,6 +231,7 @@ impl AppView {
         }
         changed |= self.poll_video_titles();
         changed |= self.poll_cloud_tasks(window, cx);
+        changed |= self.poll_learning_skill_tasks(window, cx);
         while let Some(event) = self.tasks.foreground.poll() {
             match event {
                 task_runtime::Event::Progress { value, .. } => match value {

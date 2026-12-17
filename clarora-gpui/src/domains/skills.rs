@@ -28,6 +28,9 @@ pub(crate) enum Command {
     ConfirmGeneration,
     ConfirmAllGeneration,
     CloseGeneration,
+    CancelBackground,
+    DismissBackground,
+    OpenDraftPreview,
     ToggleEnabledById(String),
 }
 
@@ -77,6 +80,9 @@ impl Command {
                 app.learning_skill_generation_confirm_all(window, cx)?
             }
             Command::CloseGeneration => app.learning_skill_generation_close(cx),
+            Command::CancelBackground => app.learning_skill_generation_cancel_background(cx),
+            Command::DismissBackground => app.learning_skill_generation_dismiss_background(cx),
+            Command::OpenDraftPreview => app.learning_skill_generation_open_pending(cx),
             Command::ToggleEnabledById(id) => app.learning_skill_toggle_enabled_by_id(&id, cx)?,
         }
         Ok(())
