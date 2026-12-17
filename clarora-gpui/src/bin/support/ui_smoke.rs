@@ -101,35 +101,37 @@ pub fn run_focus_calendar_night(root: &Path, results: &mut Vec<Value>) -> Result
         }));
         return Ok(());
     }
-    let run = fixtures::run_native_probe(
-        root,
-        "native-focus-calendar-night",
-        "--ui-smoke-check",
-        "ui-smoke-report.json",
-        Duration::from_secs(90),
-        |command, _, out| {
-            command
-                .env("TZ", "Asia/Shanghai")
-                .env("CLARORA_UI_SMOKE_NOW_MS", "1797525000000");
-            command.arg("--data-dir").arg(out.join("library"));
-            Ok(())
-        },
-    )?;
-    ensure!(
-        run.status.success()
-            && run.report["passed"] == true
-            && run.report["actual_window"] == true
-            && run.report["cases"]
-                .as_array()
-                .is_some_and(|cases| cases.len() >= 49),
-        "专注日历夜间固定时钟原生回归失败：{}",
-        run.report_path.display()
-    );
-    results.push(json!({
-        "workflow": workflow,
-        "passed": true,
-        "report": run.report_path,
-        "seconds": run.elapsed.as_secs_f64()
-    }));
+    for (label, now) in [("00:30", "1797525000000"), ("03:45", "1797536700000")] {
+        let run = fixtures::run_native_probe(
+            root,
+            &format!("native-focus-calendar-night-{}", label.replace(':', "")),
+            "--ui-smoke-check",
+            "ui-smoke-report.json",
+            Duration::from_secs(90),
+            move |command, _, out| {
+                command
+                    .env("TZ", "Asia/Shanghai")
+                    .env("CLARORA_UI_SMOKE_NOW_MS", now);
+                command.arg("--data-dir").arg(out.join("library"));
+                Ok(())
+            },
+        )?;
+        ensure!(
+            run.status.success()
+                && run.report["passed"] == true
+                && run.report["actual_window"] == true
+                && run.report["cases"]
+                    .as_array()
+                    .is_some_and(|cases| cases.len() >= 49),
+            "专注日历夜间固定时钟原生回归失败（{label}）：{}",
+            run.report_path.display()
+        );
+        results.push(json!({
+            "workflow": format!("{workflow} · {label}"),
+            "passed": true,
+            "report": run.report_path,
+            "seconds": run.elapsed.as_secs_f64()
+        }));
+    }
     Ok(())
 }

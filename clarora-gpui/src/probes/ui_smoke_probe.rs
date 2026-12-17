@@ -3668,11 +3668,25 @@ impl Probe {
                 self.calendar_track_anchor = Some(track);
                 self.calendar_offset_anchor =
                     Some(-f32::from(app.stats.calendar_scroll.offset().x));
-                let center = app.stats.calendar_scroll.bounds().center();
+                let scroll_bounds = app.stats.calendar_scroll.bounds();
+                let page_bounds = app.page_scroll.bounds();
+                let left = f32::from(scroll_bounds.origin.x).max(f32::from(page_bounds.origin.x));
+                let right = (f32::from(scroll_bounds.origin.x)
+                    + f32::from(scroll_bounds.size.width))
+                .min(f32::from(page_bounds.origin.x) + f32::from(page_bounds.size.width));
+                let top = f32::from(scroll_bounds.origin.y).max(f32::from(page_bounds.origin.y));
+                let bottom = (f32::from(scroll_bounds.origin.y)
+                    + f32::from(scroll_bounds.size.height))
+                .min(f32::from(page_bounds.origin.y) + f32::from(page_bounds.size.height));
+                ensure!(
+                    right - left > 10. && bottom - top > 10.,
+                    "calendar scroll viewport has no visible intersection with the page: scroll={scroll_bounds:?}, page={page_bounds:?}"
+                );
+                let scroll_center = point(px((left + right) / 2.), px((top + bottom) / 2.));
                 let handle = window.window_handle();
                 cx.defer(move |cx| {
                     let _ = handle.update(cx, move |_, window, cx| {
-                        probe_mouse_scroll(window, cx, center, point(px(120.), px(0.)));
+                        probe_mouse_scroll(window, cx, scroll_center, point(px(120.), px(0.)));
                         window.draw(cx).clear(cx);
                     });
                 });
