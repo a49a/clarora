@@ -138,10 +138,20 @@ jobs:
       - name: Build all Windows ASR/TTS and stage checksum-pinned media runtimes
         if: github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.full_suite != false)
         timeout-minutes: 45
-        run: ./scripts/prepare-windows-runtime.ps1
+        run: |
+          # Cached target trees can contain a partial runtime stage without its
+          # manifest marker; always rebuild the generated runtime directory.
+          if (Test-Path -LiteralPath ./target/windows-runtime) {
+            Remove-Item -LiteralPath ./target/windows-runtime -Recurse -Force
+          }
+          ./scripts/prepare-windows-runtime.ps1
       - name: Build complete unsigned portable ZIP and per-user installer
         if: github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.full_suite != false)
-        run: ./scripts/build-windows.ps1 -Distribution -RuntimeDir ./target/windows-runtime -Output ./target/distribution -Installer
+        run: |
+          if (Test-Path -LiteralPath ./target/distribution) {
+            Remove-Item -LiteralPath ./target/distribution -Recurse -Force
+          }
+          ./scripts/build-windows.ps1 -Distribution -RuntimeDir ./target/windows-runtime -Output ./target/distribution -Installer
       - name: Exercise installer install, upgrade, runtime and data-preserving uninstall
         if: github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.full_suite != false)
         run: |
