@@ -318,7 +318,9 @@ pub fn list_profiles(lib: &Library) -> Result<Vec<Profile>> {
 
 /// Switch the active configuration without reading any secret.
 pub fn select_profile(lib: &Library, profile_id: &str) -> Result<Config> {
-    let _guard = config_lock().lock().unwrap();
+    let _guard = config_lock()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
     let (profiles, _) = profiles(lib)?;
     let profile = profiles
         .into_iter()
@@ -375,7 +377,9 @@ pub fn save_profile(lib: &Library, name: &str, config: Config, key: &str) -> Res
             .any(|profile| profile.name.eq_ignore_ascii_case(name)),
         "已有同名配置，请换一个名称"
     );
-    let _guard = config_lock().lock().unwrap();
+    let _guard = config_lock()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
     let (config, entries) = prepare_chat_config(lib, config, key)?;
     let profile = Profile {
         id: id(),
@@ -407,7 +411,7 @@ fn commit_chat(
 ) -> Result<()> {
     let secure = crate::credentials::secure_mode(lib)?;
     if secure {
-        crate::credentials::store_secure_keys(entries)?;
+        crate::credentials::store_secure_keys(lib, entries)?;
     }
     let mut db = lib.db()?;
     let tx = db.transaction()?;
@@ -537,14 +541,18 @@ fn credential(lib: &Library, config: &Config, role: CredentialSource) -> Result<
     crate::credentials::get(lib, &format!("{role}-{}", config.credential_id))
 }
 pub fn load(lib: &Library) -> Result<(Config, String, String)> {
-    let _guard = config_lock().lock().unwrap();
+    let _guard = config_lock()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
     let config = load_config(lib)?;
     let chat = credential(lib, &config, CredentialSource::Chat)?;
     let asr = credential(lib, &config, CredentialSource::Asr)?;
     Ok((config, chat, asr))
 }
 pub fn load_chat(lib: &Library) -> Result<(Config, String)> {
-    let _guard = config_lock().lock().unwrap();
+    let _guard = config_lock()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
     let config = load_config(lib)?;
     let key = credential(lib, &config, CredentialSource::Chat)?;
     Ok((config, key))
@@ -554,7 +562,9 @@ pub fn save_preferences(lib: &Library, config: Config, key: &str) -> Result<()> 
     if !key.is_empty() {
         return save_shared(lib, config, key);
     }
-    let _guard = config_lock().lock().unwrap();
+    let _guard = config_lock()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
     let old = load_config(lib)?;
     let source = old.shared_key_source.unwrap_or_else(|| {
         if old.base_url.trim().is_empty()
@@ -694,7 +704,9 @@ fn prepare_chat_config(
 /// independently configured legacy transcription keeps its own address, model
 /// and credential reference.
 pub fn save_chat_preferences(lib: &Library, config: Config, key: &str) -> Result<()> {
-    let _guard = config_lock().lock().unwrap();
+    let _guard = config_lock()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
     let (config, entries) = prepare_chat_config(lib, config, key)?;
     // The active named profile mirrors the shared settings form. Publish both
     // together so a failed profile write cannot leave chat on a new service.
@@ -713,7 +725,9 @@ pub fn save_chat_preferences(lib: &Library, config: Config, key: &str) -> Result
 }
 
 pub fn save(lib: &Library, mut config: Config, chat: &str, asr: &str) -> Result<()> {
-    let _guard = config_lock().lock().unwrap();
+    let _guard = config_lock()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
     for endpoint in [&config.base_url, &config.asr_base_url] {
         if !endpoint.is_empty() {
             endpoint_url(endpoint)?;

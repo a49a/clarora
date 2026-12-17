@@ -7,9 +7,9 @@ use std::{
     collections::BTreeMap,
     fs,
     io::{Read, Write},
-    net::{Ipv4Addr, Ipv6Addr},
+    net::{IpAddr, Ipv4Addr, Ipv6Addr},
     path::{Path, PathBuf},
-    sync::atomic::Ordering,
+    sync::{Arc, atomic::Ordering},
     time::Duration,
 };
 
@@ -17,6 +17,7 @@ const MAX_HTML_BYTES: usize = 4 * 1024 * 1024;
 const MAX_TEXT_BYTES: usize = 2 * 1024 * 1024;
 const MAX_IMAGE_BYTES: usize = 8 * 1024 * 1024;
 const MAX_IMAGES: usize = 24;
+const MAX_TOTAL_IMAGE_BYTES: usize = 64 * 1024 * 1024;
 const BROWSER_USER_AGENT: &str = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36 Clarora/0.4 (+https://clarora.app)";
 
 const SKIP_TAGS: &[&str] = &[
@@ -91,16 +92,22 @@ pub enum ArticleBlock {
 }
 
 fn is_disallowed_ipv4(ip: Ipv4Addr) -> bool {
+    let octets = ip.octets();
     ip.is_loopback()
         || ip.is_private()
         || ip.is_link_local()
         || ip.is_unspecified()
         || ip.is_broadcast()
-        || ip.octets()[0] == 0
+        || ip.is_multicast()
+        || ip.is_documentation()
+        || octets[0] == 0
+        || (octets[0] == 100 && (octets[1] & 0xc0) == 64)
+        || (octets[0] == 198 && matches!(octets[1], 18 | 19))
+        || octets[0] >= 240
 }
 
 fn is_disallowed_ipv6(ip: Ipv6Addr) -> bool {
-    if ip.is_loopback() || ip.is_unspecified() {
+    if ip.is_loopback() || ip.is_unspecified() || ip.is_multicast() {
         return true;
     }
     if let Some(mapped) = ip.to_ipv4_mapped()
@@ -122,7 +129,15 @@ fn is_disallowed_ipv6(ip: Ipv6Addr) -> bool {
     }
     let unique_local = (segments[0] & 0xfe00) == 0xfc00;
     let link_local = (segments[0] & 0xffc0) == 0xfe80;
-    unique_local || link_local
+    let documentation = segments[0] == 0x2001 && segments[1] == 0x0db8;
+    unique_local || link_local || documentation
+}
+
+fn is_public_ip(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(ip) => !is_disallowed_ipv4(ip),
+        IpAddr::V6(ip) => !is_disallowed_ipv6(ip),
+    }
 }
 
 /// Validate that a user supplied URL is a public http(s) article address.
@@ -845,9 +860,47 @@ fn media_type(name: &str) -> &'static str {
     }
 }
 
-fn safe_http_client() -> Result<reqwest::blocking::Client> {
-    let policy = reqwest::redirect::Policy::custom(|attempt| {
-        if attempt.previous().len() >= 5 {
+struct PublicResolver;
+
+impl reqwest::dns::Resolve for PublicResolver {
+    fn resolve(&self, name: reqwest::dns::Name) -> reqwest::dns::Resolving {
+        let host = name.as_str().to_owned();
+        Box::pin(async move {
+            let addrs = tokio::task::spawn_blocking(move || {
+                use std::net::ToSocketAddrs;
+                (host.as_str(), 0)
+                    .to_socket_addrs()
+                    .map(|iter| iter.collect::<Vec<_>>())
+            })
+            .await
+            .map_err(|error| -> Box<dyn std::error::Error + Send + Sync> { Box::new(error) })?
+            .map_err(|error| -> Box<dyn std::error::Error + Send + Sync> { Box::new(error) })?;
+            if addrs.is_empty() {
+                return Err(Box::new(std::io::Error::new(
+                    std::io::ErrorKind::NotFound,
+                    "无法解析主机地址",
+                ))
+                    as Box<dyn std::error::Error + Send + Sync>);
+            }
+            if addrs.iter().any(|addr| !is_public_ip(addr.ip())) {
+                return Err(Box::new(std::io::Error::new(
+                    std::io::ErrorKind::PermissionDenied,
+                    "拒绝连接本机或内网地址",
+                ))
+                    as Box<dyn std::error::Error + Send + Sync>);
+            }
+            Ok(Box::new(addrs.into_iter()) as reqwest::dns::Addrs)
+        })
+    }
+}
+
+pub(crate) fn safe_http_client_with(
+    user_agent: &str,
+    redirects: usize,
+) -> Result<reqwest::blocking::Client> {
+    let redirects = redirects.max(1);
+    let policy = reqwest::redirect::Policy::custom(move |attempt| {
+        if attempt.previous().len() >= redirects {
             attempt.error("重定向次数过多")
         } else if let Err(error) = validate_web_url(attempt.url().as_str()) {
             attempt.error(error)
@@ -856,10 +909,15 @@ fn safe_http_client() -> Result<reqwest::blocking::Client> {
         }
     });
     Ok(reqwest::blocking::Client::builder()
-        .user_agent(BROWSER_USER_AGENT)
+        .user_agent(user_agent)
         .timeout(Duration::from_secs(20))
         .redirect(policy)
+        .dns_resolver(Arc::new(PublicResolver))
         .build()?)
+}
+
+pub(crate) fn safe_http_client() -> Result<reqwest::blocking::Client> {
+    safe_http_client_with(BROWSER_USER_AGENT, 5)
 }
 
 fn download_article_images(
@@ -885,8 +943,12 @@ fn download_article_images(
     let client = safe_http_client()?;
     let mut downloaded = vec![];
     let mut index = 0usize;
+    let mut total_bytes = 0usize;
     for url in urls {
         check_cancel(cancel)?;
+        if total_bytes >= MAX_TOTAL_IMAGE_BYTES {
+            break;
+        }
         if validate_web_url(&url).is_err() {
             continue;
         }
@@ -902,7 +964,9 @@ fn download_article_images(
             match response.read(&mut buffer) {
                 Ok(0) => break,
                 Ok(read) => {
-                    if bytes.len() + read > MAX_IMAGE_BYTES {
+                    if bytes.len() + read > MAX_IMAGE_BYTES
+                        || total_bytes + bytes.len() + read > MAX_TOTAL_IMAGE_BYTES
+                    {
                         failed = true;
                         break;
                     }
@@ -931,6 +995,7 @@ fn download_article_images(
         if fs::write(images_dir.join(&name), &bytes).is_err() {
             continue;
         }
+        total_bytes += bytes.len();
         downloaded.push((url, name));
     }
     Ok(downloaded)

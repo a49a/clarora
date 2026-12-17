@@ -88,11 +88,7 @@ pub fn export_local_scope(
                 .insert(format!("source:{reference}"), name);
         }
         zip.start_file("manifest.json", options)?;
-        let manifest_json = if std::env::var("CLARORA_V4_C2_V3").is_ok_and(|value| value == "1") {
-            serde_json::to_string(&crate::backup::compat::upgrade_v2_to_v3(&manifest))?
-        } else {
-            serde_json::to_string(&manifest)?
-        };
+        let manifest_json = serde_json::to_string(&manifest)?;
         zip.write_all(manifest_json.as_bytes())?;
         zip.finish()?.sync_all()?;
         check_attachments(&stamps, cancel)?;

@@ -421,7 +421,10 @@ impl UploadReporter {
     }
     pub(crate) fn update(&self, force: bool, update: impl FnOnce(&mut UploadProgress)) {
         let progress = {
-            let mut state = self.state.lock().unwrap();
+            let mut state = self
+                .state
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
             update(&mut state.0);
             if force || state.1.elapsed() >= Duration::from_millis(100) {
                 state.1 = Instant::now();
@@ -435,7 +438,11 @@ impl UploadReporter {
         }
     }
     pub(crate) fn sent(&self) -> u64 {
-        self.state.lock().unwrap().0.bytes_sent
+        self.state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .0
+            .bytes_sent
     }
 }
 

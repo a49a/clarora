@@ -38,7 +38,9 @@ where
             {
                 for &sample in data {
                     if let Err(e) = writer.write_sample(sample.to_sample::<i16>()) {
-                        *write_error.lock().unwrap() = Some(e.to_string());
+                        *write_error
+                            .lock()
+                            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(e.to_string());
                         write_stop.store(true, Ordering::SeqCst);
                         break;
                     }
@@ -46,7 +48,9 @@ where
             }
         },
         move |e| {
-            *error.lock().unwrap() = Some(e.to_string());
+            *error
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(e.to_string());
             stop.store(true, Ordering::SeqCst);
         },
         None,
@@ -121,7 +125,11 @@ impl Recorder {
                     .take()
                     .context("录音器未启动")?
                     .finalize()?;
-                if let Some(message) = error.lock().unwrap().take() {
+                if let Some(message) = error
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner())
+                    .take()
+                {
                     bail!("录音失败：{message}");
                 }
                 Ok(path.clone())

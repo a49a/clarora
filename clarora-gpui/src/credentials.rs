@@ -4,23 +4,39 @@ use anyhow::{Result, ensure};
 use rusqlite::{OptionalExtension, params};
 use std::{
     collections::BTreeMap,
+    path::PathBuf,
     sync::{Mutex, OnceLock},
 };
 const MODE: &str = "credential_secure_mode";
-fn cache() -> &'static Mutex<BTreeMap<String, String>> {
-    static CACHE: OnceLock<Mutex<BTreeMap<String, String>>> = OnceLock::new();
+type CacheKey = (PathBuf, String);
+
+fn cache() -> &'static Mutex<BTreeMap<CacheKey, String>> {
+    static CACHE: OnceLock<Mutex<BTreeMap<CacheKey, String>>> = OnceLock::new();
     CACHE.get_or_init(|| Mutex::new(BTreeMap::new()))
+}
+
+fn cache_key(lib: &Library, name: &str) -> CacheKey {
+    (lib.root.clone(), name.to_owned())
+}
+
+fn clear_cache(cache: &mut BTreeMap<CacheKey, String>, lib: &Library) {
+    cache.retain(|(root, _), _| root != &lib.root);
 }
 pub fn secure_mode(lib: &Library) -> Result<bool> {
     Ok(lib.setting(MODE)? == "true")
 }
-fn keychain(name: &str, cache: &mut BTreeMap<String, String>) -> Result<Option<String>> {
-    if let Some(v) = cache.get(name) {
+fn keychain(
+    lib: &Library,
+    name: &str,
+    cache: &mut BTreeMap<CacheKey, String>,
+) -> Result<Option<String>> {
+    let key = cache_key(lib, name);
+    if let Some(v) = cache.get(&key) {
         return Ok(Some(v.clone()));
     }
     match keyring::Entry::new("Clarora-GPUI", name)?.get_password() {
         Ok(v) => {
-            cache.insert(name.into(), v.clone());
+            cache.insert(key, v.clone());
             Ok(Some(v))
         }
         Err(keyring::Error::NoEntry) => Ok(None),
@@ -38,25 +54,25 @@ fn local(lib: &Library, name: &str) -> Result<Option<String>> {
         .optional()?)
 }
 pub fn get(lib: &Library, name: &str) -> Result<String> {
-    let mut cache = cache().lock().unwrap();
+    let mut cache = cache().lock().unwrap_or_else(|e| e.into_inner());
     if secure_mode(lib)? {
-        return Ok(keychain(name, &mut cache)?.unwrap_or_default());
+        return Ok(keychain(lib, name, &mut cache)?.unwrap_or_default());
     }
     local(lib, name)?.ok_or_else(|| {
         anyhow::anyhow!("本机尚未保存密钥。请在设置中重新输入并保存，或主动导入旧钥匙串密钥")
     })
 }
 pub fn get_optional(lib: &Library, name: &str) -> Result<String> {
-    let mut cache = cache().lock().unwrap();
+    let mut cache = cache().lock().unwrap_or_else(|e| e.into_inner());
     if secure_mode(lib)? {
-        return Ok(keychain(name, &mut cache)?.unwrap_or_default());
+        return Ok(keychain(lib, name, &mut cache)?.unwrap_or_default());
     }
     Ok(local(lib, name)?.unwrap_or_default())
 }
 /// Best-effort removal of one credential. Deleting a missing keychain entry is
 /// not an error: profile cleanup must stay idempotent.
 pub fn delete(lib: &Library, name: &str) -> Result<()> {
-    let mut cache = cache().lock().unwrap();
+    let mut cache = cache().lock().unwrap_or_else(|e| e.into_inner());
     if secure_mode(lib)? {
         if let Ok(entry) = keyring::Entry::new("Clarora-GPUI", name) {
             match entry.delete_credential() {
@@ -64,19 +80,20 @@ pub fn delete(lib: &Library, name: &str) -> Result<()> {
                 Err(error) => return Err(error.into()),
             }
         }
-        cache.remove(name);
+        cache.remove(&cache_key(lib, name));
         return Ok(());
     }
     lib.db()?
         .execute("DELETE FROM local_credentials WHERE name=?", [name])?;
+    cache.remove(&cache_key(lib, name));
     Ok(())
 }
 /// Prepare secrets in the OS keychain before a settings transaction.
-pub fn store_secure_keys(entries: &[(String, String)]) -> Result<()> {
-    let mut cache = cache().lock().unwrap();
+pub fn store_secure_keys(lib: &Library, entries: &[(String, String)]) -> Result<()> {
+    let mut cache = cache().lock().unwrap_or_else(|e| e.into_inner());
     for (name, value) in entries {
         keyring::Entry::new("Clarora-GPUI", name)?.set_password(value)?;
-        cache.insert(name.clone(), value.clone());
+        cache.insert(cache_key(lib, name), value.clone());
     }
     Ok(())
 }
@@ -104,7 +121,7 @@ pub fn store_config_with_settings(
     entries: &[(String, String)],
     extra: &[(&str, String)],
 ) -> Result<()> {
-    let mut cache = cache().lock().unwrap();
+    let mut cache = cache().lock().unwrap_or_else(|e| e.into_inner());
     if secure_mode(lib)? {
         // Snapshot the previous keychain values first: a reused credential ID
         // (blank secret, or token-only edit) must be restored if the metadata
@@ -147,7 +164,7 @@ pub fn store_config_with_settings(
             }
         } else {
             for (name, value) in entries {
-                cache.insert(name.clone(), value.clone());
+                cache.insert(cache_key(lib, name), value.clone());
             }
         }
         return result;
@@ -169,6 +186,9 @@ pub fn store_config_with_settings(
         )?;
     }
     tx.commit()?;
+    for (name, _) in entries {
+        cache.remove(&cache_key(lib, name));
+    }
     Ok(())
 }
 
@@ -186,10 +206,11 @@ pub fn set_secure_mode(lib: &Library, enabled: bool) -> Result<()> {
     // Share the session lock so a rotating ChatGPT refresh cannot change storage
     // mode between resolving its key and durably saving the replacement token.
     let _sessions = crate::chatgpt::storage_mode_guard(lib)?;
-    let mut cache = cache().lock().unwrap();
+    let mut cache = cache().lock().unwrap_or_else(|e| e.into_inner());
     if enabled == secure_mode(lib)? {
         return Ok(());
     }
+    clear_cache(&mut cache, lib);
     if !enabled {
         return lib.set_setting(MODE, "false");
     }
@@ -202,7 +223,6 @@ pub fn set_secure_mode(lib: &Library, enabled: bool) -> Result<()> {
     // Preserve SQLite and the old mode if any OS write fails. Partial copies are harmless.
     for (name, value) in &entries {
         keyring::Entry::new("Clarora-GPUI", name)?.set_password(value)?;
-        cache.insert(name.clone(), value.clone());
     }
     let mut db = lib.db()?;
     let tx = db.transaction()?;
@@ -275,7 +295,7 @@ pub fn needs_legacy_import(lib: &Library) -> Result<bool> {
 }
 /// Explicit user action only: never called by startup, playback, or ordinary credential reads.
 pub fn import_legacy(lib: &Library) -> Result<usize> {
-    let mut cache = cache().lock().unwrap();
+    let mut cache = cache().lock().unwrap_or_else(|e| e.into_inner());
     ensure!(!secure_mode(lib)?, "请先关闭密钥安全模式");
     let mut entries = vec![];
     let mut found = 0;
@@ -283,7 +303,7 @@ pub fn import_legacy(lib: &Library) -> Result<usize> {
         if local(lib, &name)?.is_some() {
             continue;
         }
-        let value = keychain(&name, &mut cache)?;
+        let value = keychain(lib, &name, &mut cache)?;
         if value.is_some() {
             found += 1;
         }

@@ -364,14 +364,21 @@ pub mod diagnostic {
         Ok(())
     }
     pub(super) fn apply(client: &mut Client) {
-        if let Some(base) = fixtures().lock().unwrap().get(&client.lib.root) {
+        if let Some(base) = fixtures()
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .get(&client.lib.root)
+        {
             client.auth = base.clone();
             client.api = format!("{base}/v1");
         }
     }
     pub fn expire(lib: &Library) -> Result<()> {
         ensure!(
-            fixtures().lock().unwrap().contains_key(&lib.root),
+            fixtures()
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .contains_key(&lib.root),
             "not a fixture"
         );
         let _lock = storage::lock_blocking(lib)?;

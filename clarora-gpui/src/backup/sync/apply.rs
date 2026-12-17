@@ -126,13 +126,13 @@ fn rebase_subtitle_paths(
             existing.path.to_string_lossy().into_owned(),
         );
         if let (Some(remote), Some(local_series)) = (&video.series, &existing.series) {
-            for part in &remote.parts {
+            for (index, part) in remote.parts.iter().enumerate() {
                 if let Some(path) = &part.path
                     && let Some(local_part) = local_series
                         .parts
                         .iter()
                         .find(|candidate| candidate.number == part.number)
-                        .or_else(|| local_series.parts.get(part.number as usize))
+                        .or_else(|| local_series.parts.get(index))
                     && let Some(local_path) = &local_part.path
                 {
                     paths.insert(
@@ -233,52 +233,37 @@ pub(super) fn run(
     refs: &BTreeMap<String, String>,
     cancel: &Cancel,
 ) -> Result<(usize, usize)> {
-    let mut db = lib.db()?;
-    let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-    ensure!(
-        clock(&tx)?.2 == local.sequence && fingerprint(lib)? == local.fingerprint,
-        "SYNC_LOCAL_CHANGED: 本机资料在同步期间已更新，正在重新整理"
-    );
-    check_attachments(&local.prepared.stamps, cancel)?;
-    tx.execute(
-        "UPDATE cloud_sync_identity SET applying=1 WHERE singleton=1",
-        [],
-    )?;
-    tx.execute_batch("PRAGMA defer_foreign_keys=ON;")?;
+    let mut manifest = prepared.snapshot.manifest.clone();
+    let (video_id_map, video_ref_map) = manifest
+        .library
+        .as_mut()
+        .and_then(|library| library.videos.as_mut())
+        .map(|collection| collection.merge_duplicate_sources_in_memory_preserving_protected())
+        .unwrap_or_default();
+    let progress_id_map = video_id_map;
+    let mut mapping = HashMap::new();
+    let reverse = refs
+        .iter()
+        .map(|(s, r)| (r.clone(), s.clone()))
+        .collect::<BTreeMap<_, _>>();
+    let live_books = manifest
+        .library
+        .as_ref()
+        .map(|l| {
+            l.books
+                .iter()
+                .map(|b| b.path.clone())
+                .collect::<BTreeSet<_>>()
+        })
+        .unwrap_or_default();
+    let mut duplicate_objects: BTreeMap<(String, String), usize> = BTreeMap::new();
+    for file in prepared.snapshot.attachments.values() {
+        *duplicate_objects
+            .entry((file.sha256.clone(), file.extension.clone()))
+            .or_default() += 1;
+    }
     let mut created = vec![];
-    let mut moved = vec![];
-    let mut synced_subtitles: Vec<(String, String)> = vec![];
-    let mut progress_id_map = BTreeMap::new();
-    let outcome = (|| -> Result<(usize, usize)> {
-        let mut manifest = prepared.snapshot.manifest.clone();
-        let (video_id_map, video_ref_map) = manifest
-            .library
-            .as_mut()
-            .and_then(|library| library.videos.as_mut())
-            .map(|collection| collection.merge_duplicate_sources_in_memory_preserving_protected())
-            .unwrap_or_default();
-        progress_id_map = video_id_map;
-        let mut mapping = HashMap::new();
-        let reverse = refs
-            .iter()
-            .map(|(s, r)| (r.clone(), s.clone()))
-            .collect::<BTreeMap<_, _>>();
-        let live_books = manifest
-            .library
-            .as_ref()
-            .map(|l| {
-                l.books
-                    .iter()
-                    .map(|b| b.path.clone())
-                    .collect::<BTreeSet<_>>()
-            })
-            .unwrap_or_default();
-        let mut duplicate_objects: BTreeMap<(String, String), usize> = BTreeMap::new();
-        for file in prepared.snapshot.attachments.values() {
-            *duplicate_objects
-                .entry((file.sha256.clone(), file.extension.clone()))
-                .or_default() += 1;
-        }
+    let prepare = (|| -> Result<()> {
         for (reference, file) in &prepared.snapshot.attachments {
             let stable = &reverse[reference];
             let source = &prepared.paths[reference];
@@ -333,251 +318,278 @@ pub(super) fn run(
                 };
                 lib.root.join("media/cloud").join(name)
             };
+            // Copy large attachments outside the SQLite write transaction so
+            // UI checkpoints/settings writes can proceed while files copy.
             copy_verified(source, &target, file, cancel, &mut created)?;
             mapping.insert(reference.clone(), target.to_string_lossy().into_owned());
         }
-        let desired_book_paths = live_books
-            .iter()
-            .filter_map(|r| mapping.get(r))
-            .cloned()
-            .collect::<BTreeSet<_>>();
-        for (reference, file) in &local.prepared.snapshot.attachments {
-            let stable = blob(file);
-            let source = &local.prepared.paths[reference];
-            if source.parent() == Some(lib.root.join("pdf").as_path())
-                && !desired_book_paths.contains(&source.to_string_lossy().into_owned())
-            {
-                let key = entity_key("book", &json!(stable));
-                if state.records.contains_key(&key) {
-                    let trash = lib
-                        .root
-                        .join("sync-trash")
-                        .join(id())
-                        .join(source.file_name().context("书籍文件名无效")?);
-                    fs::create_dir_all(trash.parent().unwrap())?;
-                    fs::rename(source, &trash)?;
-                    moved.push((source.clone(), trash));
-                }
-            }
+        Ok(())
+    })();
+    if let Err(error) = prepare {
+        for path in created {
+            let _ = fs::remove_file(path);
         }
-        let sources = manifest.sources.clone();
-        let resolve_reference = |reference: &str| -> Result<String> {
-            if let Some(url) = sources.get(reference) {
-                if let Some(path) = local.source_paths.get(reference)
-                    && path.is_file()
-                    && std::fs::metadata(path).is_ok_and(|metadata| metadata.len() > 0)
-                    && crate::video_source::Origin::parse_url(url).is_ok_and(|expected| {
-                        crate::video_source::media_matches_origin(path, &expected)
-                    })
+        return Err(error);
+    }
+    let mut moved = vec![];
+    let mut synced_subtitles: Vec<(String, String)> = vec![];
+    let outcome = (|| -> Result<(usize, usize)> {
+        let mut db = lib.db()?;
+        let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        ensure!(
+            clock(&tx)?.2 == local.sequence && fingerprint(lib)? == local.fingerprint,
+            "SYNC_LOCAL_CHANGED: 本机资料在同步期间已更新，正在重新整理"
+        );
+        check_attachments(&local.prepared.stamps, cancel)?;
+        tx.execute(
+            "UPDATE cloud_sync_identity SET applying=1 WHERE singleton=1",
+            [],
+        )?;
+        tx.execute_batch("PRAGMA defer_foreign_keys=ON;")?;
+        let outcome = (|| -> Result<(usize, usize)> {
+            let desired_book_paths = live_books
+                .iter()
+                .filter_map(|r| mapping.get(r))
+                .cloned()
+                .collect::<BTreeSet<_>>();
+            for (reference, file) in &local.prepared.snapshot.attachments {
+                let stable = blob(file);
+                let source = &local.prepared.paths[reference];
+                if source.parent() == Some(lib.root.join("pdf").as_path())
+                    && !desired_book_paths.contains(&source.to_string_lossy().into_owned())
                 {
-                    return Ok(path.to_string_lossy().into_owned());
-                }
-                return Ok(crate::video_source::Origin::parse_url(url)?
-                    .resolve_restore_path(lib)?
-                    .to_string_lossy()
-                    .into_owned());
-            }
-            mapping.get(reference).cloned().context("同步附件缺失")
-        };
-        map_manifest(&mut manifest, |reference| {
-            let target = video_ref_map
-                .get(reference)
-                .map(String::as_str)
-                .unwrap_or(reference);
-            resolve_reference(target)
-        })?;
-        if !video_ref_map.is_empty() {
-            // Clip payloads still carry the losing reference; resolve it all
-            // the way to the final on-disk path before writing local rows.
-            let mut clip_mapping = HashMap::new();
-            for (old, keeper) in &video_ref_map {
-                if let Ok(path) = resolve_reference(keeper) {
-                    clip_mapping.insert(old.clone(), path);
+                    let key = entity_key("book", &json!(stable));
+                    if state.records.contains_key(&key) {
+                        let trash = lib
+                            .root
+                            .join("sync-trash")
+                            .join(id())
+                            .join(source.file_name().context("书籍文件名无效")?);
+                        fs::create_dir_all(trash.parent().unwrap())?;
+                        fs::rename(source, &trash)?;
+                        moved.push((source.clone(), trash));
+                    }
                 }
             }
-            crate::clip_marks::map_sources(&mut manifest.data, &clip_mapping)?;
-        }
-        // Note images are materialized as absolute local paths above; rows keep
-        // relative media references like the local database does.
-        crate::focus_notes::relativize_images(&mut manifest.data, &lib.root)?;
-        {
-            let old_selected = crate::video_library::Collection::from_settings(
-                &crate::video_library::Collection::saved_settings(&tx)?,
-            )?
-            .and_then(|c| c.selected);
+            let sources = manifest.sources.clone();
+            let resolve_reference = |reference: &str| -> Result<String> {
+                if let Some(url) = sources.get(reference) {
+                    if let Some(path) = local.source_paths.get(reference)
+                        && path.is_file()
+                        && std::fs::metadata(path).is_ok_and(|metadata| metadata.len() > 0)
+                        && crate::video_source::Origin::parse_url(url).is_ok_and(|expected| {
+                            crate::video_source::media_matches_origin(path, &expected)
+                        })
+                    {
+                        return Ok(path.to_string_lossy().into_owned());
+                    }
+                    return Ok(crate::video_source::Origin::parse_url(url)?
+                        .resolve_restore_path(lib)?
+                        .to_string_lossy()
+                        .into_owned());
+                }
+                mapping.get(reference).cloned().context("同步附件缺失")
+            };
+            map_manifest(&mut manifest, |reference| {
+                let target = video_ref_map
+                    .get(reference)
+                    .map(String::as_str)
+                    .unwrap_or(reference);
+                resolve_reference(target)
+            })?;
+            if !video_ref_map.is_empty() {
+                // Clip payloads still carry the losing reference; resolve it all
+                // the way to the final on-disk path before writing local rows.
+                let mut clip_mapping = HashMap::new();
+                for (old, keeper) in &video_ref_map {
+                    if let Ok(path) = resolve_reference(keeper) {
+                        clip_mapping.insert(old.clone(), path);
+                    }
+                }
+                crate::clip_marks::map_sources(&mut manifest.data, &clip_mapping)?;
+            }
+            // Note images are materialized as absolute local paths above; rows keep
+            // relative media references like the local database does.
+            crate::focus_notes::relativize_images(&mut manifest.data, &lib.root)?;
+            {
+                let old_selected = crate::video_library::Collection::from_settings(
+                    &crate::video_library::Collection::saved_settings(&tx)?,
+                )?
+                .and_then(|c| c.selected);
+                let library = manifest.library.as_mut().unwrap();
+                let collection = library.videos.get_or_insert_with(Default::default);
+                let selected = old_selected
+                    .map(|id| {
+                        let mapped = progress_id_map.get(&id).cloned().unwrap_or(id);
+                        alias_target(&state.aliases, &mapped)
+                    })
+                    .filter(|id| collection.items.iter().any(|v| &v.id == id));
+                collection.selected = selected;
+                // A reused cache sidecar may know a credential requirement that the
+                // synced collection origin lacks; never let a later light export
+                // drop a file that actually needs credentials.
+                for video in &mut collection.items {
+                    if let Some(origin) = &mut video.origin
+                        && crate::video_source::Origin::read_sidecar(&video.path).is_some_and(
+                            |existing| {
+                                existing.source_key() == origin.source_key()
+                                    && existing.requires_credentials
+                            },
+                        )
+                    {
+                        origin.requires_credentials = true;
+                    }
+                }
+            }
+            if let Some(library) = manifest.library.as_mut() {
+                let local_videos = crate::video_library::Collection::load(lib).ok();
+                if let Some(local_videos) = &local_videos {
+                    rebase_subtitle_paths(library, local_videos);
+                }
+                if let Some(collection) = library.videos.as_mut() {
+                    if let Some(local_videos) = &local_videos {
+                        rebase_local_videos(collection, local_videos);
+                    }
+                    collection.save_in(&tx)?;
+                }
+            }
+            synced_subtitles = manifest
+                .library
+                .as_ref()
+                .map(|library| {
+                    library
+                        .subtitles
+                        .iter()
+                        .map(|subtitle| (subtitle.video.clone(), subtitle.subtitle.clone()))
+                        .collect()
+                })
+                .unwrap_or_default();
+            crate::backup::restore::remap_clip_instance_ids(&tx, &mut manifest.data)?;
+            rebind(&mut manifest, &tx, cancel)?;
+            let existing_words = local.prepared.snapshot.manifest.data["words"]
+                .iter()
+                .map(|r| (text(r, "word"), r.get("id").cloned().unwrap_or(Value::Null)))
+                .collect::<BTreeMap<_, _>>();
+            for spec in TABLES.iter().rev() {
+                let table = spec.name;
+                check_cancel(cancel)?;
+                tx.execute(&format!("DELETE FROM {table}"), [])?;
+            }
+            let mut word_ids = BTreeMap::new();
+            for row in manifest.data.get_mut("words").unwrap() {
+                let temporary = text(row, "id");
+                let word = text(row, "word");
+                if let Some(id) = existing_words.get(&word) {
+                    row.insert("id".into(), id.clone());
+                } else {
+                    row.remove("id");
+                }
+                insert(&tx, "words", row, false)?;
+                let id: String = tx.query_row(
+                    "SELECT CAST(id AS TEXT) FROM words WHERE word=?",
+                    [word],
+                    |r| r.get(0),
+                )?;
+                word_ids.insert(temporary, id);
+            }
+            map_word_links(&mut manifest.data, &word_ids)?;
+            for spec in TABLES {
+                let table = spec.name;
+                if table == "words" {
+                    continue;
+                }
+                for row in &manifest.data[table] {
+                    check_cancel(cancel)?;
+                    insert(&tx, table, row, false)?;
+                }
+            }
             let library = manifest.library.as_mut().unwrap();
             let collection = library.videos.get_or_insert_with(Default::default);
-            let selected = old_selected
-                .map(|id| {
-                    let mapped = progress_id_map.get(&id).cloned().unwrap_or(id);
-                    alias_target(&state.aliases, &mapped)
-                })
-                .filter(|id| collection.items.iter().any(|v| &v.id == id));
-            collection.selected = selected;
-            // A reused cache sidecar may know a credential requirement that the
-            // synced collection origin lacks; never let a later light export
-            // drop a file that actually needs credentials.
-            for video in &mut collection.items {
-                if let Some(origin) = &mut video.origin
-                    && crate::video_source::Origin::read_sidecar(&video.path).is_some_and(
-                        |existing| {
-                            existing.source_key() == origin.source_key()
-                                && existing.requires_credentials
-                        },
-                    )
-                {
-                    origin.requires_credentials = true;
-                }
-            }
-        }
-        if let Some(library) = manifest.library.as_mut() {
-            let local_videos = crate::video_library::Collection::load(lib).ok();
-            if let Some(local_videos) = &local_videos {
-                rebase_subtitle_paths(library, local_videos);
-            }
-            if let Some(collection) = library.videos.as_mut() {
-                if let Some(local_videos) = &local_videos {
-                    rebase_local_videos(collection, local_videos);
-                }
-                collection.save_in(&tx)?;
-            }
-        }
-        synced_subtitles = manifest
-            .library
-            .as_ref()
-            .map(|library| {
-                library
-                    .subtitles
-                    .iter()
-                    .map(|subtitle| (subtitle.video.clone(), subtitle.subtitle.clone()))
-                    .collect()
-            })
-            .unwrap_or_default();
-        crate::backup::restore::remap_clip_instance_ids(&tx, &mut manifest.data)?;
-        rebind(&mut manifest, &tx, cancel)?;
-        let existing_words = local.prepared.snapshot.manifest.data["words"]
-            .iter()
-            .map(|r| (text(r, "word"), r.get("id").cloned().unwrap_or(Value::Null)))
-            .collect::<BTreeMap<_, _>>();
-        for spec in TABLES.iter().rev() {
-            let table = spec.name;
-            check_cancel(cancel)?;
-            tx.execute(&format!("DELETE FROM {table}"), [])?;
-        }
-        let mut word_ids = BTreeMap::new();
-        for row in manifest.data.get_mut("words").unwrap() {
-            let temporary = text(row, "id");
-            let word = text(row, "word");
-            if let Some(id) = existing_words.get(&word) {
-                row.insert("id".into(), id.clone());
+            collection.save_in(&tx)?;
+            if let Some(series) = collection.active().and_then(|v| v.series.as_ref()) {
+                tx.execute("INSERT INTO app_settings(key,value) VALUES('bilibili_series',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",[serde_json::to_string(series)?])?;
             } else {
-                row.remove("id");
+                tx.execute("DELETE FROM app_settings WHERE key='bilibili_series'", [])?;
             }
-            insert(&tx, "words", row, false)?;
-            let id: String = tx.query_row(
-                "SELECT CAST(id AS TEXT) FROM words WHERE word=?",
-                [word],
-                |r| r.get(0),
-            )?;
-            word_ids.insert(temporary, id);
-        }
-        map_word_links(&mut manifest.data, &word_ids)?;
-        for spec in TABLES {
-            let table = spec.name;
-            if table == "words" {
-                continue;
+            let previous_settings = lib.vault_with_settings()?.1;
+            for key in previous_settings.keys() {
+                if safe_setting_sync(key)
+                    && ![
+                        "last_page",
+                        "navigation_open",
+                        "library_group",
+                        "last_listening_audio",
+                    ]
+                    .contains(&key.as_str())
+                    && !key.starts_with("chat_draft_")
+                    && !library.settings.contains_key(key)
+                {
+                    tx.execute("DELETE FROM app_settings WHERE key=?", [key])?;
+                }
             }
-            for row in &manifest.data[table] {
-                check_cancel(cancel)?;
-                insert(&tx, table, row, false)?;
+            for (key, value) in &library.settings {
+                ensure!(safe_setting_sync(key), "同步包含私有设置");
+                tx.execute("INSERT INTO app_settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",rusqlite::params![key,value])?;
             }
-        }
-        let library = manifest.library.as_mut().unwrap();
-        let collection = library.videos.get_or_insert_with(Default::default);
-        collection.save_in(&tx)?;
-        if let Some(series) = collection.active().and_then(|v| v.series.as_ref()) {
-            tx.execute("INSERT INTO app_settings(key,value) VALUES('bilibili_series',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",[serde_json::to_string(series)?])?;
-        } else {
-            tx.execute("DELETE FROM app_settings WHERE key='bilibili_series'", [])?;
-        }
-        let previous_settings = lib.vault_with_settings()?.1;
-        for key in previous_settings.keys() {
-            if safe_setting_sync(key)
-                && ![
-                    "last_page",
-                    "navigation_open",
-                    "library_group",
-                    "last_listening_audio",
-                ]
-                .contains(&key.as_str())
-                && !key.starts_with("chat_draft_")
-                && !library.settings.contains_key(key)
-            {
-                tx.execute("DELETE FROM app_settings WHERE key=?", [key])?;
-            }
-        }
-        for (key, value) in &library.settings {
-            ensure!(safe_setting_sync(key), "同步包含私有设置");
-            tx.execute("INSERT INTO app_settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",rusqlite::params![key,value])?;
-        }
-        tx.execute(
+            tx.execute(
             "DELETE FROM app_settings WHERE key LIKE 'video_subtitles_%' OR key LIKE 'sub:v2:%'",
             [],
         )?;
-        for subtitle in &library.subtitles {
-            let video = Path::new(&subtitle.video);
-            let key = crate::video_subtitles::identity_key_in(&tx, video)?;
-            tx.execute("INSERT INTO app_settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",rusqlite::params![key,subtitle.subtitle])?;
-            // A later instance projection may change the stable instance id.
-            // Keep the path identity as a bridge so the projection can migrate
-            // the subtitle to the new instance key instead of losing it.
-            for legacy in [
-                crate::video_subtitles::identity_key(video).ok(),
-                crate::video_subtitles::legacy_identity_key(video).ok(),
-                Some(crate::video_subtitles::path_identity_key(video)),
-            ]
-            .into_iter()
-            .flatten()
-            {
-                if legacy == key {
-                    continue;
+            for subtitle in &library.subtitles {
+                let video = Path::new(&subtitle.video);
+                let key = crate::video_subtitles::identity_key_in(&tx, video)?;
+                tx.execute("INSERT INTO app_settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",rusqlite::params![key,subtitle.subtitle])?;
+                // A later instance projection may change the stable instance id.
+                // Keep the path identity as a bridge so the projection can migrate
+                // the subtitle to the new instance key instead of losing it.
+                for legacy in [
+                    crate::video_subtitles::identity_key(video).ok(),
+                    crate::video_subtitles::legacy_identity_key(video).ok(),
+                    Some(crate::video_subtitles::path_identity_key(video)),
+                ]
+                .into_iter()
+                .flatten()
+                {
+                    if legacy == key {
+                        continue;
+                    }
+                    tx.execute("INSERT INTO app_settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",rusqlite::params![legacy,subtitle.subtitle])?;
                 }
-                tx.execute("INSERT INTO app_settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",rusqlite::params![legacy,subtitle.subtitle])?;
             }
-        }
-        let max_time = state
-            .records
-            .values()
-            .map(|e| e.version.modified_ms)
-            .max()
-            .unwrap_or(0);
-        tx.execute(
+            let max_time = state
+                .records
+                .values()
+                .map(|e| e.version.modified_ms)
+                .max()
+                .unwrap_or(0);
+            tx.execute(
             "UPDATE cloud_sync_identity SET last_ms=MAX(last_ms,?),applying=0 WHERE singleton=1",
             [max_time.checked_add(1).context("同步时间溢出")?],
         )?;
-        tx.execute("DELETE FROM cloud_sync_entities WHERE scope=?", [scope])?;
-        for (key, entry) in &state.records {
+            tx.execute("DELETE FROM cloud_sync_entities WHERE scope=?", [scope])?;
+            for (key, entry) in &state.records {
+                check_cancel(cancel)?;
+                tx.execute("INSERT INTO cloud_sync_entities(scope,entity_key,value,local_sequence) VALUES(?,?,?,?)",rusqlite::params![scope,key,serde_json::to_string(entry)?,local.sequence])?;
+            }
+            tx.execute("INSERT INTO cloud_sync_status(scope,last_success,last_error) VALUES(?,?,'') ON CONFLICT(scope) DO UPDATE SET last_success=excluded.last_success,last_error=''",rusqlite::params![scope,chrono::Utc::now().to_rfc3339()])?;
+            tx.execute("DELETE FROM cloud_sync_journal WHERE id < (SELECT COALESCE(MAX(id),0)-1000 FROM cloud_sync_journal)",[])?;
             check_cancel(cancel)?;
-            tx.execute("INSERT INTO cloud_sync_entities(scope,entity_key,value,local_sequence) VALUES(?,?,?,?)",rusqlite::params![scope,key,serde_json::to_string(entry)?,local.sequence])?;
+            let live = state.records.values().filter(|e| e.value.is_some()).count();
+            Ok((live, state.records.len() - live))
+        })();
+        match outcome {
+            Ok(count) => tx.commit().map(|_| count).map_err(anyhow::Error::from),
+            Err(error) => {
+                drop(tx);
+                Err(error)
+            }
         }
-        tx.execute("INSERT INTO cloud_sync_status(scope,last_success,last_error) VALUES(?,?,'') ON CONFLICT(scope) DO UPDATE SET last_success=excluded.last_success,last_error=''",rusqlite::params![scope,chrono::Utc::now().to_rfc3339()])?;
-        tx.execute("DELETE FROM cloud_sync_journal WHERE id < (SELECT COALESCE(MAX(id),0)-1000 FROM cloud_sync_journal)",[])?;
-        check_cancel(cancel)?;
-        let live = state.records.values().filter(|e| e.value.is_some()).count();
-        Ok((live, state.records.len() - live))
     })();
-    let result = match outcome {
-        Ok(count) => tx.commit().map(|_| count).map_err(anyhow::Error::from),
-        Err(error) => {
-            drop(tx);
-            Err(error)
-        }
-    };
-    if result.is_ok() {
+    if outcome.is_ok() {
         crate::video_subtitles::write_instance_settings(lib, &synced_subtitles)?;
         crate::video_subtitles::migrate_path_subtitles(lib)?;
     }
-    if result.is_err() {
+    if outcome.is_err() {
         for path in created {
             let _ = fs::remove_file(path);
         }
@@ -600,5 +612,5 @@ pub(super) fn run(
             progress.save(lib)?;
         }
     }
-    result
+    outcome
 }

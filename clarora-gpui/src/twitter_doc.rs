@@ -11,6 +11,7 @@ use std::{
 };
 
 const MAX_BODY: usize = 2 * 1024 * 1024;
+const MAX_TOTAL_IMAGE_BYTES: usize = 64 * 1024 * 1024;
 
 /// Extract a status id from x.com/twitter.com status URLs.
 pub fn status_id(input: &str) -> Option<String> {
@@ -426,10 +427,19 @@ fn download_images(
 ) -> Result<Vec<(String, std::path::PathBuf)>> {
     let mut files = vec![];
     let mut index = 0usize;
+    let mut total_bytes = 0usize;
     for block in blocks.iter_mut() {
         let mut kept = vec![];
         for image in block.images.drain(..) {
             fn_check_cancel(cancel)?;
+            if total_bytes >= MAX_TOTAL_IMAGE_BYTES {
+                block.text.push_str("\n[图片总量超过限制，未继续下载]");
+                continue;
+            }
+            if crate::web_doc::validate_web_url(&image.url).is_err() {
+                block.text.push_str("\n[图片地址不安全，未导入]");
+                continue;
+            }
             let mut response = match client
                 .get(&image.url)
                 .timeout(Duration::from_secs(25))
@@ -450,7 +460,10 @@ fn download_images(
             };
             let mut bytes = Vec::new();
             let mut limited = std::io::Read::take(&mut response, 12 * 1024 * 1024 + 1);
-            if limited.read_to_end(&mut bytes).is_err() || bytes.len() > 12 * 1024 * 1024 {
+            if limited.read_to_end(&mut bytes).is_err()
+                || bytes.len() > 12 * 1024 * 1024
+                || total_bytes + bytes.len() > MAX_TOTAL_IMAGE_BYTES
+            {
                 block.text.push_str("\n[图片过大，未导入]");
                 continue;
             }
@@ -458,6 +471,7 @@ fn download_images(
             let name = format!("img-{index:03}.{ext}");
             index += 1;
             fs::write(dir.join(&name), &bytes)?;
+            total_bytes += bytes.len();
             kept.push(ArticleImage {
                 url: name.clone(),
                 alt: image.alt,
@@ -505,9 +519,8 @@ fn write_epub(lib: &Library, value: &Value, input: &str, cancel: &Cancel) -> Res
     let tmp_dir = lib.root.join("pdf").join(format!(".x-import-{id}"));
     fs::create_dir_all(&tmp_dir)?;
     let result = (|| {
-        let client = reqwest::blocking::Client::builder()
-            .user_agent("Clarora/0.3 (+https://clarora.app)")
-            .build()?;
+        let client =
+            crate::web_doc::safe_http_client_with("Clarora/0.3 (+https://clarora.app)", 3)?;
         let files = download_images(&client, &mut blocks, &tmp_dir, cancel)?;
         let mut body = String::new();
         for block in &blocks {
@@ -564,7 +577,7 @@ fn write_epub(lib: &Library, value: &Value, input: &str, cancel: &Cancel) -> Res
         let target = lib.root.join("pdf").join(format!(
             "X {}-{}.epub",
             safe_name(&title),
-            &hex::encode({
+            hex::encode({
                 use sha2::{Digest, Sha256};
                 Sha256::digest(format!("{title}\n{author}\n{body}").as_bytes())[..8].to_vec()
             })
@@ -613,10 +626,7 @@ fn write_epub(lib: &Library, value: &Value, input: &str, cancel: &Cancel) -> Res
 pub fn import(lib: &Library, input: &str, cancel: &Cancel) -> Result<PathBuf> {
     let id = status_id(input)
         .context("请粘贴 X / Twitter 状态链接，例如 https://x.com/user/status/123…")?;
-    let client = reqwest::blocking::Client::builder()
-        .user_agent("Clarora/0.3 (+https://clarora.app)")
-        .redirect(reqwest::redirect::Policy::limited(3))
-        .build()?;
+    let client = crate::web_doc::safe_http_client_with("Clarora/0.3 (+https://clarora.app)", 3)?;
     let value = fetch_json(
         &client,
         &format!("https://api.fxtwitter.com/status/{id}"),

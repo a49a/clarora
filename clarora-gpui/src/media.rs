@@ -275,7 +275,11 @@ impl FrameEvents {
     }
     fn publish(&self) -> u64 {
         let (revision, waiters) = {
-            let mut waiters = self.0.waiters.lock().unwrap();
+            let mut waiters = self
+                .0
+                .waiters
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
             let revision = self.0.revision.fetch_add(1, Ordering::AcqRel) + 1;
             (revision, std::mem::take(&mut *waiters))
         };
@@ -293,7 +297,12 @@ pub struct FrameChanged {
 impl Future for FrameChanged {
     type Output = u64;
     fn poll(self: Pin<&mut Self>, cx: &mut TaskContext<'_>) -> Poll<u64> {
-        let mut waiters = self.events.0.waiters.lock().unwrap();
+        let mut waiters = self
+            .events
+            .0
+            .waiters
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         let revision = self.events.revision();
         if revision != self.after {
             waiters.remove(&self.id);
@@ -306,7 +315,12 @@ impl Future for FrameChanged {
 }
 impl Drop for FrameChanged {
     fn drop(&mut self) {
-        self.events.0.waiters.lock().unwrap().remove(&self.id);
+        self.events
+            .0
+            .waiters
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .remove(&self.id);
     }
 }
 #[derive(Clone, Default)]
@@ -455,7 +469,11 @@ impl Player {
             height,
             visible: visible && width > 0 && height > 0,
         };
-        let mut state = self.render_signal.state.lock().unwrap();
+        let mut state = self
+            .render_signal
+            .state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         if state.target != target {
             state.target = target;
             state.dirty = true;
@@ -630,7 +648,10 @@ impl Default for RenderSignal {
 }
 impl RenderSignal {
     fn source(&self, source: (u32, u32), new_media: bool) {
-        let mut state = self.state.lock().unwrap();
+        let mut state = self
+            .state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         if state.source != source || new_media {
             state.source = source;
             state.generation += 1;
@@ -641,12 +662,17 @@ impl RenderSignal {
 }
 unsafe extern "C" fn wake_render(data: *mut c_void) {
     let signal = unsafe { &*(data as *const RenderSignal) };
-    let mut state = signal.state.lock().unwrap();
+    let mut state = signal
+        .state
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
     state.pending = true;
     signal.changed.notify_one();
 }
 fn clear_frame(shared: &Mutex<Playback>, events: &FrameEvents) {
-    let mut state = shared.lock().unwrap();
+    let mut state = shared
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
     if state.frame.take().is_some() || state.frame_width != 0 || state.frame_height != 0 {
         state.frame_width = 0;
         state.frame_height = 0;
@@ -721,7 +747,7 @@ fn fill_opaque_alpha(buffer: &mut [u8]) {
             offset += 16;
         }
     }
-    for pixel in buffer[offset..].chunks_exact_mut(4) {
+    for pixel in buffer[offset..].as_chunks_mut::<4>().0 {
         pixel[3] = 255;
     }
 }
@@ -733,7 +759,11 @@ struct RenderWorker {
 impl Drop for RenderWorker {
     fn drop(&mut self) {
         {
-            let mut state = self.signal.state.lock().unwrap();
+            let mut state = self
+                .signal
+                .state
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
             state.closed = true;
             self.signal.changed.notify_one();
         }
@@ -795,7 +825,10 @@ impl RenderWorker {
                     let _ = ready_tx.send(Ok(()));
                     loop {
                         let (target, source, generation, dirty) = {
-                            let mut state = thread_signal.state.lock().unwrap();
+                            let mut state = thread_signal
+                                .state
+                                .lock()
+                                .unwrap_or_else(|poisoned| poisoned.into_inner());
                             while !state.pending && !state.dirty && !state.closed {
                                 state = thread_signal.changed.wait(state).unwrap();
                             }
@@ -886,13 +919,18 @@ impl RenderWorker {
                             .context("视频帧大小")?;
                         let image =
                             Arc::new(gpui::RenderImage::new(vec![image::Frame::new(image)]));
-                        let current = thread_signal.state.lock().unwrap();
+                        let current = thread_signal
+                            .state
+                            .lock()
+                            .unwrap_or_else(|poisoned| poisoned.into_inner());
                         // A late render from a stopped or replaced file must never
                         // publish on top of the new media or a hidden surface.
                         if current.generation != generation || current.target != target {
                             continue;
                         }
-                        let mut state = shared.lock().unwrap();
+                        let mut state = shared
+                            .lock()
+                            .unwrap_or_else(|poisoned| poisoned.into_inner());
                         state.frame = Some(image);
                         state.frame_width = width;
                         state.frame_height = height;
@@ -911,7 +949,10 @@ impl RenderWorker {
             if let Err(error) = result {
                 let message = error.to_string();
                 let _ = ready_tx.send(Err(message.clone()));
-                shared.lock().unwrap().error = message;
+                shared
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner())
+                    .error = message;
                 clear_frame(&shared, &events);
                 events.publish();
             }
@@ -970,13 +1011,16 @@ unsafe fn native_path(api: &Api, handle: Handle) -> String {
 /// mpv removes the extended-length prefix from Windows paths reported by its
 /// path property. Only accept aliases of the same drive or UNC path.
 fn matches_native_path(requested: &str, native: &str) -> bool {
-    if requested == native {
-        return true;
-    }
     #[cfg(windows)]
-    return is_windows_path_alias(requested, native) || is_windows_path_alias(native, requested);
+    {
+        requested == native
+            || is_windows_path_alias(requested, native)
+            || is_windows_path_alias(native, requested)
+    }
     #[cfg(not(windows))]
-    false
+    {
+        requested == native
+    }
 }
 
 #[cfg(windows)]
@@ -1222,7 +1266,10 @@ fn worker(
             shared.clone(),
             frame_events.clone(),
         )?;
-        shared.lock().unwrap().initialized = true;
+        shared
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .initialized = true;
         let mut last_sample = Instant::now() - Duration::from_secs(1);
         let mut video_ready = false;
         let mut requested_path: Option<String> = None;
@@ -1251,7 +1298,10 @@ fn worker(
                         && args.get(1).is_some_and(|arg| arg == "pause");
                     if cancels_repeat && sentence_repeat.take().is_some() {
                         clear_native_sentence_repeat(&api, handle)?;
-                        shared.lock().unwrap().sentence_repeat = None;
+                        shared
+                            .lock()
+                            .unwrap_or_else(|poisoned| poisoned.into_inner())
+                            .sentence_repeat = None;
                     }
                     let strings = args
                         .iter()
@@ -1261,7 +1311,10 @@ fn worker(
                     pointers.push(std::ptr::null());
                     let status = (api.command)(handle, pointers.as_ptr());
                     if status < 0 {
-                        shared.lock().unwrap().error = format!("播放命令失败 ({status})");
+                        shared
+                            .lock()
+                            .unwrap_or_else(|poisoned| poisoned.into_inner())
+                            .error = format!("播放命令失败 ({status})");
                     } else if args.first().is_some_and(|arg| arg == "stop") {
                         requested_path = None;
                     } else if args.first().is_some_and(|arg| arg == "loadfile")
@@ -1278,7 +1331,10 @@ fn worker(
                             .is_some_and(|repeat| repeat.state.finished)
                     {
                         sentence_repeat = None;
-                        shared.lock().unwrap().sentence_repeat = None;
+                        shared
+                            .lock()
+                            .unwrap_or_else(|poisoned| poisoned.into_inner())
+                            .sentence_repeat = None;
                     }
                     let defer_resume = key == "pause"
                         && sentence_repeat
@@ -1298,7 +1354,10 @@ fn worker(
                         )
                     };
                     if status < 0 {
-                        shared.lock().unwrap().error = format!("播放器设置失败：{status}");
+                        shared
+                            .lock()
+                            .unwrap_or_else(|poisoned| poisoned.into_inner())
+                            .error = format!("播放器设置失败：{status}");
                     }
                 }
                 Ok(Message::Subtitles(visible)) => {
@@ -1327,11 +1386,16 @@ fn worker(
                 }
                 Ok(Message::RepeatSentence(mut state)) => {
                     if let Err(error) = prepare_sentence_repeat(&api, handle, &mut state) {
-                        shared.lock().unwrap().error = error.to_string();
+                        shared
+                            .lock()
+                            .unwrap_or_else(|poisoned| poisoned.into_inner())
+                            .error = error.to_string();
                     } else {
                         match start_sentence_repeat(&api, handle, state) {
                             Ok(repeat) => {
-                                let mut shared = shared.lock().unwrap();
+                                let mut shared = shared
+                                    .lock()
+                                    .unwrap_or_else(|poisoned| poisoned.into_inner());
                                 shared.error.clear();
                                 shared.sentence_repeat = Some(repeat.state.clone());
                                 sentence_repeat = Some(repeat);
@@ -1341,7 +1405,9 @@ fn worker(
                                 // an incompatible libmpv). Never leave a stale end boundary.
                                 let _ = clear_native_sentence_repeat(&api, handle);
                                 sentence_repeat = None;
-                                let mut shared = shared.lock().unwrap();
+                                let mut shared = shared
+                                    .lock()
+                                    .unwrap_or_else(|poisoned| poisoned.into_inner());
                                 shared.sentence_repeat = None;
                                 shared.error = error.to_string();
                             }
@@ -1351,7 +1417,10 @@ fn worker(
                 Ok(Message::ClearSentenceRepeat) => {
                     if sentence_repeat.take().is_some() {
                         clear_native_sentence_repeat(&api, handle)?;
-                        shared.lock().unwrap().sentence_repeat = None;
+                        shared
+                            .lock()
+                            .unwrap_or_else(|poisoned| poisoned.into_inner())
+                            .sentence_repeat = None;
                     }
                 }
                 Ok(Message::SeekSentenceRepeat {
@@ -1367,7 +1436,10 @@ fn worker(
                     }) && let Err(error) =
                         seek_running_sentence_repeat(&api, handle, repeat, time)
                     {
-                        shared.lock().unwrap().error = error.to_string();
+                        shared
+                            .lock()
+                            .unwrap_or_else(|poisoned| poisoned.into_inner())
+                            .error = error.to_string();
                     }
                 }
                 Err(mpsc::RecvTimeoutError::Timeout) => {}
@@ -1378,7 +1450,9 @@ fn worker(
                     break;
                 }
                 if (*event).id == 8 {
-                    let mut state = shared.lock().unwrap();
+                    let mut state = shared
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner());
                     state.error.clear();
                     state.load_revision = state.load_revision.wrapping_add(1);
                     drop(state);
@@ -1394,7 +1468,9 @@ fn worker(
                         }
                         let message =
                             CStr::from_ptr((api.error_string)(end.error)).to_string_lossy();
-                        let mut state = shared.lock().unwrap();
+                        let mut state = shared
+                            .lock()
+                            .unwrap_or_else(|poisoned| poisoned.into_inner());
                         state.error = format!("无法播放媒体：{message}");
                         state.frame = None;
                         state.frame_width = 0;
@@ -1489,7 +1565,9 @@ fn worker(
                         5,
                         &mut position as *mut _ as _,
                     ) >= 0;
-                let mut state = shared.lock().unwrap();
+                let mut state = shared
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
                 state.sentence_repeat = sentence_repeat.as_ref().map(|repeat| repeat.state.clone());
                 if finished {
                     if has_position {
@@ -1610,7 +1688,9 @@ fn worker(
                 );
                 // Never call libmpv with Playback locked: the VO callback and
                 // renderer may need this mutex while core property calls wait.
-                let mut s = shared.lock().unwrap();
+                let mut s = shared
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
                 s.render_stats.decoder = decoder;
                 s.position = pos;
                 s.duration = duration;

@@ -103,6 +103,9 @@ impl Library {
             root: root.canonicalize()?,
         };
         let mut db = this.db()?;
+        // WAL is persistent in the database file; configure it once at open
+        // instead of taking a write path on every short-lived connection.
+        db.execute_batch("PRAGMA journal_mode=WAL;")?;
         db.execute_batch(include_str!("schema.sql"))?;
         let has_practice_note = {
             let mut statement = db.prepare("PRAGMA table_info(listening_practices)")?;
@@ -178,7 +181,7 @@ impl Library {
     pub fn db(&self) -> Result<Connection> {
         let db = Connection::open(self.root.join("clarora.db"))?;
         db.busy_timeout(std::time::Duration::from_secs(10))?;
-        db.execute_batch("PRAGMA foreign_keys=ON; PRAGMA journal_mode=WAL;")?;
+        db.execute_batch("PRAGMA foreign_keys=ON;")?;
         Ok(db)
     }
     pub fn rows(&self, query: &str, values: &[SqlValue]) -> Result<Vec<Row>> {

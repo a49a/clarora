@@ -20,7 +20,7 @@ impl AppView {
                         "Alt + ←".into()
                     },
                 ),
-                ("选区问 AI", format!("{modifier} + Shift + L")),
+                ("选区问 AI", format!("{modifier} + Shift + U")),
                 ("发送问题", format!("{modifier} + Enter")),
                 ("导入 / 悬浮窗", format!("{modifier} + Shift + I")),
                 ("生成视频字幕", format!("{modifier} + Shift + T")),

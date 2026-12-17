@@ -153,13 +153,8 @@ fn utc(s: &str) -> Result<chrono::DateTime<chrono::Utc>> {
 }
 impl Catalog {
     fn empty() -> Self {
-        let format_version = if std::env::var("CLARORA_V4_D2_V3").is_ok_and(|value| value == "1") {
-            3
-        } else {
-            4
-        };
         Self {
-            format_version,
+            format_version: 4,
             vault_id: id(),
             ..Default::default()
         }
@@ -795,7 +790,6 @@ impl Storage {
             check_cancel(cancel)?;
             reporter.update(true, |p| p.stage = UploadStage::Publishing);
             let snapshot_id = prepared.snapshot.manifest.id.clone();
-            let legacy_v3 = std::env::var("CLARORA_V4_D2_V3").is_ok_and(|value| value == "1");
             let catalog = session.catalog()?.0;
             let vault_id = catalog.vault_id.clone();
             let vault_epoch = catalog.epoch;
@@ -804,20 +798,16 @@ impl Storage {
                 .iter()
                 .max_by(|a, b| a.1.created_at.cmp(&b.1.created_at).then(a.0.cmp(b.0)))
                 .map(|(id, _)| id.clone());
-            let bytes = if legacy_v3 {
-                serde_json::to_vec(&prepared.snapshot)?
-            } else {
-                serde_json::to_vec(&crate::backup::compat::snapshot_v4_with_context(
-                    &prepared.snapshot.manifest,
-                    prepared.snapshot.attachments.clone(),
-                    &vault_id,
-                    vault_epoch,
-                    parent,
-                ))?
-            };
+            let bytes = serde_json::to_vec(&crate::backup::compat::snapshot_v4_with_context(
+                &prepared.snapshot.manifest,
+                prepared.snapshot.attachments.clone(),
+                &vault_id,
+                vault_epoch,
+                parent,
+            ))?;
             let mut remote =
                 session.put_remote("snapshots", &snapshot_id, bytes, BTreeSet::new())?;
-            remote.format_version = Some(if legacy_v3 { 3 } else { 4 });
+            remote.format_version = Some(4);
             let commit = session.mutate(|c| {
                 ensure!(
                     c.vault_id == vault_id && c.epoch == vault_epoch,
