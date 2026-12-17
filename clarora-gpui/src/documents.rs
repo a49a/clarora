@@ -20,7 +20,7 @@ pub fn load_pdf_page(lib: &Library, path: &Path, page: u16, width: i32) -> Resul
     // GPUI's directly supplied RenderImage expects BGRA pixels. Decode before
     // publishing the page so layout never depends on a later file-image load.
     let mut pixels = image::open(rendered)?.into_rgba8();
-    for pixel in pixels.chunks_exact_mut(4) {
+    for pixel in pixels.as_chunks_mut::<4>().0 {
         pixel.swap(0, 2);
     }
     Ok(PdfPage {

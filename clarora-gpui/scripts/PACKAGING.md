@@ -4,7 +4,7 @@
 
 ## macOS
 
-需要 Rust 1.93.1、Xcode 命令行工具、Python 3，以及与目标架构匹配的媒体和语音运行库。先按 `macos-runtime.example.json` 创建配置，填写实际文件、库搜索路径、版本、来源和许可证；示例中的占位符不能直接用于构建。ASR 和 TTS 必须使用相同版本且启用 TTS 的 Sherpa／ONNX 运行库和对应头文件。
+需要 Rust 1.100.1、Xcode 命令行工具、Python 3，以及与目标架构匹配的媒体和语音运行库。先按 `macos-runtime.example.json` 创建配置，填写实际文件、库搜索路径、版本、来源和许可证；示例中的占位符不能直接用于构建。ASR 和 TTS 必须使用相同版本且启用 TTS 的 Sherpa／ONNX 运行库和对应头文件。
 
 在 `clarora-gpui/` 执行：
 
@@ -32,7 +32,7 @@ python3 scripts/verify-macos-package.py \
 
 ## Windows x64
 
-在 Windows 上准备 Rust 1.93.1 MSVC、Visual Studio 2022 C++ 工作负载、CMake、Python 3、7-Zip 和 Inno Setup 6。先运行环境检查；它只读取版本和 PATH，不安装软件，缺失项会给出安装提示并以非 0 退出：
+在 Windows 上准备 Rust 1.100.1 MSVC、Visual Studio 2022 C++ 工作负载、CMake、Python 3、7-Zip 和 Inno Setup 6。先运行环境检查；它只读取版本和 PATH，不安装软件，缺失项会给出安装提示并以非 0 退出：
 
 ```powershell
 ./scripts/check-windows-env.ps1 -Runtime -Installer

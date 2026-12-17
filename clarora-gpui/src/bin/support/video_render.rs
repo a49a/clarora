@@ -48,7 +48,9 @@ fn save(path: &Path, state: &Playback) -> Result<()> {
     let image = state.frame.as_ref().context("missing decoded frame")?;
     let mut bytes = image.as_bytes(0).context("missing frame bytes")?.to_vec();
     let nonopaque = bytes
-        .chunks_exact(4)
+        .as_chunks::<4>()
+        .0
+        .iter()
         .filter(|pixel| pixel[3] != 255)
         .count();
     ensure!(
@@ -59,7 +61,7 @@ fn save(path: &Path, state: &Playback) -> Result<()> {
         nonopaque,
         state.render_stats.pixel_format
     );
-    for pixel in bytes.chunks_exact_mut(4) {
+    for pixel in bytes.as_chunks_mut::<4>().0 {
         pixel.swap(0, 2);
     }
     image::save_buffer(
@@ -470,7 +472,9 @@ pub fn run(lib: &Library, results: &mut Vec<Value>) -> Result<()> {
             .context("导入视频无帧数据")?;
         ensure!(
             pixels
-                .chunks_exact(4)
+                .as_chunks::<4>()
+                .0
+                .iter()
                 .any(|pixel| pixel[..3].iter().any(|&channel| channel > 16)),
             "导入视频的首帧没有可见像素"
         );

@@ -150,7 +150,7 @@ fn finished_times(
 fn save_frame(path: &Path, state: &Playback) -> Result<()> {
     let frame = state.frame.as_ref().context("libmpv 没有实际解码帧")?;
     let mut bytes = frame.as_bytes(0).context("解码帧像素不存在")?.to_vec();
-    for pixel in bytes.chunks_exact_mut(4) {
+    for pixel in bytes.as_chunks_mut::<4>().0 {
         pixel.swap(0, 2);
     }
     let size = frame.size(0);

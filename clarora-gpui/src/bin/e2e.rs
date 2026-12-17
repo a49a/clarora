@@ -720,7 +720,7 @@ fn run_with_mode(output: &Path, results: &mut Vec<Value>, full: bool) -> Result<
     };
     let frame = state.frame.context("没有帧")?;
     let mut bytes = frame.as_bytes(0).context("帧内容不存在")?.to_vec();
-    for pixel in bytes.chunks_exact_mut(4) {
+    for pixel in bytes.as_chunks_mut::<4>().0 {
         pixel.swap(0, 2);
     }
     image::save_buffer(

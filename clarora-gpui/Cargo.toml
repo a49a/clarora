@@ -35,7 +35,6 @@ hex = "0.4"
 base64 = "0.22"
 quick-xml = { version = "0.38", features = ["serialize", "escape-html"] }
 zip = { version = "9", default-features = false, features = ["deflate"] }
-zstd = "0.13"
 keyring = { version = "3", features = ["apple-native", "windows-native"] }
 pdfium-render = "0.8"
 cpal = "0.16"

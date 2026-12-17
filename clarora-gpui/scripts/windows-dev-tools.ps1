@@ -1,5 +1,5 @@
 ﻿# Compiler detection and installation for the Windows developer launcher.
-$devRustVersion = '1.93.1'
+$devRustVersion = '1.100.1'
 $devRustTarget = 'x86_64-pc-windows-msvc'
 $devRustToolchain = "$devRustVersion-$devRustTarget"
 

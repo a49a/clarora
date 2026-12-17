@@ -87,11 +87,11 @@ Add-Check 'PowerShell 7+' ($psVersion.Major -ge 7) "$psVersion" `
 
 # Rust toolchain pinned by CI ------------------------------------------------
 
-$expectedRust = '1.93.1'
+$expectedRust = '1.100.1'
 $rustc = Get-CommandPath 'rustc.exe'
 if (-not $rustc) {
     Add-Check 'Rust toolchain' $false 'rustc.exe is not on PATH' `
-        "Install Rust 1.93.1 with rustup, then add the MSVC target and components."
+        "Install Rust 1.100.1 with rustup, then add the MSVC target and components."
 } else {
     $rustVersionText = (& $rustc --version 2>&1 | Out-String).Trim()
     $rustVersion = Get-VersionText $rustVersionText

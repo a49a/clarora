@@ -181,7 +181,7 @@ impl Reading {
                         pixels += u64::from(decoded.width()) * u64::from(decoded.height());
                         ensure!(pixels <= 16_000_000, "整篇图片尺寸过大");
                         let mut rgba = decoded.into_rgba8();
-                        for p in rgba.chunks_exact_mut(4) {
+                        for p in rgba.as_chunks_mut::<4>().0 {
                             p.swap(0, 2)
                         }
                         Ok(Arc::new(gpui::RenderImage::new(vec![image::Frame::new(
@@ -890,7 +890,9 @@ fn unicode(bytes: &[u8]) -> Result<String> {
         let little = bytes[0] == 0xff;
         String::from_utf16(
             &bytes[2..]
-                .chunks_exact(2)
+                .as_chunks::<2>()
+                .0
+                .iter()
                 .map(|b| {
                     if little {
                         u16::from_le_bytes([b[0], b[1]])
