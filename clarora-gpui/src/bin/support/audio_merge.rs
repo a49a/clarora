@@ -256,6 +256,37 @@ fn name_order(root: &Path, cases: &mut Vec<Value>) -> Result<()> {
         catalog.learning(&rows, &other),
         &["other-a".into(), "other-z".into()],
     );
+    let numeric_group = lib.practice("Numeric order")?;
+    for (key, name) in [
+        ("num-l25", "TOEFL26_L25"),
+        ("num-s11", "TOEFL26_S11"),
+        ("num-l5", "TOEFL26_L5"),
+        ("num-s7", "TOEFL26_S7"),
+        ("num-l8", "TOEFL26_L8"),
+    ] {
+        ordered_source(&lib, &numeric_group, key, name, "2026-04-01 00:00:00")?;
+    }
+    let numeric_expected = ["num-l5", "num-l8", "num-l25", "num-s7", "num-s11"]
+        .map(String::from)
+        .to_vec();
+    let rows = lib.list("listening_audios")?;
+    record_order(
+        cases,
+        "name-order: numeric runs sort naturally in the learning queue",
+        Catalog::load(&lib, &rows)?.learning(&rows, &numeric_group),
+        &numeric_expected,
+    );
+    let management = audio_library::State::default();
+    ensure!(
+        management.sort == 1,
+        "audio management default sort is not name A-Z"
+    );
+    record_order(
+        cases,
+        "name-order: management default view sorts names naturally",
+        management.visible(&rows, &numeric_group, ""),
+        &numeric_expected,
+    );
     let passed = cases[first_case..]
         .iter()
         .all(|case| case["passed"] == true);

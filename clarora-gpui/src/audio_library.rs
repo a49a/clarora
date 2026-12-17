@@ -5,7 +5,65 @@ use crate::{
 };
 use anyhow::{Context, Result, ensure};
 use chrono::NaiveDate;
-use std::{collections::BTreeSet, fs, path::Path};
+use std::{cmp::Ordering, collections::BTreeSet, fs, path::Path};
+
+/// Case-insensitive natural name order used by management and learning queues.
+/// Numeric runs compare by value, so `TOEFL26_L5` sorts before `TOEFL26_L25`.
+pub fn compare_audio_names(left: &str, right: &str) -> Ordering {
+    let left = left
+        .trim()
+        .chars()
+        .flat_map(char::to_lowercase)
+        .collect::<Vec<_>>();
+    let right = right
+        .trim()
+        .chars()
+        .flat_map(char::to_lowercase)
+        .collect::<Vec<_>>();
+    let (mut i, mut j) = (0, 0);
+    while i < left.len() && j < right.len() {
+        if left[i].is_ascii_digit() && right[j].is_ascii_digit() {
+            let left_start = i;
+            while i < left.len() && left[i].is_ascii_digit() {
+                i += 1;
+            }
+            let right_start = j;
+            while j < right.len() && right[j].is_ascii_digit() {
+                j += 1;
+            }
+            let left_digits = &left[left_start..i];
+            let right_digits = &right[right_start..j];
+            let left_sig = left_digits
+                .iter()
+                .position(|ch| *ch != '0')
+                .map_or(&left_digits[left_digits.len()..], |start| {
+                    &left_digits[start..]
+                });
+            let right_sig = right_digits
+                .iter()
+                .position(|ch| *ch != '0')
+                .map_or(&right_digits[right_digits.len()..], |start| {
+                    &right_digits[start..]
+                });
+            let order = left_sig
+                .len()
+                .cmp(&right_sig.len())
+                .then_with(|| left_sig.cmp(right_sig))
+                .then_with(|| left_digits.len().cmp(&right_digits.len()));
+            if order != Ordering::Equal {
+                return order;
+            }
+            continue;
+        }
+        let order = left[i].cmp(&right[j]);
+        if order != Ordering::Equal {
+            return order;
+        }
+        i += 1;
+        j += 1;
+    }
+    left.len().cmp(&right.len())
+}
 
 /// Suggest an unused local-date name without creating a practice group.
 pub fn default_practice_name(practices: &[Row], date: NaiveDate) -> String {
@@ -23,7 +81,6 @@ pub fn default_practice_name(practices: &[Row], date: NaiveDate) -> String {
     name
 }
 
-#[derive(Default)]
 pub struct State {
     pub selected: String,
     pub renaming: Option<RenameTarget>,
@@ -40,6 +97,27 @@ pub struct State {
     pub starred: BTreeSet<String>,
     pub merges: crate::audio_tools::Catalog,
     pub show_sources: bool,
+}
+
+impl Default for State {
+    fn default() -> Self {
+        Self {
+            selected: String::new(),
+            renaming: None,
+            filter: 0,
+            // Name order is the quiet default for a navigator; recency remains explicit.
+            sort: 1,
+            tool: String::new(),
+            batch: false,
+            pending_delete: Vec::new(),
+            preview: Vec::new(),
+            subtitle_count: 0,
+            subtitle_ids: BTreeSet::new(),
+            starred: BTreeSet::new(),
+            merges: crate::audio_tools::Catalog::default(),
+            show_sources: false,
+        }
+    }
 }
 
 pub struct RenameTarget {
@@ -125,9 +203,7 @@ impl State {
             .collect();
         rows.sort_by(|a, b| {
             let order = match self.sort {
-                1 => text(a, "name")
-                    .to_lowercase()
-                    .cmp(&text(b, "name").to_lowercase()),
+                1 => compare_audio_names(&text(a, "name"), &text(b, "name")),
                 2 => text(a, "created_at").cmp(&text(b, "created_at")),
                 _ => text(b, "created_at").cmp(&text(a, "created_at")),
             };

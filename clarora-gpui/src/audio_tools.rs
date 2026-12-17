@@ -103,12 +103,18 @@ impl Catalog {
             .filter(|r| text(r, "practice_id") == group && !self.hidden(&text(r, "id")))
             .collect::<Vec<_>>();
         // Learning order is independent of database return order and management filters.
-        rows.sort_by_cached_key(|r| {
-            (
-                self.source_count(&text(r, "id")) == 0,
-                text(r, "name").to_lowercase(),
-                text(r, "id"),
-            )
+        rows.sort_by(|left, right| {
+            let left_id = text(left, "id");
+            let right_id = text(right, "id");
+            (self.source_count(&left_id) == 0)
+                .cmp(&(self.source_count(&right_id) == 0))
+                .then_with(|| {
+                    crate::audio_library::compare_audio_names(
+                        &text(left, "name"),
+                        &text(right, "name"),
+                    )
+                })
+                .then_with(|| left_id.cmp(&right_id))
         });
         rows
     }
