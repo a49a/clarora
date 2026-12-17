@@ -68,7 +68,10 @@ pub(super) enum Action {
     SavedClips(Vec<clip_marks::Saved>),
     AudioRepeat(usize),
     AudioSentence(i8),
-    LibrarySelect { id: String, reveal: bool },
+    LibrarySelect {
+        id: String,
+        reveal: bool,
+    },
     LibraryRenameAudio(String),
     LibraryCommitRename,
     LibraryCancelRename,
@@ -91,6 +94,8 @@ pub(super) enum Action {
     ReplayCard,
     CardRevealText,
     CardPlayMode(clarora_gpui::flashcard_play_mode::FlashcardPlayMode),
+    CardCaptions,
+    CardPlayWord(usize),
     Next,
     Previous,
     Grade(String),
@@ -104,7 +109,9 @@ pub(super) enum Action {
     Composer,
     SaveEditedCard,
     CardNoteToggle,
+    CardNoteEdit,
     CardNoteSave,
+    CardNoteDelete,
     CardNoteCopy,
     CardAnnotationAdd,
     CardAnnotationFromSelection(String),
@@ -171,6 +178,7 @@ pub(super) enum Action {
     Clip,
     Chat,
     AssistantQuote(clarora_gpui::assistant::Reference),
+    AssistantQuoteContext(clarora_gpui::assistant::Reference),
     AssistantCurrent,
     AssistantRemove(usize),
     AssistantClearReferences,
@@ -180,7 +188,21 @@ pub(super) enum Action {
     AssistantWide,
     AssistantLegacy,
     AssistantCopy(String),
+    /// Kept for compatibility with existing action routing/tests; new
+    /// template buttons dispatch `AssistantTemplateApply` instead.
+    #[allow(dead_code)]
     AssistantPrompt(String),
+    AssistantTemplatesToggle,
+    AssistantTemplateApply(String),
+    AssistantTemplateStartNew,
+    AssistantTemplateStartEdit(String),
+    AssistantTemplateCancelEdit,
+    AssistantTemplateSave,
+    AssistantTemplateSetDefault(Option<String>),
+    AssistantTemplateMove(String, bool),
+    AssistantTemplateDelete(String),
+    AssistantTemplateRestoreDefaults,
+    AssistantTemplateInsertVar,
     SaveAnswer,
     ChatSession(String),
     ToggleReasoning,
@@ -230,6 +252,7 @@ pub(super) enum Action {
     TimerReset,
     StatsRange(u8),
     StatsDay(String),
+    StatsSection(u8),
     FocusStart(u64),
     FocusResume,
     FocusEmergency,
@@ -238,6 +261,8 @@ pub(super) enum Action {
     FocusDistraction,
     FocusReview(String, Option<u8>),
     FocusNoteToggle,
+    FocusNoteEdit(String),
+    FocusNoteEditCancel,
     FocusNoteSave,
     FocusNoteDelete(String),
     FocusNotePasteImage,
@@ -247,6 +272,8 @@ pub(super) enum Action {
     FocusNoteCopyImage(String),
     FocusNotesAll,
     Shortcuts,
+    SettingsTab(app_state::SettingsTab),
+    SettingsToggle(app_state::SettingsDisclosure),
     SaveAi,
     SaveAiProfile,
     ToggleSaveAiProfile(bool),
@@ -421,6 +448,8 @@ impl From<Action> for Command {
             Action::ReplayCard => Routed::Cards(cards::Command::ReplayCard),
             Action::CardRevealText => Routed::Cards(cards::Command::CardRevealText),
             Action::CardPlayMode(mode) => Routed::Cards(cards::Command::CardPlayMode(mode)),
+            Action::CardCaptions => Routed::Cards(cards::Command::CardCaptions),
+            Action::CardPlayWord(index) => Routed::Cards(cards::Command::CardPlayWord(index)),
             Action::Next => Routed::Cards(cards::Command::Next),
             Action::Previous => Routed::Cards(cards::Command::Previous),
             Action::Grade(v0) => Routed::Cards(cards::Command::Grade(v0)),
@@ -434,7 +463,9 @@ impl From<Action> for Command {
             Action::Composer => Routed::Cards(cards::Command::Composer),
             Action::SaveEditedCard => Routed::Cards(cards::Command::SaveEditedCard),
             Action::CardNoteToggle => Routed::Cards(cards::Command::CardNoteToggle),
+            Action::CardNoteEdit => Routed::Cards(cards::Command::CardNoteEdit),
             Action::CardNoteSave => Routed::Cards(cards::Command::CardNoteSave),
+            Action::CardNoteDelete => Routed::Cards(cards::Command::CardNoteDelete),
             Action::CardNoteCopy => Routed::Cards(cards::Command::CardNoteCopy),
             Action::CardAnnotationAdd => Routed::Cards(cards::Command::CardAnnotationAdd),
             Action::CardAnnotationFromSelection(v0) => {
@@ -510,6 +541,9 @@ impl From<Action> for Command {
             Action::Clip => Routed::Media(media::Command::Clip),
             Action::Chat => Routed::Assistant(assistant::Command::Chat),
             Action::AssistantQuote(v0) => Routed::Assistant(assistant::Command::AssistantQuote(v0)),
+            Action::AssistantQuoteContext(v0) => {
+                Routed::Assistant(assistant::Command::AssistantQuoteContext(v0))
+            }
             Action::AssistantCurrent => Routed::Assistant(assistant::Command::AssistantCurrent),
             Action::AssistantRemove(v0) => {
                 Routed::Assistant(assistant::Command::AssistantRemove(v0))
@@ -529,6 +563,39 @@ impl From<Action> for Command {
             Action::AssistantCopy(v0) => Routed::Assistant(assistant::Command::AssistantCopy(v0)),
             Action::AssistantPrompt(v0) => {
                 Routed::Assistant(assistant::Command::AssistantPrompt(v0))
+            }
+            Action::AssistantTemplatesToggle => {
+                Routed::Assistant(assistant::Command::AssistantTemplatesToggle)
+            }
+            Action::AssistantTemplateApply(v0) => {
+                Routed::Assistant(assistant::Command::AssistantTemplateApply(v0))
+            }
+            Action::AssistantTemplateStartNew => {
+                Routed::Assistant(assistant::Command::AssistantTemplateStartNew)
+            }
+            Action::AssistantTemplateStartEdit(v0) => {
+                Routed::Assistant(assistant::Command::AssistantTemplateStartEdit(v0))
+            }
+            Action::AssistantTemplateCancelEdit => {
+                Routed::Assistant(assistant::Command::AssistantTemplateCancelEdit)
+            }
+            Action::AssistantTemplateSave => {
+                Routed::Assistant(assistant::Command::AssistantTemplateSave)
+            }
+            Action::AssistantTemplateSetDefault(v0) => {
+                Routed::Assistant(assistant::Command::AssistantTemplateSetDefault(v0))
+            }
+            Action::AssistantTemplateMove(v0, v1) => {
+                Routed::Assistant(assistant::Command::AssistantTemplateMove(v0, v1))
+            }
+            Action::AssistantTemplateDelete(v0) => {
+                Routed::Assistant(assistant::Command::AssistantTemplateDelete(v0))
+            }
+            Action::AssistantTemplateRestoreDefaults => {
+                Routed::Assistant(assistant::Command::AssistantTemplateRestoreDefaults)
+            }
+            Action::AssistantTemplateInsertVar => {
+                Routed::Assistant(assistant::Command::AssistantTemplateInsertVar)
             }
             Action::SaveAnswer => Routed::Assistant(assistant::Command::SaveAnswer),
             Action::ChatSession(v0) => Routed::Assistant(assistant::Command::ChatSession(v0)),
@@ -593,6 +660,7 @@ impl From<Action> for Command {
             Action::TimerReset => Routed::Focus(focus::Command::TimerReset),
             Action::StatsRange(v0) => Routed::Shell(shell::Command::StatsRange(v0)),
             Action::StatsDay(v0) => Routed::Shell(shell::Command::StatsDay(v0)),
+            Action::StatsSection(v0) => Routed::Shell(shell::Command::StatsSection(v0)),
             Action::FocusStart(v0) => Routed::Focus(focus::Command::FocusStart(v0)),
             Action::FocusResume => Routed::Focus(focus::Command::FocusResume),
             Action::FocusEmergency => Routed::Focus(focus::Command::FocusEmergency),
@@ -603,6 +671,8 @@ impl From<Action> for Command {
                 Routed::Focus(focus::Command::FocusReview(id, fatigue))
             }
             Action::FocusNoteToggle => Routed::Focus(focus::Command::FocusNoteToggle),
+            Action::FocusNoteEdit(id) => Routed::Focus(focus::Command::FocusNoteEdit(id)),
+            Action::FocusNoteEditCancel => Routed::Focus(focus::Command::FocusNoteEditCancel),
             Action::FocusNoteSave => Routed::Focus(focus::Command::FocusNoteSave),
             Action::FocusNoteDelete(id) => Routed::Focus(focus::Command::FocusNoteDelete(id)),
             Action::FocusNotePasteImage => Routed::Focus(focus::Command::FocusNotePasteImage),
@@ -616,6 +686,10 @@ impl From<Action> for Command {
             }
             Action::FocusNotesAll => Routed::Shell(shell::Command::FocusNotesAll),
             Action::Shortcuts => Routed::Shell(shell::Command::Shortcuts),
+            Action::SettingsTab(tab) => Routed::Settings(settings::Command::SelectTab(tab)),
+            Action::SettingsToggle(disclosure) => {
+                Routed::Settings(settings::Command::ToggleDisclosure(disclosure))
+            }
             Action::SaveAi => Routed::Settings(settings::Command::SaveAi),
             Action::SaveTranscription => Routed::Settings(settings::Command::SaveTranscription),
             Action::SaveDailyLimit => Routed::Settings(settings::Command::SaveDailyLimit),

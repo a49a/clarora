@@ -28,9 +28,24 @@ pub(super) struct AudioClipReview {
     pub(super) index: usize,
     pub(super) started: Instant,
 }
-pub(super) struct FocusNoteDraftImage {
-    pub(super) image: clarora_gpui::focus_notes::PreparedImage,
-    pub(super) thumb: Option<std::sync::Arc<RenderImage>>,
+pub(super) enum FocusNoteDraftImage {
+    /// A newly prepared image that will be written when the note is saved.
+    New {
+        image: clarora_gpui::focus_notes::PreparedImage,
+        thumb: Option<std::sync::Arc<RenderImage>>,
+    },
+    /// An already stored image retained while editing an existing note.
+    Stored {
+        stored: String,
+        thumb: Option<std::sync::Arc<RenderImage>>,
+    },
+}
+impl FocusNoteDraftImage {
+    pub(super) fn thumb(&self) -> Option<std::sync::Arc<RenderImage>> {
+        match self {
+            Self::New { thumb, .. } | Self::Stored { thumb, .. } => thumb.clone(),
+        }
+    }
 }
 pub(super) struct FocusNotePreview {
     /// Library-relative path, kept so the preview can copy the image.
@@ -61,6 +76,13 @@ pub(super) struct CardNotesState {
     pub(super) adding_annotation: bool,
     /// Saves the note on Cmd/Ctrl+Enter while its input owns focus.
     pub(super) subscription: Option<Subscription>,
+    /// Painted window-space bounds of the notes panel, used to scroll the
+    /// editor into view when an edit is requested from the card.
+    pub(super) panel_bounds: std::rc::Rc<std::cell::RefCell<Option<Bounds<Pixels>>>>,
+    /// Pending scroll to reveal the notes panel: `Some(align_bottom)`.
+    pub(super) scroll_request: Option<bool>,
+    /// The panel was laid out once since the request; its bounds are fresh.
+    pub(super) scroll_armed: bool,
 }
 impl CardNotesState {
     /// A card counts once for its whole-card note plus every phrase annotation.
@@ -609,6 +631,9 @@ pub(super) struct CardPlaybackState {
     pub(super) progress: clarora_gpui::flashcard_play_mode::FlashcardProgress,
     pub(super) repeat_pending: bool,
     pub(super) repeat_armed: bool,
+    /// Optional click-to-play start inside the card media; None replays the
+    /// whole saved clip range from `card.start`.
+    pub(super) repeat_start: Option<f64>,
 }
 impl CardPlaybackState {
     pub(super) fn begin(
@@ -621,6 +646,39 @@ impl CardPlaybackState {
         self.progress = clarora_gpui::flashcard_play_mode::FlashcardProgress::start();
         self.repeat_pending = mode.repeats();
         self.repeat_armed = false;
+        self.repeat_start = None;
+    }
+    /// Prepare a click-to-play seek without discarding a visible BlindThenReveal
+    /// phase. Only Loop keeps repeating from the clicked position.
+    pub(super) fn prepare_seek(
+        &mut self,
+        target: &str,
+        mode: clarora_gpui::flashcard_play_mode::FlashcardPlayMode,
+        position: f64,
+    ) {
+        if self.target != target {
+            self.begin(target.to_string(), mode);
+        } else {
+            self.mode = mode;
+        }
+        match mode {
+            clarora_gpui::flashcard_play_mode::FlashcardPlayMode::Loop => {
+                self.repeat_pending = true;
+                self.repeat_armed = false;
+                self.repeat_start = Some(position);
+            }
+            clarora_gpui::flashcard_play_mode::FlashcardPlayMode::BlindThenReveal { .. } => {
+                self.repeat_pending = false;
+                self.repeat_armed = true;
+                self.repeat_start = None;
+            }
+            clarora_gpui::flashcard_play_mode::FlashcardPlayMode::Once
+            | clarora_gpui::flashcard_play_mode::FlashcardPlayMode::ChineseFirst => {
+                self.repeat_pending = false;
+                self.repeat_armed = false;
+                self.repeat_start = None;
+            }
+        }
     }
     pub(super) fn clear(&mut self) {
         *self = Self::default();
@@ -735,7 +793,7 @@ impl PlaybackState {
         self.preloaded_after = Some(self.preloader.snapshot().load_revision);
         self.preloader.open_range(path, start, end, true);
     }
-    pub(super) fn play_preloaded(&mut self, owner: PlaybackOwner, path: PathBuf) {
+    pub(super) fn play_preloaded(&mut self, owner: PlaybackOwner, path: PathBuf, paused: bool) {
         self.activate(owner, path, PlaybackMode::Normal);
         std::mem::swap(&mut self.player, &mut self.preloader);
         self.load_after = self.preloaded_after.take();
@@ -743,7 +801,7 @@ impl PlaybackState {
         self.preloader.set("pause", "yes");
         self.player.set("volume", self.volume);
         self.player.set("speed", self.rate);
-        self.player.set("pause", "no");
+        self.player.set("pause", if paused { "yes" } else { "no" });
     }
     pub(super) fn release(&mut self) {
         self.player.clear_sentence_repeat();
@@ -778,6 +836,9 @@ impl PlaybackState {
 pub(super) struct TasksState {
     pub(super) foreground: task_runtime::Lane<TaskUpdate, Outcome>,
     pub(super) cloud: task_runtime::Lane<TaskUpdate, Outcome>,
+    /// Learning Skill extraction runs in its own lane so studying stays usable.
+    pub(super) learning_skill: task_runtime::Lane<(), Outcome>,
+    pub(super) skill_notice: Option<TaskNotice>,
     pub(super) chat_request: Option<clarora_gpui::chat_store::Request>,
     pub(super) models: model_controller::State,
     pub(super) audio_subtitles: audio_subtitles_controller::State,
@@ -802,6 +863,8 @@ impl TasksState {
         Self {
             foreground: Default::default(),
             cloud: Default::default(),
+            learning_skill: Default::default(),
+            skill_notice: None,
             chat_request: None,
             models: Default::default(),
             audio_subtitles: Default::default(),
@@ -824,7 +887,58 @@ impl TasksState {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum SettingsTab {
+    General,
+    Ai,
+    Transcription,
+    Backup,
+    System,
+}
+
+impl SettingsTab {
+    pub(super) const ALL: [Self; 5] = [
+        Self::General,
+        Self::Ai,
+        Self::Transcription,
+        Self::Backup,
+        Self::System,
+    ];
+
+    pub(super) fn key(self) -> &'static str {
+        match self {
+            Self::General => "general",
+            Self::Ai => "ai",
+            Self::Transcription => "transcription",
+            Self::Backup => "backup",
+            Self::System => "system",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum SettingsDisclosure {
+    TranscriptionAdvanced,
+    TranscriptionHelp,
+    StorageForm,
+    CloudRetention,
+    BackupProtocol,
+    RuntimeDetails,
+}
+
 pub(super) struct SettingsState {
+    /// In-page settings section; view-only state and never persisted.
+    pub(super) active_tab: SettingsTab,
+    /// `None` follows the saved transcription configuration's default state.
+    pub(super) transcription_advanced_open: Option<bool>,
+    pub(super) transcription_help_open: bool,
+    /// `None` expands the connection form only while no storage profile exists.
+    pub(super) storage_form_open: Option<bool>,
+    /// `None` expands retention while a cleanup preview exists.
+    pub(super) cloud_retention_open: Option<bool>,
+    pub(super) backup_protocol_open: bool,
+    /// `None` expands runtime details while any required component is missing.
+    pub(super) runtime_details_open: Option<bool>,
     pub(super) secure_credentials: bool,
     /// Cached translation target so rendering never reads SQLite per frame.
     pub(super) target_lang: clarora_gpui::language::TargetLang,
@@ -845,9 +959,16 @@ pub(super) struct SettingsState {
 impl SettingsState {
     pub(super) fn new(lib: &Library) -> Self {
         Self {
+            active_tab: SettingsTab::General,
+            transcription_advanced_open: None,
+            transcription_help_open: false,
+            storage_form_open: None,
+            cloud_retention_open: None,
+            backup_protocol_open: false,
+            runtime_details_open: None,
             secure_credentials: credentials::secure_mode(lib).unwrap_or(false),
             target_lang: clarora_gpui::language::TargetLang::from_library(lib),
-            runtime: clarora_gpui::runtime::inspect(),
+            runtime: clarora_gpui::runtime::Report::default(),
             backup_scope: match lib.setting("backup_scope_v1").ok().as_deref() {
                 Some("full") => clarora_gpui::backup::BackupScope::Full,
                 _ => clarora_gpui::backup::BackupScope::Light,
@@ -865,6 +986,7 @@ impl Drop for TasksState {
     fn drop(&mut self) {
         self.foreground.cancel();
         self.cloud.cancel();
+        self.learning_skill.cancel();
         if let Some(job) = &self.video_job {
             job.cancel.store(true, Ordering::SeqCst);
         }
@@ -912,6 +1034,8 @@ pub(super) struct StatsState {
     pub(super) calendar_days: u8,
     /// Selected continuous focus block as `(study day, start_ms, end_ms)`.
     pub(super) focus_block: Option<(String, u64, u64)>,
+    /// Collapsible secondary sections: heatmap, speaking, audio ranking, daily detail.
+    pub(super) sections: [bool; 4],
 }
 impl Default for StatsState {
     fn default() -> Self {
@@ -921,6 +1045,7 @@ impl Default for StatsState {
             hour: None,
             calendar_days: 7,
             focus_block: None,
+            sections: [false; 4],
         }
     }
 }

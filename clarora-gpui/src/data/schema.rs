@@ -249,6 +249,7 @@ pub(crate) fn table_spec(name: &str) -> Option<&'static TableSpec> {
 pub(crate) const PREFERENCES: &[&str] = &[
     "translation_target_lang",
     "video_captions_enabled",
+    "flashcard_captions_enabled",
     "video_subtitle_size",
     "video_repeat_tail_ms",
     "subtitle_font_size",
@@ -268,6 +269,7 @@ pub(crate) const PREFERENCES: &[&str] = &[
     "last_video_position",
     "pdf_current",
     "video_progress_v1",
+    "assistant_prompt_templates_v1",
 ];
 
 /// Portable-backup settings that stay device-local for revision sync: playback

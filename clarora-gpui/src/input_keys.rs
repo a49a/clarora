@@ -36,6 +36,7 @@ pub(crate) enum InputKey {
     SpeakingAnswerDraft,
     SpeakingTargetWords,
     FocusNote,
+    FocusNoteEdit,
     TtsText,
     TtsName,
     BaseUrl,
@@ -67,10 +68,12 @@ pub(crate) enum InputKey {
     SkillBody,
     SkillExamples,
     SkillPatterns,
+    TemplateName,
+    TemplateBody,
 }
 
 impl InputKey {
-    const ALL: [Self; 56] = [
+    const ALL: [Self; 59] = [
         Self::Search,
         Self::LibrarySearch,
         Self::LibraryGroups,
@@ -96,6 +99,7 @@ impl InputKey {
         Self::SpeakingAnswerDraft,
         Self::SpeakingTargetWords,
         Self::FocusNote,
+        Self::FocusNoteEdit,
         Self::TtsText,
         Self::TtsName,
         Self::BaseUrl,
@@ -127,6 +131,8 @@ impl InputKey {
         Self::SkillBody,
         Self::SkillExamples,
         Self::SkillPatterns,
+        Self::TemplateName,
+        Self::TemplateBody,
     ];
 
     /// Exhaustive spec mapping: adding a new `InputKey` variant fails to compile
@@ -266,6 +272,14 @@ impl InputKey {
                 true,
                 false,
             ),
+            Self::FocusNoteEdit => (
+                ui.text(
+                    "修改这条想法的内容…",
+                    "Edita el contenido de esta idea…",
+                ),
+                true,
+                false,
+            ),
             Self::TtsText => (
                 ui.text(
                     "输入要合成的中文或英文（最多 10,000 字）",
@@ -390,6 +404,22 @@ impl InputKey {
                 true,
                 false,
             ),
+            Self::TemplateName => (
+                ui.text(
+                    "例如：词根 + 例句",
+                    "Por ejemplo: raíces y ejemplos",
+                ),
+                false,
+                false,
+            ),
+            Self::TemplateBody => (
+                ui.text(
+                    "输入提问内容，可用 {selection} 代表选中词句",
+                    "Escribe la pregunta; puedes usar {selection} para el texto elegido",
+                ),
+                true,
+                false,
+            ),
         }
     }
 }
@@ -420,7 +450,7 @@ impl AppInputs {
                             input.rows(3).soft_wrap(true)
                         } else if key == InputKey::AudioNote {
                             input.rows(5)
-                        } else if key == InputKey::CardNote {
+                        } else if matches!(key, InputKey::CardNote | InputKey::TemplateBody) {
                             input.rows(4).soft_wrap(true)
                         } else {
                             input.rows(3)

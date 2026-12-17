@@ -3,6 +3,7 @@ use super::*;
 
 impl Render for AppView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let _ = self.flush_card_notes_scroll(window, cx);
         #[cfg(debug_assertions)]
         self.capture_chatgpt_settings_layouts(window, cx);
         let mut images = Vec::new();
@@ -26,7 +27,8 @@ impl Render for AppView {
         images.extend(
             self.focus_note_images
                 .iter()
-                .filter_map(|draft| draft.thumb.clone()),
+                .chain(self.focus_note_edit_images.iter())
+                .filter_map(|draft| draft.thumb()),
         );
         images.extend(
             self.focus_note_preview
@@ -358,19 +360,7 @@ impl AppView {
                 ));
             }
         } else if assistant_mounted {
-            root = root
-                .key_context("VideoFullscreen")
-                .track_focus(&self.focus)
-                .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
-                    if event.keystroke.key == "escape" {
-                        if this.assistant_open {
-                            this.handle(Action::Assistant, window, cx);
-                        } else {
-                            this.leave_video_fullscreen(window, cx);
-                        }
-                        cx.stop_propagation();
-                    }
-                }));
+            root = root.key_context("VideoFullscreen").track_focus(&self.focus);
             if let Some(panel) = assistant {
                 if self.assistant_open && assistant_progress >= 1. {
                     // At rest the assistant replaces the video, exactly as the
@@ -394,6 +384,26 @@ impl AppView {
         } else {
             root = root.child(self.fullscreen_video(window, cx));
         }
+        let handle_video_escape = assistant_mounted && !assistant_embedded;
+        root = root.on_key_down(cx.listener(move |this, event: &KeyDownEvent, window, cx| {
+            if event.keystroke.key != "escape" {
+                return;
+            }
+            if this.focus_note_preview.is_some() {
+                this.handle(Action::FocusNotePreviewClose, window, cx);
+                cx.stop_propagation();
+            } else if this.focus_note_open && this.focus_note_editing.is_some() {
+                this.handle(Action::FocusNoteEditCancel, window, cx);
+                cx.stop_propagation();
+            } else if handle_video_escape {
+                if this.assistant_open {
+                    this.handle(Action::Assistant, window, cx);
+                } else {
+                    this.leave_video_fullscreen(window, cx);
+                }
+                cx.stop_propagation();
+            }
+        }));
         root.when(self.focus_note_open, |view| {
             view.child(self.focus_note_overlay(window, cx))
         })
@@ -770,6 +780,9 @@ impl AppView {
         }))
         .on_action(cx.listener(|this, _: &DownloadLocalModel, window, cx| {
             if this.page == "settings" {
+                // Surface the download progress even when the shortcut was
+                // pressed from another settings section.
+                this.settings.active_tab = crate::app_state::SettingsTab::Transcription;
                 this.handle(
                     Action::Models(this.value(crate::InputKey::LocalModel, cx)),
                     window,
@@ -931,6 +944,15 @@ impl AppView {
         }
         if self.focus_note_preview.is_some() && event.keystroke.key == "escape" {
             self.handle(Action::FocusNotePreviewClose, window, cx);
+            cx.stop_propagation();
+            return;
+        }
+        if self.focus_note_open
+            && self.focus_note_editing.is_some()
+            && event.keystroke.key == "escape"
+            && !window.has_active_dialog(cx)
+        {
+            self.handle(Action::FocusNoteEditCancel, window, cx);
             cx.stop_propagation();
             return;
         }

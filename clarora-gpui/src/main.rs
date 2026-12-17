@@ -91,7 +91,7 @@ use gpui_component::{
     button::*,
     dialog::DialogButtonProps,
     input::{Input, InputEvent, InputState, Textarea, TextareaState},
-    menu::{DropdownMenu, PopupMenuItem},
+    menu::{ContextMenuExt, DropdownMenu, PopupMenuItem},
     popover::Popover,
     progress::Progress,
     scroll::Scrollbar,
@@ -223,6 +223,7 @@ struct AppView {
     media: app_state::PlaybackState,
     card_playback: app_state::CardPlaybackState,
     card_play_mode: clarora_gpui::flashcard_play_mode::FlashcardPlayMode,
+    card_captions_enabled: bool,
     position_checkpoint: Instant,
     video: app_state::VideoState,
     video_progress: video_progress::Progress,
@@ -279,6 +280,8 @@ struct AppView {
     stats: app_state::StatsState,
     focus_notes: Vec<focus_notes::Note>,
     focus_note_images: Vec<app_state::FocusNoteDraftImage>,
+    focus_note_edit_images: Vec<app_state::FocusNoteDraftImage>,
+    focus_note_editing: Option<String>,
     focus_note_thumbs:
         std::cell::RefCell<std::collections::BTreeMap<String, Option<std::sync::Arc<RenderImage>>>>,
     focus_note_preview: Option<app_state::FocusNotePreview>,
@@ -355,6 +358,14 @@ impl AppView {
                 ),
             };
         let focus_notes = focus_notes::list(&lib, 100).unwrap_or_default();
+        let (assistant_templates, assistant_templates_warning) =
+            match clarora_gpui::prompt_templates::load(&lib) {
+                Ok(store) => (store, false),
+                Err(_) => (
+                    clarora_gpui::prompt_templates::TemplateStore::default(),
+                    true,
+                ),
+            };
         let learning_skills = learning_skill_ui::State::new(&lib);
         let video_progress = video_progress::Progress::load(&lib);
         let card_filter = lib
@@ -376,6 +387,10 @@ impl AppView {
             .ok()
             .map(|value| clarora_gpui::flashcard_play_mode::FlashcardPlayMode::parse(&value))
             .unwrap_or_default();
+        let card_captions_enabled = lib
+            .setting("flashcard_captions_enabled")
+            .map(|value| value != "false")
+            .unwrap_or(true);
         let mut this = Self {
             #[cfg(debug_assertions)]
             diagnostic: None,
@@ -392,6 +407,7 @@ impl AppView {
             media: app_state::PlaybackState::new(),
             card_playback: Default::default(),
             card_play_mode,
+            card_captions_enabled,
             position_checkpoint: Instant::now(),
             video: app_state::VideoState::new(&lib, cx),
             video_progress,
@@ -455,6 +471,8 @@ impl AppView {
             stats: app_state::StatsState::default(),
             focus_notes,
             focus_note_images: Vec::new(),
+            focus_note_edit_images: Vec::new(),
+            focus_note_editing: None,
             focus_note_thumbs: Default::default(),
             focus_note_preview: None,
             focus_note_open: false,
@@ -475,6 +493,13 @@ impl AppView {
             floating_window_generation: 0,
             floating_window_opening: false,
         };
+        this.assistant.templates = assistant_templates;
+        if assistant_templates_warning {
+            this.report_status(
+                FeedbackKind::Info,
+                "未读取自定义提问模板，已临时使用默认模板".into(),
+            );
+        }
         if let Some(warning) = timer_warning {
             this.report_status(FeedbackKind::Error, warning);
         }
@@ -775,32 +800,30 @@ impl AppView {
             }
         })
         .detach();
-        {
+        for key in [crate::InputKey::FocusNote, crate::InputKey::FocusNoteEdit] {
             let mut last_non_empty = false;
             let mut last_over_limit = false;
             let mut last_notify: Option<Instant> = None;
-            cx.subscribe(
-                this.inputs.textarea(crate::InputKey::FocusNote),
-                move |this, input, event, cx| {
-                    if matches!(event, InputEvent::Change) {
+            cx.subscribe(this.inputs.textarea(key), move |this, input, event, cx| {
+                if matches!(event, InputEvent::Change) {
+                    if key == crate::InputKey::FocusNote {
                         this.focus_note_close_saved = None;
-                        let value = input.read(cx).value();
-                        let non_empty = !value.trim().is_empty();
-                        let over_limit = value.chars().count() > focus_notes::MAX_CHARS;
-                        let state_flipped =
-                            non_empty != last_non_empty || over_limit != last_over_limit;
-                        if state_flipped
-                            || last_notify
-                                .is_none_or(|at| at.elapsed() >= Duration::from_millis(180))
-                        {
-                            last_non_empty = non_empty;
-                            last_over_limit = over_limit;
-                            last_notify = Some(Instant::now());
-                            cx.notify();
-                        }
                     }
-                },
-            )
+                    let value = input.read(cx).value();
+                    let non_empty = !value.trim().is_empty();
+                    let over_limit = value.chars().count() > focus_notes::MAX_CHARS;
+                    let state_flipped =
+                        non_empty != last_non_empty || over_limit != last_over_limit;
+                    if state_flipped
+                        || last_notify.is_none_or(|at| at.elapsed() >= Duration::from_millis(180))
+                    {
+                        last_non_empty = non_empty;
+                        last_over_limit = over_limit;
+                        last_notify = Some(Instant::now());
+                        cx.notify();
+                    }
+                }
+            })
             .detach();
         }
         for key in [InputKey::SpeakingAnswerDraft, InputKey::SpeakingTargetWords] {
@@ -1199,6 +1222,14 @@ impl AppView {
         self.cards.get(self.index).cloned()
     }
     fn play_card(&mut self) {
+        self.play_card_with_autoplay(false);
+    }
+    /// Manual Play/Replay is an explicit hint and must start the clip even in
+    /// ChineseFirst while the answer is still hidden.
+    pub(crate) fn play_card_manual(&mut self) {
+        self.play_card_with_autoplay(true);
+    }
+    fn play_card_with_autoplay(&mut self, force_play: bool) {
         if self.defer_card_play() {
             return;
         }
@@ -1206,6 +1237,12 @@ impl AppView {
         self.media.player.set("speed", self.media.rate);
         self.media.player.set("pause", "yes");
         if let Some(card) = self.current_card().filter(|card| !card.media.is_empty()) {
+            // ChineseFirst hides the English first: entering/advancing must not
+            // auto-play the clip and spoil the answer. Manual play still works.
+            let autoplay = force_play
+                || !(self.card_play_mode.is_chinese_first()
+                    && !self.revealed
+                    && !card.back.trim().is_empty());
             self.card_playback.begin(
                 clarora_gpui::flashcard_play_mode::target_key(&card.kind, &card.id),
                 self.card_play_mode,
@@ -1216,14 +1253,14 @@ impl AppView {
             };
             let path = PathBuf::from(card.media);
             if self.media.preloaded_index == Some(self.index) {
-                self.media.play_preloaded(owner, path);
+                self.media.play_preloaded(owner, path, !autoplay);
             } else {
                 self.media.open(
                     owner,
                     path,
                     card.start,
                     card.end,
-                    false,
+                    !autoplay,
                     PlaybackMode::Normal,
                 );
             }
@@ -1330,7 +1367,7 @@ impl AppView {
             let mut added = 0;
             let mut issues = Vec::new();
             for path in &paths {
-                if self.focus_note_images.len() >= focus_notes::MAX_IMAGES {
+                if self.focus_note_editor_images().len() >= focus_notes::MAX_IMAGES {
                     issues.push("最多附加 4 张图片".to_string());
                     break;
                 }
@@ -1675,7 +1712,16 @@ impl AppView {
             "flashcard" | "discover" => self
                 .current_card()
                 .filter(|_| self.cards_ready())
-                .map(|c| format!("{}\n{}", c.front, c.back))
+                .map(|c| {
+                    if self.card_play_mode.is_chinese_first()
+                        && !self.revealed
+                        && !c.back.trim().is_empty()
+                    {
+                        c.back.trim().to_string()
+                    } else {
+                        format!("{}\n{}", c.front, c.back)
+                    }
+                })
                 .unwrap_or_default(),
             "listening" if self.audio.blind.enabled => {
                 self.audio.blind.reference_for(self.audio.blind_chinese)
@@ -1746,6 +1792,7 @@ impl AppView {
                         | Action::AudioBlindRevealCue(..)
                         | Action::AudioBlindHide
                         | Action::CardNoteToggle
+                        | Action::CardNoteEdit
                 ) {
                     cx.stop_propagation();
                 }
@@ -2164,6 +2211,19 @@ fn main() -> Result<()> {
             .context("找不到本机数据目录")?
             .join("Clarora-GPUI"),
     };
+    #[cfg(not(windows))]
+    let _instance = if cfg!(debug_assertions) && startup.diagnostic.is_some() {
+        None
+    } else {
+        match acquire_single_instance(&root) {
+            Ok(Some(guard)) => Some(guard),
+            Ok(None) => return Ok(()),
+            Err(error) => {
+                report_startup_error(&error);
+                return Err(error);
+            }
+        }
+    };
     #[cfg(debug_assertions)]
     let library = if let Some(launch) = &startup.diagnostic {
         launch.prepare()?
@@ -2223,8 +2283,8 @@ fn main() -> Result<()> {
                 KeyBinding::new("ctrl-b", ToggleNavigation, None),
                 KeyBinding::new("cmd-j", ToggleAssistant, None),
                 KeyBinding::new("ctrl-j", ToggleAssistant, None),
-                KeyBinding::new("cmd-shift-l", QuoteSelectedText, None),
-                KeyBinding::new("ctrl-shift-l", QuoteSelectedText, None),
+                KeyBinding::new("cmd-shift-u", QuoteSelectedText, None),
+                KeyBinding::new("ctrl-shift-u", QuoteSelectedText, None),
                 KeyBinding::new("cmd-shift-i", ToggleFloatingWindow, None),
                 KeyBinding::new("ctrl-shift-i", ToggleFloatingWindow, None),
                 KeyBinding::new("cmd-enter", AskAi, Some("Clarora && !Input")),
@@ -2375,6 +2435,55 @@ fn main() -> Result<()> {
             .detach();
         });
     Ok(())
+}
+
+#[cfg(not(windows))]
+struct SingleInstance {
+    _file: std::fs::File,
+}
+
+#[cfg(not(windows))]
+fn acquire_single_instance(root: &Path) -> Result<Option<SingleInstance>> {
+    use fs2::FileExt;
+    fs::create_dir_all(root)?;
+    let path = root.join(".instance.lock");
+    let file = fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .read(true)
+        .write(true)
+        .open(&path)
+        .with_context(|| format!("无法打开单实例锁 {}", path.display()))?;
+    match file.try_lock_exclusive() {
+        Ok(()) => Ok(Some(SingleInstance { _file: file })),
+        Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+            #[cfg(target_os = "macos")]
+            activate_existing_app();
+            Ok(None)
+        }
+        Err(error) => Err(error).with_context(|| format!("无法锁定 {}", path.display())),
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn activate_existing_app() {
+    use std::process::{Command, Stdio};
+    let Ok(exe) = std::env::current_exe() else {
+        return;
+    };
+    let Some(bundle) = exe.ancestors().find(|path| {
+        path.extension()
+            .and_then(|extension| extension.to_str())
+            .is_some_and(|extension| extension.eq_ignore_ascii_case("app"))
+    }) else {
+        return;
+    };
+    let _ = Command::new("/usr/bin/open")
+        .arg(bundle)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
 }
 
 #[cfg(windows)]

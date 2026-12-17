@@ -108,11 +108,23 @@ impl AppView {
         let draft = self.value(crate::InputKey::Question, cx);
         self.chat.observe_draft(&draft);
         let update = self.chat.poll();
+        let mut changed = update.changed;
         if let Some(draft) = update.draft {
             self.set(crate::InputKey::Question, draft, window, cx);
+            changed = true;
         }
         for error in update.errors {
             self.report_status(FeedbackKind::Error, error);
+        }
+        if self.assistant.pending_auto_template.is_some()
+            && !self.chat.is_loading()
+            && self.chat.context == self.chat_context_key(cx)
+            && let Some(rendered) = self.assistant.pending_auto_template.take()
+        {
+            if let Some(notice) = self.apply_rendered_default_template(rendered, window, cx) {
+                self.report_status(FeedbackKind::Info, notice);
+            }
+            changed = true;
         }
         if self.assistant.enabled
             && !self.chat.running
@@ -127,6 +139,7 @@ impl AppView {
             }) {
                 if self.value(crate::InputKey::Question, cx) == *question {
                     self.set(crate::InputKey::Question, String::new(), window, cx);
+                    self.assistant.auto_applied_template = None;
                 }
                 if self.assistant.references == *references {
                     self.assistant.references.clear();
@@ -143,7 +156,7 @@ impl AppView {
                 self.assistant.pending = None;
             }
         }
-        update.changed
+        changed
     }
     pub(super) fn prepare_close(&mut self, cx: &mut Context<Self>) -> bool {
         if self.focus_mode.active() {
@@ -165,7 +178,10 @@ impl AppView {
             let images: Vec<_> = self
                 .focus_note_images
                 .iter()
-                .map(|draft| draft.image.clone())
+                .filter_map(|draft| match draft {
+                    app_state::FocusNoteDraftImage::New { image, .. } => Some(image.clone()),
+                    app_state::FocusNoteDraftImage::Stored { .. } => None,
+                })
                 .collect();
             match focus_notes::save_with_images(&self.lib, note, &images, focus_timer::now_ms()) {
                 Ok(saved) => {
@@ -178,6 +194,44 @@ impl AppView {
                     self.report_status(
                         FeedbackKind::Error,
                         format!("想法尚未保存，窗口保持打开：{error:#}"),
+                    );
+                    cx.notify();
+                    return false;
+                }
+            }
+        }
+        if let Some(id) = self.focus_note_editing.clone() {
+            let body = self.value(crate::InputKey::FocusNoteEdit, cx);
+            let keep_images: Vec<String> = self
+                .focus_note_edit_images
+                .iter()
+                .filter_map(|draft| match draft {
+                    app_state::FocusNoteDraftImage::Stored { stored, .. } => Some(stored.clone()),
+                    app_state::FocusNoteDraftImage::New { .. } => None,
+                })
+                .collect();
+            let new_images: Vec<_> = self
+                .focus_note_edit_images
+                .iter()
+                .filter_map(|draft| match draft {
+                    app_state::FocusNoteDraftImage::New { image, .. } => Some(image.clone()),
+                    app_state::FocusNoteDraftImage::Stored { .. } => None,
+                })
+                .collect();
+            match focus_notes::update_with_images(&self.lib, &id, &body, &keep_images, &new_images)
+            {
+                Ok(saved) => {
+                    if let Some(slot) = self.focus_notes.iter_mut().find(|note| note.id == id) {
+                        *slot = saved;
+                    }
+                    self.focus_note_editing = None;
+                    self.focus_note_edit_images.clear();
+                    self.focus_note_thumbs.borrow_mut().clear();
+                }
+                Err(error) => {
+                    self.report_status(
+                        FeedbackKind::Error,
+                        format!("想法修改尚未保存，窗口保持打开：{error:#}"),
                     );
                     cx.notify();
                     return false;
