@@ -224,24 +224,32 @@ pub(crate) fn prepare(out: &Path) -> Result<Library> {
     )?;
     clarora_gpui::study_plan::store::save_plan(&lib, &plan)?;
     let now = clarora_gpui::focus_timer::now_ms() as i64;
+    let today_label = clarora_gpui::data::current_study_date()
+        .format("%Y-%m-%d")
+        .to_string();
+    let today_start = clarora_gpui::focus_periods::day_bounds(&today_label)
+        .map(|(start, _)| start)
+        .unwrap_or(0);
     let mut db = lib.db()?;
     let tx = db.transaction()?;
-    tx.execute(
-        "INSERT INTO focus_sessions(id,ended_ms,goal_ms,actual_ms,distractions,review_pending) VALUES('ui-smoke-round',?,?,?,0,0)",
-        rusqlite::params![now - 10 * 60_000, 25 * 60_000, 20 * 60_000],
-    )?;
-    tx.execute(
-        "INSERT INTO focus_segments(id,round_id,kind,started_ms,ended_ms,checkpoint_ms) VALUES('ui-smoke-focus','ui-smoke-round','focus',?,?,?)",
-        rusqlite::params![now - 30 * 60_000, now - 10 * 60_000, now - 10 * 60_000],
-    )?;
-    tx.execute(
-        "INSERT INTO focus_segments(id,round_id,kind,started_ms,ended_ms,checkpoint_ms) VALUES('ui-smoke-pause','ui-smoke-round','pause',?,?,?)",
-        rusqlite::params![now - 20 * 60_000, now - 15 * 60_000, now - 15 * 60_000],
-    )?;
-    tx.execute(
-        "INSERT INTO focus_sessions(id,ended_ms,goal_ms,actual_ms,distractions,review_pending) VALUES('ui-smoke-legacy-round',?,?,?,0,0)",
-        rusqlite::params![now - 60 * 60_000, 25 * 60_000, 12 * 60_000],
-    )?;
+    if now as u64 >= today_start.saturating_add(30 * 60_000) {
+        tx.execute(
+            "INSERT INTO focus_sessions(id,ended_ms,goal_ms,actual_ms,distractions,review_pending) VALUES('ui-smoke-round',?,?,?,0,0)",
+            rusqlite::params![now - 10 * 60_000, 25 * 60_000, 20 * 60_000],
+        )?;
+        tx.execute(
+            "INSERT INTO focus_segments(id,round_id,kind,started_ms,ended_ms,checkpoint_ms) VALUES('ui-smoke-focus','ui-smoke-round','focus',?,?,?)",
+            rusqlite::params![now - 30 * 60_000, now - 10 * 60_000, now - 10 * 60_000],
+        )?;
+        tx.execute(
+            "INSERT INTO focus_segments(id,round_id,kind,started_ms,ended_ms,checkpoint_ms) VALUES('ui-smoke-pause','ui-smoke-round','pause',?,?,?)",
+            rusqlite::params![now - 20 * 60_000, now - 15 * 60_000, now - 15 * 60_000],
+        )?;
+        tx.execute(
+            "INSERT INTO focus_sessions(id,ended_ms,goal_ms,actual_ms,distractions,review_pending) VALUES('ui-smoke-legacy-round',?,?,?,0,0)",
+            rusqlite::params![now - 60 * 60_000, 25 * 60_000, 12 * 60_000],
+        )?;
+    }
     if let Some(fixture) = probe_yesterday_fixture() {
         for (round_id, ended_ms, started_ms) in [
             (
@@ -3169,7 +3177,7 @@ impl Probe {
                     app.stats.focus_block,
                     app.stats.calendar_keyboard
                 );
-                app.handle(Action::StatsDay(String::new()), window, cx);
+                app.handle(Action::StatsDay(expected_day), window, cx);
                 app.stats.calendar_keyboard = None;
                 app.stats.focus_block = None;
                 app.stats.hour = None;
@@ -3203,11 +3211,14 @@ impl Probe {
                 return Ok(false);
             }
             50 => {
-                let today = clarora_gpui::data::current_study_date();
+                let yesterday = (clarora_gpui::data::current_study_date()
+                    - chrono::Duration::days(1))
+                .format("%Y-%m-%d")
+                .to_string();
                 ensure!(
                     app.stats.focus_block.is_some()
                         && app.stats.hour.is_none()
-                        && app.stats.day == today.format("%Y-%m-%d").to_string(),
+                        && app.stats.day == yesterday,
                     "daily record Space did not select a continuous block: day={}, hour={:?}, block={:?}",
                     app.stats.day,
                     app.stats.hour,
@@ -3829,15 +3840,19 @@ impl Probe {
                     app.stats.day == today
                         && app.stats.hour.is_none()
                         && app.stats.focus_block.is_none(),
-                    "header click after 260px resize did not select today exclusively: day={}, hour={:?}, block={:?}, date6={:?}, center={:?}, scroll={:?}, viewport={:?}",
+                    "header click after 260px resize did not select today exclusively: day={}, hour={:?}, block={:?}",
                     app.stats.day,
                     app.stats.hour,
-                    app.stats.focus_block,
-                    probe_calendar_bounds("cal-date-6")?,
-                    probe_calendar_bounds("cal-date-6")?.center(),
-                    app.stats.calendar_scroll.bounds(),
-                    window.viewport_size()
+                    app.stats.focus_block
                 );
+                let yesterday = (clarora_gpui::data::current_study_date()
+                    - chrono::Duration::days(1))
+                .format("%Y-%m-%d")
+                .to_string();
+                app.handle(Action::StatsDay(yesterday), window, cx);
+                app.stats.hour = None;
+                app.stats.focus_block = None;
+                app.stats.calendar_keyboard = None;
                 let root_focus = app.focus.clone();
                 let calendar_focus = app
                     .stats
@@ -3895,14 +3910,15 @@ impl Probe {
                 return Ok(false);
             }
             67 => {
-                let today = clarora_gpui::data::current_study_date()
-                    .format("%Y-%m-%d")
-                    .to_string();
+                let yesterday = (clarora_gpui::data::current_study_date()
+                    - chrono::Duration::days(1))
+                .format("%Y-%m-%d")
+                .to_string();
                 ensure!(
-                    app.stats.day == today
+                    app.stats.day == yesterday
                         && app.stats.hour == Some(0)
                         && app.stats.focus_block.is_none()
-                        && app.stats.calendar_keyboard == Some((6, 1)),
+                        && app.stats.calendar_keyboard == Some((5, 1)),
                     "calendar keyboard navigation after real Tab failed: day={}, hour={:?}, block={:?}, keyboard={:?}",
                     app.stats.day,
                     app.stats.hour,
