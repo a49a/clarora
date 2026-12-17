@@ -1204,6 +1204,7 @@ impl Probe {
             let mut base_el = assistant_history_ui::render_answer_markdown(
                 "probe-wide-table-stream",
                 wide_table_base,
+                UiLang::Zh,
             );
             let base_measured = base_el.layout_as_root(
                 size(
@@ -1216,6 +1217,7 @@ impl Probe {
             let mut streamed_el = assistant_history_ui::render_answer_markdown(
                 "probe-wide-table-stream",
                 &wide_table_streamed,
+                UiLang::Zh,
             );
             let streamed_measured = streamed_el.layout_as_root(
                 size(
@@ -1233,8 +1235,11 @@ impl Probe {
                 "narrow assistant wide Markdown table failed same-id streaming layout check: base={base_measured:?}, streamed={streamed_measured:?}"
             );
             let fenced_table = "```\n| not | a | table |\n| --- | --- | --- |\n| 1 | 2 | 3 |\n```";
-            let mut fenced_el =
-                assistant_history_ui::render_answer_markdown("probe-fenced-table", fenced_table);
+            let mut fenced_el = assistant_history_ui::render_answer_markdown(
+                "probe-fenced-table",
+                fenced_table,
+                UiLang::Zh,
+            );
             let fenced_measured = fenced_el.layout_as_root(
                 size(
                     AvailableSpace::Definite(px(340.)),

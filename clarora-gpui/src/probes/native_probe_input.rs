@@ -6,9 +6,11 @@ use crate::*;
 pub(crate) enum MouseEvent {
     Down(Point<Pixels>),
     DownCount(Point<Pixels>, usize),
+    RightDown(Point<Pixels>),
     Drag(Point<Pixels>),
     Up(Point<Pixels>),
     UpCount(Point<Pixels>, usize),
+    RightUp(Point<Pixels>),
 }
 
 #[cfg(target_os = "macos")]
@@ -48,12 +50,18 @@ pub(crate) fn send(
     cx.defer(move |_| {
         let event_class = AnyClass::get(c"NSEvent").expect("NSEvent class");
         for (index, event) in events.into_iter().enumerate() {
-            let (kind, position, selector, click_count) = match event {
-                MouseEvent::Down(position) => (1usize, position, sel!(mouseDown:), 1),
-                MouseEvent::DownCount(position, count) => (1, position, sel!(mouseDown:), count),
-                MouseEvent::Drag(position) => (6, position, sel!(mouseDragged:), 1),
-                MouseEvent::Up(position) => (2, position, sel!(mouseUp:), 1),
-                MouseEvent::UpCount(position, count) => (2, position, sel!(mouseUp:), count),
+            let (kind, position, selector, click_count, modifiers) = match event {
+                MouseEvent::Down(position) => (1usize, position, sel!(mouseDown:), 1, 0usize),
+                MouseEvent::DownCount(position, count) => (1, position, sel!(mouseDown:), count, 0),
+                // AppKit's synthetic mouseEventWithType reports buttonNumber 0
+                // for RightMouseDown, which GPUI's macOS backend maps to Left.
+                // A Ctrl-click is translated by that backend into a real Right
+                // press without relying on AppKit's native context-menu path.
+                MouseEvent::RightDown(position) => (1, position, sel!(mouseDown:), 1, 1usize << 18),
+                MouseEvent::Drag(position) => (6, position, sel!(mouseDragged:), 1, 0),
+                MouseEvent::Up(position) => (2, position, sel!(mouseUp:), 1, 0),
+                MouseEvent::UpCount(position, count) => (2, position, sel!(mouseUp:), count, 0),
+                MouseEvent::RightUp(position) => (2, position, sel!(mouseUp:), 1, 1usize << 18),
             };
             let position = AppKitPoint {
                 x: f64::from(f32::from(position.x)),
@@ -63,7 +71,7 @@ pub(crate) fn send(
                 msg_send![event_class,
                     mouseEventWithType: kind,
                     location: position,
-                    modifierFlags: 0usize,
+                    modifierFlags: modifiers,
                     timestamp: 0f64,
                     windowNumber: number,
                     context: std::ptr::null_mut::<AnyObject>(),

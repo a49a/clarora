@@ -74,6 +74,10 @@ pub fn run(root: &Path, results: &mut Vec<Value>) -> Result<()> {
         "double click selects the entire multilingual assistant question",
         "single click still places the assistant question caret",
         "typing replaces the entire double-click selection",
+        "right-click copies selected assistant reply text",
+        "right-click copies selected assistant reply text in conversation mode",
+        "right-click copies the full assistant reply in conversation mode",
+        "right-click copy menu keeps selected-text copy disabled without selection",
     ];
     let minimum_cases = if assistant { 64 } else { 52 };
     ensure!(

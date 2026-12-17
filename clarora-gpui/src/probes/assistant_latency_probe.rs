@@ -144,6 +144,78 @@ impl Probe {
         self.view_clicked = Some(Instant::now());
         Ok(())
     }
+    fn conversation_layout(
+        app: &AppView,
+        window: &Window,
+        cx: &App,
+    ) -> Result<(usize, usize, usize)> {
+        let viewport = window.viewport_size();
+        let history = app
+            .assistant
+            .history_view
+            .as_ref()
+            .context("history view")?;
+        let rows = history.read(cx).conversation_row_bounds();
+        let mut cards: Vec<(usize, Bounds<Pixels>)> = Vec::new();
+        let mut dividers = 0usize;
+        for (index, children) in rows.iter().enumerate() {
+            if children.is_empty() {
+                continue;
+            }
+            let card = *children.last().context("conversation card missing")?;
+            ensure!(
+                card.size.width > px(200.)
+                    && card.size.height > px(80.)
+                    && card.left() >= px(0.)
+                    && card.right() <= viewport.width + px(1.),
+                "conversation card {index} has an unusable size: {card:?}, viewport={viewport:?}"
+            );
+            if index > 0 {
+                ensure!(
+                    children.len() >= 2,
+                    "conversation turn {index} did not paint a divider above its card"
+                );
+                let divider = children[0];
+                ensure!(
+                    divider.size.height > px(0.)
+                        && divider.size.height < px(56.)
+                        && divider.size.width >= card.size.width - px(2.),
+                    "conversation divider {index} has an unusable size: {divider:?}"
+                );
+                ensure!(
+                    divider.bottom() <= card.top() + px(1.),
+                    "conversation divider {index} overlaps or sits inside its card"
+                );
+                dividers += 1;
+            }
+            cards.push((index, card));
+        }
+        cards.sort_by_key(|(_, bounds)| bounds.top());
+        for pair in cards.windows(2) {
+            ensure!(
+                pair[0].1.bottom() <= pair[1].1.top(),
+                "conversation turn cards overlap: {:?} above {:?}",
+                pair[0],
+                pair[1]
+            );
+        }
+        for turn_number in 1..=rows.len() {
+            let Some(answer) = history.read(cx).answer_bounds_for_turn(turn_number) else {
+                continue;
+            };
+            ensure!(
+                cards.iter().any(|(_, card)| {
+                    answer.left() >= card.left() - px(1.)
+                        && answer.right() <= card.right() + px(1.)
+                        && answer.top() >= card.top() - px(1.)
+                        && answer.bottom() <= card.bottom() + px(1.)
+                }),
+                "conversation turn {turn_number} answer bounds {answer:?} overflow their card: {cards:?}"
+            );
+        }
+        Ok((rows.len(), cards.len(), dividers))
+    }
+
     fn report(&self, passed: bool, error: Option<String>) -> Result<()> {
         let samples = self.samples.borrow();
         let typing = samples
@@ -455,6 +527,19 @@ impl Probe {
                         && app.assistant.scroll.offset().y == px(0.),
                     "default viewport did not isolate the current turn at its start"
                 );
+                {
+                    let history = app
+                        .assistant
+                        .history_view
+                        .as_ref()
+                        .context("history view")?
+                        .read(cx);
+                    ensure!(
+                        history.conversation_row_bounds().is_empty()
+                            && history.answer_bounds().is_some(),
+                        "single-turn view painted conversation rows or lost its answer bounds"
+                    );
+                }
                 self.note(
                     "default viewport isolates the current question and answer",
                     json!({}),
@@ -467,6 +552,15 @@ impl Probe {
                     app.assistant.conversation_list.item_count() >= 2
                         && app.assistant.conversation_list.logical_scroll_top().item_ix >= 1,
                     "conversation did not open at the latest turn"
+                );
+                let (rows, cards, dividers) = Self::conversation_layout(app, window, cx)?;
+                ensure!(
+                    rows >= 2 && cards >= 1 && dividers >= 1,
+                    "conversation layout missing separated turn cards: rows={rows} cards={cards} dividers={dividers}"
+                );
+                self.note(
+                    "conversation mode lays out turn cards with dividers between turns",
+                    json!({"rows":rows,"cards":cards,"dividers":dividers}),
                 );
                 self.click_answer_view(app, false, window, cx)?;
                 self.stage = 12;
@@ -512,6 +606,7 @@ impl Probe {
                         && app.assistant.scroll.offset().y == px(0.),
                     "new request did not lock onto its own answer"
                 );
+
                 app.assistant.scroll.set_offset(point(px(0.), px(-150.)));
                 app.chat.output.push_str("\n\nMore streamed text.");
                 app.sync_assistant_history(cx);
@@ -541,6 +636,27 @@ impl Probe {
                     "completion changed reading position"
                 );
                 self.note("new request focuses its own answer and keeps scroll through streaming and completion", json!({"offset_px":-150}));
+                app.assistant.pending = Some(("Pending conversation question".into(), vec![]));
+                app.chat.output = "Pending streamed answer".into();
+                app.chat.begin_request();
+                app.sync_assistant_history(cx);
+                self.click_answer_view(app, true, window, cx)?;
+                self.stage = 18;
+            }
+            18 => {
+                ensure!(
+                    app.assistant.conversation_list.item_count() >= 4,
+                    "pending conversation did not open its full turn list"
+                );
+                let (rows, cards, dividers) = Self::conversation_layout(app, window, cx)?;
+                ensure!(
+                    rows >= 4 && cards >= 1 && dividers >= 1,
+                    "pending conversation turn lost its divider/card separation: rows={rows} cards={cards} dividers={dividers}"
+                );
+                self.note(
+                    "pending conversation turn keeps its divider and footer card structure",
+                    json!({"rows":rows,"cards":cards,"dividers":dividers}),
+                );
                 self.report(true, None)?;
                 return Ok(true);
             }

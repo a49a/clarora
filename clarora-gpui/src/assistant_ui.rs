@@ -1,6 +1,7 @@
 //! App-wide sidecar: explicit references, readable transcript and a fixed composer.
 use super::*;
 use clarora_gpui::assistant::{self, ColumnWidth, Reference, ReferenceKind};
+use clarora_gpui::prompt_templates::{self, TemplateStore};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) enum SelectionSource {
@@ -14,6 +15,14 @@ pub(super) enum SelectionSource {
 pub(super) enum Mount {
     Column,
     Page,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(super) enum TemplateEditorMode {
+    #[default]
+    Closed,
+    New,
+    Edit(String),
 }
 
 pub(super) struct State {
@@ -37,6 +46,16 @@ pub(super) struct State {
     pub expanded: bool,
     pub expanded_turn: Option<usize>,
     pub sessions_open: bool,
+    /// Persistent selection question templates, loaded from app settings.
+    pub templates: TemplateStore,
+    pub templates_open: bool,
+    pub template_editor: TemplateEditorMode,
+    pub template_form_error: String,
+    /// Question text last written by the default selection template. A quote
+    /// may replace it until the user edits the question box.
+    pub auto_applied_template: Option<String>,
+    /// Deferred default-template application while the assistant context loads.
+    pub pending_auto_template: Option<prompt_templates::RenderedTemplate>,
     pub width_mode: ColumnWidth,
     pub scroll: ScrollHandle,
     pub conversation_list: ListState,
@@ -181,6 +200,12 @@ impl Default for State {
             expanded: false,
             expanded_turn: None,
             sessions_open: false,
+            templates: TemplateStore::default(),
+            templates_open: false,
+            template_editor: TemplateEditorMode::Closed,
+            template_form_error: String::new(),
+            auto_applied_template: None,
+            pending_auto_template: None,
             width_mode: ColumnWidth::default(),
             scroll: ScrollHandle::new(),
             conversation_list: ListState::new(0, ListAlignment::Bottom, px(360.)),
@@ -232,6 +257,7 @@ impl AppView {
         };
         let selected = match &action {
             Action::AssistantSessions => self.assistant.sessions_open,
+            Action::AssistantTemplatesToggle => self.assistant.templates_open,
             Action::ChatSession(id) => !id.is_empty() && *id == self.chat.id,
             _ => false,
         };
@@ -454,6 +480,7 @@ impl AppView {
             None,
             source,
             revision,
+            false,
             window,
             cx,
         )
@@ -686,11 +713,21 @@ impl AppView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Result<()> {
-        self.add_assistant_references(reference, None, None, None, window, cx)
+        self.add_assistant_references(reference, None, None, None, false, window, cx)
+    }
+    pub(super) fn add_assistant_reference_with_template(
+        &mut self,
+        reference: Reference,
+        apply_template: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<()> {
+        self.add_assistant_references(reference, None, None, None, apply_template, window, cx)
     }
     pub(super) fn add_subtitle_question(
         &mut self,
         text: String,
+        apply_template: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Result<()> {
@@ -704,7 +741,7 @@ impl AppView {
             .map(|cue| cue.text.as_str())
             .collect::<Vec<_>>()
             .join("\n");
-        self.add_subtitle_question_with(text, Some(transcript), window, cx)
+        self.add_subtitle_question_with(text, Some(transcript), apply_template, window, cx)
     }
 
     /// Quote a selection from the English transcript view. The full background
@@ -719,7 +756,13 @@ impl AppView {
             !self.video.transcript.text.trim().is_empty(),
             "当前没有可引用的全文"
         );
-        self.add_subtitle_question_with(text, Some(self.video.transcript.text.clone()), window, cx)
+        self.add_subtitle_question_with(
+            text,
+            Some(self.video.transcript.text.clone()),
+            true,
+            window,
+            cx,
+        )
     }
 
     pub(super) fn add_transcript_question_frozen(
@@ -746,6 +789,7 @@ impl AppView {
             Some(transcript),
             source,
             revision,
+            true,
             window,
             cx,
         )
@@ -755,6 +799,7 @@ impl AppView {
         &mut self,
         text: String,
         transcript: Option<String>,
+        apply_template: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Result<()> {
@@ -772,16 +817,19 @@ impl AppView {
             transcript,
             source,
             revision,
+            apply_template,
             window,
             cx,
         )
     }
+    #[allow(clippy::too_many_arguments)]
     fn add_assistant_references(
         &mut self,
         reference: Reference,
         transcript: Option<String>,
         source: Option<String>,
         revision: Option<String>,
+        apply_template: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Result<()> {
@@ -828,13 +876,87 @@ impl AppView {
         self.assistant.error.clear();
         self.assistant.offer = None;
         self.open_assistant(window, cx);
+        let template_notice = if apply_template {
+            self.apply_quote_template(&selected_text, window, cx)
+        } else {
+            None
+        };
         self.inputs
             .textarea(crate::InputKey::Question)
             .update(cx, |state, cx| state.focus(window, cx));
-        if let Some(notice) = notice {
+        if let Some(notice) = template_notice.or(notice) {
             self.report_status(FeedbackKind::Info, notice);
         }
         Ok(())
+    }
+
+    /// Last explicit selection/plain quote suitable for `{selection}` in manual
+    /// quick-template clicks. Full transcript backgrounds are skipped.
+    pub(super) fn assistant_template_selection(&self) -> Option<String> {
+        self.assistant
+            .references
+            .iter()
+            .rev()
+            .find(|reference| {
+                matches!(
+                    reference.kind,
+                    ReferenceKind::SelectedSubtitle | ReferenceKind::Plain
+                )
+            })
+            .map(|reference| reference.text.clone())
+    }
+
+    /// Apply the configured default template to a fresh quote. When the
+    /// assistant context is still loading, defer until the restored draft is
+    /// known so a persisted user draft is never overwritten blindly.
+    fn apply_quote_template(
+        &mut self,
+        selected_text: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<String> {
+        let ui = self.ui_lang;
+        let target = self.settings.target_lang;
+        let template = prompt_templates::default_template(&self.assistant.templates, ui, target)?;
+        let rendered =
+            prompt_templates::render_template(template, Some(selected_text), ui, target)?;
+        if !self.chat.is_loading() && self.chat.context == self.chat_context_key(cx) {
+            self.assistant.pending_auto_template = None;
+            self.apply_rendered_default_template(rendered, window, cx)
+        } else {
+            self.assistant.pending_auto_template = Some(rendered);
+            None
+        }
+    }
+
+    pub(super) fn apply_rendered_default_template(
+        &mut self,
+        rendered: prompt_templates::RenderedTemplate,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<String> {
+        let ui = self.ui_lang;
+        let current = self.value(crate::InputKey::Question, cx);
+        let replace = current.trim().is_empty()
+            || self.assistant.auto_applied_template.as_deref() == Some(current.as_str());
+        if !replace {
+            return Some(
+                ui.text(
+                    "已添加引用（保留当前未发送的问题草稿）",
+                    "Referencia añadida (se conserva tu borrador actual)",
+                )
+                .into(),
+            );
+        }
+        self.set(crate::InputKey::Question, rendered.text.clone(), window, cx);
+        self.assistant.auto_applied_template = Some(rendered.text);
+        rendered.selection_truncated.then(|| {
+            ui.text(
+                "选中文字较长，模板内仅展示前 500 字，完整原文已附在下方引用",
+                "Selección larga: la plantilla muestra los primeros 500 car.; el texto completo sigue citado",
+            )
+            .to_string()
+        })
     }
     /// Called after an actual mouse drag, before another click can clear TextView's
     /// native selection. Copy targets the original focused element, then restores
@@ -1237,6 +1359,373 @@ impl AppView {
             )
             .into_any_element()
     }
+    fn assistant_templates_panel(&self, cx: &Context<Self>) -> AnyElement {
+        let ui = self.ui_lang;
+        let target = self.settings.target_lang;
+        let muted = cx.theme().muted_foreground;
+        let mut panel = div()
+            .id("assistant-templates-panel")
+            .flex_shrink_0()
+            .max_h(px(340.))
+            .overflow_y_scroll()
+            .p_3()
+            .border_b_1()
+            .border_color(cx.theme().border)
+            .bg(cx.theme().background)
+            .flex()
+            .flex_col()
+            .gap_2()
+            .min_w_0()
+            .on_any_mouse_down(|_, _, cx| cx.stop_propagation())
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
+                    .child(
+                        div()
+                            .text_sm()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(ui.text("选区提问模板", "Plantillas de pregunta")),
+                    )
+                    .child(
+                        self.assistant_button(
+                            "assistant-templates-close",
+                            ui.text("收起", "Ocultar"),
+                            Action::AssistantTemplatesToggle,
+                            cx,
+                        )
+                        .px_2()
+                        .xsmall(),
+                    ),
+            );
+        let default = prompt_templates::default_template(&self.assistant.templates, ui, target);
+        let mut status = div()
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap_2()
+            .flex_wrap()
+            .p_2()
+            .rounded_lg()
+            .text_xs();
+        if let Some(template) = default {
+            let name = template.effective_name(ui, target);
+            status = status
+                .bg(cx.theme().primary.opacity(0.14))
+                .text_color(cx.theme().primary)
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .whitespace_normal()
+                        .child(match ui {
+                            UiLang::Zh => {
+                                format!("划词点「问 AI」自动填入：{name}（确认后发送）")
+                            }
+                            UiLang::Es => {
+                                format!(
+                                    "Al preguntar con selección se rellena: {name} (envío manual)"
+                                )
+                            }
+                        }),
+                )
+                .child(
+                    self.assistant_button(
+                        "assistant-template-clear-default",
+                        ui.text("取消默认", "Quitar defecto"),
+                        Action::AssistantTemplateSetDefault(None),
+                        cx,
+                    )
+                    .px_2()
+                    .xsmall(),
+                );
+        } else {
+            status = status.text_color(muted).child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .whitespace_normal()
+                    .child(ui.text(
+                        "未设置划词默认：划词点「问 AI」将保持空白问题框，你也可以随时点下方快捷模板。",
+                        "Sin plantilla predeterminada: al preguntar con selección el cuadro queda vacío; puedes usar las plantillas rápidas de abajo.",
+                    )),
+            );
+        }
+        panel = panel.child(status);
+        match &self.assistant.template_editor {
+            TemplateEditorMode::Closed => {
+                if self.assistant.templates.templates.is_empty() {
+                    panel = panel.child(div().text_xs().text_color(muted).child(ui.text(
+                        "还没有提问模板。新建一条自定义模板，或恢复 3 条内置模板。",
+                        "Aún no hay plantillas. Crea una o restaura las 3 predefinidas.",
+                    )));
+                } else {
+                    let mut list = div().flex().flex_col().gap_2().min_w_0();
+                    let default_id = default.map(|template| template.id.as_str());
+                    let count = self.assistant.templates.templates.len();
+                    for (index, template) in self.assistant.templates.templates.iter().enumerate() {
+                        let is_default = default_id == Some(template.id.as_str());
+                        let name = template.effective_name(ui, target);
+                        let preview = prompt_templates::preview_text(template, ui, target);
+                        let mut row = div()
+                            .p_2()
+                            .rounded_md()
+                            .border_1()
+                            .border_color(if is_default {
+                                cx.theme().primary.opacity(0.65)
+                            } else {
+                                cx.theme().border
+                            })
+                            .flex()
+                            .flex_col()
+                            .gap_1()
+                            .min_w_0()
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap_2()
+                                    .flex_wrap()
+                                    .child(
+                                        div()
+                                            .text_sm()
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .child(name),
+                                    )
+                                    .when(is_default, |v| {
+                                        v.child(
+                                            div()
+                                                .text_xs()
+                                                .text_color(cx.theme().primary)
+                                                .child(ui.text("划词默认", "Predeterminada")),
+                                        )
+                                    })
+                                    .when(template.is_unmodified_builtin(), |v| {
+                                        v.child(
+                                            div()
+                                                .text_xs()
+                                                .text_color(muted)
+                                                .child(ui.text("内置", "Predefinida")),
+                                        )
+                                    }),
+                            )
+                            .child(div().text_xs().text_color(muted).truncate().child(preview))
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap_1()
+                                    .flex_wrap()
+                                    .child(
+                                        self.assistant_button(
+                                            format!("assistant-template-default-{}", template.id),
+                                            if is_default {
+                                                ui.text("取消默认", "Quitar defecto")
+                                            } else {
+                                                ui.text("设为默认", "Usar por defecto")
+                                            },
+                                            Action::AssistantTemplateSetDefault(if is_default {
+                                                None
+                                            } else {
+                                                Some(template.id.clone())
+                                            }),
+                                            cx,
+                                        )
+                                        .px_2()
+                                        .xsmall(),
+                                    )
+                                    .child(
+                                        self.assistant_button(
+                                            format!("assistant-template-edit-{}", template.id),
+                                            ui.text("编辑", "Editar"),
+                                            Action::AssistantTemplateStartEdit(template.id.clone()),
+                                            cx,
+                                        )
+                                        .px_2()
+                                        .xsmall(),
+                                    )
+                                    .child(
+                                        self.assistant_button(
+                                            format!("assistant-template-up-{}", template.id),
+                                            "↑",
+                                            Action::AssistantTemplateMove(
+                                                template.id.clone(),
+                                                true,
+                                            ),
+                                            cx,
+                                        )
+                                        .px_2()
+                                        .xsmall()
+                                        .disabled(index == 0),
+                                    )
+                                    .child(
+                                        self.assistant_button(
+                                            format!("assistant-template-down-{}", template.id),
+                                            "↓",
+                                            Action::AssistantTemplateMove(
+                                                template.id.clone(),
+                                                false,
+                                            ),
+                                            cx,
+                                        )
+                                        .px_2()
+                                        .xsmall()
+                                        .disabled(index + 1 >= count),
+                                    )
+                                    .child(
+                                        self.assistant_button(
+                                            format!("assistant-template-delete-{}", template.id),
+                                            ui.text("删除", "Eliminar"),
+                                            Action::AssistantTemplateDelete(template.id.clone()),
+                                            cx,
+                                        )
+                                        .px_2()
+                                        .xsmall(),
+                                    ),
+                            );
+                        row = row.w_full();
+                        list = list.child(row);
+                    }
+                    panel = panel.child(list);
+                }
+                let at_limit =
+                    self.assistant.templates.templates.len() >= prompt_templates::MAX_TEMPLATES;
+                let mut footer = div().flex().items_center().gap_2().flex_wrap().child(
+                    self.assistant_button(
+                        "assistant-template-new",
+                        ui.text("+ 新建模板", "+ Nueva plantilla"),
+                        Action::AssistantTemplateStartNew,
+                        cx,
+                    )
+                    .primary()
+                    .px_2()
+                    .xsmall()
+                    .disabled(at_limit),
+                );
+                if self.assistant.templates.needs_builtin_restore() {
+                    footer = footer.child(
+                        self.assistant_button(
+                            "assistant-template-restore",
+                            ui.text("恢复内置模板", "Restaurar predefinidas"),
+                            Action::AssistantTemplateRestoreDefaults,
+                            cx,
+                        )
+                        .px_2()
+                        .xsmall(),
+                    );
+                }
+                if at_limit {
+                    footer = footer.child(
+                        div()
+                            .text_xs()
+                            .text_color(cx.theme().danger)
+                            .child(ui.text("最多保存 12 条模板", "Máximo 12 plantillas")),
+                    );
+                }
+                panel = panel.child(footer);
+            }
+            mode @ (TemplateEditorMode::New | TemplateEditorMode::Edit(_)) => {
+                let title = match mode {
+                    TemplateEditorMode::New => ui.text("新建模板", "Nueva plantilla"),
+                    TemplateEditorMode::Edit(_) => ui.text("编辑模板", "Editar plantilla"),
+                    TemplateEditorMode::Closed => "",
+                };
+                let mut form = div()
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .p_2()
+                    .rounded_lg()
+                    .border_1()
+                    .border_color(cx.theme().border)
+                    .bg(cx.theme().muted.opacity(0.35))
+                    .min_w_0()
+                    .child(
+                        div()
+                            .text_sm()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(title),
+                    )
+                    .child(self.field(
+                        crate::InputKey::TemplateName,
+                        ui.text("模板名称", "Nombre de la plantilla"),
+                    ))
+                    .child(self.field(
+                        crate::InputKey::TemplateBody,
+                        ui.text("提问内容", "Pregunta"),
+                    ))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .flex_wrap()
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .text_xs()
+                                    .text_color(muted)
+                                    .child(ui.text(
+                                        "可选：插入 {selection} 代表划取的词句；不写时选区原文仍会自动附在引用中。",
+                                        "Opcional: usa {selection} para el texto elegido; el original siempre se adjunta.",
+                                    )),
+                            )
+                            .child(
+                                self.assistant_button(
+                                    "assistant-template-insert-var",
+                                    ui.text("+ 插入 {selection}", "+ Insertar {selection}"),
+                                    Action::AssistantTemplateInsertVar,
+                                    cx,
+                                )
+                                .px_2()
+                                .xsmall(),
+                            ),
+                    );
+                if !self.assistant.template_form_error.is_empty() {
+                    form = form.child(
+                        div()
+                            .text_xs()
+                            .text_color(cx.theme().danger)
+                            .child(self.assistant.template_form_error.clone()),
+                    );
+                }
+                form = form.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .flex_wrap()
+                        .child(
+                            self.assistant_button(
+                                "assistant-template-save",
+                                ui.text("保存模板", "Guardar plantilla"),
+                                Action::AssistantTemplateSave,
+                                cx,
+                            )
+                            .primary()
+                            .px_2()
+                            .xsmall(),
+                        )
+                        .child(
+                            self.assistant_button(
+                                "assistant-template-cancel",
+                                ui.text("取消", "Cancelar"),
+                                Action::AssistantTemplateCancelEdit,
+                                cx,
+                            )
+                            .px_2()
+                            .xsmall(),
+                        ),
+                );
+                panel = panel.child(form);
+            }
+        }
+        panel.into_any_element()
+    }
+
     pub(super) fn assistant_view(
         &mut self,
         window: &mut Window,
@@ -1264,64 +1753,45 @@ impl AppView {
             .border_color(cx.theme().border)
             .flex()
             .flex_col()
-            .gap_3();
+            .gap_3()
+            // Keep editor mouse-downs from reaching selectable subtitle text
+            // behind a narrow assistant overlay; history text must still reach
+            // the window text-selection layer for reply selection.
+            .on_any_mouse_down(|_, _, cx| cx.stop_propagation());
         let refs = &self.assistant.references;
         let has_background = refs
             .iter()
             .any(|reference| reference.kind == ReferenceKind::TranscriptBackground);
-        // Quick prompts only make sense once material is quoted, and they stay
-        // above the model picker so the status strip is the last thing read
-        // before the question box.
-        if !refs.is_empty() {
-            composer = composer.child(
-                div()
-                    .flex()
-                    .gap_2()
-                    .flex_wrap()
-                    .child(
-                        self.assistant_button(
-                            "prompt-explain",
-                            ui.text("解释用法", "Explicar el uso"),
-                            Action::AssistantPrompt(
-                                ui.text(
-                                    "请解释选中的文字，说明重点词语和用法。",
-                                    "Explica el texto seleccionado, sus palabras clave y su uso.",
-                                )
-                                .into(),
-                            ),
-                            cx,
-                        )
-                        .disabled(self.chat.running || self.chat.is_loading()),
+        // Quick templates only make sense once material is quoted, and they
+        // stay above the model picker so the status strip is the last thing
+        // read before the question box.
+        if !refs.is_empty() && !self.assistant.templates.templates.is_empty() {
+            let default_id =
+                prompt_templates::default_template(&self.assistant.templates, ui, target)
+                    .map(|template| template.id.clone());
+            let mut prompts = div().flex().gap_2().flex_wrap();
+            for template in &self.assistant.templates.templates {
+                let label = template.effective_name(ui, target);
+                let label = if default_id.as_deref() == Some(template.id.as_str()) {
+                    format!("★ {label}")
+                } else {
+                    label
+                };
+                let key = template
+                    .builtin_button_key()
+                    .map(str::to_string)
+                    .unwrap_or_else(|| format!("prompt-template-{}", template.id));
+                prompts = prompts.child(
+                    self.assistant_button(
+                        key,
+                        label,
+                        Action::AssistantTemplateApply(template.id.clone()),
+                        cx,
                     )
-                    .child(
-                        self.assistant_button(
-                            "prompt-translate",
-                            if target == clarora_gpui::language::TargetLang::Es {
-                                ui.text("翻译成西班牙语", "Traducir al español")
-                            } else {
-                                ui.text("翻译成中文", "Traducir al chino")
-                            },
-                            Action::AssistantPrompt(target.selection_translation_prompt().into()),
-                            cx,
-                        )
-                        .disabled(self.chat.running || self.chat.is_loading()),
-                    )
-                    .child(
-                        self.assistant_button(
-                            "prompt-examples",
-                            ui.text("举个例子", "Dar un ejemplo"),
-                            Action::AssistantPrompt(
-                                ui.text(
-                                    "请解释选中的表达，并给出两个使用例句。",
-                                    "Explica la expresión seleccionada y da dos ejemplos de uso.",
-                                )
-                                .into(),
-                            ),
-                            cx,
-                        )
-                        .disabled(self.chat.running || self.chat.is_loading()),
-                    ),
-            );
+                    .disabled(self.chat.running || self.chat.is_loading()),
+                );
+            }
+            composer = composer.child(prompts);
         }
         composer = composer
             .child(self.assistant_button(
@@ -1595,6 +2065,7 @@ impl AppView {
             .flex()
             .flex_col()
             .gap_2()
+            .on_any_mouse_down(|_, _, cx| cx.stop_propagation())
             .child(
                 div()
                     .flex()
@@ -1661,7 +2132,25 @@ impl AppView {
                         },
                         Action::AssistantWide,
                         cx,
-                    )),
+                    ))
+                    .child(
+                        self.assistant_button(
+                            "assistant-templates-toggle",
+                            if prompt_templates::default_template(
+                                &self.assistant.templates,
+                                ui,
+                                target,
+                            )
+                            .is_some()
+                            {
+                                ui.text("模板 · 默认", "Plantillas · Auto")
+                            } else {
+                                ui.text("模板", "Plantillas")
+                            },
+                            Action::AssistantTemplatesToggle,
+                            cx,
+                        ),
+                    ),
             );
         if self.assistant.sessions_open {
             let mut sessions = div()
@@ -1725,7 +2214,6 @@ impl AppView {
                 }
                 this.assistant.last_source = SelectionSource::Assistant;
             }))
-            .on_any_mouse_down(|_, _, cx| cx.stop_propagation())
             .capture_any_mouse_up(cx.listener(|this, _: &MouseUpEvent, _, cx| {
                 if !this.assistant_open {
                     cx.stop_propagation();
@@ -1738,6 +2226,12 @@ impl AppView {
                     .max_h(px((f32::from(window.viewport_size().height) * 0.3).max(72.)))
                     .overflow_y_scroll()
                     .child(header),
+            )
+            .when_some(
+                self.assistant
+                    .templates_open
+                    .then(|| self.assistant_templates_panel(cx)),
+                |v, panel| v.child(panel),
             )
             .child(history)
             .when(!error.is_empty(), |v| {

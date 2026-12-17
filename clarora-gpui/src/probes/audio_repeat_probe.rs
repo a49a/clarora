@@ -1148,6 +1148,7 @@ impl Probe {
 impl diagnostics::Probe for Probe {
     fn cleanup(&mut self, _app: &mut AppView, _window: &mut Window, cx: &mut Context<AppView>) {
         self.audio_selection.cleanup(cx);
+        self.assistant_selection.cleanup(cx);
     }
 
     fn tick(

@@ -1,5 +1,6 @@
 //! Native pointer and keyboard coverage for the assistant question editor.
 use crate::*;
+use gpui_kit::base::TextSelection;
 
 #[derive(Clone, Copy)]
 struct Scenario {
@@ -52,6 +53,8 @@ const SCENARIOS: [Scenario; 4] = [
 ];
 const REPLY: &str =
     "A selectable assistant response should remain available for follow-up questions.";
+const REPLY_SECOND: &str =
+    "A second selectable assistant response keeps the full-answer menu available.";
 const DOUBLE_CLICK_QUESTION: &str = "Double click 这里\nselect 全部 🌱";
 
 pub(crate) struct Probe {
@@ -65,7 +68,9 @@ pub(crate) struct Probe {
     scenario: usize,
     original_viewport: Size<Pixels>,
     background_selection: Option<std::ops::Range<usize>>,
-    background_move: Point<Pixels>,
+    context_menu_selected: String,
+    reply_end: Point<Pixels>,
+    clipboard_touched: bool,
 }
 
 impl Probe {
@@ -81,7 +86,82 @@ impl Probe {
             scenario: 0,
             original_viewport: size(px(0.), px(0.)),
             background_selection: None,
-            background_move: point(px(0.), px(0.)),
+            context_menu_selected: String::new(),
+            reply_end: point(px(0.), px(0.)),
+            clipboard_touched: false,
+        }
+    }
+
+    fn assistant_left(app: &AppView, window: &Window) -> f32 {
+        let viewport = f32::from(window.viewport_size().width);
+        if !app.assistant_open {
+            return viewport;
+        }
+        if app.assistant_embedded {
+            return (viewport - app.assistant_width).max(0.);
+        }
+        if app.navigation_open { 224. } else { 0. }
+    }
+
+    fn selection_points_in_bounds(
+        bounds: Bounds<Pixels>,
+    ) -> Result<(Point<Pixels>, Point<Pixels>)> {
+        ensure!(
+            bounds.size.width > px(100.) && bounds.size.height > px(10.),
+            "assistant reply text bounds too small: {bounds:?}"
+        );
+        let y = bounds.top() + px(10.);
+        let start = point(bounds.left() + px(8.), y);
+        let end = point((bounds.left() + px(140.)).min(bounds.right() - px(8.)), y);
+        Ok((start, end))
+    }
+
+    fn reply_selection_points(
+        app: &AppView,
+        _window: &Window,
+        cx: &mut Context<AppView>,
+    ) -> Result<(Point<Pixels>, Point<Pixels>)> {
+        let bounds = app
+            .assistant
+            .history_view
+            .as_ref()
+            .context("assistant history view missing")?
+            .read(cx)
+            .answer_bounds()
+            .context("assistant reply text bounds not painted")?;
+        Self::selection_points_in_bounds(bounds)
+    }
+
+    fn conversation_reply_selection_points(
+        app: &AppView,
+        cx: &mut Context<AppView>,
+        turn_number: usize,
+    ) -> Result<(Point<Pixels>, Point<Pixels>)> {
+        let bounds = app
+            .assistant
+            .history_view
+            .as_ref()
+            .context("assistant history view missing")?
+            .read(cx)
+            .answer_bounds_for_turn(turn_number)
+            .with_context(|| {
+                format!("conversation assistant turn {turn_number} bounds not painted")
+            })?;
+        Self::selection_points_in_bounds(bounds)
+    }
+
+    fn restore_clipboard(&mut self, cx: &mut App) {
+        cx.write_to_clipboard(
+            self.clipboard
+                .clone()
+                .unwrap_or_else(|| ClipboardItem::new_string(String::new())),
+        );
+        self.clipboard_touched = false;
+    }
+
+    pub(crate) fn cleanup(&mut self, cx: &mut App) {
+        if self.clipboard_touched {
+            self.restore_clipboard(cx);
         }
     }
 
@@ -104,7 +184,7 @@ impl Probe {
     ) -> Result<(Point<Pixels>, Point<Pixels>)> {
         let viewport = window.viewport_size();
         let left = if require_audio_underlay {
-            (f32::from(viewport.width) - 480.).max(0.) as usize
+            Self::assistant_left(app, window) as usize
         } else {
             0
         };
@@ -171,21 +251,43 @@ impl Probe {
         cx: &mut Context<AppView>,
     ) -> Result<(Point<Pixels>, Point<Pixels>, Point<Pixels>)> {
         let viewport = window.viewport_size();
-        let edge = viewport.width - px(480.);
+        let panel_left = Self::assistant_left(app, window);
+        ensure!(
+            app.assistant_open && panel_left < f32::from(viewport.width) - 24.,
+            "assistant panel is not visible beside the background editor"
+        );
         app.inputs
             .textarea(crate::InputKey::SpeakingAnswerDraft)
             .update(cx, |state, cx| {
-                for y in (0..f32::from(viewport.height) as usize).step_by(2) {
-                    let start = point(edge - px(100.), px(y as f32));
-                    let end = point(edge + px(40.), px(y as f32));
-                    let later = point(edge + px(110.), px(y as f32));
-                    let indices = [start, end, later]
-                        .map(|position| state.character_index_for_point(position, window, cx));
-                    if matches!(indices, [Some(a), Some(b), Some(c)] if a < b && b < c) {
-                        return Ok((start, end, later));
+                let bounds = state
+                    .text_bounds()
+                    .context("background editor text bounds not painted")?;
+                ensure!(
+                    bounds.size.width > px(60.) && bounds.size.height > px(10.),
+                    "background editor text bounds too small: {bounds:?}"
+                );
+                let width = f32::from(bounds.size.width) as usize;
+                let height = f32::from(bounds.size.height) as usize;
+                for offset in (4..height.saturating_sub(2)).step_by(4).take(64) {
+                    let y = bounds.top() + px(offset as f32);
+                    let mut first = None;
+                    let mut last = None;
+                    for x in (4..width.saturating_sub(2)).step_by(6) {
+                        let position = point(bounds.left() + px(x as f32), y);
+                        if let Some(index) = state.character_index_for_point(position, window, cx) {
+                            first.get_or_insert((position, index));
+                            last = Some((position, index));
+                        }
+                    }
+                    if let (Some((start, a)), Some((end, b))) = (first, last)
+                        && b > a + 4
+                    {
+                        return Ok((start, end, point(px(panel_left + 60.), y)));
                     }
                 }
-                anyhow::bail!("could not locate the background editor across the sidebar")
+                anyhow::bail!(
+                    "could not locate the background editor across the sidebar: panel_left={panel_left:?} bounds={bounds:?}"
+                )
             })
     }
 
@@ -200,6 +302,8 @@ impl Probe {
         match self.stage {
             0 => {
                 app.open_assistant(window, cx);
+                app.assistant.settle_slide(true);
+                cx.notify();
             }
             1 => {
                 if app.chat.is_loading() || app.chat.context != clarora_gpui::assistant::CONTEXT {
@@ -223,8 +327,13 @@ impl Probe {
                 app.assistant.offer = None;
                 window.focus(&app.focus, cx);
                 Self::draw(window, cx);
+                self.started = Instant::now();
             }
             3 => {
+                if self.started.elapsed() < Duration::from_millis(250) {
+                    Self::draw(window, cx);
+                    return Ok(false);
+                }
                 let scenario = SCENARIOS[self.scenario];
                 let overlay = !app.assistant_embedded && !app.assistant_page_mode;
                 let (start, end, underlay_used) =
@@ -349,17 +458,21 @@ impl Probe {
                 app.assistant.offer = None;
                 app.chat.id = "assistant-selection-probe".into();
                 app.chat.history = vec![json!({"role":"assistant","content":REPLY})];
+                app.sync_assistant_history(cx);
                 cx.notify();
                 Self::draw(window, cx);
             }
             7 => {
                 let bounds = app.assistant.scroll.bounds();
-                ensure!(
-                    bounds.size.width > px(100.) && bounds.size.height > px(100.),
-                    "assistant reply history is not visible"
-                );
-                let start = point(bounds.left() + px(42.), bounds.top() + px(68.));
-                let end = point(bounds.left() + px(180.), bounds.top() + px(68.));
+                let (start, end) = match Self::reply_selection_points(app, window, cx) {
+                    Ok(points) => points,
+                    Err(_) if self.started.elapsed() < Duration::from_secs(2) => {
+                        Self::draw(window, cx);
+                        return Ok(false);
+                    }
+                    Err(error) => return Err(error),
+                };
+                self.reply_end = end;
                 observations.push(json!({
                     "assistant_reply_start":[f32::from(start.x), f32::from(start.y)],
                     "assistant_reply_end":[f32::from(end.x), f32::from(end.y)],
@@ -379,8 +492,7 @@ impl Probe {
                 Self::draw(window, cx);
             }
             9 => {
-                let bounds = app.assistant.scroll.bounds();
-                let end = point(bounds.left() + px(180.), bounds.top() + px(68.));
+                let end = self.reply_end;
                 native_probe_input::send(
                     window,
                     cx,
@@ -392,7 +504,11 @@ impl Probe {
                 self.started = Instant::now();
             }
             10 => {
-                if self.started.elapsed() < Duration::from_millis(400) {
+                if app.assistant.offer.is_none() && self.started.elapsed() < Duration::from_secs(2)
+                {
+                    if self.started.elapsed() >= Duration::from_millis(250) {
+                        Self::draw(window, cx);
+                    }
                     return Ok(false);
                 }
                 let reference = app
@@ -477,8 +593,7 @@ impl Probe {
                 Self::draw(window, cx);
             }
             16 => {
-                let viewport = window.viewport_size();
-                let sidebar_left = viewport.width - px(480.);
+                let sidebar_left = px(Self::assistant_left(app, window));
                 let list = app.audio.scroll.viewport_bounds();
                 let bounds = app
                     .subtitle_text
@@ -488,12 +603,13 @@ impl Probe {
                     .find(|bounds| {
                         bounds.size.width > px(20.)
                             && bounds.left() >= list.left()
-                            && bounds.right() < sidebar_left
-                            && bounds.top() >= list.top()
-                            && bounds.bottom() <= list.bottom()
+                            && bounds.right() < sidebar_left - px(8.)
+                            && bounds.top() < list.bottom() - px(8.)
+                            && bounds.bottom() > list.top() + px(8.)
                     })
                     .context("no uncovered subtitle fragment available for mouse selection")?;
-                let y = bounds.top() + bounds.size.height / 2.;
+                let y = (bounds.top() + bounds.size.height / 2.)
+                    .clamp(list.top() + px(4.), list.bottom() - px(4.));
                 let start = point(bounds.left() + px(2.), y);
                 let end = point(bounds.right() - px(2.), y);
                 native_probe_input::send(
@@ -529,8 +645,7 @@ impl Probe {
                 Self::draw(window, cx);
             }
             18 => {
-                let viewport = window.viewport_size();
-                let sidebar_left = viewport.width - px(480.);
+                let sidebar_left = px(Self::assistant_left(app, window));
                 let list = app.audio.scroll.viewport_bounds();
                 let bounds = app
                     .subtitle_text
@@ -541,11 +656,12 @@ impl Probe {
                         bounds.size.width > px(20.)
                             && bounds.left() >= list.left()
                             && bounds.right() < sidebar_left - px(50.)
-                            && bounds.top() >= list.top()
-                            && bounds.bottom() <= list.bottom()
+                            && bounds.top() < list.bottom() - px(8.)
+                            && bounds.bottom() > list.top() + px(8.)
                     })
                     .context("no uncovered subtitle fragment available for cross-sidebar drag")?;
-                let y = bounds.top() + bounds.size.height / 2.;
+                let y = (bounds.top() + bounds.size.height / 2.)
+                    .clamp(list.top() + px(4.), list.bottom() - px(4.));
                 let start = point(bounds.left() + px(2.), y);
                 let end = point(sidebar_left + px(30.), y);
                 native_probe_input::send(
@@ -678,14 +794,14 @@ impl Probe {
                     "background_end":[f32::from(end.x), f32::from(end.y)],
                     "background_later":[f32::from(later.x), f32::from(later.y)]
                 }));
-                self.background_move = later;
                 native_probe_input::send(
                     window,
                     cx,
                     vec![
                         native_probe_input::MouseEvent::Down(start),
                         native_probe_input::MouseEvent::Drag(end),
-                        native_probe_input::MouseEvent::Up(end),
+                        native_probe_input::MouseEvent::Drag(later),
+                        native_probe_input::MouseEvent::Up(later),
                     ],
                 )?;
                 self.started = Instant::now();
@@ -717,14 +833,6 @@ impl Probe {
                     "background editor drag lost focus or did not offer an AI quote"
                 );
                 self.background_selection = Some(range);
-                native_probe_input::send(
-                    window,
-                    cx,
-                    vec![
-                        native_probe_input::MouseEvent::Drag(self.background_move),
-                        native_probe_input::MouseEvent::Up(self.background_move),
-                    ],
-                )?;
                 self.started = Instant::now();
             }
             27 => {
@@ -741,6 +849,12 @@ impl Probe {
                 ensure!(
                     selection.as_ref().map(|s| &s.range) == self.background_selection.as_ref(),
                     "background editor remained in drag-selection mode after mouse-up"
+                );
+                ensure!(
+                    !app.assistant.dragging
+                        && app.assistant.press.is_none()
+                        && app.assistant.offer.is_some(),
+                    "background editor drag into assistant left a stale drag state"
                 );
                 cases.push(json!({"case":"background editor drag into assistant finishes selection","passed":true}));
                 app.assistant.offer = None;
@@ -916,6 +1030,403 @@ impl Probe {
                     json!({"case":"closing assistant restores the learning focus","passed":true}),
                 );
                 window.resize(self.original_viewport);
+                self.started = Instant::now();
+            }
+            37 => {
+                if f32::from(window.viewport_size().width - self.original_viewport.width).abs() > 2.
+                    || self.started.elapsed() < Duration::from_millis(200)
+                {
+                    return Ok(false);
+                }
+                app.open_assistant(window, cx);
+                app.assistant.settle_slide(true);
+                cx.notify();
+                self.started = Instant::now();
+            }
+            38 => {
+                if app.chat.is_loading() || self.started.elapsed() < Duration::from_millis(300) {
+                    return Ok(false);
+                }
+                app.chat.id = "assistant-copy-menu-probe".into();
+                app.chat.history = vec![json!({"role":"assistant","content":REPLY})];
+                app.assistant.offer = None;
+                app.assistant.expanded_turn = None;
+                app.sync_assistant_history(cx);
+                cx.notify();
+                Self::draw(window, cx);
+                self.started = Instant::now();
+            }
+            39 => {
+                if self.started.elapsed() < Duration::from_millis(200) {
+                    return Ok(false);
+                }
+                let (start, end) = match Self::reply_selection_points(app, window, cx) {
+                    Ok(points) => points,
+                    Err(_) if self.started.elapsed() < Duration::from_secs(2) => {
+                        Self::draw(window, cx);
+                        return Ok(false);
+                    }
+                    Err(error) => return Err(error),
+                };
+                self.reply_end = end;
+                native_probe_input::send(
+                    window,
+                    cx,
+                    vec![native_probe_input::MouseEvent::Down(start)],
+                )?;
+                self.started = Instant::now();
+            }
+            40 => {
+                if self.started.elapsed() < Duration::from_millis(200) {
+                    return Ok(false);
+                }
+                Self::draw(window, cx);
+            }
+            41 => {
+                let end = self.reply_end;
+                native_probe_input::send(
+                    window,
+                    cx,
+                    vec![
+                        native_probe_input::MouseEvent::Drag(end),
+                        native_probe_input::MouseEvent::Up(end),
+                    ],
+                )?;
+                self.started = Instant::now();
+            }
+            42 => {
+                let selected = TextSelection::selected_text(window, cx).trim().to_string();
+                if selected.is_empty() && self.started.elapsed() < Duration::from_secs(2) {
+                    Self::draw(window, cx);
+                    return Ok(false);
+                }
+                ensure!(
+                    !selected.is_empty() && REPLY.contains(&selected),
+                    "assistant reply drag selection was unavailable for right-click copy: {selected:?}"
+                );
+                self.context_menu_selected = selected;
+                let position = self.reply_end;
+                native_probe_input::send(
+                    window,
+                    cx,
+                    vec![
+                        native_probe_input::MouseEvent::RightDown(position),
+                        native_probe_input::MouseEvent::RightUp(position),
+                    ],
+                )?;
+                self.started = Instant::now();
+            }
+            43 => {
+                let menu_open = window
+                    .context_stack()
+                    .iter()
+                    .any(|context| context.contains("PopupMenu"));
+                if !menu_open && self.started.elapsed() < Duration::from_secs(2) {
+                    Self::draw(window, cx);
+                    return Ok(false);
+                }
+                ensure!(
+                    menu_open,
+                    "right-click on a selected assistant reply did not open its copy menu: {:?}",
+                    window.context_stack()
+                );
+                self.clipboard_touched = true;
+                Self::dispatch_keys(window, cx, vec!["down", "enter"]);
+                self.started = Instant::now();
+            }
+            44 => {
+                let copied = cx
+                    .read_from_clipboard()
+                    .and_then(|item| item.text())
+                    .unwrap_or_default();
+                if copied.trim() != self.context_menu_selected
+                    && self.started.elapsed() < Duration::from_secs(2)
+                {
+                    Self::draw(window, cx);
+                    return Ok(false);
+                }
+                ensure!(
+                    copied.trim() == self.context_menu_selected,
+                    "right-click copy menu wrote wrong assistant selection: copied={copied:?}, expected={:?}",
+                    self.context_menu_selected
+                );
+                cases.push(json!({
+                    "case": "right-click copies selected assistant reply text",
+                    "passed": true,
+                    "characters": copied.trim().chars().count()
+                }));
+                self.restore_clipboard(cx);
+                app.chat.id = "assistant-conversation-copy-probe".into();
+                app.chat.history = vec![
+                    json!({"role":"assistant","content":REPLY}),
+                    json!({"role":"assistant","content":REPLY_SECOND}),
+                ];
+                app.assistant.offer = None;
+                app.assistant.expanded_turn = None;
+                app.sync_assistant_history(cx);
+                cx.notify();
+                Self::draw(window, cx);
+                self.started = Instant::now();
+            }
+            45 => {
+                if self.started.elapsed() < Duration::from_millis(250) {
+                    Self::draw(window, cx);
+                    return Ok(false);
+                }
+                let controls = app
+                    .assistant
+                    .history_view
+                    .as_ref()
+                    .context("assistant history view missing")?
+                    .read(cx)
+                    .mode_bounds()
+                    .context("view mode controls not laid out")?;
+                let at = controls[1].center();
+                native_probe_input::send(
+                    window,
+                    cx,
+                    vec![
+                        native_probe_input::MouseEvent::Down(at),
+                        native_probe_input::MouseEvent::Up(at),
+                    ],
+                )?;
+                self.started = Instant::now();
+            }
+            46 => {
+                if self.started.elapsed() < Duration::from_millis(250) {
+                    Self::draw(window, cx);
+                    return Ok(false);
+                }
+                let (start, end) = match Self::conversation_reply_selection_points(app, cx, 2) {
+                    Ok(points) => points,
+                    Err(_) if self.started.elapsed() < Duration::from_secs(2) => {
+                        Self::draw(window, cx);
+                        return Ok(false);
+                    }
+                    Err(error) => return Err(error),
+                };
+                ensure!(
+                    app.assistant.conversation_list.item_count() >= 2,
+                    "conversation mode did not render both assistant turns"
+                );
+                self.reply_end = end;
+                native_probe_input::send(
+                    window,
+                    cx,
+                    vec![native_probe_input::MouseEvent::Down(start)],
+                )?;
+                self.started = Instant::now();
+            }
+            47 => {
+                if self.started.elapsed() < Duration::from_millis(200) {
+                    return Ok(false);
+                }
+                Self::draw(window, cx);
+            }
+            48 => {
+                let end = self.reply_end;
+                native_probe_input::send(
+                    window,
+                    cx,
+                    vec![
+                        native_probe_input::MouseEvent::Drag(end),
+                        native_probe_input::MouseEvent::Up(end),
+                    ],
+                )?;
+                self.started = Instant::now();
+            }
+            49 => {
+                let selected = TextSelection::selected_text(window, cx).trim().to_string();
+                if selected.is_empty() && self.started.elapsed() < Duration::from_secs(2) {
+                    Self::draw(window, cx);
+                    return Ok(false);
+                }
+                ensure!(
+                    !selected.is_empty() && REPLY_SECOND.contains(&selected),
+                    "conversation reply drag selection was unavailable for right-click copy: {selected:?}"
+                );
+                self.context_menu_selected = selected;
+                let position = self.reply_end;
+                native_probe_input::send(
+                    window,
+                    cx,
+                    vec![
+                        native_probe_input::MouseEvent::RightDown(position),
+                        native_probe_input::MouseEvent::RightUp(position),
+                    ],
+                )?;
+                self.started = Instant::now();
+            }
+            50 => {
+                let menu_open = window
+                    .context_stack()
+                    .iter()
+                    .any(|context| context.contains("PopupMenu"));
+                if !menu_open && self.started.elapsed() < Duration::from_secs(2) {
+                    Self::draw(window, cx);
+                    return Ok(false);
+                }
+                ensure!(
+                    menu_open,
+                    "right-click in conversation mode did not open the reply copy menu: {:?}",
+                    window.context_stack()
+                );
+                self.clipboard_touched = true;
+                Self::dispatch_keys(window, cx, vec!["down", "enter"]);
+                self.started = Instant::now();
+            }
+            51 => {
+                let copied = cx
+                    .read_from_clipboard()
+                    .and_then(|item| item.text())
+                    .unwrap_or_default();
+                if copied.trim() != self.context_menu_selected
+                    && self.started.elapsed() < Duration::from_secs(2)
+                {
+                    Self::draw(window, cx);
+                    return Ok(false);
+                }
+                ensure!(
+                    copied.trim() == self.context_menu_selected,
+                    "conversation right-click copy wrote wrong selected text: copied={copied:?}, expected={:?}",
+                    self.context_menu_selected
+                );
+                cases.push(json!({
+                    "case": "right-click copies selected assistant reply text in conversation mode",
+                    "passed": true,
+                    "characters": copied.trim().chars().count()
+                }));
+                self.restore_clipboard(cx);
+                self.started = Instant::now();
+            }
+            52 => {
+                let menu_open = window
+                    .context_stack()
+                    .iter()
+                    .any(|context| context.contains("PopupMenu"));
+                if menu_open || self.started.elapsed() < Duration::from_millis(180) {
+                    Self::draw(window, cx);
+                    return Ok(false);
+                }
+                let position = self.reply_end;
+                native_probe_input::send(
+                    window,
+                    cx,
+                    vec![
+                        native_probe_input::MouseEvent::RightDown(position),
+                        native_probe_input::MouseEvent::RightUp(position),
+                    ],
+                )?;
+                self.started = Instant::now();
+            }
+            53 => {
+                let menu_open = window
+                    .context_stack()
+                    .iter()
+                    .any(|context| context.contains("PopupMenu"));
+                if !menu_open && self.started.elapsed() < Duration::from_secs(2) {
+                    Self::draw(window, cx);
+                    return Ok(false);
+                }
+                ensure!(
+                    menu_open,
+                    "second right-click in conversation mode did not open the copy menu: {:?}",
+                    window.context_stack()
+                );
+                self.clipboard_touched = true;
+                Self::dispatch_keys(window, cx, vec!["down", "down", "enter"]);
+                self.started = Instant::now();
+            }
+            54 => {
+                let copied = cx
+                    .read_from_clipboard()
+                    .and_then(|item| item.text())
+                    .unwrap_or_default();
+                if copied.trim() != REPLY_SECOND && self.started.elapsed() < Duration::from_secs(2)
+                {
+                    Self::draw(window, cx);
+                    return Ok(false);
+                }
+                ensure!(
+                    copied.trim() == REPLY_SECOND,
+                    "conversation copy-whole-answer menu item wrote wrong text: copied={copied:?}"
+                );
+                cases.push(json!({
+                    "case": "right-click copies the full assistant reply in conversation mode",
+                    "passed": true,
+                    "characters": copied.trim().chars().count()
+                }));
+                self.restore_clipboard(cx);
+                self.started = Instant::now();
+            }
+            55 => {
+                let menu_open = window
+                    .context_stack()
+                    .iter()
+                    .any(|context| context.contains("PopupMenu"));
+                if menu_open || self.started.elapsed() < Duration::from_millis(180) {
+                    Self::draw(window, cx);
+                    return Ok(false);
+                }
+                TextSelection::clear(window, cx);
+                let position = self.reply_end;
+                native_probe_input::send(
+                    window,
+                    cx,
+                    vec![
+                        native_probe_input::MouseEvent::RightDown(position),
+                        native_probe_input::MouseEvent::RightUp(position),
+                    ],
+                )?;
+                self.started = Instant::now();
+            }
+            56 => {
+                let menu_open = window
+                    .context_stack()
+                    .iter()
+                    .any(|context| context.contains("PopupMenu"));
+                if !menu_open && self.started.elapsed() < Duration::from_secs(2) {
+                    Self::draw(window, cx);
+                    return Ok(false);
+                }
+                ensure!(
+                    menu_open,
+                    "right-click without a selection did not open the copy menu: {:?}",
+                    window.context_stack()
+                );
+                self.clipboard_touched = true;
+                Self::dispatch_keys(window, cx, vec!["down", "enter"]);
+                self.started = Instant::now();
+            }
+            57 => {
+                let copied = cx
+                    .read_from_clipboard()
+                    .and_then(|item| item.text())
+                    .unwrap_or_default();
+                if copied.trim() != REPLY_SECOND && self.started.elapsed() < Duration::from_secs(2)
+                {
+                    Self::draw(window, cx);
+                    return Ok(false);
+                }
+                ensure!(
+                    copied.trim() == REPLY_SECOND,
+                    "copy-selected menu item was not disabled without a selection: copied={copied:?}, expected full answer"
+                );
+                cases.push(json!({
+                    "case": "right-click copy menu keeps selected-text copy disabled without selection",
+                    "passed": true,
+                    "characters": copied.trim().chars().count()
+                }));
+                self.restore_clipboard(cx);
+                TextSelection::clear(window, cx);
+                app.chat.history.clear();
+                app.assistant.offer = None;
+                app.set(crate::InputKey::Question, "", window, cx);
+                if app.assistant_open {
+                    app.handle(Action::Assistant, window, cx);
+                    app.assistant.settle_slide(false);
+                    cx.notify();
+                }
                 return Ok(true);
             }
             _ => unreachable!(),
