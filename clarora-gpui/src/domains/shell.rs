@@ -12,6 +12,7 @@ pub(super) enum Command {
     FocusNotesAll,
     StatsRange(u8),
     StatsDay(String),
+    StatsSection(u8),
     Shortcuts,
 }
 impl Command {
@@ -97,13 +98,23 @@ impl Command {
 
             Command::StatsDay(day) => {
                 if !day.is_empty() {
+                    let parsed = chrono::NaiveDate::parse_from_str(&day, "%Y-%m-%d")
+                        .map_err(|_| anyhow::anyhow!("统计日期无效"))?;
                     ensure!(
-                        chrono::NaiveDate::parse_from_str(&day, "%Y-%m-%d").is_ok(),
-                        "统计日期无效"
+                        parsed <= clarora_gpui::data::current_study_date(),
+                        "不能查看未来的学习日"
                     );
                 }
                 app.stats.day = day;
                 app.stats.hour = None;
+                app.stats.focus_block = None;
+                cx.notify();
+            }
+
+            Command::StatsSection(section) => {
+                ensure!(section < 4, "统计分区无效");
+                let index = section as usize;
+                app.stats.sections[index] = !app.stats.sections[index];
                 cx.notify();
             }
 

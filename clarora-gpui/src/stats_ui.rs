@@ -1,21 +1,297 @@
 //! Statistics page cards, charts and distraction-rate summary.
 use super::*;
+use crate::gpui_component::{
+    button::ButtonGroup,
+    chart::LineChart,
+    collapsible::Collapsible,
+    empty::{Empty, EmptyDescription, EmptyHeader, EmptyTitle},
+    live_region::LiveRegion,
+    skeleton::Skeleton,
+    table::{Table, TableBody, TableCell, TableHead, TableHeader, TableRow},
+    tag::Tag,
+};
+use chrono::Datelike;
+use std::collections::BTreeMap;
 
-pub(super) fn content(app: &AppView, cx: &mut Context<AppView>) -> Div {
-    let mut content = div();
+#[derive(Clone, Copy, Default)]
+struct DailyStat {
+    listen_seconds: f64,
+    review_count: f64,
+    pomodoro_count: f64,
+}
+
+fn t(ui: UiLang, zh: &'static str, es: &'static str) -> &'static str {
+    ui.text(zh, es)
+}
+
+fn weekday_label(ui: UiLang, date: chrono::NaiveDate) -> &'static str {
+    use chrono::Datelike;
+    match (ui, date.weekday()) {
+        (UiLang::Zh, chrono::Weekday::Mon) => "周一",
+        (UiLang::Zh, chrono::Weekday::Tue) => "周二",
+        (UiLang::Zh, chrono::Weekday::Wed) => "周三",
+        (UiLang::Zh, chrono::Weekday::Thu) => "周四",
+        (UiLang::Zh, chrono::Weekday::Fri) => "周五",
+        (UiLang::Zh, chrono::Weekday::Sat) => "周六",
+        (UiLang::Zh, chrono::Weekday::Sun) => "周日",
+        (UiLang::Es, chrono::Weekday::Mon) => "lun",
+        (UiLang::Es, chrono::Weekday::Tue) => "mar",
+        (UiLang::Es, chrono::Weekday::Wed) => "mié",
+        (UiLang::Es, chrono::Weekday::Thu) => "jue",
+        (UiLang::Es, chrono::Weekday::Fri) => "vie",
+        (UiLang::Es, chrono::Weekday::Sat) => "sáb",
+        (UiLang::Es, chrono::Weekday::Sun) => "dom",
+    }
+}
+
+fn weekday_initial(ui: UiLang, date: chrono::NaiveDate) -> &'static str {
+    use chrono::Datelike;
+    match (ui, date.weekday()) {
+        (UiLang::Zh, chrono::Weekday::Mon) => "一",
+        (UiLang::Zh, chrono::Weekday::Tue) => "二",
+        (UiLang::Zh, chrono::Weekday::Wed) => "三",
+        (UiLang::Zh, chrono::Weekday::Thu) => "四",
+        (UiLang::Zh, chrono::Weekday::Fri) => "五",
+        (UiLang::Zh, chrono::Weekday::Sat) => "六",
+        (UiLang::Zh, chrono::Weekday::Sun) => "日",
+        (UiLang::Es, chrono::Weekday::Mon) => "L",
+        (UiLang::Es, chrono::Weekday::Tue) => "M",
+        (UiLang::Es, chrono::Weekday::Wed) => "X",
+        (UiLang::Es, chrono::Weekday::Thu) => "J",
+        (UiLang::Es, chrono::Weekday::Fri) => "V",
+        (UiLang::Es, chrono::Weekday::Sat) => "S",
+        (UiLang::Es, chrono::Weekday::Sun) => "D",
+    }
+}
+
+fn format_minutes(ui: UiLang, minutes: f64) -> String {
+    if minutes <= 0. {
+        return match ui {
+            UiLang::Zh => "0 分钟".into(),
+            UiLang::Es => "0 min".into(),
+        };
+    }
+    if minutes < 1. {
+        return t(ui, "不足 1 分钟", "Menos de 1 min").to_string();
+    }
+    let total = minutes.round() as u64;
+    let hours = total / 60;
+    let mins = total % 60;
+    match ui {
+        UiLang::Zh if hours > 0 => format!("{hours} 小时 {mins} 分"),
+        UiLang::Zh => format!("{mins} 分钟"),
+        UiLang::Es if hours > 0 => format!("{hours} h {mins} min"),
+        UiLang::Es => format!("{mins} min"),
+    }
+}
+
+fn format_minutes_compact(ui: UiLang, minutes: f64) -> String {
+    if minutes <= 0. {
+        return "0".into();
+    }
+    match ui {
+        UiLang::Zh if minutes < 1. => "<1 分".into(),
+        UiLang::Zh if minutes >= 60. => format!("{:.1} 小时", minutes / 60.),
+        UiLang::Zh => format!("{minutes:.0} 分"),
+        UiLang::Es if minutes < 1. => "<1 min".into(),
+        UiLang::Es if minutes >= 60. => format!("{:.1} h", minutes / 60.),
+        UiLang::Es => format!("{minutes:.0} min"),
+    }
+}
+
+fn range_span(ui: UiLang, range: u8, today: chrono::NaiveDate) -> String {
+    match range {
+        3 => t(ui, "全部学习记录", "Todos los registros").to_string(),
+        _ => {
+            let days = match range {
+                0 => 1,
+                1 => 7,
+                _ => 14,
+            };
+            let start = today - chrono::Duration::days(days - 1);
+            let start_text = start.format("%m-%d").to_string();
+            let end_text = today.format("%m-%d").to_string();
+            if range == 0 {
+                match ui {
+                    UiLang::Zh => format!("{end_text} · 今日"),
+                    UiLang::Es => format!("{end_text} · Hoy"),
+                }
+            } else {
+                format!("{start_text} — {end_text}")
+            }
+        }
+    }
+}
+
+fn metric_card(cx: &Context<AppView>, label: String, value: String, note: String) -> Div {
+    let theme = cx.theme();
+    div()
+        .flex()
+        .flex_col()
+        .gap_1()
+        .flex_1()
+        .min_w(px(156.))
+        .p_4()
+        .rounded_xl()
+        .border_1()
+        .border_color(theme.border)
+        .bg(theme.muted.opacity(0.18))
+        .child(
+            div()
+                .text_xs()
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(theme.muted_foreground)
+                .child(label),
+        )
+        .child(
+            div()
+                .text_2xl()
+                .font_weight(FontWeight::BOLD)
+                .line_height(relative(1.08))
+                .child(value),
+        )
+        .child(
+            div()
+                .text_xs()
+                .text_color(theme.muted_foreground)
+                .child(note),
+        )
+}
+
+fn empty_state(
+    ui: UiLang,
+    zh_title: &'static str,
+    es_title: &'static str,
+    zh_description: &'static str,
+    es_description: &'static str,
+) -> Div {
+    div().w_full().child(
+        Empty::new()
+            .header(
+                EmptyHeader::new()
+                    .title(EmptyTitle::new().child(ui.text(zh_title, es_title)))
+                    .description(
+                        EmptyDescription::new().child(ui.text(zh_description, es_description)),
+                    ),
+            )
+            .p_4(),
+    )
+}
+
+fn section_shell(
+    app: &AppView,
+    cx: &mut Context<AppView>,
+    index: usize,
+    title: String,
+    body: Option<Div>,
+) -> Div {
+    let open = app.stats.sections[index];
+    let marker = if open { "▾" } else { "▸" };
+    let toggle = app
+        .button(
+            format!("stats-section-{index}"),
+            format!("{marker} {title}"),
+            Action::StatsSection(index as u8),
+            cx,
+        )
+        .small()
+        .outline()
+        .aria_expanded(open);
+    panel(cx)
+        .gap_2()
+        .child(div().flex().items_center().justify_between().child(toggle))
+        .when_some(body, |view, body| {
+            view.child(Collapsible::new().open(true).content(body))
+        })
+}
+
+fn build_daily(rows: &[Row]) -> BTreeMap<String, DailyStat> {
+    let mut daily = BTreeMap::new();
+    for row in rows {
+        let day = text(row, "day");
+        if day.is_empty() {
+            continue;
+        }
+        let entry = daily.entry(day).or_insert_with(DailyStat::default);
+        entry.listen_seconds += row["listen_seconds"].as_f64().unwrap_or(0.);
+        entry.review_count += row["review_count"].as_f64().unwrap_or(0.);
+        entry.pomodoro_count += row["pomodoro_count"].as_f64().unwrap_or(0.);
+    }
+    daily
+}
+
+fn speaking_accuracy(record: &Value) -> Option<f64> {
+    let value = record["score"]["accuracy"]
+        .as_f64()
+        .or_else(|| record["accuracy"].as_f64().map(|v| v * 100.))?;
+    value.is_finite().then_some(value.clamp(0., 100.))
+}
+
+pub(super) fn content(app: &AppView, viewport_width: f32, cx: &mut Context<AppView>) -> Div {
+    let ui = app.ui_lang;
+    let compact = viewport_width < 940.;
+    let mut content = div().flex().flex_col().gap_5().w_full();
+    let heading = div().flex().flex_col().gap_1().child(
+        div()
+            .text_xl()
+            .font_weight(FontWeight::BOLD)
+            .child(ui.text("学习统计", "Estadísticas de estudio")),
+    );
+    if app.stats_loading() && !app.stats_loaded() {
+        return content
+            .child(heading)
+            .child(Skeleton::new().h(px(26.)).w(px(300.)).rounded_md())
+            .child(
+                div()
+                    .flex()
+                    .gap_3()
+                    .flex_wrap()
+                    .children((0..4).map(|_| Skeleton::new().h(px(92.)).w(px(170.)).rounded_xl())),
+            )
+            .child(Skeleton::new().w_full().h(px(300.)).rounded_xl());
+    }
+    let error = app.stats_error().to_string();
+    if !error.is_empty() && !app.stats_loaded() {
+        return content.child(heading).child(
+            panel(cx)
+                .text_color(cx.theme().danger)
+                .child(format!(
+                    "{} {}",
+                    ui.text(
+                        "读取统计数据失败：",
+                        "No se pudieron leer las estadísticas: "
+                    ),
+                    error
+                ))
+                .child(
+                    app.button(
+                        "stats-retry",
+                        ui.text("重新读取", "Reintentar"),
+                        Action::Refresh,
+                        cx,
+                    )
+                    .small()
+                    .outline(),
+                ),
+        );
+    }
+
     let rows = &app.data.stats;
+    let daily = build_daily(rows);
     let range = app.stats.range;
-    let days = match range {
+    let today = clarora_gpui::data::current_study_date();
+    let range_days = match range {
         0 => 1,
         1 => 7,
         2 => 14,
         _ => 0,
     };
-    let today = clarora_gpui::data::current_study_date();
+    let range_start = (range != 3).then(|| today - chrono::Duration::days(range_days - 1));
     let in_range = |day: &str| {
-        range == 3
-            || chrono::NaiveDate::parse_from_str(day, "%Y-%m-%d")
-                .is_ok_and(|date| date <= today && date > today - chrono::Duration::days(days))
+        range_start.is_none_or(|start| {
+            chrono::NaiveDate::parse_from_str(day, "%Y-%m-%d")
+                .is_ok_and(|date| date >= start && date <= today)
+        })
     };
     let focus_minutes: f64 = if range == 3 {
         app.data.focus_minutes
@@ -37,269 +313,706 @@ pub(super) fn content(app: &AppView, cx: &mut Context<AppView>) -> Div {
             .map(|(_, count)| *count)
             .sum()
     };
-    let listening: f64 = rows
+    let listening_seconds: f64 = daily
         .iter()
-        .filter(|row| in_range(&text(row, "day")))
-        .filter_map(|r| r["listen_seconds"].as_f64())
+        .filter(|(day, _)| in_range(day))
+        .map(|(_, stat)| stat.listen_seconds)
         .sum();
-    let review: f64 = rows
+    let review: f64 = daily
         .iter()
-        .filter(|row| in_range(&text(row, "day")))
-        .filter_map(|r| r["review_count"].as_f64())
+        .filter(|(day, _)| in_range(day))
+        .map(|(_, stat)| stat.review_count)
         .sum();
-    let pomodoro: f64 = rows
+    let pomodoro: f64 = daily
         .iter()
-        .filter(|row| in_range(&text(row, "day")))
-        .filter_map(|r| r["pomodoro_count"].as_f64())
+        .filter(|(day, _)| in_range(day))
+        .map(|(_, stat)| stat.pomodoro_count)
         .sum();
     let range_label = match range {
-        0 => "今日",
-        1 => "近 7 天",
-        2 => "近 14 天",
-        _ => "累计",
+        0 => ui.text("今日", "Hoy"),
+        1 => ui.text("近 7 天", "Últimos 7 días"),
+        2 => ui.text("近 14 天", "Últimos 14 días"),
+        _ => ui.text("全部", "Todo"),
     };
-    let average_interval = if focus_distractions == 0 {
-        "暂无分心".to_string()
-    } else {
-        format!("{:.1} 分钟", focus_minutes / focus_distractions as f64)
-    };
-    let mut ranges = div().flex().gap_2().flex_wrap();
-    for (value, label) in [(0, "今日"), (1, "近 7 天"), (2, "近 14 天"), (3, "全部")] {
-        ranges = ranges.child(
-            app.button(
-                format!("stats-range-{value}"),
-                label,
-                Action::StatsRange(value),
-                cx,
+    let average_note = if focus_distractions == 0 {
+        if focus_minutes > 0. {
+            ui.text(
+                "0 次分心 · 平均间隔 —",
+                "0 distracciones · intervalo medio —",
             )
-            .small()
-            .outline()
-            .selected(range == value),
+            .to_string()
+        } else {
+            ui.text("暂无已结束专注", "Sin sesiones finalizadas")
+                .to_string()
+        }
+    } else {
+        match ui {
+            UiLang::Zh => format!(
+                "平均间隔 {} · {} 次分心",
+                format_minutes(ui, focus_minutes / focus_distractions as f64),
+                focus_distractions
+            ),
+            UiLang::Es => format!(
+                "Intervalo medio {} · {} distracciones",
+                format_minutes(ui, focus_minutes / focus_distractions as f64),
+                focus_distractions
+            ),
+        }
+    };
+
+    let range_buttons = ButtonGroup::new("stats-range-group")
+        .small()
+        .outline()
+        .children(
+            [
+                (0u8, "stats-range-0", t(ui, "今日", "Hoy")),
+                (1, "stats-range-1", t(ui, "近 7 天", "Últimos 7 días")),
+                (2, "stats-range-2", t(ui, "近 14 天", "Últimos 14 días")),
+                (3, "stats-range-3", t(ui, "全部", "Todo")),
+            ]
+            .into_iter()
+            .map(|(value, id, label)| {
+                app.button(id, label, Action::StatsRange(value), cx)
+                    .selected(range == value)
+            }),
         );
-    }
-    content = content.child(ranges).child(
+    content = content.child(
         div()
             .flex()
-            .gap_4()
-            .flex_wrap()
+            .flex_col()
+            .gap_3()
+            .when(compact, |v| v.items_start())
+            .when(!compact, |v| v)
             .child(
-                panel(cx)
-                    .child(format!("{range_label}专注"))
-                    .child(format!("{focus_minutes:.1} 分钟")),
+                heading.child(
+                    div()
+                        .text_xs()
+                        .text_color(cx.theme().muted_foreground)
+                        .child(format!(
+                            "{} · {}",
+                            ui.text("学习概览", "Resumen"),
+                            range_span(ui, range, today)
+                        )),
+                ),
             )
-            .child(
-                panel(cx)
-                    .child(format!("{range_label}平均分心间隔"))
-                    .child(average_interval),
-            )
-            .child(
-                panel(cx)
-                    .child(format!("{range_label}媒体播放"))
-                    .child(format!("{:.1} 分钟", listening / 60.)),
-            )
-            .child(
-                panel(cx)
-                    .child(format!("{range_label}复习卡片"))
-                    .child(format!("{review:.0} 张")),
-            )
-            .child(
-                panel(cx)
-                    .child(format!("{range_label}完成番茄钟"))
-                    .child(format!("{pomodoro:.0} 轮")),
-            ),
+            .child(range_buttons),
     );
+    content = content.child(
+        div().flex().gap_3().flex_wrap().children([
+            metric_card(
+                cx,
+                format!(
+                    "{} · {}",
+                    range_label,
+                    ui.text("已结束专注", "Enfoque finalizado")
+                ),
+                format_minutes(ui, focus_minutes),
+                average_note,
+            ),
+            metric_card(
+                cx,
+                format!("{} · {}", range_label, ui.text("媒体播放", "Reproducción")),
+                format_minutes(ui, listening_seconds / 60.),
+                ui.text("未暂停的音视频播放", "Audio/vídeo sin pausa")
+                    .to_string(),
+            ),
+            metric_card(
+                cx,
+                format!("{} · {}", range_label, ui.text("复习卡片", "Repasos")),
+                format!("{review:.0}"),
+                ui.text("张卡片", "tarjetas").to_string(),
+            ),
+            metric_card(
+                cx,
+                format!("{} · {}", range_label, ui.text("完成番茄钟", "Pomodoros")),
+                format!("{pomodoro:.0}"),
+                ui.text("轮", "sesiones").to_string(),
+            ),
+        ]),
+    );
+    let total_records = daily
+        .values()
+        .map(|s| s.review_count + s.listen_seconds + s.pomodoro_count)
+        .sum::<f64>();
+    if total_records <= 0.
+        && app.data.focus_by_day.is_empty()
+        && app.data.focus_sessions.is_empty()
+        && app.data.speaking.is_empty()
+        && app.data.audio_stats.is_empty()
+    {
+        content = content.child(empty_state(
+            ui,
+            "还没有学习记录",
+            "Aún no hay registros",
+            "完成一次专注、播放、复习或跟读后，这里会出现统计。",
+            "Las estadísticas aparecerán tras una sesión de enfoque, reproducción, repaso o lectura.",
+        ));
+    }
     let selected_day = if app.stats.day.is_empty() {
         clarora_gpui::data::current_study_day()
     } else {
         app.stats.day.clone()
     };
-    let selected_date = chrono::NaiveDate::parse_from_str(&selected_day, "%Y-%m-%d")
-        .unwrap_or_else(|_| clarora_gpui::data::current_study_date());
-    let mut day_nav = div().flex().items_center().gap_2().flex_wrap();
-    let previous = (selected_date - chrono::Duration::days(1))
-        .format("%Y-%m-%d")
-        .to_string();
-    let next = (selected_date + chrono::Duration::days(1))
-        .format("%Y-%m-%d")
-        .to_string();
-    day_nav = day_nav
-        .child(
-            app.button(
-                "stats-day-prev",
-                "‹ 前一天",
-                Action::StatsDay(previous.clone()),
-                cx,
-            )
-            .small()
-            .outline(),
-        )
-        .child(
-            div()
-                .text_sm()
-                .font_weight(FontWeight::SEMIBOLD)
-                .child(format!("{selected_day} 学习日")),
-        )
-        .child(
-            app.button(
-                "stats-day-next",
-                "后一天 ›",
-                Action::StatsDay(next.clone()),
-                cx,
-            )
-            .small()
-            .outline(),
-        )
-        .child(
-            app.button(
-                "stats-day-today",
-                "今天",
-                Action::StatsDay(String::new()),
-                cx,
-            )
-            .small()
-            .outline()
-            .selected(selected_day == clarora_gpui::data::current_study_day()),
-        );
-    content = content
-        .child(focus_calendar_panel(app, today, &selected_day, cx))
-        .child(day_nav);
-    let mut heatmap = div().flex().gap_1().flex_wrap().max_w(px(650.));
-    for day in (0..119).rev() {
-        let date = (today - chrono::Duration::days(day))
-            .format("%Y-%m-%d")
-            .to_string();
-        let count = rows
-            .iter()
-            .find(|r| text(r, "day") == date)
-            .and_then(|r| r["review_count"].as_f64())
-            .unwrap_or(0.);
-        heatmap = heatmap.child(div().size(px(20.)).rounded_sm().bg(rgb(if count > 30. {
-            0x17604c
-        } else if count > 10. {
-            0x459d7a
-        } else if count > 0. {
-            0x9ed6b5
-        } else {
-            0xe6e9e4
-        })));
-    }
-    content = content.child("最近 17 周复习热力图").child(heatmap);
-    let days = (0..14)
+    let selected_date =
+        chrono::NaiveDate::parse_from_str(&selected_day, "%Y-%m-%d").unwrap_or(today);
+    content = content.child(focus_calendar_panel(app, today, &selected_day, ui, cx));
+
+    let last14 = (0..14)
         .rev()
-        .map(|day| {
-            (today - chrono::Duration::days(day))
-                .format("%Y-%m-%d")
-                .to_string()
+        .map(|offset| {
+            let date = today - chrono::Duration::days(offset);
+            let key = date.format("%Y-%m-%d").to_string();
+            (key, date)
         })
         .collect::<Vec<_>>();
-    let media_days = days
+    let focus_days = last14
         .iter()
-        .map(|date| {
-            let seconds = rows
-                .iter()
-                .find(|r| text(r, "day") == *date)
-                .and_then(|r| r["listen_seconds"].as_f64())
-                .unwrap_or(0.);
-            (date.clone(), seconds / 60.)
-        })
-        .collect::<Vec<_>>();
-    let focus_days = days
-        .iter()
-        .map(|date| {
+        .map(|(key, _)| {
             (
-                date.clone(),
-                app.data.focus_by_day.get(date).copied().unwrap_or(0.),
+                key.clone(),
+                app.data.focus_by_day.get(key).copied().unwrap_or(0.),
             )
         })
         .collect::<Vec<_>>();
-    content = content
-        .child("最近 14 天专注时长")
-        .child(daily_minutes_chart(cx, &focus_days, 10.))
-        .child("最近 14 天媒体播放时长")
-        .child(daily_minutes_chart(cx, &media_days, 10.))
-        .child("各音频累计播放时长（前 10）")
-        .child(audio_playback_stats(app, cx))
-        .child(
+    let media_days = last14
+        .iter()
+        .map(|(key, _)| {
+            (
+                key.clone(),
+                daily.get(key).map(|stat| stat.listen_seconds).unwrap_or(0.) / 60.,
+            )
+        })
+        .collect::<Vec<_>>();
+    let shared_max = focus_days
+        .iter()
+        .chain(media_days.iter())
+        .map(|(_, value)| *value)
+        .fold(10_f64, f64::max);
+    content = content.child(
+        panel(cx)
+            .child(
+                div()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(ui.text("近 14 天学习趋势", "Tendencia · últimos 14 días")),
+            )
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(ui.text(
+                        "两行共享分钟刻度，点击任意日期查看当日记录",
+                        "Ambas filas comparten la escala en minutos; haz clic en una fecha para seleccionarla",
+                    )),
+            )
+            .child(shared_trend_chart(
+                ui,
+                cx,
+                "focus",
+                ui.text("已结束专注", "Enfoque"),
+                &focus_days,
+                shared_max,
+                &selected_day,
+            ))
+            .child(shared_trend_chart(
+                ui,
+                cx,
+                "media",
+                ui.text("媒体播放", "Media"),
+                &media_days,
+                shared_max,
+                &selected_day,
+            )),
+    );
+
+    let heatmap_open = app.stats.sections[0];
+    let heatmap_body = heatmap_open.then(|| {
+        let mut body = div().flex().flex_col().gap_2();
+        let start =
+            today - chrono::Duration::days(today.weekday().num_days_from_monday() as i64 + 16 * 7);
+        let theme = cx.theme().clone();
+        let mut rows_div = div().flex().flex_col().gap_1();
+        for row in 0usize..7 {
+            let mut row_div = div().flex().items_center().gap_1();
+            let label_date = start + chrono::Duration::days(row as i64);
+            row_div = row_div.child(
+                div()
+                    .w(px(18.))
+                    .text_xs()
+                    .text_color(theme.muted_foreground)
+                    .child(weekday_initial(ui, label_date)),
+            );
+            for col in 0usize..17 {
+                let date = start + chrono::Duration::days(col as i64 * 7 + row as i64);
+                if date > today {
+                    row_div = row_div.child(div().size(px(18.)).rounded_sm());
+                    continue;
+                }
+                let key = date.format("%Y-%m-%d").to_string();
+                let count = daily.get(&key).map(|stat| stat.review_count).unwrap_or(0.);
+                let color = if count <= 0. {
+                    theme.muted.opacity(0.35)
+                } else if count <= 10. {
+                    theme.primary.opacity(0.35)
+                } else if count <= 30. {
+                    theme.primary.opacity(0.65)
+                } else {
+                    theme.primary
+                };
+                let tip = format!("{} · {} {:.0}", key, t(ui, "复习", "Repasos"), count);
+                row_div = row_div.child(
+                    div()
+                        .id(("stats-heatmap-cell", row * 17 + col))
+                        .size(px(18.))
+                        .rounded_sm()
+                        .bg(color)
+                        .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx)),
+                );
+            }
+            rows_div = rows_div.child(row_div);
+        }
+        body = body.child(rows_div).child(
             div()
+                .flex()
+                .gap_3()
+                .items_center()
                 .text_xs()
-                .text_color(cx.theme().muted_foreground)
-                .child("各音频累计播放时长不受上方统计范围影响；删除音频后对应记录会一并移除。学习日按凌晨 4 点切换，0–4 点的记录归前一天，00:00–04:00 的时间在专注时段中标记为「次日」。专注时段按开始/暂停/继续/结束的真实时间记录，正在进行的一轮实时显示「专注中」；跨 4 点的连续时段会分别计入相邻两个学习日，但仍属于同一轮。专注时长按每轮「结束本轮」的实际时长统计；媒体播放只累计未暂停的音频或视频。阅读、写作、口语、暂停和冥想不计入媒体播放。平均分心间隔 = 所选范围内已结束专注轮次的实际总时长 ÷ 分心总次数；上方卡片随范围切换。"),
+                .text_color(theme.muted_foreground)
+                .child(ui.text("0", "0"))
+                .child(
+                    div()
+                        .size(px(12.))
+                        .rounded_sm()
+                        .bg(theme.muted.opacity(0.35)),
+                )
+                .child(ui.text("1–10", "1–10"))
+                .child(
+                    div()
+                        .size(px(12.))
+                        .rounded_sm()
+                        .bg(theme.primary.opacity(0.35)),
+                )
+                .child(ui.text("11–30", "11–30"))
+                .child(
+                    div()
+                        .size(px(12.))
+                        .rounded_sm()
+                        .bg(theme.primary.opacity(0.65)),
+                )
+                .child(ui.text("31+", "31+"))
+                .child(div().size(px(12.)).rounded_sm().bg(theme.primary)),
         );
-    let attempts = &app.data.speaking;
-    let mut trend = div().flex().gap_2().items_end().h(px(140.));
-    for record in attempts.iter().rev() {
-        let accuracy = record["score"]["accuracy"]
-            .as_f64()
-            .or_else(|| record["accuracy"].as_f64().map(|v| v * 100.))
-            .unwrap_or(0.);
-        trend = trend.child(
+        body
+    });
+    content = content.child(section_shell(
+        app,
+        cx,
+        0,
+        ui.text(
+            "复习习惯 · 最近 17 周",
+            "Hábito de repaso · últimas 17 semanas",
+        )
+        .to_string(),
+        heatmap_body,
+    ));
+
+    let speaking_open = app.stats.sections[1];
+    let speaking_body = speaking_open.then(|| {
+        let records = app.data.speaking.iter().rev().collect::<Vec<_>>();
+        let mut points = Vec::new();
+        let mut labels = Vec::new();
+        for (index, record) in records.iter().enumerate() {
+            if let Some(value) = speaking_accuracy(record) {
+                let label = (index + 1).to_string();
+                labels.push((label.clone(), value));
+                points.push((label, value));
+            }
+        }
+        if points.is_empty() {
+            empty_state(
+                ui,
+                "暂无已评分跟读记录",
+                "Sin lecturas evaluadas",
+                "完成跟读评分后会显示准确度趋势和逐次成绩。",
+                "La tendencia y las puntuaciones aparecerán tras evaluar una lectura.",
+            )
+        } else {
+            let chart = div().w_full().h(px(170.)).child(
+                LineChart::new(points.clone())
+                    .id("stats-speaking-line")
+                    .x(|(label, _)| label.clone())
+                    .y(|(_, value)| *value)
+                    .y_domain(0., 100.)
+                    .linear()
+                    .dot()
+                    .appear(false)
+                    .grid(true)
+                    .x_axis(true)
+                    .y_tick_count(4)
+                    .x_tick_count(points.len().clamp(2, 6))
+                    .y_tick_format(|value| format!("{value:.0}%"))
+                    .tooltip_title(|(label, _)| format!("#{label}").into())
+                    .tooltip_value(|_, value| format!("{value:.0}%").into())
+                    .accessibility_label(
+                        ui.text("最近跟读准确度折线图", "Gráfico de precisión reciente"),
+                    )
+                    .stroke(cx.theme().primary),
+            );
+            let mut scores = div().flex().flex_wrap().gap_2();
+            for (label, value) in labels {
+                scores = scores.child(
+                    div()
+                        .px_2()
+                        .py_1()
+                        .rounded_md()
+                        .bg(cx.theme().muted.opacity(0.25))
+                        .text_xs()
+                        .child(format!("#{label} · {value:.0}%")),
+                );
+            }
+            div().flex().flex_col().gap_2().child(chart).child(scores)
+        }
+    });
+    content = content.child(section_shell(
+        app,
+        cx,
+        1,
+        ui.text(
+            "跟读准确度 · 最近 20 次",
+            "Precisión de lectura · últimas 20 veces",
+        )
+        .to_string(),
+        speaking_body,
+    ));
+
+    let audio_open = app.stats.sections[2];
+    let audio_body = audio_open.then(|| audio_playback_stats(app, ui, cx));
+    content = content.child(section_shell(
+        app,
+        cx,
+        2,
+        ui.text(
+            "音频播放排行 · 累计 Top 10",
+            "Audio más escuchado · Top 10 acumulado",
+        )
+        .to_string(),
+        audio_body,
+    ));
+
+    let daily_open = app.stats.sections[3];
+    let daily_body = daily_open.then(|| {
+        let mut header_cells = vec![
+            t(ui, "学习日", "Día"),
+            t(ui, "复习", "Repasos"),
+            t(ui, "媒体", "Media"),
+            t(ui, "专注", "Enfoque"),
+            t(ui, "番茄钟", "Pomodoros"),
+        ]
+        .into_iter()
+        .map(|label| TableHead::new().child(label.to_string()))
+        .collect::<Vec<_>>();
+        let mut header = TableRow::new();
+        for cell in header_cells.drain(..) {
+            header = header.child(cell);
+        }
+        let mut body_rows = Vec::new();
+        for (key, date) in last14.iter().rev() {
+            let stat = daily.get(key).copied().unwrap_or_default();
+            let focus = app.data.focus_by_day.get(key).copied().unwrap_or(0.);
+            body_rows.push(
+                TableRow::new()
+                    .id(format!("stats-daily-row-{key}"))
+                    .child(
+                        TableCell::new().child(
+                            app.button(
+                                format!("stats-daily-day-{key}"),
+                                format!("{} {}", key, weekday_label(ui, *date)),
+                                Action::StatsDay(key.clone()),
+                                cx,
+                            )
+                            .small()
+                            .outline()
+                            .selected(key == &selected_day),
+                        ),
+                    )
+                    .child(
+                        TableCell::new()
+                            .text_right()
+                            .child(format!("{:.0}", stat.review_count)),
+                    )
+                    .child(
+                        TableCell::new()
+                            .text_right()
+                            .child(format_minutes_compact(ui, stat.listen_seconds / 60.)),
+                    )
+                    .child(
+                        TableCell::new()
+                            .text_right()
+                            .child(format_minutes_compact(ui, focus)),
+                    )
+                    .child(
+                        TableCell::new()
+                            .text_right()
+                            .child(format!("{:.0}", stat.pomodoro_count)),
+                    ),
+            );
+        }
+        div().w_full().child(
             div()
+                .id("stats-daily-table-scroll")
+                .w_full()
+                .overflow_x_scroll()
+                .child(
+                    Table::new()
+                        .id("stats-daily-table")
+                        .small()
+                        .accessibility_label(
+                            ui.text("最近 14 个学习日明细", "Detalle de los últimos 14 días"),
+                        )
+                        .child(TableHeader::new().child(header))
+                        .child(TableBody::new().children(body_rows)),
+                ),
+        )
+    });
+    content = content.child(section_shell(
+        app,
+        cx,
+        3,
+        ui.text(
+            "每日明细 · 最近 14 个学习日",
+            "Detalle diario · últimos 14 días",
+        )
+        .to_string(),
+        daily_body,
+    ));
+
+    content = content.child(
+        LiveRegion::new(
+            "stats-live-region",
+            format!("{} · {}", selected_day, weekday_label(ui, selected_date)),
+        )
+        .absolute()
+        .top_0()
+        .left_0()
+        .size_0()
+        .overflow_hidden(),
+    );
+    content
+}
+
+fn shared_trend_chart(
+    ui: UiLang,
+    cx: &mut Context<AppView>,
+    key: &'static str,
+    title: &'static str,
+    days: &[(String, f64)],
+    shared_max: f64,
+    selected_day: &str,
+) -> Div {
+    let theme = cx.theme().clone();
+    let mut bars = div().flex().items_end().gap_1().h(px(112.));
+    for (day, minutes) in days {
+        let selected = day == selected_day;
+        let height = if *minutes > 0. {
+            (minutes / shared_max * 96.).max(2.) as f32
+        } else {
+            0.
+        };
+        let date = day.get(5..).unwrap_or(day).to_string();
+        let day_value = *minutes;
+        let tip = format!("{} · {} · {}", day, title, format_minutes(ui, day_value));
+        let day_action = day.clone();
+        let day_id = format!("stats-trend-{key}-{day}");
+        bars = bars.child(
+            div()
+                .flex_1()
+                .min_w(px(22.))
+                .h_full()
                 .flex()
                 .flex_col()
                 .justify_end()
                 .items_center()
                 .gap_1()
-                .child(format!("{accuracy:.0}%"))
+                .px(px(2.))
+                .rounded_md()
+                .when(selected, |v| {
+                    v.bg(theme.accent.opacity(0.12))
+                        .border_1()
+                        .border_color(theme.accent)
+                })
+                .hover(|v| v.bg(theme.muted.opacity(0.3)))
+                .cursor_pointer()
+                .id(day_id)
+                .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.handle(Action::StatsDay(day_action.clone()), window, cx);
+                }))
                 .child(
                     div()
-                        .w(px(20.))
-                        .h(px(accuracy.clamp(2., 100.) as f32))
-                        .bg(cx.theme().primary),
+                        .text_xs()
+                        .text_color(if selected {
+                            theme.accent
+                        } else {
+                            theme.muted_foreground
+                        })
+                        .child(if *minutes > 0. {
+                            format!("{:.0}", minutes)
+                        } else {
+                            "0".into()
+                        }),
+                )
+                .child(
+                    div()
+                        .w(px(16.))
+                        .h(px(height))
+                        .rounded_t_sm()
+                        .bg(if selected {
+                            theme.accent
+                        } else {
+                            theme.primary.opacity(0.8)
+                        }),
+                )
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(if selected {
+                            theme.accent
+                        } else {
+                            theme.muted_foreground
+                        })
+                        .child(date),
                 ),
         );
     }
-    content = content.child("最近 20 次跟读准确度").child(trend);
-
-    for row in rows.iter().rev().take(14) {
-        content = content.child(format!(
-            "{} · 复习 {} · 媒体 {:.1} 分钟",
-            text(row, "day"),
-            text(row, "review_count"),
-            row["listen_seconds"].as_f64().unwrap_or(0.) / 60.
-        ));
-    }
-    content
+    div()
+        .flex()
+        .flex_col()
+        .gap_1()
+        .child(
+            div()
+                .text_sm()
+                .font_weight(FontWeight::SEMIBOLD)
+                .child(title),
+        )
+        .child(bars)
 }
 
-const CALENDAR_AXIS_WIDTH: f32 = 48.;
-const CALENDAR_DAY_WIDTH: f32 = 96.;
+/// One date × two-hour time-slot cell is a horizontal golden rectangle:
+/// width / (2 × hour height) = 1.618… so the calendar reads as a calm
+/// week-planner grid whose data blocks stay narrow and scannable.
+const GOLDEN_RATIO: f32 = (1. + 2.236_068) / 2.;
+const CALENDAR_AXIS_WIDTH: f32 = 56.;
+const CALENDAR_AXIS_GAP: f32 = 8.;
 const CALENDAR_HOUR_HEIGHT: f32 = 20.;
+const CALENDAR_DAY_WIDTH: f32 = 2. * CALENDAR_HOUR_HEIGHT * GOLDEN_RATIO;
 const CALENDAR_HEADER_HEIGHT: f32 = 44.;
+const CALENDAR_BOTTOM_LABEL: f32 = 18.;
+const CALENDAR_BODY_HEIGHT: f32 = 24. * CALENDAR_HOUR_HEIGHT;
 
-fn calendar_minutes(ms: u64) -> String {
-    format!("{:.0} 分钟", ms as f64 / 60_000.)
-}
-
-fn calendar_minutes_1(ms: u64) -> String {
-    format!("{:.1} 分钟", ms as f64 / 60_000.)
-}
-
-fn weekday_cn(date: chrono::NaiveDate) -> &'static str {
-    use chrono::Datelike;
-    match date.weekday() {
-        chrono::Weekday::Mon => "周一",
-        chrono::Weekday::Tue => "周二",
-        chrono::Weekday::Wed => "周三",
-        chrono::Weekday::Thu => "周四",
-        chrono::Weekday::Fri => "周五",
-        chrono::Weekday::Sat => "周六",
-        chrono::Weekday::Sun => "周日",
+fn calendar_duration(ui: UiLang, ms: u64) -> String {
+    if ms < 60_000 {
+        let seconds = ms.div_ceil(1000).max(1);
+        return match ui {
+            UiLang::Zh => format!("{seconds} 秒"),
+            UiLang::Es => format!("{seconds} s"),
+        };
+    }
+    let minutes = ms as f64 / 60_000.;
+    if minutes >= 60. {
+        let total = minutes.round() as u64;
+        let hours = total / 60;
+        let mins = total % 60;
+        return match ui {
+            UiLang::Zh if mins == 0 => format!("{hours} 小时"),
+            UiLang::Zh => format!("{hours} 小时 {mins} 分"),
+            UiLang::Es if mins == 0 => format!("{hours} h"),
+            UiLang::Es => format!("{hours} h {mins} min"),
+        };
+    }
+    let rounded = (minutes - minutes.round()).abs() < 0.05;
+    match ui {
+        UiLang::Zh if rounded => format!("{minutes:.0} 分钟"),
+        UiLang::Zh => format!("{minutes:.1} 分钟"),
+        UiLang::Es if rounded => format!("{minutes:.0} min"),
+        UiLang::Es => format!("{:.1} min", minutes).replace('.', ","),
     }
 }
 
-/// Google Calendar style focus week: dates run left to right and every day is
-/// one continuous 04:00 → next 04:00 track. Continuous focus is drawn as a
-/// single rounded band positioned by its real timestamps, so crossing an hour
-/// never breaks the block.
+fn calendar_display_time(ui: UiLang, ms: u64, study_day: &str) -> String {
+    let Ok(ms) = i64::try_from(ms) else {
+        return "--:--".into();
+    };
+    let Some(time) = chrono::DateTime::from_timestamp_millis(ms) else {
+        return "--:--".into();
+    };
+    let local = time.with_timezone(&chrono::Local);
+    let clock = local.format("%H:%M").to_string();
+    let study_date = chrono::NaiveDate::parse_from_str(study_day, "%Y-%m-%d").ok();
+    if study_date.is_some_and(|date| local.date_naive() > date) {
+        match ui {
+            UiLang::Zh => format!("次日 {clock}"),
+            UiLang::Es => format!("{clock} del día siguiente"),
+        }
+    } else {
+        clock
+    }
+}
+
+fn calendar_hour_range(ui: UiLang, hour_index: usize) -> String {
+    let start = (hour_index + 4) % 24;
+    let end = (start + 1) % 24;
+    let start_next = hour_index >= 20;
+    let end_next = hour_index >= 19;
+    match ui {
+        UiLang::Zh if start_next => format!("次日 {start:02}:00–{end:02}:00"),
+        UiLang::Zh if end_next => format!("{start:02}:00–次日 {end:02}:00"),
+        UiLang::Zh => format!("{start:02}:00–{end:02}:00"),
+        UiLang::Es if start_next || end_next => {
+            format!("{start:02}:00–{end:02}:00 del día siguiente")
+        }
+        UiLang::Es => format!("{start:02}:00–{end:02}:00"),
+    }
+}
+
+fn calendar_date_label(ui: UiLang, date: chrono::NaiveDate) -> String {
+    match ui {
+        UiLang::Zh => date.format("%m/%d").to_string(),
+        UiLang::Es => date.format("%d/%m").to_string(),
+    }
+}
+
+fn calendar_day_tooltip(
+    ui: UiLang,
+    date: &str,
+    naive: chrono::NaiveDate,
+    is_today: bool,
+    has_legacy: bool,
+) -> String {
+    let formatted = match ui {
+        UiLang::Zh => date.to_string(),
+        UiLang::Es => naive.format("%d/%m/%Y").to_string(),
+    };
+    let mut parts = vec![formatted, weekday_label(ui, naive).to_string()];
+    if is_today {
+        parts.push(ui.text("今天", "Hoy").to_string());
+    }
+    if has_legacy {
+        parts.push(
+            ui.text("含旧记录", "Incluye registros antiguos")
+                .to_string(),
+        );
+    }
+    parts.join(" · ")
+}
+
 fn focus_calendar_panel(
     app: &AppView,
     today: chrono::NaiveDate,
     selected_day: &str,
+    ui: UiLang,
     cx: &mut Context<AppView>,
 ) -> Div {
     use clarora_gpui::focus_periods::{
-        clip_to_day, continuous_focus_blocks, format_duration, hourly_focus, legacy_rounds_for_day,
-        parse,
+        clip_to_day, continuous_focus_blocks, hourly_focus, legacy_rounds_for_day, parse,
     };
     let theme = cx.theme().clone();
     let now = clarora_gpui::focus_timer::now_ms();
@@ -320,13 +1033,28 @@ fn focus_calendar_panel(
             (date.format("%Y-%m-%d").to_string(), date)
         })
         .collect::<Vec<_>>();
-    let body_height = 24. * CALENDAR_HOUR_HEIGHT;
+    let body_height = CALENDAR_BODY_HEIGHT;
+    let today_label = today.format("%Y-%m-%d").to_string();
+    let selected_date =
+        chrono::NaiveDate::parse_from_str(selected_day, "%Y-%m-%d").unwrap_or(today);
+    let previous = (selected_date - chrono::Duration::days(1))
+        .format("%Y-%m-%d")
+        .to_string();
+    let next = (selected_date + chrono::Duration::days(1))
+        .format("%Y-%m-%d")
+        .to_string();
+    let is_today = selected_day == today_label;
+    let selected_in_range = dates.iter().any(|(date, _)| date == selected_day);
 
     let mut toggle = div().flex().items_center().gap_1();
     for choice in [7u8, 14u8] {
         toggle = toggle.child(
             Button::new(ElementId::Name(format!("stats-calendar-{choice}").into()))
-                .label(format!("近 {choice} 天"))
+                .label(if ui == UiLang::Zh {
+                    format!("近 {choice} 天")
+                } else {
+                    format!("{choice} días")
+                })
                 .small()
                 .outline()
                 .selected(days == choice)
@@ -338,94 +1066,158 @@ fn focus_calendar_panel(
     }
 
     let axis = div()
+        .relative()
         .w(px(CALENDAR_AXIS_WIDTH))
         .flex_shrink_0()
-        .relative()
-        .h(px(body_height))
-        .children((0..24).step_by(2).map(|hour| {
-            let clock = (hour + 4) % 24;
-            div()
-                .absolute()
-                .left_0()
-                .top(px(hour as f32 * CALENDAR_HOUR_HEIGHT + 1.))
-                .h(px(14.))
-                .w_full()
-                .pr_1()
-                .text_xs()
-                .text_right()
-                .text_color(theme.muted_foreground)
-                .child(format!("{clock:02}:00"))
-        }));
+        .h(px(CALENDAR_HEADER_HEIGHT
+            + body_height
+            + CALENDAR_BOTTOM_LABEL));
+    let mut axis = axis;
+    for hour in (0..=24).step_by(2) {
+        let clock = (hour + 4) % 24;
+        let y = CALENDAR_HEADER_HEIGHT + hour as f32 * CALENDAR_HOUR_HEIGHT;
+        if hour == 20 {
+            axis = axis.child(
+                div()
+                    .absolute()
+                    .right_0()
+                    .top(px(y - 15.))
+                    .flex()
+                    .flex_col()
+                    .items_end()
+                    .child(
+                        div()
+                            .text_size(px(9.))
+                            .text_color(theme.muted_foreground)
+                            .child(ui.text("次日", "Día sig.")),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(11.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(theme.foreground)
+                            .child("00:00"),
+                    ),
+            );
+        } else {
+            let terminal = hour == 0 || hour == 24;
+            axis = axis.child(
+                div()
+                    .absolute()
+                    .right_0()
+                    .top(px(y - 7.))
+                    .text_size(px(11.))
+                    .font_weight(if terminal {
+                        FontWeight::SEMIBOLD
+                    } else {
+                        FontWeight::MEDIUM
+                    })
+                    .text_color(if hour == 0 || hour == 24 || clock == 0 {
+                        theme.foreground
+                    } else {
+                        theme.muted_foreground
+                    })
+                    .child(format!("{clock:02}:00")),
+            );
+        }
+    }
 
-    let today_label = today.format("%Y-%m-%d").to_string();
     let mut header = div()
         .flex()
         .h(px(CALENDAR_HEADER_HEIGHT))
-        .child(div().w(px(CALENDAR_AXIS_WIDTH)).flex_shrink_0());
+        .border_b_1()
+        .border_color(theme.border);
     for (index, (date, naive)) in dates.iter().enumerate() {
-        let is_today = date == &today_label;
+        let is_current = date == &today_label;
         let selected = date == selected_day;
         let has_legacy =
             !legacy_rounds_for_day(&app.data.focus_sessions, date, &segmented).is_empty();
-        let marks = [
-            if is_today { "今" } else { "" },
-            if has_legacy { "*" } else { "" },
-        ]
-        .into_iter()
-        .filter(|mark| !mark.is_empty())
-        .collect::<Vec<_>>()
-        .join(" ");
-        let subtitle = if marks.is_empty() {
-            weekday_cn(*naive).to_string()
-        } else {
-            format!("{} {marks}", weekday_cn(*naive))
-        };
+        let tooltip = calendar_day_tooltip(ui, date, *naive, is_current, has_legacy);
         let date_to_select = date.clone();
-        header = header.child(
-            div()
-                .id(("focus-cal-date", index))
-                .w(px(CALENDAR_DAY_WIDTH))
-                .flex_shrink_0()
-                .px_1()
-                .flex()
-                .flex_col()
-                .items_center()
-                .justify_center()
-                .gap(px(1.))
-                .rounded_md()
-                .when(selected, |cell| cell.bg(theme.accent))
-                .hover(|cell| cell.bg(theme.accent.opacity(0.65)))
-                .cursor_pointer()
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    this.handle(Action::StatsDay(date_to_select.clone()), window, cx);
-                    this.stats.focus_block = None;
-                    cx.notify();
-                }))
-                .child(
-                    div()
-                        .text_xs()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(if selected {
-                            theme.accent_foreground
-                        } else {
-                            theme.foreground
-                        })
-                        .child(date[5..].to_string()),
-                )
-                .child(
-                    div()
-                        .text_xs()
-                        .text_color(if selected {
-                            theme.accent_foreground
-                        } else {
-                            theme.muted_foreground
-                        })
-                        .child(subtitle),
-                ),
-        );
+        let mut cell = div()
+            .id(("focus-cal-date", index))
+            .relative()
+            .w(px(CALENDAR_DAY_WIDTH))
+            .h_full()
+            .flex_shrink_0()
+            .flex()
+            .flex_col()
+            .items_center()
+            .justify_center()
+            .gap(px(1.))
+            .rounded(px(6.))
+            .cursor_pointer()
+            .hover(|cell| cell.bg(theme.accent.opacity(0.65)))
+            .tooltip(move |window, cx| Tooltip::new(tooltip.clone()).build(window, cx))
+            .on_click(cx.listener(move |this, _, window, cx| {
+                this.handle(Action::StatsDay(date_to_select.clone()), window, cx);
+                cx.notify();
+            }))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .when(is_current, |v| {
+                        v.child(
+                            div()
+                                .size(px(4.))
+                                .rounded_full()
+                                .bg(theme.accent_foreground),
+                        )
+                    })
+                    .child(
+                        div()
+                            .text_size(px(13.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(if selected {
+                                theme.accent_foreground
+                            } else {
+                                theme.foreground
+                            })
+                            .child(calendar_date_label(ui, *naive)),
+                    ),
+            )
+            .child(
+                div()
+                    .text_size(px(11.))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(if selected {
+                        theme.accent_foreground
+                    } else {
+                        theme.muted_foreground
+                    })
+                    .child(weekday_label(ui, *naive)),
+            );
+        if has_legacy {
+            cell = cell.child(
+                div()
+                    .absolute()
+                    .top(px(5.))
+                    .right(px(5.))
+                    .size(px(6.))
+                    .rounded_full()
+                    .border_1()
+                    .border_color(theme.muted_foreground)
+                    .bg(theme.background),
+            );
+        }
+        if selected {
+            cell = cell.child(
+                div()
+                    .absolute()
+                    .bottom(px(3.))
+                    .left(px((CALENDAR_DAY_WIDTH - 24.) / 2.))
+                    .w(px(24.))
+                    .h(px(2.))
+                    .rounded_full()
+                    .bg(theme.primary),
+            );
+        }
+        header = header.child(cell);
     }
 
-    let mut body = div().flex().h(px(body_height)).child(axis);
+    let mut body = div().flex().h(px(body_height));
     for (index, (date, _)) in dates.iter().enumerate() {
         body = body.child(calendar_day_track(
             app,
@@ -434,21 +1226,38 @@ fn focus_calendar_panel(
             date,
             selected_day,
             index,
+            index + 1 == dates.len(),
             now,
             body_height,
             &theme,
+            ui,
             cx,
         ));
     }
 
-    let grid = div()
+    let calendar_grid = div()
         .flex()
         .flex_col()
-        .min_w(px(
-            CALENDAR_AXIS_WIDTH + f32::from(days) * CALENDAR_DAY_WIDTH
-        ))
+        .min_w(px(f32::from(days) * CALENDAR_DAY_WIDTH))
         .child(header)
-        .child(body);
+        .child(body)
+        .child(div().h(px(CALENDAR_BOTTOM_LABEL)));
+    let calendar_width =
+        CALENDAR_AXIS_WIDTH + CALENDAR_AXIS_GAP + f32::from(days) * CALENDAR_DAY_WIDTH;
+    let calendar_body = div()
+        .flex()
+        .items_start()
+        .gap(px(CALENDAR_AXIS_GAP))
+        .w_full()
+        .child(axis)
+        .child(
+            div()
+                .id("focus-calendar-scroll")
+                .flex_1()
+                .min_w_0()
+                .overflow_x_scroll()
+                .child(calendar_grid),
+        );
 
     let mut selected_rounds = std::collections::BTreeSet::new();
     let mut selected_pause_ms = 0u64;
@@ -458,73 +1267,461 @@ fn focus_calendar_panel(
             selected_pause_ms += view.pause_ms();
         }
     }
-    let selected_focus_ms: u64 = continuous_focus_blocks(&segments, selected_day, now)
-        .iter()
-        .map(|block| block.duration_ms)
-        .sum();
+    let selected_blocks = continuous_focus_blocks(&segments, selected_day, now);
+    let selected_focus_ms: u64 = selected_blocks.iter().map(|block| block.duration_ms).sum();
     let selected_legacy = legacy_rounds_for_day(&app.data.focus_sessions, selected_day, &segmented);
     let selected_legacy_total: u64 = selected_legacy.iter().map(|(_, _, actual)| *actual).sum();
-    let summary = format!(
-        "{} · {} 轮 · 专注 {} · 轮内暂停 {} · 旧记录 {}",
-        selected_day,
-        selected_rounds.len(),
-        format_duration(selected_focus_ms + selected_legacy_total),
-        format_duration(selected_pause_ms),
-        selected_legacy.len(),
-    );
 
-    let selected_blocks = continuous_focus_blocks(&segments, selected_day, now);
-    let mut detail = "点选日期或时段查看详情；点击绿色专注块查看完整连续专注。".to_owned();
-    if let Some((block_day, start, end)) = &app.stats.focus_block {
-        if block_day == selected_day
-            && let Some(block) = selected_blocks
-                .iter()
-                .find(|block| block.start_ms == *start && block.end_ms == *end)
-        {
-            detail = format!(
-                "{} · 连续专注 {}–{}（共 {}{}）",
-                selected_day,
-                clarora_gpui::focus_periods::display_time(block.start_ms, selected_day),
-                clarora_gpui::focus_periods::display_time(block.end_ms, selected_day),
-                calendar_minutes_1(block.duration_ms),
-                if block.ongoing { " · 进行中" } else { "" },
-            );
+    let day_context = div()
+        .flex()
+        .items_center()
+        .gap_2()
+        .flex_wrap()
+        .child(
+            app.button(
+                "stats-day-prev",
+                format!("‹ {}", t(ui, "前一天", "Día anterior")),
+                Action::StatsDay(previous.clone()),
+                cx,
+            )
+            .small()
+            .outline(),
+        )
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap_2()
+                .flex_wrap()
+                .child(
+                    div()
+                        .text_sm()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(format!(
+                            "{selected_day} · {}",
+                            weekday_label(ui, selected_date)
+                        )),
+                )
+                .when(is_today, |v| {
+                    v.child(Tag::primary().small().child(ui.text("今天", "Hoy")))
+                }),
+        )
+        .child(
+            app.button(
+                "stats-day-next",
+                format!("{} ›", t(ui, "后一天", "Día siguiente")),
+                Action::StatsDay(next.clone()),
+                cx,
+            )
+            .small()
+            .outline()
+            .disabled(selected_date >= today),
+        )
+        .when(!is_today, |v| {
+            v.child(
+                app.button(
+                    "stats-day-today",
+                    ui.text("回到今天", "Volver a hoy"),
+                    Action::StatsDay(String::new()),
+                    cx,
+                )
+                .small()
+                .outline(),
+            )
+        })
+        .when(!selected_in_range, |v| {
+            v.child(
+                div()
+                    .text_xs()
+                    .text_color(theme.muted_foreground)
+                    .child(ui.text(
+                        "所选日期不在图表范围内",
+                        "La fecha seleccionada está fuera del intervalo",
+                    )),
+            )
+        });
+
+    let summary = div()
+        .flex()
+        .items_center()
+        .gap_3()
+        .flex_wrap()
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap_1()
+                .child(
+                    div()
+                        .text_lg()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(theme.foreground)
+                        .child(calendar_duration(
+                            ui,
+                            selected_focus_ms + selected_legacy_total,
+                        )),
+                )
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(theme.muted_foreground)
+                        .child(ui.text("专注", "Enfoque")),
+                ),
+        )
+        .child(
+            div()
+                .text_xs()
+                .text_color(theme.muted_foreground)
+                .child(match ui {
+                    UiLang::Zh => format!("{} 轮", selected_rounds.len()),
+                    UiLang::Es if selected_rounds.len() == 1 => "1 sesión".to_string(),
+                    UiLang::Es => format!("{} sesiones", selected_rounds.len()),
+                }),
+        )
+        .child(
+            div()
+                .text_xs()
+                .text_color(theme.muted_foreground)
+                .child(match ui {
+                    UiLang::Zh => format!("轮内暂停 {}", calendar_duration(ui, selected_pause_ms)),
+                    UiLang::Es => format!(
+                        "Pausa en sesión {}",
+                        calendar_duration(ui, selected_pause_ms)
+                    ),
+                }),
+        )
+        .child(
+            div()
+                .text_xs()
+                .text_color(theme.muted_foreground)
+                .child(match ui {
+                    UiLang::Zh => format!("{} 条旧记录", selected_legacy.len()),
+                    UiLang::Es if selected_legacy.len() == 1 => "1 registro antiguo".to_string(),
+                    UiLang::Es => format!("{} registros antiguos", selected_legacy.len()),
+                }),
+        );
+
+    let mut feedback_title = ui
+        .text(
+            "选择时段或专注块查看详情",
+            "Elige una franja o un bloque para ver detalles",
+        )
+        .to_string();
+    let mut feedback_body = String::new();
+    let mut feedback_selected = false;
+    if let Some((block_day, start, _)) = &app.stats.focus_block
+        && block_day == selected_day
+        && let Some(block) = selected_blocks
+            .iter()
+            .find(|block| block.start_ms == *start)
+    {
+        feedback_selected = true;
+        let range = format!(
+            "{}–{}",
+            calendar_display_time(ui, block.start_ms, selected_day),
+            calendar_display_time(ui, block.end_ms, selected_day)
+        );
+        feedback_title = match ui {
+            UiLang::Zh => format!("连续专注 {range}"),
+            UiLang::Es => format!("Enfoque continuo {range}"),
+        };
+        feedback_body = calendar_duration(ui, block.duration_ms);
+        if block.ongoing {
+            feedback_body.push_str(" · ");
+            feedback_body.push_str(ui.text("进行中", "En curso"));
         }
-    } else if let Some(hour) = app.stats.hour {
+    }
+    if !feedback_selected && let Some(hour) = app.stats.hour {
         let hours = hourly_focus(&segments, selected_day, now);
         if let Some(view) = hours.get(hour) {
-            let clock = (hour + 4) % 24;
-            let prefix = if hour >= 20 { "次日 " } else { "" };
-            let status = if view.duration_ms == 0 {
-                "本地时钟跳过此时段".to_owned()
+            feedback_selected = true;
+            feedback_title = calendar_hour_range(ui, hour);
+            feedback_body = if view.duration_ms == 0 {
+                ui.text(
+                    "本地时钟跳过了这一时段",
+                    "Esta franja no existe por el cambio de hora",
+                )
+                .to_string()
             } else if view.elapsed_ms == 0 {
-                "尚未到达".to_owned()
+                ui.text("尚未到达", "Franja futura").to_string()
             } else {
                 let partial = if view.elapsed_ms < view.duration_ms {
-                    "截至现在 · "
+                    t(ui, "截至现在 · ", "Hasta ahora · ")
                 } else {
                     ""
                 };
-                format!(
-                    "{partial}专注 {} · 未记录 {}",
-                    calendar_minutes(view.focus_ms),
-                    calendar_minutes(view.elapsed_ms.saturating_sub(view.focus_ms)),
-                )
+                match ui {
+                    UiLang::Zh => format!(
+                        "{partial}专注 {} · 未记录 {}",
+                        calendar_duration(ui, view.focus_ms),
+                        calendar_duration(ui, view.elapsed_ms.saturating_sub(view.focus_ms)),
+                    ),
+                    UiLang::Es => format!(
+                        "{partial}Enfoque {} · Sin registrar {}",
+                        calendar_duration(ui, view.focus_ms),
+                        calendar_duration(ui, view.elapsed_ms.saturating_sub(view.focus_ms)),
+                    ),
+                }
             };
-            detail = format!(
-                "{selected_day} · {prefix}{clock:02}:00–{:02}:00 · {status}",
-                (clock + 1) % 24,
+        }
+    }
+    let feedback = div()
+        .flex()
+        .flex_col()
+        .gap_1()
+        .border_t_1()
+        .border_color(theme.border)
+        .pt_2()
+        .min_h(px(36.))
+        .child(
+            div()
+                .text_sm()
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(if feedback_selected {
+                    theme.foreground
+                } else {
+                    theme.muted_foreground
+                })
+                .child(feedback_title),
+        )
+        .when(!feedback_body.is_empty(), |v| {
+            v.child(
+                div()
+                    .text_xs()
+                    .text_color(theme.muted_foreground)
+                    .child(feedback_body),
+            )
+        });
+
+    let has_visible_legacy = !selected_legacy.is_empty()
+        || dates.iter().any(|(date, _)| {
+            !legacy_rounds_for_day(&app.data.focus_sessions, date, &segmented).is_empty()
+        });
+    let legend = div()
+        .flex()
+        .items_center()
+        .gap_3()
+        .flex_wrap()
+        .pt_2()
+        .text_size(px(11.))
+        .text_color(theme.muted_foreground)
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap_2()
+                .child(
+                    div()
+                        .relative()
+                        .w(px(12.))
+                        .h(px(8.))
+                        .rounded(px(2.))
+                        .bg(theme.primary.opacity(0.20))
+                        .child(
+                            div()
+                                .absolute()
+                                .left_0()
+                                .top_0()
+                                .bottom_0()
+                                .w(px(2.))
+                                .bg(theme.primary),
+                        ),
+                )
+                .child(ui.text("连续专注", "Enfoque continuo")),
+        )
+        .when(has_visible_legacy, |v| {
+            v.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        div()
+                            .size(px(7.))
+                            .rounded_full()
+                            .border_1()
+                            .border_color(theme.muted_foreground)
+                            .bg(theme.background),
+                    )
+                    .child(ui.text(
+                        "旧记录：仅有结束时间和时长",
+                        "Registros antiguos: solo hora de fin y duración",
+                    )),
+            )
+        })
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap_2()
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(3.))
+                        .child(
+                            div()
+                                .size(px(4.))
+                                .rounded_full()
+                                .bg(theme.foreground.opacity(0.82)),
+                        )
+                        .child(div().w(px(4.)).h(px(1.)).bg(theme.foreground.opacity(0.82)))
+                        .child(div().w(px(4.)).h(px(1.)).bg(theme.foreground.opacity(0.82)))
+                        .child(div().w(px(4.)).h(px(1.)).bg(theme.foreground.opacity(0.82))),
+                )
+                .child(ui.text("当前时间", "Hora actual")),
+        );
+
+    let mut records = div()
+        .flex()
+        .flex_col()
+        .gap_1()
+        .border_t_1()
+        .border_color(theme.border)
+        .pt_3()
+        .child(
+            div()
+                .text_sm()
+                .font_weight(FontWeight::SEMIBOLD)
+                .child(ui.text("当日记录", "Registros del día")),
+        );
+    if selected_blocks.is_empty() && selected_legacy.is_empty() {
+        records = records.child(
+            div()
+                .text_xs()
+                .text_color(theme.muted_foreground)
+                .child(ui.text(
+                    "这一天还没有专注记录。",
+                    "No hay sesiones de enfoque ese día.",
+                )),
+        );
+    } else {
+        for (index, block) in selected_blocks.iter().enumerate() {
+            let range = format!(
+                "{}–{}",
+                calendar_display_time(ui, block.start_ms, selected_day),
+                calendar_display_time(ui, block.end_ms, selected_day)
+            );
+            let selected_row =
+                app.stats
+                    .focus_block
+                    .as_ref()
+                    .is_some_and(|(block_day, start, _)| {
+                        block_day == selected_day && *start == block.start_ms
+                    });
+            let date_to_select = selected_day.to_string();
+            let (block_start, block_end) = (block.start_ms, block.end_ms);
+            records = records.child(
+                div()
+                    .id(("focus-cal-record-block", index))
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .flex_wrap()
+                    .min_h(px(28.))
+                    .px_2()
+                    .py_1()
+                    .rounded(px(6.))
+                    .cursor_pointer()
+                    .when(selected_row, |v| {
+                        v.bg(theme.primary.opacity(0.10))
+                            .border_1()
+                            .border_color(theme.accent_foreground)
+                    })
+                    .hover(|v| v.bg(theme.muted.opacity(0.35)))
+                    .child(div().size(px(7.)).rounded_full().bg(theme.primary))
+                    .child(div().text_xs().child(range))
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(theme.muted_foreground)
+                            .child(calendar_duration(ui, block.duration_ms)),
+                    )
+                    .when(block.ongoing, |v| {
+                        v.child(Tag::success().small().child(ui.text("进行中", "En curso")))
+                    })
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.handle(Action::StatsDay(date_to_select.clone()), window, cx);
+                        this.stats.focus_block =
+                            Some((date_to_select.clone(), block_start, block_end));
+                        this.stats.hour = None;
+                        cx.notify();
+                    })),
+            );
+        }
+        for (index, (_, ended, actual)) in selected_legacy.iter().enumerate() {
+            let ended_text = calendar_display_time(ui, *ended, selected_day);
+            records = records.child(
+                div()
+                    .id(("focus-cal-record-legacy", index))
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .flex_wrap()
+                    .min_h(px(28.))
+                    .px_2()
+                    .py_1()
+                    .child(
+                        div()
+                            .size(px(7.))
+                            .rounded_full()
+                            .border_1()
+                            .border_color(theme.muted_foreground)
+                            .bg(theme.background),
+                    )
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(theme.muted_foreground)
+                            .child(ui.text("旧记录", "Registro antiguo")),
+                    )
+                    .child(div().text_xs().child(ended_text))
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(theme.muted_foreground)
+                            .child(calendar_duration(ui, *actual)),
+                    ),
             );
         }
     }
 
+    let chart_and_records = div()
+        .flex()
+        .flex_wrap()
+        .items_start()
+        .gap_4()
+        .w_full()
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .w(px(calendar_width))
+                .max_w_full()
+                .flex_shrink_0()
+                .child(calendar_body)
+                .child(legend),
+        )
+        .child(
+            div()
+                .flex_basis(px(220.))
+                .flex_grow(1.)
+                .flex_shrink_0()
+                .max_w_full()
+                .min_w_0()
+                .child(records),
+        );
+
     panel(cx)
+        .w_full()
+        .min_w_0()
         .child(
             div()
                 .flex()
                 .items_center()
                 .justify_between()
                 .gap_3()
+                .flex_wrap()
                 .child(
                     div()
                         .flex()
@@ -532,39 +1729,22 @@ fn focus_calendar_panel(
                         .gap(px(2.))
                         .child(
                             div()
+                                .text_lg()
                                 .font_weight(FontWeight::SEMIBOLD)
-                                .child("专注时间分布"),
+                                .child(ui.text("专注时间分布", "Distribución de enfoque")),
                         )
                         .child(
-                            div()
-                                .text_xs()
-                                .text_color(theme.muted_foreground)
-                                .child(format!(
-                                    "近 {days} 天 · 04:00 — 次日 04:00 · 连续专注跨整点不断开"
-                                )),
+                            div().text_xs().text_color(theme.muted_foreground).child(
+                                ui.text("04:00–次日 04:00", "04:00–04:00 del día siguiente"),
+                            ),
                         ),
                 )
                 .child(toggle),
         )
-        .child(
-            div()
-                .text_sm()
-                .text_color(theme.muted_foreground)
-                .child(summary),
-        )
-        .child(
-            div()
-                .id("focus-calendar-scroll")
-                .w_full()
-                .overflow_x_scroll()
-                .child(grid),
-        )
-        .child(div().text_sm().child(detail))
-        .child(
-            div().text_xs().text_color(theme.muted_foreground).child(
-                "带 * 的日期含旧记录，只有结束时间和时长；绿色为连续专注，点击可查看完整统计。",
-            ),
-        )
+        .child(day_context)
+        .child(summary)
+        .child(feedback)
+        .child(chart_and_records)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -575,20 +1755,22 @@ fn calendar_day_track(
     date: &str,
     selected_day: &str,
     column: usize,
+    last: bool,
     now: u64,
     body_height: f32,
     theme: &Theme,
+    ui: UiLang,
     cx: &mut Context<AppView>,
 ) -> Div {
     use clarora_gpui::focus_periods::{
-        continuous_focus_blocks, day_bounds, display_time, format_duration, hourly_focus,
-        legacy_rounds_for_day,
+        continuous_focus_blocks, day_bounds, hourly_focus, legacy_rounds_for_day,
     };
     let Some((day_start, day_end)) = day_bounds(date) else {
         return div();
     };
     let span = (day_end - day_start).max(1) as f64;
     let selected = date == selected_day;
+    let is_current_day = now >= day_start && now < day_end;
     let hours = hourly_focus(segments, date, now);
     let blocks = continuous_focus_blocks(segments, date, now);
     let legacy = legacy_rounds_for_day(&app.data.focus_sessions, date, segmented);
@@ -598,58 +1780,103 @@ fn calendar_day_track(
         .flex_shrink_0()
         .h(px(body_height))
         .border_l_1()
-        .border_color(theme.border.opacity(0.5))
-        .overflow_hidden()
-        .when(selected, |track| track.bg(theme.accent.opacity(0.25)));
+        .border_color(theme.border.opacity(0.85))
+        .when(last, |track| {
+            track.border_r_1().border_color(theme.border.opacity(0.85))
+        })
+        .overflow_hidden();
 
-    let elapsed = now.clamp(day_start, day_end);
-    if elapsed > day_start {
-        let fraction = ((elapsed - day_start) as f64 / span) as f32;
-        track = track.child(
-            div()
-                .absolute()
-                .top_0()
-                .left_0()
-                .right_0()
-                .h(relative(fraction))
-                .bg(theme.muted.opacity(0.5)),
-        );
-    }
-    for hour in 0..=24 {
-        let fraction = hour as f32 / 24.;
+    if is_current_day && now > day_start {
+        let fraction = ((now - day_start) as f64 / span) as f32;
         track = track.child(
             div()
                 .absolute()
                 .top(relative(fraction))
                 .left_0()
                 .right_0()
-                .h(px(1.))
-                .bg(theme.border.opacity(if hour % 2 == 0 { 0.42 } else { 0.2 })),
+                .bottom_0()
+                .bg(theme.muted.opacity(0.36)),
         );
     }
+    for hour in (2..24).step_by(2) {
+        let top = hour as f32 * CALENDAR_HOUR_HEIGHT;
+        let color = if hour == 20 {
+            theme.muted_foreground.opacity(0.55)
+        } else {
+            theme.border
+        };
+        track = track.child(
+            div()
+                .absolute()
+                .top(px(top))
+                .left_0()
+                .right_0()
+                .h(px(1.))
+                .bg(color),
+        );
+    }
+    for hour in (1..24).step_by(2) {
+        let top = hour as f32 * CALENDAR_HOUR_HEIGHT;
+        track = track
+            .child(
+                div()
+                    .absolute()
+                    .top(px(top))
+                    .left_0()
+                    .w(px(4.))
+                    .h(px(1.))
+                    .bg(theme.border.opacity(0.85)),
+            )
+            .child(
+                div()
+                    .absolute()
+                    .top(px(top))
+                    .right_0()
+                    .w(px(4.))
+                    .h(px(1.))
+                    .bg(theme.border.opacity(0.85)),
+            );
+    }
+    track = track.child(
+        div()
+            .absolute()
+            .top(px(body_height - 1.))
+            .left_0()
+            .right_0()
+            .h(px(1.))
+            .bg(theme.border),
+    );
     for (hour, view) in hours.iter().enumerate() {
-        let clock = (hour + 4) % 24;
-        let prefix = if hour >= 20 { "次日 " } else { "" };
+        let range = calendar_hour_range(ui, hour);
         let status = if view.duration_ms == 0 {
-            "本地时钟跳过此时段".to_owned()
+            t(
+                ui,
+                "本地时钟跳过了这一时段",
+                "Esta franja no existe por el cambio de hora",
+            )
+            .to_owned()
         } else if view.elapsed_ms == 0 {
-            "尚未到达".to_owned()
+            t(ui, "尚未到达", "Franja futura").to_owned()
         } else {
             let partial = if view.elapsed_ms < view.duration_ms {
-                "截至现在 · "
+                t(ui, "截至现在 · ", "Hasta ahora · ")
             } else {
                 ""
             };
-            format!(
-                "{partial}专注 {} · 未记录 {}",
-                calendar_minutes(view.focus_ms),
-                calendar_minutes(view.elapsed_ms.saturating_sub(view.focus_ms)),
-            )
+            match ui {
+                UiLang::Zh => format!(
+                    "{partial}专注 {} · 未记录 {}",
+                    calendar_duration(ui, view.focus_ms),
+                    calendar_duration(ui, view.elapsed_ms.saturating_sub(view.focus_ms)),
+                ),
+                UiLang::Es => format!(
+                    "{partial}Enfoque {} · Sin registrar {}",
+                    calendar_duration(ui, view.focus_ms),
+                    calendar_duration(ui, view.elapsed_ms.saturating_sub(view.focus_ms)),
+                ),
+            }
         };
-        let tooltip = format!(
-            "{date} · {prefix}{clock:02}:00–{:02}:00 · {status}",
-            (clock + 1) % 24,
-        );
+        let tooltip = format!("{date} · {range} · {status}");
         let active = selected && app.stats.focus_block.is_none() && app.stats.hour == Some(hour);
         let date_to_select = date.to_string();
         track = track.child(
@@ -660,8 +1887,14 @@ fn calendar_day_track(
                 .left_0()
                 .right_0()
                 .h(px(CALENDAR_HOUR_HEIGHT))
+                .rounded(px(3.))
                 .cursor_pointer()
-                .when(active, |cell| cell.bg(theme.primary.opacity(0.08)))
+                .when(active, |cell| {
+                    cell.bg(theme.primary.opacity(0.10))
+                        .border_1()
+                        .border_color(theme.accent_foreground)
+                })
+                .hover(|cell| cell.bg(theme.secondary_hover.opacity(0.5)))
                 .on_click(cx.listener(move |this, _, window, cx| {
                     this.handle(Action::StatsDay(date_to_select.clone()), window, cx);
                     this.stats.hour = Some(hour);
@@ -669,6 +1902,17 @@ fn calendar_day_track(
                     cx.notify();
                 }))
                 .tooltip(move |window, cx| Tooltip::new(tooltip.clone()).build(window, cx)),
+        );
+    }
+    if selected {
+        track = track.child(
+            div()
+                .absolute()
+                .left_0()
+                .top_0()
+                .bottom_0()
+                .w(px(1.))
+                .bg(theme.primary.opacity(0.52)),
         );
     }
     for (block_index, block) in blocks.iter().enumerate() {
@@ -680,37 +1924,48 @@ fn calendar_day_track(
                 .stats
                 .focus_block
                 .as_ref()
-                .is_some_and(|(block_day, start, end)| {
-                    block_day == date && *start == block.start_ms && *end == block.end_ms
+                .is_some_and(|(block_day, start, _end)| {
+                    block_day == date && *start == block.start_ms
                 });
-        let tooltip = format!(
-            "连续专注 {}–{} · {}{}",
-            display_time(block.start_ms, date),
-            display_time(block.end_ms, date),
-            calendar_minutes_1(block.duration_ms),
-            if block.ongoing { " · 进行中" } else { "" },
+        let range = format!(
+            "{}–{}",
+            calendar_display_time(ui, block.start_ms, date),
+            calendar_display_time(ui, block.end_ms, date),
         );
+        let ongoing = if block.ongoing {
+            ui.text(" · 进行中", " · En curso")
+        } else {
+            ""
+        };
+        let tooltip = match ui {
+            UiLang::Zh => format!(
+                "连续专注 · {range} · {}{ongoing}",
+                calendar_duration(ui, block.duration_ms)
+            ),
+            UiLang::Es => format!(
+                "Enfoque continuo · {range} · {}{ongoing}",
+                calendar_duration(ui, block.duration_ms)
+            ),
+        };
         let date_to_select = date.to_string();
         let (block_start, block_end) = (block.start_ms, block.end_ms);
         let mut band = div()
             .id(("focus-cal-block", column * 100 + block_index))
             .absolute()
             .top(relative(top as f32))
-            .left(px(3.))
-            .w(px(CALENDAR_DAY_WIDTH - 6.))
+            .left(px(8.))
+            .w(px(CALENDAR_DAY_WIDTH - 26.))
             .h(relative(height as f32))
             .min_h(px(2.))
-            .rounded_md()
-            .border_1()
-            .border_color(if selected_block {
-                theme.foreground
-            } else {
-                theme.primary
-            })
+            .rounded(px(3.))
+            .overflow_hidden()
             .bg(if block.ongoing {
-                theme.primary
+                theme.primary.opacity(0.32)
             } else {
-                theme.primary.opacity(0.82)
+                theme.primary.opacity(0.20)
+            })
+            .when(selected_block, |v| {
+                v.border_1().border_color(theme.accent_foreground)
             })
             .cursor_pointer()
             .tooltip(move |window, cx| Tooltip::new(tooltip.clone()).build(window, cx))
@@ -720,19 +1975,44 @@ fn calendar_day_track(
                 this.stats.focus_block = Some((date_to_select.clone(), block_start, block_end));
                 this.stats.hour = None;
                 cx.notify();
-            }));
-        if height_px >= 22. {
-            band = band
-                .flex()
-                .items_center()
-                .justify_center()
-                .overflow_hidden()
-                .child(
+            }))
+            .child(
+                div()
+                    .absolute()
+                    .left_0()
+                    .top_0()
+                    .bottom_0()
+                    .w(px(2.))
+                    .bg(theme.primary),
+            )
+            .when(block.ongoing, |v| {
+                v.child(
                     div()
-                        .text_xs()
-                        .text_color(theme.primary_foreground)
-                        .child(format!("{:.0}m", block.duration_ms as f64 / 60_000.)),
+                        .absolute()
+                        .right_0()
+                        .top_0()
+                        .bottom_0()
+                        .w(px(2.))
+                        .bg(theme.primary),
+                )
+            });
+        if height_px >= 24. {
+            let minutes = (block.duration_ms as f64 / 60_000.).round() as u64;
+            if (1..=99).contains(&minutes) {
+                let label = match ui {
+                    UiLang::Zh => format!("{minutes} 分"),
+                    UiLang::Es => format!("{minutes} min"),
+                };
+                band = band.child(
+                    div().w_full().flex().justify_center().pt(px(4.)).child(
+                        div()
+                            .text_size(px(9.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(theme.foreground)
+                            .child(label),
+                    ),
                 );
+            }
         }
         track = track.child(band);
     }
@@ -741,46 +2021,63 @@ fn calendar_day_track(
             continue;
         }
         let top = (*ended - day_start) as f64 / span;
+        let dot_y = top as f32 * body_height - 3.5;
         let tooltip = format!(
-            "旧记录 · 结束 {} · {}",
-            display_time(*ended, date),
-            format_duration(*actual),
+            "{} · {} · {}",
+            ui.text("旧记录", "Registro antiguo"),
+            calendar_display_time(ui, *ended, date),
+            calendar_duration(ui, *actual),
         );
         track = track.child(
             div()
                 .id(("focus-cal-legacy", column * 100 + legacy_index))
                 .absolute()
-                .top(relative(top as f32))
-                .left(px(CALENDAR_DAY_WIDTH / 2. - 4.))
-                .size(px(8.))
+                .top(px(dot_y))
+                .left(px(CALENDAR_DAY_WIDTH - 12.5))
+                .size(px(7.))
                 .rounded_full()
                 .border_1()
                 .border_color(theme.muted_foreground)
                 .bg(theme.background)
+                .hover(|v| v.border_color(theme.foreground))
                 .tooltip(move |window, cx| Tooltip::new(tooltip.clone()).build(window, cx)),
         );
     }
-    if now >= day_start && now < day_end {
+    if is_current_day {
         let top = (now - day_start) as f64 / span;
-        track = track.child(
-            div()
-                .absolute()
-                .top(relative(top as f32))
-                .left_0()
-                .right_0()
-                .h(px(1.5))
-                .bg(theme.danger),
-        );
+        let y = top as f32 * body_height;
+        let mut line = div()
+            .absolute()
+            .top(px(y - 2.))
+            .left(px(3.))
+            .right(px(18.))
+            .h(px(4.))
+            .flex()
+            .items_center()
+            .gap(px(3.))
+            .child(
+                div()
+                    .size(px(4.))
+                    .rounded_full()
+                    .bg(theme.foreground.opacity(0.82)),
+            );
+        for _ in 0..5 {
+            line = line.child(div().w(px(4.)).h(px(1.)).bg(theme.foreground.opacity(0.82)));
+        }
+        track = track.child(line);
     }
     track
 }
 
-fn audio_playback_stats(app: &AppView, cx: &Context<AppView>) -> Div {
+fn audio_playback_stats(app: &AppView, ui: UiLang, cx: &Context<AppView>) -> Div {
     if app.data.audio_stats.is_empty() {
-        return div()
-            .text_sm()
-            .text_color(cx.theme().muted_foreground)
-            .child("暂无音频播放记录。");
+        return empty_state(
+            ui,
+            "暂无音频播放记录",
+            "Sin reproducciones de audio",
+            "播放音频后会按累计时长排行。",
+            "El tiempo de reproducción acumulado aparecerá aquí.",
+        );
     }
     let maximum = app
         .data
@@ -790,7 +2087,9 @@ fn audio_playback_stats(app: &AppView, cx: &Context<AppView>) -> Div {
         .fold(0., f64::max);
     let mut list = div().flex().flex_col().gap_2().max_w(px(680.));
     for row in app.data.audio_stats.iter().take(10) {
-        let name = row["name"].as_str().unwrap_or("未命名音频");
+        let name = row["name"]
+            .as_str()
+            .unwrap_or(t(ui, "未命名音频", "Audio sin nombre"));
         let seconds = row["seconds"].as_f64().unwrap_or(0.);
         let ratio = if maximum > 0. {
             (seconds / maximum).clamp(0., 1.) as f32
@@ -827,44 +2126,12 @@ fn audio_playback_stats(app: &AppView, cx: &Context<AppView>) -> Div {
                 )
                 .child(
                     div()
-                        .w(px(72.))
+                        .w(px(88.))
                         .text_right()
                         .text_sm()
-                        .child(format!("{:.1} 分钟", seconds / 60.)),
+                        .child(format!("{:.1} min", seconds / 60.)),
                 ),
         );
     }
     list
-}
-
-fn daily_minutes_chart(cx: &Context<AppView>, days: &[(String, f64)], floor: f64) -> Div {
-    let maximum = days
-        .iter()
-        .map(|(_, minutes)| *minutes)
-        .fold(floor, f64::max);
-    let mut chart = div().flex().gap_1().items_end().h(px(140.));
-    for (day, minutes) in days {
-        chart = chart.child(
-            div()
-                .flex()
-                .flex_col()
-                .justify_end()
-                .items_center()
-                .w(px(45.))
-                .gap_1()
-                .child(format!("{:.0}m", minutes))
-                .child(
-                    div()
-                        .w(px(24.))
-                        .h(px(if *minutes > 0. {
-                            (minutes / maximum * 100.).max(2.) as f32
-                        } else {
-                            0.
-                        }))
-                        .bg(cx.theme().primary),
-                )
-                .child(day[5..].to_string()),
-        );
-    }
-    chart
 }

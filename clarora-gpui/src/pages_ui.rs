@@ -132,7 +132,13 @@ impl AppView {
             "saved" => {
                 content = content.child(self.saved_cards_view(window, cx));
             }
-            "stats" => content = content.child(super::stats_ui::content(self, cx)),
+            "stats" => {
+                content = content.child(super::stats_ui::content(
+                    self,
+                    f32::from(window.viewport_size().width),
+                    cx,
+                ))
+            }
             "skills" => content = content.child(self.learning_skill_page(window, cx)),
             "meditation" => {
                 content = content

@@ -60,6 +60,26 @@ impl AppView {
         self.refresh();
     }
 
+    pub(super) fn stats_loading(&self) -> bool {
+        self.loads.controller.is_loading()
+            && self
+                .loads
+                .requested
+                .as_ref()
+                .is_some_and(|key| key.page == "stats")
+    }
+
+    pub(super) fn stats_loaded(&self) -> bool {
+        self.loads
+            .accepted
+            .as_ref()
+            .is_some_and(|key| key.page == "stats")
+    }
+
+    pub(super) fn stats_error(&self) -> &str {
+        &self.loads.error
+    }
+
     pub(super) fn cards_ready(&self) -> bool {
         !self.loads.controller.is_loading()
             && self.loads.accepted.as_ref().is_some_and(|key| {
