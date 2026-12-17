@@ -134,7 +134,10 @@ impl UiLang {
                 ("冥想放松", "给专注留白"),
                 ("Meditación", "Un espacio para concentrarte"),
             ),
-            "settings" => self.pair(("设置", "AI 与存储"), ("Ajustes", "IA y almacenamiento")),
+            "settings" => self.pair(
+                ("设置", "偏好、AI、转写与备份"),
+                ("Ajustes", "Preferencias, IA, transcripción y copias"),
+            ),
             "sentences" => self.pair(
                 ("句型搜索", "搜遍音视频，逐句对照听"),
                 ("Buscar frases", "Busca en audio y vídeo, frase a frase"),

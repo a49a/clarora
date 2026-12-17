@@ -2,6 +2,8 @@
 use super::*;
 pub(super) enum Command {
     ChatGpt(chatgpt_ui::Command),
+    SelectTab(app_state::SettingsTab),
+    ToggleDisclosure(app_state::SettingsDisclosure),
     SaveAi,
     SaveAiProfile,
     ToggleSaveAiProfile(bool),
@@ -57,6 +59,55 @@ impl Command {
         cx: &mut Context<AppView>,
     ) -> Result<()> {
         match self {
+            Command::SelectTab(tab) => {
+                app.settings.active_tab = tab;
+            }
+            Command::ToggleDisclosure(disclosure) => {
+                use app_state::SettingsDisclosure as Disclosure;
+                match disclosure {
+                    Disclosure::TranscriptionAdvanced => {
+                        let auto = app.data.saved_ai.as_ref().is_some_and(|config| {
+                            config.engine == "compatible"
+                                || !ai::LOCAL_MODELS
+                                    .iter()
+                                    .any(|spec| spec.id == config.local_model)
+                        });
+                        let current = app.settings.transcription_advanced_open.unwrap_or(auto);
+                        app.settings.transcription_advanced_open = Some(!current);
+                    }
+                    Disclosure::TranscriptionHelp => {
+                        app.settings.transcription_help_open =
+                            !app.settings.transcription_help_open;
+                    }
+                    Disclosure::StorageForm => {
+                        let current = app
+                            .settings
+                            .storage_form_open
+                            .unwrap_or(app.data.storage_profiles.is_empty());
+                        app.settings.storage_form_open = Some(!current);
+                    }
+                    Disclosure::CloudRetention => {
+                        let current = app
+                            .settings
+                            .cloud_retention_open
+                            .unwrap_or(app.cloud.plan.is_some());
+                        app.settings.cloud_retention_open = Some(!current);
+                    }
+                    Disclosure::BackupProtocol => {
+                        app.settings.backup_protocol_open = !app.settings.backup_protocol_open;
+                    }
+                    Disclosure::RuntimeDetails => {
+                        let missing = app
+                            .settings
+                            .runtime
+                            .components
+                            .iter()
+                            .any(|component| !component.passed);
+                        let current = app.settings.runtime_details_open.unwrap_or(missing);
+                        app.settings.runtime_details_open = Some(!current);
+                    }
+                }
+            }
             Command::BackupScope(full) => {
                 ensure!(
                     !app.tasks.foreground.is_running() && !app.tasks.cloud.is_running(),

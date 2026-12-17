@@ -794,8 +794,8 @@ impl AppView {
                 );
             }
             panel = panel
-                .child(div().text_xs().text_color(muted).child(ui.text("登录凭证在本机加密保存，不进入资料备份；可在下方「密钥存储」开启系统凭证库。", "Las credenciales se cifran en este equipo y no entran en las copias de seguridad; puedes usar el almacén del sistema en «Almacén de claves», más abajo.")))
-                .child(div().text_xs().text_color(muted).child(ui.text("若使用远端语音转写或独立视觉 OCR，可在上方切到「自定义 API 服务」配置。", "Para transcripción remota de voz u OCR visual independiente, cambia arriba a «Servicio de API personalizado».")));
+                .child(div().text_xs().text_color(muted).child(ui.text("登录凭证在本机加密保存，不进入资料备份；可在「本机与安全 → 密钥存储」开启系统凭证库。", "Las credenciales se cifran en este equipo y no entran en las copias de seguridad; puedes activar el almacén del sistema en «Equipo y seguridad → Almacén de claves».")))
+                .child(div().text_xs().text_color(muted).child(ui.text("若使用远端语音转写或独立视觉 OCR，可在「AI 服务」切到「自定义 API 服务」配置，并在「语音转写」分区选择远端转写。", "Para transcripción remota de voz u OCR visual independiente, usa «Servicio de API personalizado» en «Servicio de IA» y elige la transcripción remota en «Transcripción».")));
         } else {
             let provider = self.value(crate::InputKey::AiProvider, cx);
             let base_url = self.value(crate::InputKey::BaseUrl, cx);
