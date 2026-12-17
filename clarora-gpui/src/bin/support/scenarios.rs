@@ -51,6 +51,9 @@ ui_smoke::run(output, results)
     "--focus-calendar-dst-only",0,0 => {
 ui_smoke::run_focus_calendar_dst(output, results)
     },
+    "--focus-calendar-night-only",0,0 => {
+ui_smoke::run_focus_calendar_night(output, results)
+    },
     "--flashcard-keys-only",0,0 => {
 ui_controller::flashcard(output, results)
     },

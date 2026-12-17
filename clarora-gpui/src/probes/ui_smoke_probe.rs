@@ -353,6 +353,7 @@ pub(crate) struct Probe {
     calendar_date_anchor: Option<Bounds<Pixels>>,
     calendar_track_anchor: Option<Bounds<Pixels>>,
     calendar_offset_anchor: Option<f32>,
+    calendar_page_anchor_offset: Option<f32>,
     calendar_page_scrolled: bool,
     dst_mode: Option<String>,
     finished: bool,
@@ -379,6 +380,7 @@ impl Probe {
             calendar_date_anchor: None,
             calendar_track_anchor: None,
             calendar_offset_anchor: None,
+            calendar_page_anchor_offset: None,
             calendar_page_scrolled: false,
             dst_mode,
             finished: false,
@@ -3344,9 +3346,12 @@ impl Probe {
                     "pointer click did not switch the calendar back to 7 days"
                 );
                 if !self.calendar_page_scrolled {
+                    let page_bounds = app.page_scroll.bounds();
+                    let target_screen_y =
+                        f32::from(page_bounds.origin.y) + f32::from(page_bounds.size.height) / 2.;
                     let max_page_y = f32::from(app.page_scroll.max_offset().y);
                     let current_header_y = f32::from(probe_calendar_bounds("cal-date-5")?.origin.y);
-                    let target_y = (current_header_y - 300.).clamp(0., max_page_y);
+                    let target_y = (current_header_y - target_screen_y).clamp(0., max_page_y);
                     app.page_scroll.set_offset(point(px(0.), px(-target_y)));
                     self.calendar_page_scrolled = true;
                     Self::draw(window, cx);
@@ -3362,6 +3367,7 @@ impl Probe {
                 self.calendar_grid_anchor = Some(grid);
                 self.calendar_date_anchor = Some(probe_calendar_bounds("cal-date-0")?);
                 self.calendar_track_anchor = Some(probe_calendar_bounds("cal-track-0")?);
+                self.calendar_page_anchor_offset = Some(f32::from(app.page_scroll.offset().y));
                 let point = probe_calendar_bounds("cal-date-5")?.center();
                 let handle = window.window_handle();
                 cx.defer(move |cx| {
@@ -3568,15 +3574,48 @@ impl Probe {
                     app.stats.focus_block
                 );
                 let track = probe_calendar_bounds("cal-track-6")?;
-                let now = probe_calendar_bounds("cal-now-6")?;
-                let point = point(track.center().x, now.center().y);
-                let handle = window.window_handle();
-                cx.defer(move |cx| {
-                    let _ = handle.update(cx, move |_, window, cx| {
-                        probe_mouse_click(window, cx, point);
-                        window.draw(cx).clear(cx);
+                let now_bounds = probe_calendar_bounds("cal-now-6")?;
+                let now_center = now_bounds.center();
+                let page_bounds = app.page_scroll.bounds();
+                let page_top = f32::from(page_bounds.origin.y);
+                let page_bottom = page_top + f32::from(page_bounds.size.height);
+                let target_screen_y = (page_top + page_bottom) / 2.;
+                if f32::from(now_center.y) < page_top + 24.
+                    || f32::from(now_center.y) > page_bottom - 24.
+                {
+                    let max_page_y = f32::from(app.page_scroll.max_offset().y);
+                    let current_y = -f32::from(app.page_scroll.offset().y);
+                    let desired_y = (current_y + f32::from(now_center.y) - target_screen_y)
+                        .clamp(0., max_page_y);
+                    app.page_scroll.set_offset(point(px(0.), px(-desired_y)));
+                    cx.notify();
+                    let handle = window.window_handle();
+                    cx.defer(move |cx| {
+                        let _ = handle.update(cx, move |_, window, cx| {
+                            window.draw(cx).clear(cx);
+                            if let (Some(track), Some(now)) = (
+                                calendar_probe_bounds("cal-track-6"),
+                                calendar_probe_bounds("cal-now-6"),
+                            ) {
+                                probe_mouse_click(
+                                    window,
+                                    cx,
+                                    point(track.center().x, now.center().y),
+                                );
+                                window.draw(cx).clear(cx);
+                            }
+                        });
                     });
-                });
+                } else {
+                    let point = point(track.center().x, now_center.y);
+                    let handle = window.window_handle();
+                    cx.defer(move |cx| {
+                        let _ = handle.update(cx, move |_, window, cx| {
+                            probe_mouse_click(window, cx, point);
+                            window.draw(cx).clear(cx);
+                        });
+                    });
+                }
                 self.advance();
                 return Ok(false);
             }
@@ -3606,15 +3645,22 @@ impl Probe {
                 let initial_date = self
                     .calendar_date_anchor
                     .context("initial calendar date anchor missing")?;
+                let page_offset_y = f32::from(app.page_scroll.offset().y);
+                let anchor_offset_y = self
+                    .calendar_page_anchor_offset
+                    .context("calendar page anchor offset missing")?;
+                let grid_content_y = f32::from(grid.origin.y) - page_offset_y;
+                let date_content_y = f32::from(date.origin.y) - page_offset_y;
+                let initial_grid_content_y = f32::from(initial_grid.origin.y) - anchor_offset_y;
+                let initial_date_content_y = f32::from(initial_date.origin.y) - anchor_offset_y;
                 ensure!(
-                    (f32::from(grid.origin.y) - f32::from(initial_grid.origin.y)).abs() <= 0.5
-                        && (f32::from(date.origin.y) - f32::from(initial_date.origin.y)).abs()
-                            <= 0.5,
-                    "selection feedback resized the calendar layout: grid y {}→{}, date y {}→{}",
-                    f32::from(initial_grid.origin.y),
-                    f32::from(grid.origin.y),
-                    f32::from(initial_date.origin.y),
-                    f32::from(date.origin.y)
+                    (grid_content_y - initial_grid_content_y).abs() <= 0.5
+                        && (date_content_y - initial_date_content_y).abs() <= 0.5,
+                    "selection feedback resized the calendar layout: grid content y {}→{}, date content y {}→{}",
+                    initial_grid_content_y,
+                    grid_content_y,
+                    initial_date_content_y,
+                    date_content_y
                 );
                 self.calendar_axis_anchor = Some(axis);
                 self.calendar_grid_anchor = Some(grid);
@@ -3717,11 +3763,15 @@ impl Probe {
                 );
                 let scroll_bounds = scroll.bounds();
                 let mut center = probe_calendar_bounds("cal-date-6")?.center();
-                let window_height = f32::from(window.viewport_size().height);
-                if f32::from(center.y) < 40. || f32::from(center.y) > window_height - 40. {
+                let page_bounds = app.page_scroll.bounds();
+                let page_top = f32::from(page_bounds.origin.y);
+                let page_bottom = page_top + f32::from(page_bounds.size.height);
+                if f32::from(center.y) < page_top + 24. || f32::from(center.y) > page_bottom - 24. {
+                    let target_screen_y = (page_top + page_bottom) / 2.;
                     let max_page_y = f32::from(app.page_scroll.max_offset().y);
                     let current_y = -f32::from(app.page_scroll.offset().y);
-                    let desired_y = (current_y + f32::from(center.y) - 200.).clamp(0., max_page_y);
+                    let desired_y =
+                        (current_y + f32::from(center.y) - target_screen_y).clamp(0., max_page_y);
                     if (desired_y - current_y).abs() > 0.5 {
                         app.page_scroll.set_offset(point(px(0.), px(-desired_y)));
                         Self::draw(window, cx);
