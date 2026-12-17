@@ -32,6 +32,25 @@ fn stored_path(lib: &clarora_gpui::data::Library, note: &focus_notes::Note) -> R
     focus_notes::image_path(lib, note.images.first().context("缺少想法图片")?)
 }
 
+fn media_entries(lib: &clarora_gpui::data::Library) -> Result<Vec<String>> {
+    let mut names: Vec<String> = fs::read_dir(lib.root.join("media"))?
+        .filter_map(|entry| entry.ok())
+        .map(|entry| entry.file_name().to_string_lossy().into_owned())
+        .collect();
+    names.sort();
+    Ok(names)
+}
+
+fn same_notes(a: &[focus_notes::Note], b: &[focus_notes::Note]) -> bool {
+    a.len() == b.len()
+        && a.iter().zip(b).all(|(left, right)| {
+            left.id == right.id
+                && left.created_ms == right.created_ms
+                && left.body == right.body
+                && left.images == right.images
+        })
+}
+
 fn insert_tampered(lib: &clarora_gpui::data::Library, image: &str) -> Result<()> {
     lib.db()?.execute(
         "INSERT INTO focus_notes(id,created_ms,body,images) VALUES('tampered',1,'',?)",
@@ -444,6 +463,258 @@ pub fn run(output: &Path, results: &mut Vec<Value>) -> Result<()> {
             "formats": mixed.images,
         }));
     }
+
+    // Editing a saved note updates body and attachments in place, keeping the
+    // original id/creation time, deleting only replaced files, and validating
+    // the same limits and ownership rules as creation.
+    let edit_lib = clarora_gpui::data::Library::open(root.join("edit-notes"))?;
+    let original = focus_notes::save_with_images(
+        &edit_lib,
+        "  原始想法  ",
+        &[prepared(png.clone())?, prepared(jpeg.clone())?],
+        T + 20,
+    )?;
+    let text_edit = focus_notes::update_with_images(
+        &edit_lib,
+        &original.id,
+        "  仅修改文字并保留图片  ",
+        &original.images,
+        &[],
+    )?;
+    ensure!(
+        text_edit.id == original.id
+            && text_edit.created_ms == original.created_ms
+            && text_edit.body == "仅修改文字并保留图片"
+            && text_edit.images == original.images,
+        "修改文字改变了想法元数据或图片列表"
+    );
+    let old_png_path = focus_notes::image_path(&edit_lib, &original.images[0])?;
+    let kept_jpeg_path = focus_notes::image_path(&edit_lib, &original.images[1])?;
+    let edited = focus_notes::update_with_images(
+        &edit_lib,
+        &original.id,
+        "  替换首图为新图片  ",
+        &[original.images[1].clone()],
+        &[prepared(gif.clone())?],
+    )?;
+    ensure!(
+        edited.id == original.id
+            && edited.created_ms == original.created_ms
+            && edited.body == "替换首图为新图片"
+            && edited.images.len() == 2
+            && edited.images[0] == original.images[1]
+            && edited.images[1].starts_with("media/")
+            && edited.images[1].ends_with(".gif"),
+        "修改图文想法的结果错误：{:?}",
+        edited.images
+    );
+    ensure!(!old_png_path.exists(), "移除的旧图片仍留在 media 目录");
+    ensure!(kept_jpeg_path.is_file(), "保留的原有图片被删除");
+    let added_gif_path = focus_notes::image_path(&edit_lib, &edited.images[1])?;
+    ensure!(
+        fs::read(&added_gif_path)? == gif,
+        "修改时新增的图片内容不一致"
+    );
+    ensure!(
+        focus_notes::render_stored(&edit_lib, &edited.images[1], None).is_ok(),
+        "修改后新增的图片无法预览"
+    );
+    let pure_image_edit =
+        focus_notes::update_with_images(&edit_lib, &edited.id, "   ", &edited.images, &[])?;
+    ensure!(
+        pure_image_edit.body.is_empty() && pure_image_edit.images == edited.images,
+        "保留图片时清空正文失败"
+    );
+    let reopened_edit = clarora_gpui::data::Library::open(edit_lib.root.clone())?;
+    let reopened_note = focus_notes::list(&reopened_edit, 10)?
+        .into_iter()
+        .find(|note| note.id == edited.id)
+        .context("重开资料库后找不到已修改的想法")?;
+    ensure!(
+        reopened_note.body == pure_image_edit.body
+            && reopened_note.images == pure_image_edit.images
+            && reopened_note.created_ms == original.created_ms,
+        "重开资料库后修改后的想法不一致"
+    );
+
+    let other =
+        focus_notes::save_with_images(&edit_lib, "另一条想法", &[prepared(png.clone())?], T + 21)?;
+    let media_before = media_entries(&edit_lib)?;
+    let notes_before = focus_notes::list(&edit_lib, 10)?;
+    let too_many: Vec<_> = (0..4)
+        .map(|_| prepared(png.clone()))
+        .collect::<Result<Vec<_>>>()?;
+    ensure!(
+        focus_notes::update_with_images(&edit_lib, &edited.id, "  ", &[], &[]).is_err(),
+        "修改后变成空文字空图片的想法被接受"
+    );
+    ensure!(
+        focus_notes::update_with_images(
+            &edit_lib,
+            &edited.id,
+            &"长".repeat(focus_notes::MAX_CHARS + 1),
+            &edited.images,
+            &[],
+        )
+        .is_err(),
+        "修改后超过字数限制的想法被接受"
+    );
+    ensure!(
+        focus_notes::update_with_images(
+            &edit_lib,
+            &edited.id,
+            "超过图片上限",
+            &edited.images,
+            &too_many
+        )
+        .is_err(),
+        "修改后超过 4 张图片的想法被接受"
+    );
+    ensure!(
+        focus_notes::update_with_images(
+            &edit_lib,
+            &edited.id,
+            "重复保留图片",
+            &[edited.images[0].clone(), edited.images[0].clone()],
+            &[],
+        )
+        .is_err(),
+        "修改时重复保留同一张图片被接受"
+    );
+    ensure!(
+        focus_notes::update_with_images(
+            &edit_lib,
+            &edited.id,
+            "引用其它想法图片",
+            &[other.images[0].clone()],
+            &[],
+        )
+        .is_err(),
+        "修改时引用其它想法的图片被接受"
+    );
+    ensure!(
+        focus_notes::update_with_images(
+            &edit_lib,
+            &edited.id,
+            "越界图片路径",
+            &["../secret.png".into()],
+            &[],
+        )
+        .is_err(),
+        "修改时接受越界图片路径"
+    );
+    ensure!(
+        focus_notes::update_with_images(&edit_lib, "missing-note", "不存在", &[], &[]).is_err(),
+        "修改不存在的想法被接受"
+    );
+    ensure!(
+        same_notes(&focus_notes::list(&edit_lib, 10)?, &notes_before),
+        "失败的修改污染了想法记录"
+    );
+    ensure!(
+        media_entries(&edit_lib)? == media_before,
+        "失败的修改留下了隔离的图片文件"
+    );
+
+    // Clearing all attachments removes this note's files; a file still shared
+    // by another note is kept until the last reference disappears.
+    let shared = focus_notes::save_with_images(
+        &edit_lib,
+        "共享图片的想法",
+        &[prepared(webp.clone())?],
+        T + 22,
+    )?;
+    let shared_path = focus_notes::image_path(&edit_lib, &shared.images[0])?;
+    edit_lib.db()?.execute(
+        "INSERT INTO focus_notes(id,created_ms,body,images) VALUES('duplicate-ref',?,?,?)",
+        rusqlite::params![
+            T + 23,
+            "共享图片的旧记录",
+            serde_json::to_string(&[shared.images[0].clone()])?
+        ],
+    )?;
+    let cleared =
+        focus_notes::update_with_images(&edit_lib, &shared.id, "已移除共享图片", &[], &[])?;
+    ensure!(
+        cleared.images.is_empty()
+            && cleared.body == "已移除共享图片"
+            && added_gif_path.is_file()
+            && kept_jpeg_path.is_file()
+            && shared_path.is_file(),
+        "移除想法图片时误删了仍被其它想法引用或无关的图片"
+    );
+    let remaining_cleared =
+        focus_notes::update_with_images(&edit_lib, &edited.id, "彻底清空图片", &[], &[])?;
+    ensure!(
+        remaining_cleared.images.is_empty()
+            && !added_gif_path.exists()
+            && !kept_jpeg_path.exists()
+            && focus_notes::image_path(&edit_lib, &other.images[0])?.is_file(),
+        "清空想法图片时没有只删除自己的文件"
+    );
+    focus_notes::delete(&edit_lib, "duplicate-ref")?;
+    ensure!(
+        !shared_path.exists(),
+        "最后一条引用删除后共享图片文件仍残留"
+    );
+    results.push(json!({
+        "workflow": "想法可编辑：保留元数据、增删图片、失败回滚与共享引用清理",
+        "passed": true,
+    }));
+
+    // A SQL UPDATE failure after new images were written must remove those new
+    // files and leave the original row and image untouched.
+    let rollback_lib = clarora_gpui::data::Library::open(root.join("edit-rollback"))?;
+    let rollback_note = focus_notes::save_with_images(
+        &rollback_lib,
+        "回滚前的想法",
+        &[prepared(png.clone())?],
+        T + 30,
+    )?;
+    let rollback_image = stored_path(&rollback_lib, &rollback_note)?;
+    let rollback_media = media_entries(&rollback_lib)?;
+    let rollback_notes = focus_notes::list(&rollback_lib, 10)?;
+    rollback_lib.db()?.execute_batch(
+        "CREATE TRIGGER reject_focus_note_update BEFORE UPDATE ON focus_notes \
+         BEGIN SELECT RAISE(ABORT, 'forced update failure'); END;",
+    )?;
+    ensure!(
+        focus_notes::update_with_images(
+            &rollback_lib,
+            &rollback_note.id,
+            "应被回滚的修改",
+            &rollback_note.images,
+            &[prepared(jpeg.clone())?],
+        )
+        .is_err(),
+        "SQL UPDATE 失败时应返回错误"
+    );
+    ensure!(
+        same_notes(&focus_notes::list(&rollback_lib, 10)?, &rollback_notes)
+            && media_entries(&rollback_lib)? == rollback_media
+            && rollback_image.is_file(),
+        "SQL UPDATE 失败后未清理新图片或破坏了原记录"
+    );
+    rollback_lib
+        .db()?
+        .execute_batch("DROP TRIGGER reject_focus_note_update;")?;
+    let retried = focus_notes::update_with_images(
+        &rollback_lib,
+        &rollback_note.id,
+        "回滚后可重试",
+        &rollback_note.images,
+        &[prepared(jpeg)?],
+    )?;
+    ensure!(
+        retried.body == "回滚后可重试"
+            && retried.images.len() == 2
+            && retried.images[0] == rollback_note.images[0],
+        "回滚后重试修改失败"
+    );
+    results.push(json!({
+        "workflow": "想法编辑写入新图后 SQL 失败回滚，重试成功",
+        "passed": true,
+    }));
 
     Ok(())
 }

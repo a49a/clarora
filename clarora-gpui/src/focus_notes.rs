@@ -1,7 +1,7 @@
 //! Quick notes captured during focus so thoughts survive the session.
 use crate::data::{Library, Row, id, text};
 use anyhow::{Context, Result, bail, ensure};
-use rusqlite::params;
+use rusqlite::{OptionalExtension, params};
 use serde::Serialize;
 use serde_json::json;
 use std::{
@@ -196,27 +196,22 @@ pub fn save(lib: &Library, body: &str, now: u64) -> Result<Note> {
     save_with_images(lib, body, &[], now)
 }
 
-pub fn save_with_images(
-    lib: &Library,
-    body: &str,
-    images: &[PreparedImage],
-    now: u64,
-) -> Result<Note> {
+fn validate_body(body: &str, image_count: usize) -> Result<&str> {
     let body = body.trim();
     ensure!(
-        !body.is_empty() || !images.is_empty(),
+        !body.is_empty() || image_count > 0,
         "先写下一点内容或添加一张图片再保存"
     );
     ensure!(
         body.chars().count() <= MAX_CHARS,
         "单条想法最多 {MAX_CHARS} 个字符"
     );
-    ensure!(images.len() <= MAX_IMAGES, "单条想法最多附加 4 张图片");
-    let note_id = id();
-    let media = lib.root.join("media");
-    let mut written = Vec::with_capacity(images.len());
-    let mut stored = Vec::with_capacity(images.len());
-    for (index, image) in images.iter().enumerate() {
+    ensure!(image_count <= MAX_IMAGES, "单条想法最多附加 4 张图片");
+    Ok(body)
+}
+
+fn validate_prepared_images(images: &[PreparedImage]) -> Result<()> {
+    for image in images {
         ensure!(
             ["png", "jpg", "jpeg", "webp", "gif"].contains(&image.extension),
             "不支持的图片格式"
@@ -225,18 +220,45 @@ pub fn save_with_images(
             !image.bytes.is_empty() && image.bytes.len() as u64 <= MAX_IMAGE_BYTES,
             "图片文件无效"
         );
-        let name = format!("focus-note-{note_id}-{index}.{}", image.extension);
+    }
+    Ok(())
+}
+
+/// Write all prepared images or leave the media directory unchanged. Validating
+/// first ensures a bad later image cannot leave earlier blobs orphaned.
+fn write_prepared_images(
+    lib: &Library,
+    name_prefix: &str,
+    images: &[PreparedImage],
+) -> Result<(Vec<PathBuf>, Vec<String>)> {
+    validate_prepared_images(images)?;
+    let media = lib.root.join("media");
+    let mut written = Vec::with_capacity(images.len());
+    let mut stored = Vec::with_capacity(images.len());
+    for (index, image) in images.iter().enumerate() {
+        let name = format!("{name_prefix}-{index}.{}", image.extension);
         let target = media.join(&name);
-        let result = fs::OpenOptions::new()
+        let mut file = match fs::OpenOptions::new()
             .write(true)
             .create_new(true)
             .open(&target)
-            .and_then(|mut file| {
-                use std::io::Write as _;
-                file.write_all(&image.bytes)?;
-                file.sync_all()
-            });
-        if let Err(error) = result {
+        {
+            Ok(file) => file,
+            Err(error) => {
+                // `open` failed, so this path belongs to someone else (or was
+                // never created); never remove it while cleaning our batch.
+                for path in written {
+                    let _ = fs::remove_file(path);
+                }
+                return Err(error.into());
+            }
+        };
+        let written_result = {
+            use std::io::Write as _;
+            file.write_all(&image.bytes).and_then(|()| file.sync_all())
+        };
+        drop(file);
+        if let Err(error) = written_result {
             let _ = fs::remove_file(&target);
             for path in written {
                 let _ = fs::remove_file(path);
@@ -246,20 +268,70 @@ pub fn save_with_images(
         written.push(target);
         stored.push(format!("media/{name}"));
     }
+    Ok((written, stored))
+}
+
+/// A file is shared only by explicit references; never remove another note's
+/// attachment even if an old library duplicated the path.
+fn remove_unreferenced_images(lib: &Library, db: &rusqlite::Connection, candidates: &[String]) {
+    if candidates.is_empty() {
+        return;
+    }
+    let Ok(mut query) = db.prepare("SELECT images FROM focus_notes") else {
+        return;
+    };
+    let Ok(rows) = query.query_map([], |row| row.get::<_, String>(0)) else {
+        return;
+    };
+    let mut remaining = Vec::new();
+    for raw in rows {
+        let Ok(raw) = raw else {
+            // When another row cannot be read, keep files rather than risk
+            // deleting an attachment that is still referenced.
+            return;
+        };
+        let Ok(images) = parse_images(&raw) else {
+            return;
+        };
+        remaining.extend(images);
+    }
+    for image in candidates {
+        if !remaining.contains(image)
+            && let Ok(path) = image_path(lib, image)
+        {
+            let _ = fs::remove_file(path);
+        }
+    }
+}
+
+pub fn save_with_images(
+    lib: &Library,
+    body: &str,
+    images: &[PreparedImage],
+    now: u64,
+) -> Result<Note> {
+    let body = validate_body(body, images.len())?;
+    let db = lib.db()?;
+    let note_id = id();
+    let (written, stored) = write_prepared_images(lib, &format!("focus-note-{note_id}"), images)?;
     let note = Note {
         id: note_id,
         created_ms: now,
         body: body.to_owned(),
         images: stored,
     };
-    let inserted = lib.db()?.execute(
+    let encoded = match serde_json::to_string(&note.images) {
+        Ok(encoded) => encoded,
+        Err(error) => {
+            for path in written {
+                let _ = fs::remove_file(path);
+            }
+            return Err(error.into());
+        }
+    };
+    let inserted = db.execute(
         "INSERT INTO focus_notes(id,created_ms,body,images) VALUES(?,?,?,?)",
-        params![
-            note.id,
-            note.created_ms,
-            note.body,
-            serde_json::to_string(&note.images)?
-        ],
+        params![note.id, note.created_ms, note.body, encoded],
     );
     if let Err(error) = inserted {
         for path in written {
@@ -268,6 +340,81 @@ pub fn save_with_images(
         return Err(error.into());
     }
     Ok(note)
+}
+
+/// Update an existing note in place while preserving its id, creation time and
+/// ordering. `keep_images` must be existing paths owned by this note; newly
+/// supplied images are appended. Removed images are pruned only after the row
+/// commits, and newly written files are rolled back if the write fails.
+pub fn update_with_images(
+    lib: &Library,
+    note_id: &str,
+    body: &str,
+    keep_images: &[String],
+    new_images: &[PreparedImage],
+) -> Result<Note> {
+    let body = validate_body(body, keep_images.len() + new_images.len())?;
+    let db = lib.db()?;
+    let (created_ms, raw_images) = db
+        .query_row(
+            "SELECT created_ms, images FROM focus_notes WHERE id=?",
+            [note_id],
+            |row| Ok((row.get::<_, u64>(0)?, row.get::<_, String>(1)?)),
+        )
+        .optional()?
+        .context("想法不存在或已删除")?;
+    let existing = parse_images(&raw_images)?;
+    let mut seen = std::collections::BTreeSet::new();
+    for image in keep_images {
+        validate_relative(image)?;
+        ensure!(seen.insert(image.as_str()), "保留的图片不能重复");
+        ensure!(
+            existing.iter().any(|current| current == image),
+            "只能保留这条想法原有的图片"
+        );
+    }
+    let (written, added) = write_prepared_images(lib, &format!("focus-note-{}", id()), new_images)?;
+    let mut images = keep_images.to_vec();
+    images.extend(added);
+    let encoded = match serde_json::to_string(&images) {
+        Ok(encoded) => encoded,
+        Err(error) => {
+            for path in written {
+                let _ = fs::remove_file(path);
+            }
+            return Err(error.into());
+        }
+    };
+    let updated = db.execute(
+        "UPDATE focus_notes SET body=?, images=? WHERE id=?",
+        params![body, encoded, note_id],
+    );
+    match updated {
+        Ok(1) => {}
+        Ok(_) => {
+            for path in written {
+                let _ = fs::remove_file(path);
+            }
+            bail!("想法不存在或已删除");
+        }
+        Err(error) => {
+            for path in written {
+                let _ = fs::remove_file(path);
+            }
+            return Err(error.into());
+        }
+    }
+    let removed: Vec<String> = existing
+        .into_iter()
+        .filter(|image| !keep_images.contains(image))
+        .collect();
+    remove_unreferenced_images(lib, &db, &removed);
+    Ok(Note {
+        id: note_id.to_owned(),
+        created_ms,
+        body: body.to_owned(),
+        images,
+    })
 }
 
 pub fn list(lib: &Library, limit: u32) -> Result<Vec<Note>> {
@@ -300,22 +447,7 @@ pub fn delete(lib: &Library, note: &str) -> Result<()> {
         db.execute("DELETE FROM focus_notes WHERE id=?", [note])? == 1,
         "想法已删除"
     );
-    // A file is shared only by explicit references; never remove another note's
-    // attachment even if an old library duplicated the path.
-    let remaining: Vec<String> = db
-        .prepare("SELECT images FROM focus_notes")?
-        .query_map([], |row| row.get::<_, String>(0))?
-        .filter_map(|row| row.ok())
-        .filter_map(|raw| parse_images(&raw).ok())
-        .flatten()
-        .collect();
-    for image in owned {
-        if !remaining.contains(&image)
-            && let Ok(path) = image_path(lib, &image)
-        {
-            let _ = fs::remove_file(path);
-        }
-    }
+    remove_unreferenced_images(lib, &db, &owned);
     Ok(())
 }
 

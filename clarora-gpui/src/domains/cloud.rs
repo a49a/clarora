@@ -204,8 +204,8 @@ impl Completed {
         self,
         app: &mut AppView,
         context: &mut Completion,
-        _window: &mut Window,
-        _cx: &mut Context<AppView>,
+        window: &mut Window,
+        cx: &mut Context<AppView>,
     ) {
         match self {
             Completed::CloudVersions(v) => {
@@ -345,6 +345,7 @@ impl Completed {
                     }
                 }
                 app.focus_notes = focus_notes::list(&app.lib, 100).unwrap_or_default();
+                app.reconcile_focus_note_edit_after_reload(window, cx);
                 app.settings.backup_estimate = None;
                 app.settings.backup_estimate_error = None;
                 // The restore just merged per-video progress in SQLite; reload it

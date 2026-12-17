@@ -34,6 +34,8 @@ pub(super) enum Command {
     FocusDistraction,
     FocusReview(String, Option<u8>),
     FocusNoteToggle,
+    FocusNoteEdit(String),
+    FocusNoteEditCancel,
     FocusNoteSave,
     FocusNoteDelete(String),
     FocusNotePasteImage,
@@ -145,17 +147,62 @@ impl Command {
             Command::FocusNoteToggle => {
                 app.focus_note_open = !app.focus_note_open;
                 if app.focus_note_open {
+                    let key = if app.focus_note_editing.is_some() {
+                        crate::InputKey::FocusNoteEdit
+                    } else {
+                        crate::InputKey::FocusNote
+                    };
                     app.inputs
-                        .textarea(crate::InputKey::FocusNote)
+                        .textarea(key)
                         .update(cx, |input, cx| input.focus(window, cx));
                 } else {
                     app.focus_note_preview = None;
                     window.focus(&app.focus, cx);
                 }
             }
+            Command::FocusNoteEdit(id) => {
+                if let Some(editing) = app.focus_note_editing.as_deref()
+                    && editing != id
+                {
+                    anyhow::bail!("请先保存或取消当前正在编辑的想法");
+                }
+                let note = app
+                    .focus_notes
+                    .iter()
+                    .find(|note| note.id == id)
+                    .cloned()
+                    .context("想法不存在或已删除")?;
+                if app.focus_note_editing.as_deref() != Some(id.as_str()) {
+                    let images = note
+                        .images
+                        .iter()
+                        .map(|stored| app_state::FocusNoteDraftImage::Stored {
+                            stored: stored.clone(),
+                            thumb: app.focus_note_thumbnail(stored),
+                        })
+                        .collect();
+                    app.focus_note_editing = Some(id.clone());
+                    app.focus_note_edit_images = images;
+                    app.focus_note_preview = None;
+                    app.set(crate::InputKey::FocusNoteEdit, note.body, window, cx);
+                }
+                app.focus_note_open = true;
+                app.focus_note_preview = None;
+                app.inputs
+                    .textarea(crate::InputKey::FocusNoteEdit)
+                    .update(cx, |input, cx| input.focus(window, cx));
+            }
+            Command::FocusNoteEditCancel => {
+                if app.focus_note_editing.take().is_some() {
+                    app.focus_note_edit_images.clear();
+                    app.focus_note_preview = None;
+                    app.set(crate::InputKey::FocusNoteEdit, "", window, cx);
+                    window.focus(&app.focus, cx);
+                }
+            }
             Command::FocusNotePasteImage => {
                 ensure!(
-                    app.focus_note_images.len() < focus_notes::MAX_IMAGES,
+                    app.focus_note_editor_images().len() < focus_notes::MAX_IMAGES,
                     "单条想法最多附加 4 张图片"
                 );
                 let source = super::speech::clipboard_image(cx)
@@ -172,8 +219,9 @@ impl Command {
                 app.report_status(FeedbackKind::Info, "已添加图片".into());
             }
             Command::FocusNoteRemoveImage(index) => {
-                if index < app.focus_note_images.len() {
-                    app.focus_note_images.remove(index);
+                let images = app.focus_note_editor_images_mut();
+                if index < images.len() {
+                    images.remove(index);
                 }
             }
             Command::FocusNotePreview(path) => {
@@ -193,22 +241,71 @@ impl Command {
                 app.report_status(FeedbackKind::Info, "已复制图片到剪贴板".into());
             }
             Command::FocusNoteSave => {
-                let body = app.value(crate::InputKey::FocusNote, cx);
-                let images: Vec<_> = app
-                    .focus_note_images
-                    .iter()
-                    .map(|draft| draft.image.clone())
-                    .collect();
-                let note = focus_notes::save_with_images(&app.lib, &body, &images, now)?;
-                app.focus_notes.insert(0, note);
-                app.focus_notes.truncate(100);
-                app.focus_note_images.clear();
-                app.focus_note_preview = None;
-                app.set(crate::InputKey::FocusNote, "", window, cx);
-                app.report_status(
-                    FeedbackKind::Info,
-                    "想法已记录；专注结束后可在「冥想放松 → 专注想法」查看".into(),
-                );
+                if let Some(id) = app.focus_note_editing.clone() {
+                    let body = app.value(crate::InputKey::FocusNoteEdit, cx);
+                    let index = app
+                        .focus_notes
+                        .iter()
+                        .position(|note| note.id == id)
+                        .context("想法不存在或已删除")?;
+                    let keep_images: Vec<String> = app
+                        .focus_note_edit_images
+                        .iter()
+                        .filter_map(|draft| match draft {
+                            app_state::FocusNoteDraftImage::Stored { stored, .. } => {
+                                Some(stored.clone())
+                            }
+                            app_state::FocusNoteDraftImage::New { .. } => None,
+                        })
+                        .collect();
+                    let new_images: Vec<_> = app
+                        .focus_note_edit_images
+                        .iter()
+                        .filter_map(|draft| match draft {
+                            app_state::FocusNoteDraftImage::New { image, .. } => {
+                                Some(image.clone())
+                            }
+                            app_state::FocusNoteDraftImage::Stored { .. } => None,
+                        })
+                        .collect();
+                    let note = focus_notes::update_with_images(
+                        &app.lib,
+                        &id,
+                        &body,
+                        &keep_images,
+                        &new_images,
+                    )?;
+                    app.focus_notes[index] = note;
+                    app.focus_note_editing = None;
+                    app.focus_note_edit_images.clear();
+                    app.focus_note_preview = None;
+                    app.focus_note_thumbs.borrow_mut().clear();
+                    app.set(crate::InputKey::FocusNoteEdit, "", window, cx);
+                    window.focus(&app.focus, cx);
+                    app.report_status(FeedbackKind::Info, "想法已更新".into());
+                } else {
+                    let body = app.value(crate::InputKey::FocusNote, cx);
+                    let images: Vec<_> = app
+                        .focus_note_images
+                        .iter()
+                        .filter_map(|draft| match draft {
+                            app_state::FocusNoteDraftImage::New { image, .. } => {
+                                Some(image.clone())
+                            }
+                            app_state::FocusNoteDraftImage::Stored { .. } => None,
+                        })
+                        .collect();
+                    let note = focus_notes::save_with_images(&app.lib, &body, &images, now)?;
+                    app.focus_notes.insert(0, note);
+                    app.focus_notes.truncate(100);
+                    app.focus_note_images.clear();
+                    app.focus_note_preview = None;
+                    app.set(crate::InputKey::FocusNote, "", window, cx);
+                    app.report_status(
+                        FeedbackKind::Info,
+                        "想法已记录；专注结束后可在「冥想放松 → 专注想法」查看".into(),
+                    );
+                }
             }
             Command::FocusNoteDelete(id) => {
                 let preview = app
@@ -248,12 +345,11 @@ impl Command {
                                 .text_color(cx.theme().muted_foreground)
                                 .child("删除后不能恢复；其它想法和专注记录不受影响。"),
                         )
-                        .on_ok(move |_, _, cx| {
+                        .on_ok(move |_, window, cx| {
                             view.update(cx, |this, cx| {
                                 match focus_notes::delete(&this.lib, &id) {
                                     Ok(()) => {
-                                        this.focus_notes.retain(|note| note.id != id);
-                                        this.focus_note_thumbs.borrow_mut().clear();
+                                        this.apply_focus_note_deleted(&id, window, cx);
                                         this.report_status(
                                             FeedbackKind::Info,
                                             "已删除这条想法".into(),

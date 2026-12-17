@@ -183,7 +183,7 @@ impl AppView {
                     button.custom(bar_button(self.focus_note_open))
                 })
                 .selected(self.focus_note_open)
-                .tooltip("随时记录或查看专注想法；内容和来源都保存在本机"),
+                .tooltip("随时记录、查看或编辑专注想法；内容和来源都保存在本机"),
             )
             .when(self.timer.active_round(), |row| {
                 let more = format!("更多 · 分心 {}", self.timer.distractions());
@@ -330,6 +330,24 @@ impl AppView {
                             .gap_1()
                             .child(
                                 self.button(
+                                    format!("focus-recent-edit-{}", note.id),
+                                    "编辑",
+                                    Action::FocusNoteEdit(note.id.clone()),
+                                    cx,
+                                )
+                                .small()
+                                .outline()
+                                .selected(
+                                    self.focus_note_editing.as_deref() == Some(note.id.as_str()),
+                                )
+                                .disabled(
+                                    self.focus_note_editing
+                                        .as_deref()
+                                        .is_some_and(|editing| editing != note.id),
+                                ),
+                            )
+                            .child(
+                                self.button(
                                     format!("focus-recent-copy-{}", note.id),
                                     "复制",
                                     Action::CopySelection(note.body.clone()),
@@ -378,13 +396,20 @@ impl AppView {
                     ),
             );
         }
-        let body = self.value(crate::InputKey::FocusNote, cx);
+        let editing = self.focus_note_editing.is_some();
+        let input_key = if editing {
+            crate::InputKey::FocusNoteEdit
+        } else {
+            crate::InputKey::FocusNote
+        };
+        let body = self.value(input_key, cx);
         let length = body.chars().count();
         let over_limit = length > focus_notes::MAX_CHARS;
-        let at_image_limit = self.focus_note_images.len() >= focus_notes::MAX_IMAGES;
+        let images = self.focus_note_editor_images();
+        let at_image_limit = images.len() >= focus_notes::MAX_IMAGES;
         let mut drafts = div().flex().items_start().gap_2().flex_wrap();
-        for (index, draft) in self.focus_note_images.iter().enumerate() {
-            drafts = drafts.child(self.focus_note_draft_tile(index, draft.thumb.clone(), cx));
+        for (index, draft) in images.iter().enumerate() {
+            drafts = drafts.child(self.focus_note_draft_tile(index, draft.thumb(), cx));
         }
         div()
             .id("focus-note-editor")
@@ -400,10 +425,29 @@ impl AppView {
             .flex()
             .flex_col()
             .gap_2()
-            .child(Textarea::new(self.inputs.textarea(crate::InputKey::FocusNote)).h(px(84.)))
-            .when(!self.focus_note_images.is_empty(), |editor| {
-                editor.child(drafts)
+            .when(editing, |editor| {
+                editor.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap_2()
+                        .child(
+                            div()
+                                .text_xs()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .child("正在编辑想法"),
+                        )
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(cx.theme().muted_foreground)
+                                .child("保存后保留原记录时间"),
+                        ),
+                )
             })
+            .child(Textarea::new(self.inputs.textarea(input_key)).h(px(84.)))
+            .when(!images.is_empty(), |editor| editor.child(drafts))
             .child(
                 div()
                     .flex()
@@ -412,7 +456,11 @@ impl AppView {
                     .flex_wrap()
                     .child(
                         self.button(
-                            "focus-note-paste-image",
+                            if editing {
+                                "focus-note-edit-paste-image"
+                            } else {
+                                "focus-note-paste-image"
+                            },
                             "粘贴截图",
                             Action::FocusNotePasteImage,
                             cx,
@@ -423,7 +471,11 @@ impl AppView {
                     )
                     .child(
                         self.button(
-                            "focus-note-add-image",
+                            if editing {
+                                "focus-note-edit-add-image"
+                            } else {
+                                "focus-note-add-image"
+                            },
                             "添加图片",
                             Action::Pick("focus-note-image".into()),
                             cx,
@@ -433,18 +485,40 @@ impl AppView {
                         .disabled(at_image_limit),
                     )
                     .child(
-                        self.button("focus-note-save", "保存想法", Action::FocusNoteSave, cx)
-                            .primary()
-                            .disabled(
-                                (body.trim().is_empty() && self.focus_note_images.is_empty())
-                                    || over_limit,
-                            ),
+                        self.button(
+                            if editing {
+                                "focus-note-edit-save"
+                            } else {
+                                "focus-note-save"
+                            },
+                            if editing { "保存修改" } else { "保存想法" },
+                            Action::FocusNoteSave,
+                            cx,
+                        )
+                        .primary()
+                        .disabled((body.trim().is_empty() && images.is_empty()) || over_limit),
                     )
-                    .child(div().text_xs().text_color(if over_limit {
-                        cx.theme().danger
-                    } else {
-                        cx.theme().muted_foreground
-                    }).child(format!("{length} / {}", focus_notes::MAX_CHARS)))
+                    .when(editing, |row| {
+                        row.child(
+                            self.button(
+                                "focus-note-edit-cancel",
+                                "取消编辑",
+                                Action::FocusNoteEditCancel,
+                                cx,
+                            )
+                            .outline(),
+                        )
+                    })
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(if over_limit {
+                                cx.theme().danger
+                            } else {
+                                cx.theme().muted_foreground
+                            })
+                            .child(format!("{length} / {}", focus_notes::MAX_CHARS)),
+                    )
                     .child(
                         self.button("focus-note-close", "收起", Action::FocusNoteToggle, cx)
                             .outline(),
@@ -585,7 +659,58 @@ impl AppView {
         strip.into_any_element()
     }
 
-    fn focus_note_thumbnail(&self, stored: &str) -> Option<std::sync::Arc<RenderImage>> {
+    /// After a restore reloads `focus_notes`, keep an edit draft only while its
+    /// note and retained images still exist; otherwise drop the stale edit so it
+    /// cannot block closing or leave other edit buttons disabled.
+    pub(crate) fn reconcile_focus_note_edit_after_reload(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.focus_note_thumbs.borrow_mut().clear();
+        self.focus_note_preview = None;
+        let had_edit = self.focus_note_editing.is_some();
+        let valid = self.focus_note_editing.as_deref().is_some_and(|id| {
+            self.focus_notes
+                .iter()
+                .find(|note| note.id == id)
+                .is_some_and(|note| {
+                    self.focus_note_edit_images.iter().all(|draft| match draft {
+                        app_state::FocusNoteDraftImage::Stored { stored, .. } => {
+                            note.images.contains(stored)
+                        }
+                        app_state::FocusNoteDraftImage::New { .. } => true,
+                    })
+                })
+        });
+        if !valid {
+            self.focus_note_editing = None;
+            self.focus_note_edit_images.clear();
+            if had_edit {
+                self.set(crate::InputKey::FocusNoteEdit, "", window, cx);
+                window.focus(&self.focus, cx);
+            }
+        }
+    }
+
+    pub(crate) fn apply_focus_note_deleted(
+        &mut self,
+        id: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.focus_notes.retain(|note| note.id != id);
+        self.focus_note_thumbs.borrow_mut().clear();
+        if self.focus_note_editing.as_deref() == Some(id) {
+            self.focus_note_editing = None;
+            self.focus_note_edit_images.clear();
+            self.focus_note_preview = None;
+            self.set(crate::InputKey::FocusNoteEdit, "", window, cx);
+            window.focus(&self.focus, cx);
+        }
+    }
+
+    pub(crate) fn focus_note_thumbnail(&self, stored: &str) -> Option<std::sync::Arc<RenderImage>> {
         if let Some(cached) = self.focus_note_thumbs.borrow().get(stored) {
             return cached.clone();
         }
@@ -596,14 +721,32 @@ impl AppView {
         image
     }
 
+    pub(crate) fn focus_note_editor_images(&self) -> &[app_state::FocusNoteDraftImage] {
+        if self.focus_note_editing.is_some() {
+            &self.focus_note_edit_images
+        } else {
+            &self.focus_note_images
+        }
+    }
+
+    pub(crate) fn focus_note_editor_images_mut(
+        &mut self,
+    ) -> &mut Vec<app_state::FocusNoteDraftImage> {
+        if self.focus_note_editing.is_some() {
+            &mut self.focus_note_edit_images
+        } else {
+            &mut self.focus_note_images
+        }
+    }
+
     pub(crate) fn add_focus_note_image(&mut self, image: focus_notes::PreparedImage) -> Result<()> {
         ensure!(
-            self.focus_note_images.len() < focus_notes::MAX_IMAGES,
+            self.focus_note_editor_images().len() < focus_notes::MAX_IMAGES,
             "单条想法最多附加 4 张图片"
         );
         let thumb = focus_notes::thumbnail(&image.bytes).ok();
-        self.focus_note_images
-            .push(app_state::FocusNoteDraftImage { image, thumb });
+        self.focus_note_editor_images_mut()
+            .push(app_state::FocusNoteDraftImage::New { image, thumb });
         Ok(())
     }
 
@@ -914,6 +1057,22 @@ impl AppView {
                                     cx,
                                 ))
                             }),
+                    )
+                    .child(
+                        self.button(
+                            format!("focus-note-edit-{i}"),
+                            "编辑",
+                            Action::FocusNoteEdit(note.id.clone()),
+                            cx,
+                        )
+                        .small()
+                        .outline()
+                        .selected(self.focus_note_editing.as_deref() == Some(note.id.as_str()))
+                        .disabled(
+                            self.focus_note_editing
+                                .as_deref()
+                                .is_some_and(|editing| editing != note.id),
+                        ),
                     )
                     .child(
                         self.button(
