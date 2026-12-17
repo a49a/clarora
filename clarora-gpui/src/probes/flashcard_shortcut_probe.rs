@@ -21,8 +21,63 @@
 // - Collapsing the note panel leaves keyboard focus in a removed input.
 // - Opening the panel changes the selected card or resets its revealed face.
 use crate::*;
+use std::collections::BTreeMap;
 use std::sync::{Mutex, OnceLock};
 
+static NOTE_BOUNDS: OnceLock<Mutex<BTreeMap<&'static str, Bounds<Pixels>>>> = OnceLock::new();
+fn note_bounds_map() -> &'static Mutex<BTreeMap<&'static str, Bounds<Pixels>>> {
+    NOTE_BOUNDS.get_or_init(Default::default)
+}
+pub(crate) fn note_probe_active() -> bool {
+    std::env::args()
+        .any(|arg| arg == "--ui-controller-check" || arg == "--ui-controller-quit-check")
+}
+pub(crate) fn record_note_probe(name: &'static str, bounds: Bounds<Pixels>) {
+    if note_probe_active() {
+        note_bounds_map().lock().unwrap().insert(name, bounds);
+    }
+}
+pub(crate) fn reset_note_probe() {
+    note_bounds_map().lock().unwrap().clear();
+}
+pub(crate) fn note_probe_bounds(name: &'static str) -> Option<Bounds<Pixels>> {
+    note_bounds_map().lock().unwrap().get(name).copied()
+}
+fn note_bounds(name: &'static str) -> Result<[f32; 4]> {
+    let bounds = note_probe_bounds(name).with_context(|| format!("missing {name} bounds"))?;
+    Ok([
+        f32::from(bounds.left()),
+        f32::from(bounds.top()),
+        f32::from(bounds.right()),
+        f32::from(bounds.bottom()),
+    ])
+}
+fn click_center(
+    window: &Window,
+    cx: &mut Context<AppView>,
+    bounds: [f32; 4],
+    label: &str,
+) -> Result<()> {
+    let at = point(
+        px((bounds[0] + bounds[2]) / 2.),
+        px((bounds[1] + bounds[3]) / 2.),
+    );
+    ensure!(
+        f32::from(at.x) >= 0.
+            && f32::from(at.x) <= f32::from(window.viewport_size().width)
+            && f32::from(at.y) >= 0.
+            && f32::from(at.y) <= f32::from(window.viewport_size().height),
+        "{label} is outside the viewport: bounds={bounds:?}, at={at:?}"
+    );
+    native_probe_input::send(
+        window,
+        cx,
+        vec![
+            native_probe_input::MouseEvent::Down(at),
+            native_probe_input::MouseEvent::Up(at),
+        ],
+    )
+}
 static FRONT: OnceLock<Mutex<Option<Bounds<Pixels>>>> = OnceLock::new();
 pub(crate) fn front_probe() -> Option<AnyElement> {
     if !std::env::args()
@@ -69,6 +124,12 @@ pub(crate) struct Flow {
     original_repeat: PlaybackMode,
     original_play_mode: clarora_gpui::flashcard_play_mode::FlashcardPlayMode,
     note_cards: usize,
+    word_click_path: PathBuf,
+    word_click_card: String,
+    word_click_expected: f64,
+    word_click_second_expected: f64,
+    word_click_revision: u64,
+    word_loop_request: u64,
 }
 impl Flow {
     pub(crate) fn new(out: &Path) -> Self {
@@ -96,6 +157,12 @@ impl Flow {
             original_repeat: PlaybackMode::Normal,
             original_play_mode: Default::default(),
             note_cards: 0,
+            word_click_path: PathBuf::new(),
+            word_click_card: String::new(),
+            word_click_expected: 0.,
+            word_click_second_expected: 0.,
+            word_click_revision: 0,
+            word_loop_request: 0,
         }
     }
     pub(crate) fn cases(&self) -> Vec<Value> {
@@ -421,7 +488,7 @@ impl Flow {
                         || window
                             .context_stack()
                             .iter()
-                            .any(|c| c.contains("TextView")),
+                            .any(|c| c.contains("TextView") || c.contains("SubtitleText")),
                     "native card-body click did not keep keyboard focus usable"
                 );
                 ensure!(
@@ -935,8 +1002,1141 @@ impl Flow {
                     "Space did not flip after the note panel collapsed"
                 );
                 self.note("Space flips again after notes close");
+                // Prepare a real audio clip card with source provenance so a
+                // native click on a word can play from that subtitle position.
+                let rows = app.lib.rows(
+                    "SELECT id,audio_uri FROM listening_audios WHERE id='probe-audio-a'",
+                    &[],
+                )?;
+                let row = rows
+                    .first()
+                    .context("audio card click fixture has no listening source")?;
+                let audio_id = text(row, "id");
+                let audio_path = text(row, "audio_uri");
+                self.word_click_path = PathBuf::from(&audio_path);
+                self.word_click_card = "native-card-word".into();
+                app.lib.put(
+                    "clip_cards",
+                    json!({
+                        "id": self.word_click_card.clone(),
+                        "en_text": "A first sentence.",
+                        "zh_text": "A 的第一句。",
+                        "audio_uri": audio_path,
+                        "start_ms": 0,
+                        "end_ms": 3000
+                    }),
+                )?;
+                let origin = clip_marks::Origin {
+                    source: clip_marks::Source::audio(&audio_id),
+                    start: 0.,
+                    end: 3.,
+                    instance_id: None,
+                };
+                app.lib.put(
+                    "ai_records",
+                    json!({
+                        "id": format!("clip-origin:clip:{}", self.word_click_card),
+                        "kind": "clip_origin",
+                        "payload": serde_json::to_string(&origin)?,
+                        "created_at": clarora_gpui::data::now()
+                    }),
+                )?;
+                let card = Card {
+                    kind: "clip".into(),
+                    id: self.word_click_card.clone(),
+                    front: "A first sentence.".into(),
+                    back: "A 的第一句。".into(),
+                    media: audio_path,
+                    start: 0.,
+                    end: 3.,
+                };
+                let spans = clip_marks::audio_card_word_spans(&app.lib, &card, 0.);
+                ensure!(
+                    spans.len() == 3,
+                    "audio card click fixture did not resolve three word spans: {spans:?}"
+                );
+                self.word_click_expected = spans[1].start;
+                ensure!(
+                    (self.word_click_expected - 3. * 2. / 17.).abs() < 0.05
+                        && spans[2].start > self.word_click_expected + 0.4,
+                    "audio card click fixture word times were not mapped to the SRT cue: {spans:?}"
+                );
+                app.handle(Action::ReviewMode(false), window, cx);
+                app.handle(Action::Filter("clip".into()), window, cx);
+                Self::draw(window, cx);
+            }
+            31 => {
+                if !app.cards_ready() {
+                    return Ok(false);
+                }
+                let card = app
+                    .current_card()
+                    .context("audio card click fixture lost its queue")?;
+                if card.id != self.word_click_card {
+                    let Some(index) = app
+                        .cards
+                        .iter()
+                        .position(|card| card.id == self.word_click_card)
+                    else {
+                        return Ok(false);
+                    };
+                    app.index = index;
+                    app.revealed = false;
+                    app.media.release();
+                    app.card_playback.clear();
+                    Self::draw(window, cx);
+                    return Ok(false);
+                }
+                app.media.release();
+                app.card_playback.clear();
+                ensure!(
+                    app.page == "flashcard"
+                        && !app.revealed
+                        && card.media == self.word_click_path.to_string_lossy(),
+                    "audio card click fixture did not settle on its first face"
+                );
+                Self::draw(window, cx);
+            }
+            32 => {
+                ensure!(
+                    app.current_card()
+                        .is_some_and(|card| card.id == self.word_click_card)
+                        && !app.revealed,
+                    "audio card click fixture was not visible before clicking"
+                );
+                let fragments = app
+                    .subtitle_text
+                    .borrow()
+                    .probe_fragments(subtitle_text_ui::Surface::Card);
+                let Some((_, bounds)) = fragments
+                    .iter()
+                    .find(|(range, _)| range.start == 2 && range.end == 7)
+                else {
+                    if self.stage_started.elapsed() < Duration::from_secs(2) {
+                        Self::draw(window, cx);
+                        return Ok(false);
+                    }
+                    anyhow::bail!("audio card word bounds were not painted: {fragments:?}");
+                };
+                ensure!(
+                    bounds.size.width > px(0.) && bounds.size.height > px(0.),
+                    "audio card word bounds were empty: {bounds:?}"
+                );
+                let position = point(
+                    bounds.left() + bounds.size.width / 2.,
+                    bounds.top() + bounds.size.height / 2.,
+                );
+                self.pointer_diagnostics.push(json!({
+                    "phase": "audio card word click",
+                    "word": "first",
+                    "bounds": {
+                        "left": f32::from(bounds.left()),
+                        "top": f32::from(bounds.top()),
+                        "width": f32::from(bounds.size.width),
+                        "height": f32::from(bounds.size.height)
+                    },
+                    "point": [f32::from(position.x), f32::from(position.y)]
+                }));
+                native_probe_input::send(
+                    window,
+                    cx,
+                    vec![
+                        native_probe_input::MouseEvent::Down(position),
+                        native_probe_input::MouseEvent::Up(position),
+                    ],
+                )?;
+                Self::draw(window, cx);
+            }
+            33 => {
+                let state = app.media.player.snapshot();
+                let hit = state.path == self.word_click_path.to_string_lossy()
+                    && !state.paused
+                    && !state.eof
+                    && state.position >= self.word_click_expected - 0.08
+                    && state.position <= self.word_click_expected + 0.8;
+                if !hit && self.stage_started.elapsed() < Duration::from_secs(3) {
+                    return Ok(false);
+                }
+                let card = app
+                    .current_card()
+                    .context("audio card click fixture lost its card")?;
+                ensure!(
+                    hit && card.id == self.word_click_card
+                        && !app.revealed
+                        && matches!(
+                            app.media.session.owner(),
+                            Some(PlaybackOwner::Card { kind, id })
+                                if kind == "clip" && id == &self.word_click_card
+                        ),
+                    "clicking an audio card word did not play from the subtitle time without flipping: card={:?}, revealed={}, position={}, paused={}, eof={}, path={}, expected={}",
+                    card.id,
+                    app.revealed,
+                    state.position,
+                    state.paused,
+                    state.eof,
+                    state.path,
+                    self.word_click_expected
+                );
+                self.note(
+                    "clicking an audio flashcard word plays from that subtitle position without flipping",
+                );
+                let spans = clip_marks::audio_card_word_spans(&app.lib, &card, state.duration);
+                ensure!(
+                    spans.len() == 3,
+                    "active audio card click fixture lost its word spans: {spans:?}"
+                );
+                self.word_click_second_expected = spans[2].start;
+                self.word_click_revision = state.load_revision;
+                app.handle(Action::CardPlayWord(2), window, cx);
+            }
+            34 => {
+                let state = app.media.player.snapshot();
+                let hit = state.path == self.word_click_path.to_string_lossy()
+                    && state.load_revision == self.word_click_revision
+                    && !state.paused
+                    && !state.eof
+                    && state.position >= self.word_click_second_expected - 0.08
+                    && state.position <= self.word_click_second_expected + 0.8;
+                if !hit && self.stage_started.elapsed() < Duration::from_secs(3) {
+                    return Ok(false);
+                }
+                let card = app
+                    .current_card()
+                    .context("active audio card click fixture lost its card")?;
+                ensure!(
+                    hit && card.id == self.word_click_card
+                        && !app.revealed
+                        && matches!(
+                            app.media.session.owner(),
+                            Some(PlaybackOwner::Card { kind, id })
+                                if kind == "clip" && id == &self.word_click_card
+                        ),
+                    "clicking another word on an active audio card did not seek in place: card={:?}, revealed={}, position={}, paused={}, eof={}, revision={}, expected_revision={}, expected={}",
+                    card.id,
+                    app.revealed,
+                    state.position,
+                    state.paused,
+                    state.eof,
+                    state.load_revision,
+                    self.word_click_revision,
+                    self.word_click_second_expected
+                );
+                app.media.player.set("pause", "yes");
+                self.note("clicking another audio flashcard word seeks the active clip in place");
+                app.media.player.command(["seek", "2.92", "absolute+exact"]);
+                app.media.player.set("pause", "no");
+                self.started = Instant::now();
+            }
+            35 => {
+                let state = app.media.player.snapshot();
+                let at_end = state.eof
+                    && state.position >= 2.9
+                    && state.position <= 3.15
+                    && state.path == self.word_click_path.to_string_lossy();
+                if !at_end && self.started.elapsed() < Duration::from_secs(3) {
+                    return Ok(false);
+                }
+                ensure!(
+                    at_end,
+                    "bounded audio card did not stop at card.end before EOF word test: position={}, eof={}, paused={}, path={}",
+                    state.position,
+                    state.eof,
+                    state.paused,
+                    state.path
+                );
+                self.note("bounded audio card reaches EOF at its saved end");
+                self.word_click_revision = state.load_revision;
+                app.handle(Action::CardPlayWord(1), window, cx);
+                self.started = Instant::now();
+            }
+            36 => {
+                let state = app.media.player.snapshot();
+                let card = app
+                    .current_card()
+                    .context("EOF audio word fixture lost its card")?;
+                let hit = state.load_revision > self.word_click_revision
+                    && state.path == self.word_click_path.to_string_lossy()
+                    && !state.paused
+                    && !state.eof
+                    && state.position >= self.word_click_expected - 0.08
+                    && state.position <= self.word_click_expected + 0.8;
+                if !hit && self.started.elapsed() < Duration::from_secs(3) {
+                    return Ok(false);
+                }
+                ensure!(
+                    hit && card.id == self.word_click_card
+                        && !app.revealed
+                        && matches!(
+                            app.media.session.owner(),
+                            Some(PlaybackOwner::Card { kind, id })
+                                if kind == "clip" && id == &self.word_click_card
+                        ),
+                    "clicking a word after card EOF did not reopen playback at the word: position={}, paused={}, eof={}, revision={}, expected_revision={}, expected={}",
+                    state.position,
+                    state.paused,
+                    state.eof,
+                    state.load_revision,
+                    self.word_click_revision + 1,
+                    self.word_click_expected
+                );
+                self.note("clicking a word after card EOF reopens bounded playback at the word");
+                app.media.player.command(["seek", "2.92", "absolute+exact"]);
+                app.media.player.set("pause", "no");
+                self.started = Instant::now();
+            }
+            37 => {
+                let state = app.media.player.snapshot();
+                let card = app
+                    .current_card()
+                    .context("reopened EOF audio word fixture lost its card")?;
+                let overran = state.position > card.end + 0.2;
+                let stopped = (state.eof || state.paused)
+                    && state.position >= 2.9
+                    && state.position <= card.end + 0.15;
+                if !overran && !stopped && self.started.elapsed() < Duration::from_secs(3) {
+                    return Ok(false);
+                }
+                ensure!(
+                    !overran && stopped,
+                    "word playback reopened after EOF overran its saved card end: position={}, card_end={}, eof={}, paused={}",
+                    state.position,
+                    card.end,
+                    state.eof,
+                    state.paused
+                );
+                self.note("word playback reopened after EOF still stops at card.end");
+                app.cards[app.index].end = 0.9;
+                app.handle(
+                    Action::CardPlayMode(
+                        clarora_gpui::flashcard_play_mode::FlashcardPlayMode::BlindThenReveal {
+                            blind: 1,
+                            reveal: 1,
+                        },
+                    ),
+                    window,
+                    cx,
+                );
+                self.started = Instant::now();
+            }
+            38 => {
+                let state = app.media.player.snapshot();
+                let card = app
+                    .current_card()
+                    .context("BlindThenReveal short card lost its card")?;
+                let finished = state
+                    .sentence_repeat
+                    .as_ref()
+                    .is_some_and(|repeat| repeat.finished)
+                    && !app.card_blind_active_for(&card);
+                if !finished && self.started.elapsed() < Duration::from_secs(6) {
+                    return Ok(false);
+                }
+                ensure!(
+                    finished
+                        && app.card_play_mode
+                            == clarora_gpui::flashcard_play_mode::FlashcardPlayMode::BlindThenReveal {
+                                blind: 1,
+                                reveal: 1
+                            },
+                    "BlindThenReveal repeat did not finish before the finished-word test: position={}, eof={}, finished={:?}, blind={}",
+                    state.position,
+                    state.eof,
+                    state.sentence_repeat.as_ref().map(|repeat| repeat.finished),
+                    app.card_blind_active_for(&card)
+                );
+                self.note("BlindThenReveal bounded repeat reaches its finished state");
+                self.word_click_revision = state.load_revision;
+                app.handle(Action::CardPlayWord(1), window, cx);
+                self.started = Instant::now();
+            }
+            39 => {
+                let state = app.media.player.snapshot();
+                let card = app
+                    .current_card()
+                    .context("finished BlindThenReveal word fixture lost its card")?;
+                let spans = clip_marks::audio_card_word_spans(&app.lib, &card, state.duration);
+                let expected = spans.get(1).context("missing second word span")?.start;
+                let hit = state.load_revision > self.word_click_revision
+                    && state.path == self.word_click_path.to_string_lossy()
+                    && !state.paused
+                    && !state.eof
+                    && state.position >= expected - 0.08
+                    && state.position <= expected + 0.7
+                    && !app.card_blind_active_for(&card);
+                if !hit && self.started.elapsed() < Duration::from_secs(3) {
+                    return Ok(false);
+                }
+                ensure!(
+                    hit && card.id == self.word_click_card
+                        && matches!(
+                            app.media.session.owner(),
+                            Some(PlaybackOwner::Card { kind, id })
+                                if kind == "clip" && id == &self.word_click_card
+                        ),
+                    "clicking a word after finished BlindThenReveal did not replay from the word without re-masking: position={}, paused={}, eof={}, revision={}, expected_revision={}, expected={}, blind={}",
+                    state.position,
+                    state.paused,
+                    state.eof,
+                    state.load_revision,
+                    self.word_click_revision + 1,
+                    expected,
+                    app.card_blind_active_for(&card)
+                );
+                self.note(
+                    "clicking a word after finished BlindThenReveal replays bounded audio without re-masking",
+                );
+                app.media.player.command(["seek", "0.84", "absolute+exact"]);
+                app.media.player.set("pause", "no");
+                self.started = Instant::now();
+            }
+            40 => {
+                let state = app.media.player.snapshot();
+                let card = app
+                    .current_card()
+                    .context("finished BlindThenReveal overrun fixture lost its card")?;
+                let overran = state.position > card.end + 0.15;
+                let stopped = (state.eof || state.paused)
+                    && state.position >= 0.8
+                    && state.position <= card.end + 0.12;
+                if !overran && !stopped && self.started.elapsed() < Duration::from_secs(3) {
+                    return Ok(false);
+                }
+                ensure!(
+                    !overran && stopped && !app.card_blind_active_for(&card),
+                    "finished BlindThenReveal word replay overran card.end or re-masked text: position={}, card_end={}, eof={}, paused={}, blind={}",
+                    state.position,
+                    card.end,
+                    state.eof,
+                    state.paused,
+                    app.card_blind_active_for(&card)
+                );
+                self.note(
+                    "finished BlindThenReveal word replay stops at card.end and stays visible",
+                );
+                app.handle(
+                    Action::CardPlayMode(
+                        clarora_gpui::flashcard_play_mode::FlashcardPlayMode::Loop,
+                    ),
+                    window,
+                    cx,
+                );
+                self.started = Instant::now();
+            }
+            41 => {
+                let state = app.media.player.snapshot();
+                let ready = state.path == self.word_click_path.to_string_lossy()
+                    && state.duration > 0.
+                    && !state.paused
+                    && !state.eof
+                    && state
+                        .sentence_repeat
+                        .as_ref()
+                        .is_some_and(|repeat| !repeat.finished);
+                if !ready && self.started.elapsed() < Duration::from_secs(3) {
+                    return Ok(false);
+                }
+                ensure!(
+                    ready
+                        && app.card_play_mode
+                            == clarora_gpui::flashcard_play_mode::FlashcardPlayMode::Loop,
+                    "Loop audio card did not start its repeat before the word click: position={}, paused={}, eof={}, repeat={:?}",
+                    state.position,
+                    state.paused,
+                    state.eof,
+                    state
+                        .sentence_repeat
+                        .as_ref()
+                        .map(|repeat| repeat.request_id)
+                );
+                let card = app
+                    .current_card()
+                    .context("Loop word fixture lost its card")?;
+                let spans = clip_marks::audio_card_word_spans(&app.lib, &card, state.duration);
+                self.word_click_second_expected =
+                    spans.get(2).context("missing third word span")?.start;
+                self.word_click_revision = state.load_revision;
+                self.word_loop_request = state.sentence_repeat.as_ref().unwrap().request_id;
+                app.handle(Action::CardPlayWord(2), window, cx);
+                self.started = Instant::now();
+            }
+            42 => {
+                let state = app.media.player.snapshot();
+                let hit = state.load_revision == self.word_click_revision
+                    && state.path == self.word_click_path.to_string_lossy()
+                    && !state.paused
+                    && !state.eof
+                    && state.sentence_repeat.as_ref().is_some_and(|repeat| {
+                        !repeat.finished && repeat.request_id != self.word_loop_request
+                    })
+                    && state.position >= self.word_click_second_expected - 0.12
+                    && state.position <= self.word_click_second_expected + 0.55;
+                if !hit && self.started.elapsed() < Duration::from_secs(3) {
+                    return Ok(false);
+                }
+                ensure!(
+                    hit && app.card_play_mode
+                        == clarora_gpui::flashcard_play_mode::FlashcardPlayMode::Loop,
+                    "Loop active word click did not install one fresh repeat at the clicked word: position={}, expected={}, paused={}, eof={}, revision={}, expected_revision={}, repeat={:?}, old_request={}",
+                    state.position,
+                    self.word_click_second_expected,
+                    state.paused,
+                    state.eof,
+                    state.load_revision,
+                    self.word_click_revision,
+                    state
+                        .sentence_repeat
+                        .as_ref()
+                        .map(|repeat| repeat.request_id),
+                    self.word_loop_request
+                );
+                self.note(
+                    "Loop active word click keeps the loaded clip and restarts repeat at the word",
+                );
+                app.handle(
+                    Action::CardPlayMode(
+                        clarora_gpui::flashcard_play_mode::FlashcardPlayMode::ChineseFirst,
+                    ),
+                    window,
+                    cx,
+                );
+                self.started = Instant::now();
+            }
+            43 => {
+                let state = app.media.player.snapshot();
+                let ready = state.path == self.word_click_path.to_string_lossy()
+                    && state.duration > 0.
+                    && state.paused
+                    && !app.revealed
+                    && app
+                        .current_card()
+                        .is_some_and(|card| !card.back.trim().is_empty());
+                if !ready && self.started.elapsed() < Duration::from_secs(3) {
+                    return Ok(false);
+                }
+                ensure!(
+                    ready
+                        && app.card_play_mode
+                            == clarora_gpui::flashcard_play_mode::FlashcardPlayMode::ChineseFirst,
+                    "ChineseFirst hidden card was not ready for the word click guard: paused={}, revealed={}, duration={}",
+                    state.paused,
+                    app.revealed,
+                    state.duration
+                );
+                self.word_click_revision = state.load_revision;
+                self.paused_position = state.position;
+                app.handle(Action::CardPlayWord(1), window, cx);
+                self.started = Instant::now();
+            }
+            44 => {
+                let state = app.media.player.snapshot();
+                ensure!(
+                    state.load_revision == self.word_click_revision
+                        && state.paused
+                        && (state.position - self.paused_position).abs() < 0.05
+                        && app.status.contains("翻面"),
+                    "ChineseFirst hidden card accepted a word click or changed playback: paused={}, position={}, revision={}, expected_revision={}, status={:?}",
+                    state.paused,
+                    state.position,
+                    state.load_revision,
+                    self.word_click_revision,
+                    app.status
+                );
+                self.note("ChineseFirst unrevealed card rejects word playback before flip");
+                app.media.player.set("pause", "yes");
+                app.card_play_mode = self.original_play_mode;
+                app.lib
+                    .set_setting("flashcard_play_mode", &self.original_play_mode.serialize())?;
+                reset_note_probe();
+                if app.card_notes.open {
+                    app.handle(Action::CardNoteToggle, window, cx);
+                }
+                // Opening the panel must scroll the editor into the viewport
+                // instead of leaving it below the fold.
+                app.handle(Action::CardNoteToggle, window, cx);
+                ensure!(
+                    app.card_notes.open,
+                    "note panel did not open for note edit probe"
+                );
+                app.set(
+                    crate::InputKey::CardNote,
+                    "mineral exploration → 矿产勘探",
+                    window,
+                    cx,
+                );
+                app.handle(Action::CardNoteSave, window, cx);
+                let card = app.current_card().context("note edit fixture lost card")?;
+                ensure!(
+                    clarora_gpui::annotations::load_card_note(&app.lib, &card.kind, &card.id)?
+                        == "mineral exploration → 矿产勘探",
+                    "note fixture was not saved"
+                );
+                app.assistant.offer = None;
+                app.set(crate::InputKey::CardAnnotationQuote, "A first", window, cx);
+                app.set(
+                    crate::InputKey::CardAnnotationNote,
+                    "craftsmanship required to produce…\n制作……所需的工艺",
+                    window,
+                    cx,
+                );
+                app.handle(Action::CardAnnotationSave, window, cx);
+                cx.notify();
+                Self::draw(window, cx);
+                self.started = Instant::now();
+            }
+            45 => {
+                if !self.settled() {
+                    Self::draw(window, cx);
+                    return Ok(false);
+                }
+                ensure!(
+                    app.card_notes.annotations.len() == 1,
+                    "annotation fixture was not saved: {:?}, status={:?}",
+                    app.card_notes.annotations,
+                    app.status
+                );
+                let panel = app
+                    .card_notes
+                    .panel_bounds
+                    .borrow()
+                    .context("notes panel bounds were not recorded")?;
+                let scroll = app.page_scroll.bounds();
+                ensure!(
+                    panel.top() < scroll.bottom() && panel.bottom() > scroll.top(),
+                    "opening notes panel did not scroll it into view: panel={panel:?}, scroll={scroll:?}, offset={:?}",
+                    app.page_scroll.offset()
+                );
+                let bounds = app
+                    .inputs
+                    .textarea(crate::InputKey::CardNote)
+                    .update(cx, |state, _| state.text_bounds())
+                    .context("card note textarea has no painted bounds")?;
+                ensure!(
+                    bounds.top() >= scroll.top() && bounds.bottom() <= scroll.bottom(),
+                    "card note textarea is not visible after opening notes: bounds={bounds:?}, scroll={scroll:?}, panel={panel:?}, offset={:?}",
+                    app.page_scroll.offset()
+                );
+                self.note("opening the card notes panel scrolls the editor into the viewport");
+                let position = point(bounds.right() - px(24.), bounds.top() + px(14.));
+                native_probe_input::send(
+                    window,
+                    cx,
+                    vec![
+                        native_probe_input::MouseEvent::Down(position),
+                        native_probe_input::MouseEvent::Up(position),
+                    ],
+                )?;
+                self.started = Instant::now();
+            }
+            46 => {
+                if !self.settled() {
+                    return Ok(false);
+                }
+                let focus = app
+                    .inputs
+                    .textarea(crate::InputKey::CardNote)
+                    .read(cx)
+                    .focus_handle(cx);
+                ensure!(
+                    focus.is_focused(window),
+                    "clicking card note textarea did not focus it: focused={:?}, expected={:?}",
+                    window.focused(cx).map(|h| format!("{:?}", h)),
+                    format!("{:?}", focus)
+                );
+                Self::keys(window, cx, &["backspace"]);
+                self.started = Instant::now();
+            }
+            47 => {
+                if !self.settled() {
+                    return Ok(false);
+                }
+                let value = app.value(crate::InputKey::CardNote, cx);
+                ensure!(
+                    value != "mineral exploration → 矿产勘探"
+                        && value.starts_with("mineral exploration"),
+                    "backspace in saved Chinese card note did not modify the textarea: {value:?}"
+                );
+                click_center(
+                    window,
+                    cx,
+                    note_bounds("note-save")?,
+                    "card note save button",
+                )?;
+                self.started = Instant::now();
+            }
+            48 => {
+                if !self.settled() {
+                    return Ok(false);
+                }
+                let value = app.value(crate::InputKey::CardNote, cx);
+                let card = app.current_card().context("note edit fixture lost card")?;
+                ensure!(
+                    clarora_gpui::annotations::load_card_note(&app.lib, &card.kind, &card.id)?
+                        == value,
+                    "clicking save after editing card note did not persist the change: input={value:?}, stored={:?}, status={:?}",
+                    clarora_gpui::annotations::load_card_note(&app.lib, &card.kind, &card.id)?,
+                    app.status
+                );
+                self.note("editing a saved Chinese card note with Backspace and clicking save persists it");
+                let bounds = app
+                    .inputs
+                    .textarea(crate::InputKey::CardNote)
+                    .update(cx, |state, _| state.text_bounds())
+                    .context("card note textarea lost painted bounds")?;
+                let position = point(bounds.right() - px(24.), bounds.top() + px(14.));
+                native_probe_input::send(
+                    window,
+                    cx,
+                    vec![
+                        native_probe_input::MouseEvent::Down(position),
+                        native_probe_input::MouseEvent::Up(position),
+                    ],
+                )?;
+                self.started = Instant::now();
+            }
+            49 => {
+                if !self.settled() {
+                    return Ok(false);
+                }
+                Self::keys(window, cx, &["cmd-a", "backspace"]);
+                self.started = Instant::now();
+            }
+            50 => {
+                if !self.settled() {
+                    return Ok(false);
+                }
+                ensure!(
+                    app.value(crate::InputKey::CardNote, cx).is_empty(),
+                    "select-all backspace could not clear card note textarea: {:?}",
+                    app.value(crate::InputKey::CardNote, cx)
+                );
+                click_center(
+                    window,
+                    cx,
+                    note_bounds("note-save")?,
+                    "card note save button",
+                )?;
+                self.started = Instant::now();
+            }
+            51 => {
+                if !self.settled() {
+                    return Ok(false);
+                }
+                let card = app.current_card().context("note edit fixture lost card")?;
+                ensure!(
+                    clarora_gpui::annotations::load_card_note(&app.lib, &card.kind, &card.id)?
+                        .is_empty()
+                        && app.card_notes.note.is_empty(),
+                    "clearing card note via real textarea input and save button did not delete stored note: stored={:?}, cache={:?}, status={:?}",
+                    clarora_gpui::annotations::load_card_note(&app.lib, &card.kind, &card.id)?,
+                    app.card_notes.note,
+                    app.status
+                );
+                self.note("clearing a saved card note and clicking save deletes the stored note");
+                ensure!(
+                    app.card_notes.annotations.len() == 1,
+                    "annotation fixture missing before edit click: {:?}",
+                    app.card_notes.annotations
+                );
+                click_center(
+                    window,
+                    cx,
+                    note_bounds("annotation-edit")?,
+                    "annotation edit button",
+                )?;
+                self.started = Instant::now();
+            }
+            52 => {
+                if !self.settled() {
+                    Self::draw(window, cx);
+                    return Ok(false);
+                }
+                ensure!(
+                    app.card_notes.editing_annotation.is_some() && app.card_notes.adding_annotation,
+                    "clicking annotation edit button did not open edit form: editing={:?}, adding={}, status={:?}",
+                    app.card_notes.editing_annotation,
+                    app.card_notes.adding_annotation,
+                    app.status
+                );
+                ensure!(
+                    app.value(crate::InputKey::CardAnnotationQuote, cx) == "A first"
+                        && app
+                            .value(crate::InputKey::CardAnnotationNote, cx)
+                            .contains("制作……所需的工艺"),
+                    "annotation edit form did not load the saved quote/note: quote={:?}, note={:?}",
+                    app.value(crate::InputKey::CardAnnotationQuote, cx),
+                    app.value(crate::InputKey::CardAnnotationNote, cx),
+                );
+                Self::draw(window, cx);
+                self.started = Instant::now();
+            }
+            53 => {
+                if !self.settled() {
+                    Self::draw(window, cx);
+                    return Ok(false);
+                }
+                let scroll = app.page_scroll.bounds();
+                let form_delete = note_bounds("annotation-form-delete")?;
+                ensure!(
+                    f32::from(px(form_delete[3])) <= f32::from(scroll.bottom())
+                        && f32::from(px(form_delete[1])) >= f32::from(scroll.top()),
+                    "annotation edit form was not scrolled into view: delete_bounds={form_delete:?}, scroll={scroll:?}, offset={:?}",
+                    app.page_scroll.offset()
+                );
+                let bounds = app
+                    .inputs
+                    .textarea(crate::InputKey::CardAnnotationNote)
+                    .update(cx, |state, _| state.text_bounds())
+                    .context("annotation note textarea has no painted bounds")?;
+                let position = point(bounds.right() - px(12.), bounds.bottom() - px(10.));
+                native_probe_input::send(
+                    window,
+                    cx,
+                    vec![
+                        native_probe_input::MouseEvent::Down(position),
+                        native_probe_input::MouseEvent::Up(position),
+                    ],
+                )?;
+                self.started = Instant::now();
+            }
+            54 => {
+                if !self.settled() {
+                    return Ok(false);
+                }
+                let focus = app
+                    .inputs
+                    .textarea(crate::InputKey::CardAnnotationNote)
+                    .read(cx)
+                    .focus_handle(cx);
+                ensure!(
+                    focus.is_focused(window),
+                    "clicking annotation note textarea did not focus it: focused={:?}, expected={:?}",
+                    window.focused(cx).map(|h| format!("{:?}", h)),
+                    format!("{:?}", focus)
+                );
+                Self::keys(window, cx, &["backspace"]);
+                self.started = Instant::now();
+            }
+            55 => {
+                if !self.settled() {
+                    return Ok(false);
+                }
+                let value = app.value(crate::InputKey::CardAnnotationNote, cx);
+                ensure!(
+                    value != "craftsmanship required to produce…\n制作……所需的工艺",
+                    "backspace in annotation note textarea did not modify it: {value:?}"
+                );
+                click_center(
+                    window,
+                    cx,
+                    note_bounds("annotation-save")?,
+                    "annotation save button",
+                )?;
+                self.started = Instant::now();
+            }
+            56 => {
+                if !self.settled() {
+                    return Ok(false);
+                }
+                ensure!(
+                    app.card_notes.editing_annotation.is_none()
+                        && !app.card_notes.adding_annotation
+                        && app.card_notes.annotations.len() == 1
+                        && app.card_notes.annotations[0].note
+                            != "craftsmanship required to produce…\n制作……所需的工艺",
+                    "clicking annotation save did not persist the edited note: editing={:?}, adding={}, annotations={:?}, status={:?}",
+                    app.card_notes.editing_annotation,
+                    app.card_notes.adding_annotation,
+                    app.card_notes.annotations,
+                    app.status
+                );
+                self.note(
+                    "editing a saved annotation note with Backspace and clicking save persists it",
+                );
+                click_center(
+                    window,
+                    cx,
+                    note_bounds("annotation-delete")?,
+                    "annotation delete button",
+                )?;
+                self.started = Instant::now();
+            }
+            57 => {
+                if !self.settled() {
+                    return Ok(false);
+                }
+                ensure!(
+                    app.card_notes.annotations.is_empty(),
+                    "clicking annotation delete button did not remove annotation: {:?}, status={:?}",
+                    app.card_notes.annotations,
+                    app.status
+                );
+                self.note("annotation delete button responds to a real mouse click after editing");
+                // Prepare the preview body click test with a saved note on the
+                // revealed card.
+                if !app.card_notes.open {
+                    app.handle(Action::CardNoteToggle, window, cx);
+                }
+                app.set(crate::InputKey::CardNote, "preview edit note", window, cx);
+                app.handle(Action::CardNoteSave, window, cx);
+                app.handle(Action::CardNoteToggle, window, cx);
+                app.revealed = true;
+                app.page_scroll.set_offset(point(px(0.), px(0.)));
+                app.assistant.offer = None;
+                cx.notify();
+                Self::draw(window, cx);
+                self.started = Instant::now();
+            }
+            58 => {
+                if !self.settled() {
+                    Self::draw(window, cx);
+                    return Ok(false);
+                }
+                ensure!(
+                    !app.card_notes.open
+                        && app.revealed
+                        && app.card_notes.note == "preview edit note",
+                    "preview fixture state wrong: open={}, revealed={}, note={:?}",
+                    app.card_notes.open,
+                    app.revealed,
+                    app.card_notes.note
+                );
+                let edit = note_bounds("preview-edit")?;
+                let body = point(px(edit[0] - 80.), px((edit[1] + edit[3]) / 2.));
+                ensure!(
+                    f32::from(body.x) > 0. && f32::from(body.y) > 0.,
+                    "preview body point invalid: {body:?}"
+                );
+                native_probe_input::send(
+                    window,
+                    cx,
+                    vec![
+                        native_probe_input::MouseEvent::Down(body),
+                        native_probe_input::MouseEvent::Up(body),
+                    ],
+                )?;
+                self.started = Instant::now();
+            }
+            59 => {
+                if !self.settled() || self.started.elapsed() < Duration::from_millis(350) {
+                    Self::draw(window, cx);
+                    return Ok(false);
+                }
+                let focus = app
+                    .inputs
+                    .textarea(crate::InputKey::CardNote)
+                    .read(cx)
+                    .focus_handle(cx);
+                let bounds = app
+                    .inputs
+                    .textarea(crate::InputKey::CardNote)
+                    .update(cx, |state, _| state.text_bounds())
+                    .context("preview edit card note textarea has no bounds")?;
+                let scroll = app.page_scroll.bounds();
+                ensure!(
+                    app.card_notes.open
+                        && app.revealed
+                        && focus.is_focused(window)
+                        && bounds.top() >= scroll.top()
+                        && bounds.bottom() <= scroll.bottom(),
+                    "clicking the note preview did not open a visible focused editor without flipping: open={}, revealed={}, focused={}, bounds={bounds:?}, scroll={scroll:?}, offset={:?}, status={:?}",
+                    app.card_notes.open,
+                    app.revealed,
+                    focus.is_focused(window),
+                    app.page_scroll.offset(),
+                    app.status
+                );
+                self.note("clicking the note preview opens and focuses the visible editor without flipping the card");
+                app.handle(Action::CardNoteToggle, window, cx);
+                Self::draw(window, cx);
+                self.started = Instant::now();
+            }
+            60 => {
+                if !self.settled() {
+                    Self::draw(window, cx);
+                    return Ok(false);
+                }
+                click_center(
+                    window,
+                    cx,
+                    note_bounds("preview-edit")?,
+                    "preview edit button",
+                )?;
+                self.started = Instant::now();
+            }
+            61 => {
+                if !self.settled() || self.started.elapsed() < Duration::from_millis(350) {
+                    Self::draw(window, cx);
+                    return Ok(false);
+                }
+                let focus = app
+                    .inputs
+                    .textarea(crate::InputKey::CardNote)
+                    .read(cx)
+                    .focus_handle(cx);
+                ensure!(
+                    app.card_notes.open && app.revealed && focus.is_focused(window),
+                    "clicking preview edit button did not open focused editor without flipping: open={}, revealed={}, focused={}, status={:?}",
+                    app.card_notes.open,
+                    app.revealed,
+                    focus.is_focused(window),
+                    app.status
+                );
+                self.note("clicking the preview edit button opens and focuses the editor without flipping");
+                click_center(
+                    window,
+                    cx,
+                    note_bounds("note-delete")?,
+                    "delete note button",
+                )?;
+                self.started = Instant::now();
+            }
+            62 => {
+                if !self.settled() {
+                    return Ok(false);
+                }
+                let card = app
+                    .current_card()
+                    .context("note delete fixture lost card")?;
+                ensure!(
+                    app.card_notes.note.is_empty()
+                        && app.value(crate::InputKey::CardNote, cx).is_empty()
+                        && clarora_gpui::annotations::load_card_note(
+                            &app.lib, &card.kind, &card.id
+                        )?
+                        .is_empty()
+                        && app.status.contains("删除"),
+                    "clicking delete note button did not remove the saved note: cache={:?}, input={:?}, stored={:?}, status={:?}",
+                    app.card_notes.note,
+                    app.value(crate::InputKey::CardNote, cx),
+                    clarora_gpui::annotations::load_card_note(&app.lib, &card.kind, &card.id)?,
+                    app.status
+                );
+                self.note(
+                    "clicking the delete note button removes the saved note and clears the editor",
+                );
+                // Create a phrase annotation, close notes, then click the
+                // underlined word on the card to edit it.
+                ensure!(
+                    app.card_notes.loaded_target.as_deref()
+                        == Some(
+                            clarora_gpui::annotations::card_target_id(&card.kind, &card.id)
+                                .as_str()
+                        ),
+                    "note delete fixture lost loaded target"
+                );
+                app.set(crate::InputKey::CardAnnotationQuote, "first", window, cx);
+                app.set(
+                    crate::InputKey::CardAnnotationNote,
+                    "phrase note",
+                    window,
+                    cx,
+                );
+                app.handle(Action::CardAnnotationSave, window, cx);
+                ensure!(
+                    app.card_notes.annotations.len() == 1,
+                    "annotation setup failed: {:?}, status={:?}",
+                    app.card_notes.annotations,
+                    app.status
+                );
+                app.handle(Action::CardNoteToggle, window, cx);
+                app.revealed = true;
+                app.page_scroll.set_offset(point(px(0.), px(0.)));
+                cx.notify();
+                Self::draw(window, cx);
+                self.started = Instant::now();
+            }
+            63 => {
+                if !self.settled() {
+                    Self::draw(window, cx);
+                    return Ok(false);
+                }
+                let fragments = app
+                    .subtitle_text
+                    .borrow()
+                    .probe_fragments(subtitle_text_ui::Surface::Card);
+                let Some((_, bounds)) = fragments
+                    .iter()
+                    .find(|(range, _)| range.start == 2 && range.end == 7)
+                else {
+                    if self.started.elapsed() < Duration::from_secs(2) {
+                        Self::draw(window, cx);
+                        return Ok(false);
+                    }
+                    anyhow::bail!("underlined card word bounds were not painted: {fragments:?}");
+                };
+                let at = point(
+                    bounds.left() + bounds.size.width / 2.,
+                    bounds.top() + bounds.size.height / 2.,
+                );
+                native_probe_input::send(
+                    window,
+                    cx,
+                    vec![
+                        native_probe_input::MouseEvent::Down(at),
+                        native_probe_input::MouseEvent::Up(at),
+                    ],
+                )?;
+                self.started = Instant::now();
+            }
+            64 => {
+                if !self.settled() || self.started.elapsed() < Duration::from_millis(350) {
+                    Self::draw(window, cx);
+                    return Ok(false);
+                }
+                let quote_focus = app.inputs[crate::InputKey::CardAnnotationQuote]
+                    .read(cx)
+                    .focus_handle(cx);
+                let scroll = app.page_scroll.bounds();
+                let delete = note_bounds("annotation-form-delete")?;
+                ensure!(
+                    app.card_notes.open
+                        && app.card_notes.editing_annotation.is_some()
+                        && quote_focus.is_focused(window)
+                        && f32::from(px(delete[3])) <= f32::from(scroll.bottom())
+                        && f32::from(px(delete[1])) >= f32::from(scroll.top()),
+                    "clicking the underlined card phrase did not open a visible edit form: open={}, editing={:?}, quote_focused={}, delete={delete:?}, scroll={scroll:?}, offset={:?}, status={:?}",
+                    app.card_notes.open,
+                    app.card_notes.editing_annotation,
+                    quote_focus.is_focused(window),
+                    app.page_scroll.offset(),
+                    app.status
+                );
+                self.note(
+                    "clicking an underlined phrase opens and scrolls to the annotation editor",
+                );
+                click_center(window, cx, delete, "annotation form delete button")?;
+                self.started = Instant::now();
+            }
+            65 => {
+                if !self.settled() {
+                    return Ok(false);
+                }
+                let card = app
+                    .current_card()
+                    .context("annotation form delete lost card")?;
+                let stored =
+                    clarora_gpui::annotations::list_for_card(&app.lib, &card.kind, &card.id)?;
+                ensure!(
+                    app.card_notes.annotations.is_empty()
+                        && stored.1.is_empty()
+                        && app.card_notes.editing_annotation.is_none()
+                        && !app.card_notes.adding_annotation,
+                    "annotation form delete button did not remove the annotation: cache={:?}, stored={:?}, editing={:?}, status={:?}",
+                    app.card_notes.annotations,
+                    stored.1,
+                    app.card_notes.editing_annotation,
+                    app.status
+                );
+                self.note(
+                    "clicking delete inside the annotation editor removes the saved annotation",
+                );
+                app.lib.delete("clip_cards", &self.word_click_card)?;
+                app.lib.delete(
+                    "ai_records",
+                    &format!("clip-origin:clip:{}", self.word_click_card),
+                )?;
                 self.report(true, None)?;
-                self.stage = 31;
+                self.stage = 66;
                 return Ok(true);
             }
             _ => return Ok(true),

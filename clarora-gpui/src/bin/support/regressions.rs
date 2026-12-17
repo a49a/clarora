@@ -7,8 +7,9 @@
 use anyhow::{Context, Result, ensure};
 use clarora_gpui::{
     annotations::{self, Anchor, Annotation},
-    bilibili,
-    data::{self, Library},
+    bilibili, clip_marks,
+    data::{self, Card, Library},
+    flashcard_play_mode::FlashcardPlayMode,
     language::TargetLang,
     learning_skills::{Skill, SkillBook},
     study_plan,
@@ -566,6 +567,11 @@ pub fn run(output: &Path, results: &mut Vec<Value>) -> Result<()> {
         for rejected in [
             "http://127.0.0.1/test",
             "http://localhost:8080/a",
+            "http://[::1]/test",
+            "http://10.0.0.1/a",
+            "http://169.254.169.254/latest/meta-data",
+            "http://100.64.0.1/a",
+            "http://224.0.0.1/a",
             "file:///etc/passwd",
         ] {
             ensure!(
@@ -685,6 +691,216 @@ pub fn run(output: &Path, results: &mut Vec<Value>) -> Result<()> {
         }));
     }
 
+    // -------------------------------------------------------------------------
+    // Case 9: ChineseFirst flashcard play mode pure contract and persistence.
+    // -------------------------------------------------------------------------
+    {
+        ensure!(
+            FlashcardPlayMode::parse("zh_first") == FlashcardPlayMode::ChineseFirst
+                && FlashcardPlayMode::ChineseFirst.serialize() == "zh_first"
+                && FlashcardPlayMode::parse(&FlashcardPlayMode::ChineseFirst.serialize())
+                    == FlashcardPlayMode::ChineseFirst,
+            "zh_first did not round-trip through parse/serialize"
+        );
+        ensure!(
+            FlashcardPlayMode::ChineseFirst.is_chinese_first()
+                && !FlashcardPlayMode::Once.is_chinese_first()
+                && !FlashcardPlayMode::Loop.is_chinese_first()
+                && !FlashcardPlayMode::BlindThenReveal {
+                    blind: 2,
+                    reveal: 2
+                }
+                .is_chinese_first(),
+            "is_chinese_first disagreed with the enum variants"
+        );
+        ensure!(
+            FlashcardPlayMode::ALL
+                == [
+                    FlashcardPlayMode::Once,
+                    FlashcardPlayMode::Loop,
+                    FlashcardPlayMode::ChineseFirst,
+                    FlashcardPlayMode::BlindThenReveal {
+                        blind: 2,
+                        reveal: 2
+                    },
+                    FlashcardPlayMode::BlindThenReveal {
+                        blind: 3,
+                        reveal: 3
+                    },
+                    FlashcardPlayMode::BlindThenReveal {
+                        blind: 2,
+                        reveal: 1
+                    },
+                ],
+            "FlashcardPlayMode::ALL order or membership drifted: {:?}",
+            FlashcardPlayMode::ALL
+        );
+        ensure!(
+            FlashcardPlayMode::ChineseFirst.total_passes() == Some(1)
+                && FlashcardPlayMode::ChineseFirst.blind_passes() == 0
+                && !FlashcardPlayMode::ChineseFirst.repeats()
+                && FlashcardPlayMode::Loop.repeats()
+                && !FlashcardPlayMode::Once.repeats(),
+            "ChineseFirst pass/blind/repeat helpers are inconsistent"
+        );
+        lib.set_setting(
+            "flashcard_play_mode_regression",
+            &FlashcardPlayMode::ChineseFirst.serialize(),
+        )?;
+        let persisted = lib.setting("flashcard_play_mode_regression")?;
+        ensure!(
+            !persisted.trim().is_empty()
+                && FlashcardPlayMode::parse(&persisted) == FlashcardPlayMode::ChineseFirst,
+            "persisted zh_first setting did not parse back to ChineseFirst"
+        );
+        cases.push(json!({
+            "case": "ChineseFirst flashcard play mode round-trips, is listed in ALL, and has once-only pass semantics",
+            "serialized": persisted,
+            "passed": true
+        }));
+    }
+
+    // -------------------------------------------------------------------------
+    // Case 10: Audio flashcard click-to-play word timing from provenance/SRT.
+    // -------------------------------------------------------------------------
+    {
+        let clip_lib = Library::open(root.join("audio-card-words"))?;
+        fs::create_dir_all(clip_lib.root.join("media"))?;
+        let audio_path = clip_lib.root.join("media/source.wav");
+        fs::write(&audio_path, b"wav-placeholder")?;
+        let srt_path = clip_lib.root.join("media/source.srt");
+        fs::write(
+            &srt_path,
+            "1\n00:00:00,000 --> 00:00:02,000\nAlpha beta gamma.\n\n2\n00:00:02,000 --> 00:00:04,000\nDelta epsilon zeta.\n",
+        )?;
+        clip_lib.put(
+            "listening_practices",
+            json!({"id":"p1","name":"Audio card source"}),
+        )?;
+        clip_lib.put(
+            "listening_audios",
+            json!({
+                "id": "a1",
+                "practice_id": "p1",
+                "name": "Source",
+                "audio_uri": audio_path.to_string_lossy(),
+                "subtitle_uri": srt_path.to_string_lossy()
+            }),
+        )?;
+        let clip_path = clip_lib.root.join("media/clipped.mp4");
+        fs::write(&clip_path, b"clip-fixture")?;
+        let cues = subtitles::parse(&fs::read_to_string(&srt_path)?);
+        let (front, back) = subtitles::excerpt(&cues, 0.5, 2.7);
+        clip_lib.put(
+            "clip_cards",
+            json!({
+                "id": "c1",
+                "en_text": front,
+                "zh_text": back,
+                "audio_uri": clip_path.to_string_lossy(),
+                "start_ms": 0,
+                "end_ms": 2200
+            }),
+        )?;
+        let origin = clip_marks::Origin {
+            source: clip_marks::Source::audio("a1"),
+            start: 0.5,
+            end: 2.7,
+            instance_id: None,
+        };
+        clip_lib.put(
+            "ai_records",
+            json!({
+                "id": "clip-origin:clip:c1",
+                "kind": "clip_origin",
+                "payload": serde_json::to_string(&origin)?,
+                "created_at": data::now()
+            }),
+        )?;
+        let card = Card {
+            kind: "clip".into(),
+            id: "c1".into(),
+            front: front.clone(),
+            back,
+            media: clip_path.to_string_lossy().into(),
+            start: 0.,
+            end: 2.2,
+        };
+        let source_words = cues
+            .iter()
+            .filter(|cue| cue.end > 0.5 && cue.start < 2.7)
+            .flat_map(subtitles::words)
+            .filter(|word| word.end > 0.5001 && word.start < 2.6999)
+            .collect::<Vec<_>>();
+        let spans = clip_marks::audio_card_word_spans(&clip_lib, &card, 0.);
+        ensure!(
+            spans.len() == front.split_whitespace().count()
+                && spans.len() == source_words.len()
+                && spans.len() >= 4,
+            "audio card word spans dropped words: spans={spans:?}, source={}, front={front:?}",
+            source_words.len()
+        );
+        for (span, word) in spans.iter().zip(source_words.iter()) {
+            let expected = (word.start - 0.5).clamp(0., 2.199);
+            ensure!(
+                (span.start - expected).abs() < 0.001
+                    && span.start >= 0.
+                    && span.end <= 2.2 + 0.001,
+                "exported clip word span was not offset/clamped correctly: span={span:?}, expected={expected}, word={:?}@{}..{}",
+                word.text,
+                word.start,
+                word.end
+            );
+        }
+        ensure!(
+            spans.last().unwrap().start > spans[0].start + 0.5,
+            "audio card word spans did not progress across the clip"
+        );
+
+        // Edited text cannot reuse stale source alignment: fall back to the
+        // stored clip range with monotonic proportional positions.
+        let mut edited = card.clone();
+        edited.front = "Edited words for fallback".into();
+        let fallback = clip_marks::audio_card_word_spans(&clip_lib, &edited, 0.);
+        ensure!(
+            fallback.len() == 4
+                && fallback[0].start == 0.
+                && fallback
+                    .windows(2)
+                    .all(|pair| pair[0].start < pair[1].start)
+                && fallback.last().unwrap().end <= 2.2 + 0.001,
+            "edited audio card fallback spans were invalid: {fallback:?}"
+        );
+
+        // Discover segment cards reference the source file directly: word
+        // times stay absolute within the card range.
+        let mut segment = card;
+        segment.id = "segment:a1:0.5".into();
+        segment.front = front;
+        segment.media = audio_path.to_string_lossy().into();
+        segment.start = 0.5;
+        segment.end = 2.7;
+        let segment_spans = clip_marks::audio_card_word_spans(&clip_lib, &segment, 0.);
+        ensure!(
+            segment_spans.len() == source_words.len()
+                && segment_spans
+                    .iter()
+                    .zip(source_words.iter())
+                    .all(|(span, word)| {
+                        let expected = word.start.clamp(0.5, 2.699);
+                        (span.start - expected).abs() < 0.001
+                            && span.start >= 0.5
+                            && span.start <= 2.7
+                    }),
+            "segment audio card spans were not resolved in source media time: {segment_spans:?}"
+        );
+        cases.push(json!({
+            "case": "audio flashcard click-to-play resolves word times from saved clip provenance, discover segments and edited-text fallback",
+            "words": spans.len(),
+            "passed": true
+        }));
+    }
+
     let evidence = root.join("regressions-evidence.json");
     fs::write(
         &evidence,
@@ -694,7 +910,7 @@ pub fn run(output: &Path, results: &mut Vec<Value>) -> Result<()> {
         }))?,
     )?;
     results.push(json!({
-        "workflow": "回归防护套件：跨句批注落位 / 星标内存缓存一致性 / 2500句长视频字幕 / Learning Skills / 多节点DAG学习计划 / 视频删除清字幕缓存",
+        "workflow": "回归防护套件：跨句批注落位 / 星标内存缓存一致性 / 2500句长视频字幕 / Learning Skills / 多节点DAG学习计划 / 视频删除清字幕缓存 / 音频闪卡点词定位播放",
         "passed": true,
         "evidence": evidence
     }));

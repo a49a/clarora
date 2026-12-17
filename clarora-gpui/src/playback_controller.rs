@@ -317,7 +317,9 @@ impl AppView {
             self.media.session.owner(),
             Some(PlaybackOwner::Card { kind, id })
                 if card.kind == kind.as_str() && card.id == id.as_str()
-        ) && self.media.session.path.as_deref() == Some(Path::new(&card.media));
+        ) && self.media.session.path.as_ref().is_some_and(|path| {
+            clarora_gpui::video_progress::same_media_path(path, Path::new(&card.media))
+        });
         if !active {
             return false;
         }
@@ -329,11 +331,18 @@ impl AppView {
         if !self.card_playback.repeat_armed {
             if !self.card_playback.repeat_pending
                 || snapshot.duration <= 0.
-                || snapshot.path != card.media
+                || !clarora_gpui::video_progress::same_media_path(
+                    Path::new(&snapshot.path),
+                    Path::new(&card.media),
+                )
             {
                 return false;
             }
-            let start = card.start.max(0.);
+            let start = self
+                .card_playback
+                .repeat_start
+                .unwrap_or_else(|| card.start.max(0.))
+                .clamp(card.start.max(0.), snapshot.duration);
             let end = if card.end > card.start {
                 card.end.min(snapshot.duration)
             } else {

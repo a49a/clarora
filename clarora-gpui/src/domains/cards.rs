@@ -5,6 +5,8 @@ pub(super) enum Command {
     ReplayCard,
     CardRevealText,
     CardPlayMode(clarora_gpui::flashcard_play_mode::FlashcardPlayMode),
+    CardCaptions,
+    CardPlayWord(usize),
     Next,
     Previous,
     Grade(String),
@@ -20,7 +22,9 @@ pub(super) enum Command {
     Favorite,
     Suspend(bool),
     CardNoteToggle,
+    CardNoteEdit,
     CardNoteSave,
+    CardNoteDelete,
     CardNoteCopy,
     CardAnnotationAdd,
     CardAnnotationFromSelection(String),
@@ -43,6 +47,8 @@ impl Command {
                         | Command::ReplayCard
                         | Command::CardRevealText
                         | Command::CardPlayMode(..)
+                        | Command::CardCaptions
+                        | Command::CardPlayWord(..)
                         | Command::Next
                         | Command::Previous
                         | Command::Grade(..)
@@ -55,6 +61,7 @@ impl Command {
                         | Command::SaveSentence
                         | Command::CardNoteToggle
                         | Command::CardNoteSave
+                        | Command::CardNoteDelete
                         | Command::CardNoteCopy
                         | Command::CardAnnotationCancel
                         | Command::CardAnnotationSave
@@ -191,7 +198,24 @@ impl Command {
                 }
             }
 
-            Command::Flip => app.revealed = !app.revealed,
+            Command::Flip => {
+                if app.revealed {
+                    app.revealed = false;
+                } else {
+                    app.revealed = true;
+                    // ChineseFirst flips from the Chinese prompt to English:
+                    // start the card clip once immediately so the answer is heard.
+                    if app.card_play_mode.is_chinese_first()
+                        && matches!(app.page.as_str(), "flashcard" | "discover")
+                        && let Some(card) = app.current_card()
+                        && !card.media.is_empty()
+                        && !card.back.trim().is_empty()
+                    {
+                        app.media.preloaded_index = None;
+                        app.play_card();
+                    }
+                }
+            }
 
             Command::CardRevealText => {
                 let card = app.current_card().context("当前没有闪卡")?;
@@ -216,6 +240,158 @@ impl Command {
                 app.play_card();
             }
 
+            Command::CardCaptions => {
+                ensure!(
+                    matches!(app.page.as_str(), "flashcard" | "discover"),
+                    "请先打开闪卡"
+                );
+                let card = app.current_card().context("当前没有闪卡")?;
+                ensure!(
+                    card.kind == "video" && !card.media.is_empty(),
+                    "只有视频闪卡可以切换画面字幕"
+                );
+                let enabled = !app.card_captions_enabled;
+                app.lib.set_setting(
+                    "flashcard_captions_enabled",
+                    if enabled { "true" } else { "false" },
+                )?;
+                app.card_captions_enabled = enabled;
+                let message = match (app.ui_lang, enabled) {
+                    (UiLang::Zh, true) => "视频画面字幕已开启",
+                    (UiLang::Zh, false) => "视频画面字幕已关闭",
+                    (UiLang::Es, true) => "Subtítulos de la tarjeta activados",
+                    (UiLang::Es, false) => "Subtítulos de la tarjeta ocultos",
+                };
+                app.report_status(FeedbackKind::Info, message.into());
+            }
+
+            Command::CardPlayWord(word_index) => {
+                ensure!(
+                    matches!(app.page.as_str(), "flashcard" | "discover"),
+                    "请先打开闪卡"
+                );
+                let card = app.current_card().context("当前没有闪卡")?;
+                ensure!(
+                    !card.media.is_empty() && card.kind != "video",
+                    "这张闪卡不是音频闪卡"
+                );
+                ensure!(!app.card_blind_active_for(&card), "盲听阶段不能点字幕播放");
+                ensure!(
+                    !(app.card_play_mode.is_chinese_first()
+                        && !app.revealed
+                        && !card.back.trim().is_empty()),
+                    "请先翻面显示英文，再点字幕播放"
+                );
+                let snapshot = app.media.player.snapshot();
+                let target_key =
+                    clarora_gpui::flashcard_play_mode::target_key(&card.kind, &card.id);
+                let session_matches = matches!(
+                    app.media.session.owner(),
+                    Some(PlaybackOwner::Card { kind, id })
+                        if card.kind == kind.as_str() && card.id == id.as_str()
+                ) && app.media.session.path.as_ref().is_some_and(|path| {
+                    clarora_gpui::video_progress::same_media_path(path, Path::new(&card.media))
+                });
+                let loaded = session_matches
+                    && app.media.matches_snapshot(&snapshot)
+                    && snapshot.duration > 0.
+                    && snapshot.error.is_empty();
+                let duration = if loaded { snapshot.duration } else { 0. };
+                let spans = clip_marks::audio_card_word_spans(&app.lib, &card, duration);
+                let span = spans.get(word_index).context("字幕位置已失效")?;
+                let card_start = card.start.max(0.);
+                let card_end = if card.end > card.start {
+                    card.end
+                } else if duration > card_start {
+                    duration
+                } else {
+                    span.end.max(span.start)
+                };
+                let mut target = span.start.max(0.);
+                if card_end > card_start {
+                    target = target.clamp(card_start, (card_end - 0.05).max(card_start));
+                }
+                if duration > 0. {
+                    target = target.min((duration - 0.02).max(0.));
+                }
+                app.media.preloaded_index = None;
+                app.media.player.set("volume", app.media.volume);
+                app.media.player.set("speed", app.media.rate);
+                let mode = app.card_play_mode;
+                let active_repeat = snapshot.sentence_repeat.as_ref().filter(|repeat| {
+                    !repeat.finished
+                        && clarora_gpui::video_progress::same_media_path(
+                            Path::new(&repeat.path),
+                            Path::new(&card.media),
+                        )
+                });
+                if loaded
+                    && matches!(
+                        mode,
+                        clarora_gpui::flashcard_play_mode::FlashcardPlayMode::BlindThenReveal { .. }
+                    )
+                    && !snapshot.eof
+                    && let Some(repeat) = active_repeat
+                    && app
+                        .media
+                        .player
+                        .seek_sentence_repeat(Path::new(&card.media), repeat.request_id, target)
+                        .is_ok()
+                {
+                    app.media.player.set("pause", "no");
+                    app.media.session.end_handled = false;
+                    return Ok(());
+                }
+                app.card_playback.prepare_seek(&target_key, mode, target);
+                if loaded
+                    && matches!(
+                        mode,
+                        clarora_gpui::flashcard_play_mode::FlashcardPlayMode::Loop
+                    )
+                {
+                    // Let poll_card_playback install one fresh repeat at repeat_start;
+                    // issuing a direct seek here would be followed by a second seek.
+                    app.media.session.end_handled = false;
+                    return Ok(());
+                }
+                if loaded
+                    && !snapshot.eof
+                    && !matches!(
+                        mode,
+                        clarora_gpui::flashcard_play_mode::FlashcardPlayMode::BlindThenReveal { .. }
+                    )
+                {
+                    app.media.player.command([
+                        "seek".into(),
+                        target.to_string(),
+                        "absolute+exact".into(),
+                    ]);
+                    if card.end > card.start && card.end > target {
+                        app.media.player.set("end", card.end.to_string());
+                    }
+                    app.media.player.set("pause", "no");
+                    app.media.session.end_handled = false;
+                    return Ok(());
+                }
+                // Inactive/loading cards, EOF, and finished or absent
+                // BlindThenReveal repeats reopen the bounded card range from the
+                // clicked word so mpv cannot run past card.end.
+                let path = PathBuf::from(&card.media);
+                let end = if card.end > target { card.end } else { 0. };
+                app.media.open(
+                    PlaybackOwner::Card {
+                        kind: card.kind,
+                        id: card.id,
+                    },
+                    path,
+                    target,
+                    end,
+                    false,
+                    PlaybackMode::Normal,
+                );
+                app.media.session.end_handled = false;
+            }
+
             Command::ReplayCard => {
                 ensure!(
                     matches!(app.page.as_str(), "flashcard" | "discover"),
@@ -229,7 +405,7 @@ impl Command {
                 // Reload the current card's own range, never swap in a stale
                 // preloader or merely resume whichever file the player holds.
                 app.media.preloaded_index = None;
-                app.play_card();
+                app.play_card_manual();
             }
 
             Command::Next => {
@@ -401,12 +577,33 @@ impl Command {
                     app.card_notes.open = false;
                     app.card_notes.adding_annotation = false;
                     app.card_notes.editing_annotation = None;
+                    app.card_notes.scroll_request = None;
+                    app.card_notes.scroll_armed = false;
+                    *app.card_notes.panel_bounds.borrow_mut() = None;
                     app.clear_card_annotation_form(window, cx);
                 } else {
                     ensure!(app.current_card().is_some(), "当前没有闪卡");
                     app.reload_card_notes(window, cx);
                     app.card_notes.open = true;
+                    app.reveal_card_notes_panel(window, cx, false);
                 }
+            }
+
+            Command::CardNoteEdit => {
+                ensure!(
+                    matches!(app.page.as_str(), "flashcard" | "discover"),
+                    "请先打开闪卡"
+                );
+                ensure!(app.current_card().is_some(), "当前没有闪卡");
+                app.reload_card_notes(window, cx);
+                app.card_notes.open = true;
+                app.reveal_card_notes_panel(window, cx, false);
+                let focus = app
+                    .inputs
+                    .textarea(crate::InputKey::CardNote)
+                    .read(cx)
+                    .focus_handle(cx);
+                window.focus(&focus, cx);
             }
 
             Command::CardNoteSave => {
@@ -430,6 +627,22 @@ impl Command {
                 );
             }
 
+            Command::CardNoteDelete => {
+                ensure!(
+                    matches!(app.page.as_str(), "flashcard" | "discover"),
+                    "请先打开闪卡"
+                );
+                let card = app.current_card().context("当前没有闪卡")?;
+                clarora_gpui::annotations::save_card_note(&app.lib, &card.kind, &card.id, "")?;
+                app.card_notes.loaded_target = Some(clarora_gpui::annotations::card_target_id(
+                    &card.kind, &card.id,
+                ));
+                app.card_notes.note.clear();
+                app.set(crate::InputKey::CardNote, String::new(), window, cx);
+                window.focus(&app.focus, cx);
+                app.report_status(FeedbackKind::Info, "已删除本卡笔记".into());
+            }
+
             Command::CardNoteCopy => {
                 let card = app.current_card().context("当前没有闪卡")?;
                 let note = if app.card_notes.open {
@@ -437,11 +650,20 @@ impl Command {
                 } else {
                     app.card_notes.note.clone()
                 };
+                // ChineseFirst hides the English front before reveal; copied
+                // notes must not leak it (nor annotations quoting it).
+                let zh_front_active = app.card_play_mode.is_chinese_first()
+                    && !app.revealed
+                    && !card.back.trim().is_empty();
                 let body = clarora_gpui::annotations::export_card_markdown(
-                    &card.front,
+                    if zh_front_active { "" } else { &card.front },
                     &card.back,
                     &note,
-                    &app.card_notes.annotations,
+                    if zh_front_active {
+                        &[]
+                    } else {
+                        &app.card_notes.annotations
+                    },
                     app.ui_lang,
                 );
                 cx.write_to_clipboard(ClipboardItem::new_string(body));
@@ -500,6 +722,7 @@ impl Command {
                         .focus_handle(cx),
                 };
                 window.focus(&focus, cx);
+                app.reveal_card_notes_panel(window, cx, true);
             }
 
             Command::CardAnnotationFromSelection(raw) => {
@@ -556,6 +779,7 @@ impl Command {
                     .read(cx)
                     .focus_handle(cx);
                 window.focus(&focus, cx);
+                app.reveal_card_notes_panel(window, cx, true);
             }
 
             Command::CardAnnotationEdit(id) => {
@@ -590,6 +814,7 @@ impl Command {
                     .read(cx)
                     .focus_handle(cx);
                 window.focus(&focus, cx);
+                app.reveal_card_notes_panel(window, cx, true);
             }
 
             Command::CardAnnotationCancel => {

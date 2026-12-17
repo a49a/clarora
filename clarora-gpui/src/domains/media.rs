@@ -94,7 +94,7 @@ impl Command {
                             && snapshot.position >= snapshot.duration - 0.15);
                     if !card_active || at_end {
                         app.media.preloaded_index = None;
-                        app.play_card();
+                        app.play_card_manual();
                         return Ok(());
                     }
                 }

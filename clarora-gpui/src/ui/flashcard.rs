@@ -1,6 +1,21 @@
 //! Module pages consume view data; they do not refresh the repository.
 use crate::*;
 
+#[cfg(debug_assertions)]
+fn note_probe_wrap(name: &'static str, element: impl IntoElement + 'static) -> AnyElement {
+    if !flashcard_shortcut_probe::note_probe_active() {
+        return element.into_any_element();
+    }
+    div()
+        .on_children_prepainted(move |children, _, _| {
+            if let Some(bounds) = children.first() {
+                flashcard_shortcut_probe::record_note_probe(name, *bounds);
+            }
+        })
+        .child(element)
+        .into_any_element()
+}
+
 impl AppView {
     /// Resolve review/source context for the visible card. This runs only when
     /// the card changes (never from `render`) so the menu can show suspension
@@ -77,6 +92,7 @@ impl AppView {
         let Some(card) = self.current_card() else {
             self.card_notes.loaded_target = None;
             self.card_notes.linked_target = None;
+            self.clear_card_notes_scroll();
             self.card_notes.note.clear();
             self.card_notes.annotations.clear();
             self.card_notes.adding_annotation = false;
@@ -99,6 +115,7 @@ impl AppView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.clear_card_notes_scroll();
         let note = match clarora_gpui::annotations::load_card_note(&self.lib, &card.kind, &card.id)
         {
             Ok(note) => note,
@@ -157,6 +174,7 @@ impl AppView {
     /// even one intermediate frame cannot show notes for another card.
     pub(crate) fn reset_card_notes(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.card_notes.loaded_target = None;
+        self.clear_card_notes_scroll();
         self.card_notes.linked_target = None;
         self.card_notes.note.clear();
         self.card_notes.annotations.clear();
@@ -215,6 +233,94 @@ impl AppView {
             window,
             cx,
         );
+    }
+
+    pub(crate) fn clear_card_notes_scroll(&mut self) {
+        self.card_notes.scroll_request = None;
+        self.card_notes.scroll_armed = false;
+        *self.card_notes.panel_bounds.borrow_mut() = None;
+    }
+
+    fn card_notes_panel_visible(&self) -> bool {
+        if !matches!(self.page.as_str(), "flashcard" | "discover") || !self.card_notes.open {
+            return false;
+        }
+        let Some(card) = self.current_card() else {
+            return false;
+        };
+        // ChineseFirst keeps notes hidden until the answer is revealed.
+        !(self.card_play_mode.is_chinese_first() && !self.revealed && !card.back.trim().is_empty())
+    }
+
+    /// Request a scroll that brings the notes panel (or its bottom editor
+    /// form) inside the page viewport. The request is applied once the panel
+    /// has been laid out, so opening from the card never leaves the editor
+    /// offscreen with no visible change.
+    pub(crate) fn reveal_card_notes_panel(
+        &mut self,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+        align_bottom: bool,
+    ) {
+        self.clear_card_notes_scroll();
+        self.card_notes.scroll_request = Some(align_bottom);
+        cx.notify();
+    }
+
+    pub(crate) fn flush_card_notes_scroll(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if self.card_notes.scroll_request.is_none() {
+            return false;
+        }
+        if !self.card_notes_panel_visible() {
+            self.clear_card_notes_scroll();
+            return false;
+        }
+        if !self.card_notes.scroll_armed {
+            self.card_notes.scroll_armed = true;
+            cx.on_next_frame(window, |this, window, cx| {
+                if this.flush_card_notes_scroll(window, cx) {
+                    cx.notify();
+                }
+            });
+            return false;
+        }
+        let Some(panel) = *self.card_notes.panel_bounds.borrow() else {
+            return false;
+        };
+        let Some(align_bottom) = self.card_notes.scroll_request.take() else {
+            return false;
+        };
+        self.card_notes.scroll_armed = false;
+        let viewport = self.page_scroll.bounds();
+        if viewport.size.height <= px(0.) || panel.size.height <= px(0.) {
+            return false;
+        }
+        let margin = px(16.);
+        let visible_top = viewport.top() + margin;
+        let visible_bottom = viewport.bottom() - margin;
+        if panel.top() >= visible_top && panel.bottom() <= visible_bottom {
+            return false;
+        }
+        let current = self.page_scroll.offset();
+        let delta = if align_bottom {
+            panel.bottom() - visible_bottom
+        } else {
+            panel.top() - visible_top
+        };
+        if delta.abs() < px(1.) {
+            return false;
+        }
+        let max = self.page_scroll.max_offset();
+        let y = (current.y - delta).clamp(-max.y.max(px(0.)), px(0.));
+        if y == current.y {
+            return false;
+        }
+        self.page_scroll.set_offset(point(current.x, y));
+        true
     }
 
     fn card_notes_toggle_button(&self, cx: &Context<Self>) -> AnyElement {
@@ -276,7 +382,10 @@ impl AppView {
             .border_color(accent)
             .cursor_pointer()
             .on_click(cx.listener(|this, _, window, cx| {
-                this.handle(Action::CardNoteToggle, window, cx);
+                // The recap lives inside the flipping card face; editing notes
+                // must not also collapse the answer.
+                cx.stop_propagation();
+                this.handle(Action::CardNoteEdit, window, cx);
             }))
             .child(
                 div()
@@ -291,16 +400,20 @@ impl AppView {
                             .text_color(accent)
                             .child(self.ui_lang.text("本卡笔记", "Notas de esta tarjeta")),
                     )
-                    .child(
-                        self.button(
-                            "card-notes-preview-edit",
-                            self.ui_lang.text("编辑", "Editar"),
-                            Action::CardNoteToggle,
-                            cx,
-                        )
-                        .ghost()
-                        .xsmall(),
-                    ),
+                    .child({
+                        let button = self
+                            .button(
+                                "card-notes-preview-edit",
+                                self.ui_lang.text("编辑", "Editar"),
+                                Action::CardNoteEdit,
+                                cx,
+                            )
+                            .ghost()
+                            .xsmall();
+                        #[cfg(debug_assertions)]
+                        let button = note_probe_wrap("preview-edit", button);
+                        button
+                    }),
             );
         let note = self.card_notes.note.trim();
         if !note.is_empty() {
@@ -346,7 +459,8 @@ impl AppView {
 
     /// Card front rendered with native word-cell selection (`Surface::Card`)
     /// and inline amber underlines for stored phrase notes, so users can drag
-    /// or double-click any word/phrase to annotate or ask AI directly.
+    /// or double-click any word/phrase to annotate or ask AI directly. Audio
+    /// cards make every plain word click-to-play at that subtitle position.
     fn card_front_view(
         &self,
         card: &Card,
@@ -366,6 +480,15 @@ impl AppView {
         let spans =
             clarora_gpui::annotations::quote_byte_spans(&card.front, &self.card_notes.annotations);
         let accent = design::annotation_accent(cx);
+        let audio_playback = !card.media.is_empty() && card.kind != "video";
+        let play_tip = audio_playback.then(|| {
+            self.ui_lang
+                .text(
+                    "点击从该词位置播放",
+                    "Haz clic para reproducir desde esta palabra",
+                )
+                .to_string()
+        });
         let mut line = div()
             .w_full()
             .flex()
@@ -409,6 +532,32 @@ impl AppView {
                         }
                         cx.stop_propagation();
                         this.handle(Action::CardAnnotationEdit(id.clone()), window, cx);
+                    }));
+            } else if audio_playback {
+                cell = cell
+                    .cursor_pointer()
+                    .text_color(cx.theme().foreground)
+                    .hover(|style| style.bg(cx.theme().accent).rounded_sm())
+                    .when_some(play_tip.clone(), |cell, tip| {
+                        cell.tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+                    })
+                    .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
+                        // Dragging to select text or double-clicking to select
+                        // a word must stay a text gesture, not play the card.
+                        if this.subtitle_dragged() {
+                            return;
+                        }
+                        let ClickEvent::Mouse(click) = event else {
+                            return;
+                        };
+                        if click.up.button != MouseButton::Left
+                            || click.up.click_count != 1
+                            || (click.up.position - click.down.position).magnitude() > 4.
+                        {
+                            return;
+                        }
+                        cx.stop_propagation();
+                        this.handle(Action::CardPlayWord(word_index), window, cx);
                     }));
             }
             line = line.child(cell);
@@ -465,26 +614,34 @@ impl AppView {
                                     .child(annotation.quote.clone()),
                             )
                             .child(div().flex_1())
-                            .child(
-                                self.button(
-                                    format!("card-annotation-edit-{}", annotation.id),
-                                    ui.text("编辑", "Editar"),
-                                    Action::CardAnnotationEdit(annotation.id.clone()),
-                                    cx,
-                                )
-                                .ghost()
-                                .xsmall(),
-                            )
-                            .child(
-                                self.button(
-                                    format!("card-annotation-delete-{}", annotation.id),
-                                    ui.text("删除", "Eliminar"),
-                                    Action::CardAnnotationDelete(annotation.id.clone()),
-                                    cx,
-                                )
-                                .ghost()
-                                .xsmall(),
-                            ),
+                            .child({
+                                let button = self
+                                    .button(
+                                        format!("card-annotation-edit-{}", annotation.id),
+                                        ui.text("编辑", "Editar"),
+                                        Action::CardAnnotationEdit(annotation.id.clone()),
+                                        cx,
+                                    )
+                                    .ghost()
+                                    .xsmall();
+                                #[cfg(debug_assertions)]
+                                let button = note_probe_wrap("annotation-edit", button);
+                                button
+                            })
+                            .child({
+                                let button = self
+                                    .button(
+                                        format!("card-annotation-delete-{}", annotation.id),
+                                        ui.text("删除", "Eliminar"),
+                                        Action::CardAnnotationDelete(annotation.id.clone()),
+                                        cx,
+                                    )
+                                    .ghost()
+                                    .xsmall();
+                                #[cfg(debug_assertions)]
+                                let button = note_probe_wrap("annotation-delete", button);
+                                button
+                            }),
                     )
                     .child(
                         div()
@@ -495,8 +652,22 @@ impl AppView {
                     ),
             );
         }
+        let bounds = self.card_notes.panel_bounds.clone();
         let panel = panel(cx)
             .id("card-notes-panel")
+            .relative()
+            .child(
+                canvas(
+                    |_, _, _| (),
+                    move |area, _, _, _| {
+                        *bounds.borrow_mut() = Some(area);
+                    },
+                )
+                .absolute()
+                .top_0()
+                .left_0()
+                .size_full(),
+            )
             .child(
                 div()
                     .flex()
@@ -611,15 +782,34 @@ impl AppView {
                             .items_center()
                             .gap_2()
                             .flex_wrap()
-                            .child(
-                                self.button(
-                                    "card-note-save",
-                                    ui.text("保存笔记", "Guardar nota"),
-                                    Action::CardNoteSave,
-                                    cx,
-                                )
-                                .primary(),
-                            )
+                            .child({
+                                let button = self
+                                    .button(
+                                        "card-note-save",
+                                        ui.text("保存笔记", "Guardar nota"),
+                                        Action::CardNoteSave,
+                                        cx,
+                                    )
+                                    .primary();
+                                #[cfg(debug_assertions)]
+                                let button = note_probe_wrap("note-save", button);
+                                button
+                            })
+                            .when(!self.card_notes.note.trim().is_empty(), |row| {
+                                row.child({
+                                    let button = self
+                                        .button(
+                                            "card-note-delete",
+                                            ui.text("删除笔记", "Eliminar nota"),
+                                            Action::CardNoteDelete,
+                                            cx,
+                                        )
+                                        .ghost();
+                                    #[cfg(debug_assertions)]
+                                    let button = note_probe_wrap("note-delete", button);
+                                    button
+                                })
+                            })
                             .child(
                                 div()
                                     .text_xs()
@@ -704,6 +894,28 @@ impl AppView {
                                         .items_center()
                                         .gap_2()
                                         .justify_end()
+                                        .when_some(
+                                            self.card_notes.editing_annotation.clone(),
+                                            |row, id| {
+                                                row.child({
+                                                    let button = self
+                                                        .button(
+                                                            "card-annotation-form-delete",
+                                                            ui.text("删除批注", "Eliminar nota"),
+                                                            Action::CardAnnotationDelete(id),
+                                                            cx,
+                                                        )
+                                                        .ghost()
+                                                        .small();
+                                                    #[cfg(debug_assertions)]
+                                                    let button = note_probe_wrap(
+                                                        "annotation-form-delete",
+                                                        button,
+                                                    );
+                                                    button
+                                                })
+                                            },
+                                        )
                                         .child(
                                             self.button(
                                                 "card-annotation-cancel",
@@ -714,20 +926,24 @@ impl AppView {
                                             .outline()
                                             .small(),
                                         )
-                                        .child(
-                                            self.button(
-                                                "card-annotation-save",
-                                                ui.text("保存批注", "Guardar nota"),
-                                                Action::CardAnnotationSave,
-                                                cx,
-                                            )
-                                            .primary()
-                                            .small()
-                                            .disabled(
-                                                quote.trim().is_empty()
-                                                    || annotation_note.trim().is_empty(),
-                                            ),
-                                        ),
+                                        .child({
+                                            let button = self
+                                                .button(
+                                                    "card-annotation-save",
+                                                    ui.text("保存批注", "Guardar nota"),
+                                                    Action::CardAnnotationSave,
+                                                    cx,
+                                                )
+                                                .primary()
+                                                .small()
+                                                .disabled(
+                                                    quote.trim().is_empty()
+                                                        || annotation_note.trim().is_empty(),
+                                                );
+                                            #[cfg(debug_assertions)]
+                                            let button = note_probe_wrap("annotation-save", button);
+                                            button
+                                        }),
                                 ),
                         )
                     }),
@@ -756,6 +972,42 @@ impl AppView {
     ) -> Option<clarora_gpui::flashcard_play_mode::FlashcardPhase> {
         self.card_progress_for(card)
             .phase(self.card_play_mode, !card.media.is_empty())
+    }
+
+    /// Text drawn over the video card's picture. Empty means no subtitle
+    /// overlay should be mounted: hidden by the card preference, blind
+    /// listening, or a card with no text to show.
+    pub(crate) fn card_video_caption_text(&self, card: &Card) -> String {
+        if !self.card_captions_enabled || self.card_blind_active_for(card) {
+            return String::new();
+        }
+        let zh_first = self.card_play_mode.is_chinese_first();
+        let has_zh = !card.back.trim().is_empty();
+        if zh_first && !self.revealed && has_zh {
+            format!(
+                "{}\n{}",
+                card.back.trim(),
+                self.ui_lang.text(
+                    "先在心里说出英文，按回车键核对原文",
+                    "Piensa la expresión en inglés y pulsa Enter para comprobar",
+                )
+            )
+        } else if zh_first && !has_zh && !card.front.trim().is_empty() {
+            format!(
+                "{}\n{}",
+                card.front.trim(),
+                self.ui_lang.text(
+                    "此卡暂无中文释义，已直接展示原文",
+                    "Sin traducción al chino; se muestra el original",
+                )
+            )
+        } else if card.front.trim().is_empty() {
+            String::new()
+        } else if self.revealed && !card.back.trim().is_empty() {
+            format!("{}\n{}", card.front.trim(), card.back.trim())
+        } else {
+            card.front.trim().to_string()
+        }
     }
 
     fn card_phase_badge(
@@ -838,7 +1090,9 @@ impl AppView {
             .iter()
             .any(|c| c.contains("Input") || c.contains("PopupMenu"))
             || !(window.focused(cx) == Some(self.focus.clone())
-                || contexts.iter().any(|c| c.contains("StudyCard")))
+                || contexts.iter().any(|c| c.contains("StudyCard"))
+                || (matches!(self.page.as_str(), "flashcard" | "discover")
+                    && contexts.iter().any(|c| c.contains("SubtitleText"))))
         {
             return false;
         }
@@ -1515,6 +1769,9 @@ impl AppView {
             let has_audio = !card.media.is_empty();
             let blind = self.card_blind_active_for(&card);
             let phase = self.card_phase_for(&card);
+            let zh_first = self.card_play_mode.is_chinese_first();
+            let has_zh = !card.back.trim().is_empty();
+            let zh_front_active = zh_first && !self.revealed && has_zh;
             let back = if blind {
                 self.ui_lang
                     .text(
@@ -1540,13 +1797,7 @@ impl AppView {
             if is_video_card {
                 let video_height =
                     (f32::from(window.viewport_size().height) - 380.).clamp(320., 500.);
-                let video_caption = if blind || card.front.trim().is_empty() {
-                    String::new()
-                } else if self.revealed && !card.back.trim().is_empty() {
-                    format!("{}\n{}", card.front.trim(), card.back.trim())
-                } else {
-                    card.front.trim().to_string()
-                };
+                let video_caption = self.card_video_caption_text(&card);
                 content = content.child(
                     div()
                         .w_full()
@@ -1583,25 +1834,26 @@ impl AppView {
                                     let caption_size = f32::from(self.video.subtitle_size);
                                     let caption_line = (caption_size * 1.4).round();
                                     let caption_max = caption_line * 4. + 24.;
-                                    view.child(
-                                        div()
-                                            .id("card-video-caption")
-                                            .absolute()
-                                            .bottom_2()
-                                            .left_2()
-                                            .right_2()
-                                            .px_4()
-                                            .py_2()
-                                            .rounded_lg()
-                                            .max_h(px(caption_max))
-                                            .overflow_y_scroll()
-                                            .bg(rgba(0x050a08d9))
-                                            .text_color(rgb(0xffffff))
-                                            .text_size(px(caption_size))
-                                            .line_height(px(caption_line))
-                                            .text_center()
-                                            .child(video_caption),
-                                    )
+                                    let caption = div()
+                                        .id("card-video-caption")
+                                        .absolute()
+                                        .bottom_2()
+                                        .left_2()
+                                        .right_2()
+                                        .px_4()
+                                        .py_2()
+                                        .rounded_lg()
+                                        .max_h(px(caption_max))
+                                        .overflow_y_scroll()
+                                        .bg(rgba(0x050a08d9))
+                                        .text_color(rgb(0xffffff))
+                                        .text_size(px(caption_size))
+                                        .line_height(px(caption_line))
+                                        .text_center()
+                                        .child(video_caption);
+                                    #[cfg(debug_assertions)]
+                                    let caption = caption.children(ui_smoke_probe::caption_probe());
+                                    view.child(caption)
                                 }),
                         )
                         .child(div().p_2().child(self.transport(cx))),
@@ -1646,6 +1898,24 @@ impl AppView {
                                             .gap_2()
                                             .child(design::icon(icon, cx.theme().primary))
                                             .child(label)
+                                            .when(zh_first, |row| {
+                                                row.child(
+                                                    div()
+                                                        .px_2()
+                                                        .py_0p5()
+                                                        .rounded_full()
+                                                        .border_1()
+                                                        .border_color(cx.theme().border)
+                                                        .text_xs()
+                                                        .font_family("ui-monospace")
+                                                        .text_color(
+                                                            cx.theme().muted_foreground,
+                                                        )
+                                                        .child(
+                                                            self.ui_lang.text("中 → 英", "ZH → EN"),
+                                                        ),
+                                                )
+                                            })
                                     }),
                             )
                             .child(
@@ -1742,6 +2012,77 @@ impl AppView {
                                             .small(),
                                         ),
                                 )
+                        } else if zh_front_active {
+                            // Active recall: show only the Chinese meaning and a
+                            // quiet recall prompt; keep English, annotations and
+                            // skill hints hidden until reveal.
+                            div()
+                                .flex()
+                                .flex_col()
+                                .gap_2()
+                                .child(
+                                    div()
+                                        .relative()
+                                        .when(is_video_card, |view| view.py_1())
+                                        .when(!is_video_card, |view| view.py_4())
+                                        .text_size(px(if card.kind == "word" {
+                                            36.
+                                        } else if is_video_card {
+                                            20.
+                                        } else {
+                                            23.
+                                        }))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .child(card.back.trim().to_string()),
+                                )
+                                .child(
+                                    div()
+                                        .text_sm()
+                                        .text_color(cx.theme().muted_foreground)
+                                        .child(self.ui_lang.text(
+                                            "先在心里说出英文，按回车键核对原文",
+                                            "Piensa la expresión en inglés y pulsa Enter para comprobar",
+                                        )),
+                                )
+                        } else if zh_first && self.revealed && has_zh {
+                            // Revealed Chinese-first card: muted Chinese at top,
+                            // prominent English below with full annotations/selection.
+                            let mut face = div()
+                                .flex()
+                                .flex_col()
+                                .gap_3()
+                                .child(
+                                    div()
+                                        .text_sm()
+                                        .whitespace_normal()
+                                        .text_color(cx.theme().muted_foreground)
+                                        .child(card.back.trim().to_string()),
+                                )
+                                .child(
+                                    div()
+                                        .relative()
+                                        .when(is_video_card, |view| view.py_1())
+                                        .when(!is_video_card, |view| view.py_4())
+                                        .text_size(px(if card.kind == "word" {
+                                            36.
+                                        } else if is_video_card {
+                                            20.
+                                        } else {
+                                            23.
+                                        }))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .child(self.card_front_view(&card, window, cx)),
+                                );
+                            if !card.front.trim().is_empty()
+                                && let Some(hint) = self.learning_skill_hint(
+                                    &format!("card-{}", card.id),
+                                    &card.front,
+                                    cx,
+                                )
+                            {
+                                face = face.child(hint);
+                            }
+                            face
                         } else {
                             let mut face = div()
                                 .flex()
@@ -1770,6 +2111,17 @@ impl AppView {
                                 )
                             {
                                 face = face.child(hint);
+                            }
+                            if zh_first && !has_zh {
+                                face = face.child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(cx.theme().muted_foreground)
+                                        .child(self.ui_lang.text(
+                                            "此卡暂无中文释义，已直接展示原文",
+                                            "Sin traducción al chino; se muestra el original",
+                                        )),
+                                );
                             }
                             face
                         };
@@ -1823,12 +2175,14 @@ impl AppView {
                                 })
                             })
                             .child(front)
-                            .child(
-                                div().text_color(cx.theme().muted_foreground).child(
-                                    TextView::markdown("card-back", back)
-                                        .selectable(true),
-                                ),
-                            )
+                            .when(!(zh_first && has_zh), |face| {
+                                face.child(
+                                    div().text_color(cx.theme().muted_foreground).child(
+                                        TextView::markdown("card-back", back)
+                                            .selectable(true),
+                                    ),
+                                )
+                            })
                     })
                     .when_some(notes_preview, |card_view, preview| {
                         card_view.child(preview)
@@ -1867,8 +2221,9 @@ impl AppView {
                                     .items_center()
                                     .gap_2()
                                     .child({
-                                        let quote_text = if self.revealed
-                                            && !card.back.trim().is_empty()
+                                        let quote_text = if zh_front_active {
+                                            card.back.trim().to_string()
+                                        } else if self.revealed && !card.back.trim().is_empty()
                                         {
                                             format!("{}\n{}", card.front.trim(), card.back.trim())
                                         } else {
@@ -1879,7 +2234,7 @@ impl AppView {
                                             "✦ 问 AI",
                                             Action::AssistantQuote(
                                                 clarora_gpui::assistant::Reference {
-                                                    text: quote_text,
+                                                    text: quote_text.clone(),
                                                     kind: clarora_gpui::assistant::ReferenceKind::Plain,
                                                     source: Some(format!(
                                                         "card:{}:{}",
@@ -1891,7 +2246,7 @@ impl AppView {
                                             cx,
                                         )
                                         .outline()
-                                        .disabled(card.front.trim().is_empty())
+                                        .disabled(quote_text.trim().is_empty())
                                         .tooltip("引用本张闪卡原文并打开学习助手提问")
                                     })
                                     .child(self.card_notes_toggle_button(cx))
@@ -1924,7 +2279,7 @@ impl AppView {
                             ),
                     ),
             );
-            if self.card_notes.open {
+            if self.card_notes.open && !zh_front_active {
                 content = content.child(self.card_notes_panel(cx));
             }
             if !card.media.is_empty() && !is_video_card {

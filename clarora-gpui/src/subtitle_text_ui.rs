@@ -457,7 +457,7 @@ impl Element for SelectableText {
             let allowed = view
                 .update(cx, |this, _| match surface {
                     Surface::Video => this.page == "video",
-                    Surface::Card => this.page == "flashcard",
+                    Surface::Card => matches!(this.page.as_str(), "flashcard" | "discover"),
                     Surface::Audio | Surface::Focus => {
                         this.page == "listening" && !this.audio.blind.enabled
                     }

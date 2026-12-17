@@ -48,13 +48,17 @@ impl AppView {
                 | Action::ReplayCard
                 | Action::CardRevealText
                 | Action::CardPlayMode(..)
+                | Action::CardCaptions
+                | Action::CardPlayWord(..)
                 | Action::Next
                 | Action::Previous
                 | Action::Grade(_)
                 | Action::EditCard
                 | Action::Favorite
                 | Action::Play
+                | Action::CardNoteEdit
                 | Action::CardNoteSave
+                | Action::CardNoteDelete
                 | Action::CardNoteCopy
                 | Action::CardAnnotationAdd
                 | Action::CardAnnotationEdit(_)

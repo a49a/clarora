@@ -1911,6 +1911,9 @@ impl AppView {
                     FlashcardPlayMode::Loop => {
                         self.ui_lang.text("循环播放本卡", "Repetir esta tarjeta")
                     }
+                    FlashcardPlayMode::ChineseFirst => self
+                        .ui_lang
+                        .text("先中后英（主动回忆）", "Chino → inglés (recuerdo activo)"),
                     FlashcardPlayMode::BlindThenReveal {
                         blind: 2,
                         reveal: 2,
@@ -2112,6 +2115,9 @@ impl AppView {
                         FlashcardPlayMode::Loop => {
                             ui.text("循环本卡 ▾", "Repetir tarjeta ▾").to_string()
                         }
+                        FlashcardPlayMode::ChineseFirst => {
+                            ui.text("先中后英 ▾", "Chino → inglés ▾").to_string()
+                        }
                         FlashcardPlayMode::BlindThenReveal { blind, reveal } => match ui {
                             UiLang::Zh => format!("盲{blind}显{reveal} ▾"),
                             UiLang::Es => format!("{blind} ciegas · {reveal} texto ▾"),
@@ -2128,6 +2134,29 @@ impl AppView {
                 false,
                 cx,
             ))
+            .when(
+                card.as_ref()
+                    .is_some_and(|card| card.kind == "video" && !card.media.is_empty()),
+                |row| {
+                    row.child(
+                        self.transport_button(
+                            "card-captions-toggle",
+                            if self.card_captions_enabled {
+                                ui.text("字幕：开", "Mostrar subtítulos")
+                            } else {
+                                ui.text("字幕：关", "Ocultar subtítulos")
+                            },
+                            Action::CardCaptions,
+                            cx,
+                        )
+                        .selected(self.card_captions_enabled)
+                        .tooltip(ui.text(
+                            "隐藏或显示视频画面上的卡片字幕",
+                            "Mostrar u ocultar los subtítulos de la tarjeta sobre el vídeo",
+                        )),
+                    )
+                },
+            )
             .into_any_element()
     }
     pub(super) fn tts_panel(&self, cx: &Context<Self>) -> AnyElement {

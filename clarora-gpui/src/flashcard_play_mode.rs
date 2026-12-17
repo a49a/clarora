@@ -13,13 +13,17 @@ pub enum FlashcardPlayMode {
     /// Play `blind` passes with the text hidden, then `reveal` passes with the
     /// English front shown automatically.
     BlindThenReveal { blind: u32, reveal: u32 },
+    /// Chinese prompt first (active recall), then reveal the English front and
+    /// auto-play the card's media once on flip.
+    ChineseFirst,
 }
 
 impl FlashcardPlayMode {
-    /// The five compact menu choices, in display order.
-    pub const ALL: [Self; 5] = [
+    /// The six compact menu choices, in display order.
+    pub const ALL: [Self; 6] = [
         Self::Once,
         Self::Loop,
+        Self::ChineseFirst,
         Self::BlindThenReveal {
             blind: 2,
             reveal: 2,
@@ -40,6 +44,7 @@ impl FlashcardPlayMode {
         match value.as_str() {
             "loop" => Self::Loop,
             "once" => Self::Once,
+            "zh_first" => Self::ChineseFirst,
             other => other
                 .strip_prefix("blind:")
                 .and_then(|rest| rest.split_once(':'))
@@ -50,11 +55,12 @@ impl FlashcardPlayMode {
         }
     }
 
-    /// Persist one of the stable `"once"` / `"loop"` / `"blind:N:M"` values.
+    /// Persist one of the stable `"once"` / `"loop"` / `"zh_first"` / `"blind:N:M"` values.
     pub fn serialize(self) -> String {
         match self {
             Self::Once => "once".into(),
             Self::Loop => "loop".into(),
+            Self::ChineseFirst => "zh_first".into(),
             Self::BlindThenReveal { blind, reveal } => format!("blind:{blind}:{reveal}"),
         }
     }
@@ -62,7 +68,7 @@ impl FlashcardPlayMode {
     /// Total passes for bounded modes; `Loop` never finishes on its own.
     pub fn total_passes(self) -> Option<u32> {
         match self {
-            Self::Once => Some(1),
+            Self::Once | Self::ChineseFirst => Some(1),
             Self::Loop => None,
             Self::BlindThenReveal { blind, reveal } => Some(blind + reveal),
         }
@@ -71,13 +77,17 @@ impl FlashcardPlayMode {
     pub fn blind_passes(self) -> u32 {
         match self {
             Self::BlindThenReveal { blind, .. } => blind,
-            Self::Once | Self::Loop => 0,
+            Self::Once | Self::Loop | Self::ChineseFirst => 0,
         }
     }
 
-    /// Whether the card needs an installed bounded repeat.
+    /// Whether the card needs an installed bounded/infinite repeat.
     pub fn repeats(self) -> bool {
-        !matches!(self, Self::Once)
+        !matches!(self, Self::Once | Self::ChineseFirst)
+    }
+
+    pub fn is_chinese_first(self) -> bool {
+        matches!(self, Self::ChineseFirst)
     }
 }
 

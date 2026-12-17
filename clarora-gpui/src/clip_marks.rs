@@ -1,6 +1,6 @@
 //! Saved clip provenance and subtitle ranges. Rendering consumes this in-memory catalog.
 use crate::{
-    data::{self, Library, Row, id, now, schema::TABLES, text},
+    data::{self, Card, Library, Row, id, now, schema::TABLES, text},
     process::{self, Cancel},
     subtitles::{self, Cue},
 };
@@ -234,6 +234,169 @@ fn normalize(s: &str) -> String {
         .filter(|c| c.is_alphanumeric())
         .flat_map(char::to_lowercase)
         .collect()
+}
+
+/// A word's playback interval in an audio clip card's own media timeline.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CardWordSpan {
+    pub start: f64,
+    pub end: f64,
+}
+
+fn same_media(first: &str, second: &str) -> bool {
+    if first == second {
+        return true;
+    }
+    match (fs::canonicalize(first), fs::canonicalize(second)) {
+        (Ok(a), Ok(b)) => a == b,
+        _ => false,
+    }
+}
+
+fn clipped_audio_words(cues: &[Cue], start: f64, end: f64) -> Vec<subtitles::Word> {
+    cues.iter()
+        .filter(|cue| cue.end > start && cue.start < end)
+        .cloned()
+        .collect::<Vec<_>>()
+        .iter()
+        .flat_map(subtitles::words)
+        .filter(|word| word.end > start + 0.0001 && word.start < end - 0.0001)
+        .collect()
+}
+
+fn proportional_card_word_spans(
+    front: &str,
+    tokens: &[&str],
+    start: f64,
+    end: f64,
+) -> Vec<CardWordSpan> {
+    let total = front.chars().count().max(1) as f64;
+    let span = (end - start).max(0.);
+    let mut cursor = 0;
+    tokens
+        .iter()
+        .map(|token| {
+            let offset = front[cursor..]
+                .find(*token)
+                .map(|index| index + cursor)
+                .unwrap_or(cursor);
+            let before = front[..offset].chars().count() as f64;
+            cursor = offset + token.len();
+            let length = token.chars().count() as f64;
+            CardWordSpan {
+                start: start + span * before / total,
+                end: start + span * (before + length) / total,
+            }
+        })
+        .collect()
+}
+
+fn resolved_card_word_spans(
+    lib: &Library,
+    card: &Card,
+    tokens: &[&str],
+    range_start: f64,
+    range_end: f64,
+) -> Option<Vec<CardWordSpan>> {
+    if card.kind != "clip" {
+        return None;
+    }
+    let origin = origin_for_card(lib, &card.kind, &card.id)
+        .ok()
+        .flatten()
+        .filter(|origin| {
+            origin.source.page == "listening"
+                && origin.start.is_finite()
+                && origin.end.is_finite()
+                && origin.end > origin.start
+        });
+    let (audio_id, source_start, source_end, origin_start) = if let Some(origin) = &origin {
+        (
+            origin.source.key.clone(),
+            origin.start,
+            origin.end,
+            Some(origin.start),
+        )
+    } else {
+        let rest = card.id.strip_prefix("segment:")?;
+        let (audio_id, _) = rest.rsplit_once(':')?;
+        (audio_id.to_string(), card.start, card.end, None)
+    };
+    if !source_start.is_finite() || !source_end.is_finite() || source_end <= source_start {
+        return None;
+    }
+    let rows = lib
+        .rows(
+            "SELECT audio_uri,subtitle_uri FROM listening_audios WHERE id=?",
+            &[audio_id.into()],
+        )
+        .ok()?;
+    let row = rows.first()?;
+    let subtitle_uri = text(row, "subtitle_uri");
+    if subtitle_uri.is_empty() {
+        return None;
+    }
+    let body = fs::read_to_string(&subtitle_uri).ok()?;
+    let cues = subtitles::parse_saved(&body, &subtitle_uri);
+    let source_words = clipped_audio_words(&cues, source_start, source_end);
+    if source_words.len() != tokens.len() {
+        return None;
+    }
+    if !tokens
+        .iter()
+        .zip(source_words.iter())
+        .all(|(front, source)| normalize(front) == normalize(&source.text))
+    {
+        return None;
+    }
+    let media_is_source = same_media(&card.media, &text(row, "audio_uri"));
+    if origin.is_none() && !media_is_source {
+        return None;
+    }
+    let offset = if media_is_source { 0. } else { origin_start? };
+    let has_range = range_end > range_start;
+    let max_start = if has_range {
+        (range_end - 0.001).max(range_start)
+    } else {
+        f64::INFINITY
+    };
+    Some(
+        source_words
+            .iter()
+            .map(|word| {
+                let mut start = (word.start - offset).max(0.);
+                let mut end = (word.end - offset).max(start);
+                if has_range {
+                    start = start.clamp(range_start, max_start);
+                    end = end.clamp(start, range_end.max(start));
+                }
+                CardWordSpan { start, end }
+            })
+            .collect(),
+    )
+}
+
+/// Resolve one playable span per whitespace-separated word of an audio clip
+/// card's front text, in that card's media timeline. Provenance plus the source
+/// SRT is used when it still matches the front; edited/legacy cards fall back
+/// to character-proportional interpolation over the stored clip range.
+pub fn audio_card_word_spans(lib: &Library, card: &Card, media_duration: f64) -> Vec<CardWordSpan> {
+    let tokens = card.front.split_whitespace().collect::<Vec<_>>();
+    if tokens.is_empty() {
+        return vec![];
+    }
+    let card_start = card.start.max(0.);
+    let card_end = if card.end.is_finite() && card.end > card.start {
+        card.end
+    } else if media_duration.is_finite() && media_duration > card_start {
+        media_duration
+    } else {
+        0.
+    };
+    if let Some(spans) = resolved_card_word_spans(lib, card, &tokens, card_start, card_end) {
+        return spans;
+    }
+    proportional_card_word_spans(&card.front, &tokens, card_start, card_end)
 }
 #[allow(clippy::too_many_arguments)]
 pub fn save(
