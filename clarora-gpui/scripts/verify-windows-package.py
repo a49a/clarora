@@ -23,7 +23,7 @@ import zipfile
 SYSTEM_DLLS = set("""
 advapi32 avicap32 avrt bcrypt bcryptprimitives cabinet cfgmgr32 combase comctl32 comdlg32
 crypt32 cryptbase cryptnet cryptsp d2d1 d3d9 d3d11 d3d12 dcomp dbghelp dhcpcsvc
-dnsapi dsound dwmapi dwrite dxgi dxva2 gdi32 gdi32full hid imagehlp imm32
+dnsapi dsound dwmapi dwrite dxgi dxva2 gdi32 gdi32full gdiplus hid imagehlp imm32
 iphlpapi kernel32 kernelbase ksuser mf mfcore mfplat mfreadwrite mfuuid mmdevapi
 mpr msacm32 msctf msimg32 msvcrt mswsock ncrypt netapi32 normaliz ntdll ole32
 oleacc oleaut32 opengl32 powrprof profapi propsys psapi rasapi32 rpcrt4 rstrtmgr secur32
