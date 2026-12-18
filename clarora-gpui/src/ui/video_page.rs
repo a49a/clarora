@@ -8,11 +8,31 @@ use crate::*;
 /// its GPU scene in sub-millisecond time without re-running Taffy/CoreText.
 pub(crate) struct VideoStudyPanel {
     app: WeakEntity<AppView>,
+    _app_changes: Subscription,
 }
 
 impl VideoStudyPanel {
-    pub(crate) fn new(app: WeakEntity<AppView>) -> Self {
-        Self { app }
+    pub(crate) fn new(app: WeakEntity<AppView>, cx: &mut Context<Self>) -> Self {
+        // The cache is only sound for frame-surface ticks that do not notify
+        // AppView. Every explicit AppView change (actions, dialogs, async data)
+        // must bust the cached sidebar; tick position/time redraws opt out.
+        let app_entity = app
+            .upgrade()
+            .expect("AppView entity exists while constructing its study panel");
+        let changes = cx.observe(&app_entity, |_panel, app, cx| {
+            let app = app.read(cx);
+            if app.suppress_video_study_panel_refresh.replace(false) {
+                return;
+            }
+            if app.page != "video" || app.video.fullscreen {
+                return;
+            }
+            cx.notify();
+        });
+        Self {
+            app,
+            _app_changes: changes,
+        }
     }
 }
 
@@ -40,6 +60,10 @@ impl Render for VideoStudyPanel {
 }
 
 impl AppView {
+    pub(crate) fn refresh_video_study_panel(&mut self, cx: &mut Context<Self>) {
+        self.video_study_panel.update(cx, |_panel, cx| cx.notify());
+    }
+
     pub(crate) fn video_page_view(
         &mut self,
         mut content: Div,

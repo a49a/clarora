@@ -272,6 +272,9 @@ struct AppView {
     rendered_images: clarora_gpui::render_images::RenderedImages,
     video_frame_surface: Entity<video_player_ui::VideoFrameSurface>,
     video_study_panel: Entity<ui::video_page::VideoStudyPanel>,
+    /// Tick-driven position/time redraws keep the cached study panel intact;
+    /// other AppView notifications refresh it via its observer.
+    suppress_video_study_panel_refresh: std::cell::Cell<bool>,
     last_synced_video_frame_id: Option<gpui::ImageId>,
     timer: focus_timer::Timer,
     timer_seconds: u64,
@@ -421,8 +424,9 @@ impl AppView {
             video_frame_surface: cx.new(|_| video_player_ui::VideoFrameSurface::new()),
             video_study_panel: {
                 let app = cx.entity().downgrade();
-                cx.new(|_| ui::video_page::VideoStudyPanel::new(app))
+                cx.new(|cx| ui::video_page::VideoStudyPanel::new(app, cx))
             },
+            suppress_video_study_panel_refresh: std::cell::Cell::new(false),
             last_synced_video_frame_id: None,
             tts: app_state::TtsState::new(&lib),
             review_loop: lib

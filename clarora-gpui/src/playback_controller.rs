@@ -9,7 +9,9 @@ impl AppView {
         if self.video_frame_path().is_none() {
             self.media.player.set_video_target(0, 0, false);
         }
+        let chat_running = self.chat.running;
         let chat_changed = self.poll_chat(window, cx);
+        let chat_running_changed = chat_running != self.chat.running;
         self.poll_auto_cloud_sync(window, cx);
         if self.poll_close(window, cx) {
             self.flush_media_stats();
@@ -72,6 +74,8 @@ impl AppView {
                 }
             }
         }
+        let full_playback_change = matches!(poll_delta, app_state::PollDelta::Full);
+        let mut panel_changed = video_active_changed || full_playback_change;
         let playback_changed = match poll_delta {
             app_state::PollDelta::Unchanged => video_active_changed,
             app_state::PollDelta::Full => {
@@ -148,6 +152,7 @@ impl AppView {
             }
         }
         let subtitle_changed = self.poll_background_subtitles();
+        panel_changed |= subtitle_changed || data_changed || chat_running_changed;
         let mut changed = self.poll_sentence_search()
             || focus_changed
             || subtitle_changed
@@ -162,12 +167,16 @@ impl AppView {
         if self.settle_media_stats(&stats_snapshot, stats_active) && self.page == "stats" {
             self.refresh_view_data();
         }
-        changed |= self.poll_tasks(window, cx);
+        let tasks_changed = self.poll_tasks(window, cx);
+        changed |= tasks_changed;
         changed |= self.poll_chatgpt(cx);
         changed |= self.poll_model_download();
         changed |= self.poll_audio_subtitles();
-        changed |= self.poll_pending_video_start();
-        changed |= self.poll_video_sentence_repeat();
+        let pending_changed = self.poll_pending_video_start();
+        changed |= pending_changed;
+        let sentence_changed = self.poll_video_sentence_repeat();
+        changed |= sentence_changed;
+        panel_changed |= tasks_changed || pending_changed || sentence_changed;
         changed |= self.poll_audio_sentence_repeat();
         changed |= self.poll_audio_review();
         if let (Some(a), Some(b)) = (self.media.session.loop_a, self.media.session.loop_b)
@@ -255,7 +264,10 @@ impl AppView {
                 && self.can_auto_advance_video(&self.media.snapshot)
             {
                 self.media.session.end_handled = true;
-                self.advance_video_auto();
+                if self.advance_video_auto() {
+                    panel_changed = true;
+                    changed = true;
+                }
             }
         }
         if let Some(error) = self.timer_chimes.take_error() {
@@ -295,7 +307,14 @@ impl AppView {
             }
         }
         changed |= self.tick_feedback();
+        if panel_changed && self.page == "video" {
+            self.refresh_video_study_panel(cx);
+            changed = true;
+        }
         if changed {
+            // Position-only and timer redraws keep the cached study panel;
+            // panel-relevant tick changes were refreshed directly above.
+            self.suppress_video_study_panel_refresh.set(true);
             cx.notify();
         }
     }
