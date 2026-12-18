@@ -1388,9 +1388,33 @@ impl Probe {
             }
             17 => {
                 // Regression: long reflowing EPUB pages inside the document reader
-                // must stay bounded by the viewport and scroll vertically.
+                // must stay bounded by the viewport and scroll vertically, while a
+                // matching learning Skill renders its inline underline marker.
+                let skill_dir = app.lib.root.join("ui-smoke-reading-skills");
+                fs::create_dir_all(&skill_dir)?;
+                let skill_book = clarora_gpui::learning_skills::SkillBook::load(&skill_dir)?;
+                let _ = skill_book.upsert(
+                    &skill_dir,
+                    &clarora_gpui::learning_skills::Skill {
+                        id: String::new(),
+                        title: "expect 的常见句型".into(),
+                        summary: "expect to do".into(),
+                        examples: vec![],
+                        patterns: vec!["expect".into()],
+                        sources: vec![],
+                        enabled: true,
+                    },
+                )?;
+                app.learning_skills
+                    .set_book(clarora_gpui::learning_skills::SkillBook::load(&skill_dir)?);
+                ensure!(
+                    !app.learning_skills
+                        .cached_matches("We expect to take the time we need to get this right.")
+                        .is_empty(),
+                    "reading skill fixture did not match expect"
+                );
                 let mut html = String::from(
-                    "<!doctype html><html><head><title>Long EPUB Scroll Regression</title></head><body><article><h1>Long EPUB Scroll Regression</h1>",
+                    "<!doctype html><html><head><title>Long EPUB Scroll Regression</title></head><body><article><h1>Long EPUB Scroll Regression</h1><p>We expect to take the time we need to get this right.</p>",
                 );
                 for i in 0..40 {
                     html.push_str(&format!(

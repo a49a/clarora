@@ -16,6 +16,63 @@ fn escaped(text: &str) -> String {
         .replace('>', "&gt;")
 }
 
+fn push_escaped_html(out: &mut String, text: &str) {
+    out.push_str(&escaped(text).replace('\n', "<br/>"));
+}
+
+fn merged_skill_ranges(
+    matches: &[clarora_gpui::learning_skills::SkillMatch],
+) -> Vec<std::ops::Range<usize>> {
+    let mut ranges: Vec<_> = matches
+        .iter()
+        .filter(|hit| !hit.range.is_empty())
+        .map(|hit| hit.range.clone())
+        .collect();
+    ranges.sort_by_key(|range| (range.start, range.end));
+    let mut merged: Vec<std::ops::Range<usize>> = Vec::new();
+    for range in ranges {
+        if let Some(last) = merged.last_mut()
+            && range.start <= last.end
+        {
+            last.end = last.end.max(range.end);
+        } else {
+            merged.push(range);
+        }
+    }
+    merged
+}
+
+fn marked_paragraph_html(
+    text: &str,
+    matches: &[clarora_gpui::learning_skills::SkillMatch],
+) -> String {
+    let ranges = merged_skill_ranges(matches);
+    let mut html = String::from("<p>");
+    if ranges.is_empty() {
+        push_escaped_html(&mut html, text);
+    } else {
+        let mut cursor = 0usize;
+        for range in ranges {
+            if range.start > cursor {
+                push_escaped_html(&mut html, &text[cursor..range.start]);
+            }
+            // GPUI's HTML text view only lets us color an underline through
+            // the inline-code highlight style; reading_skill_underline_style
+            // neutralizes code typography/box chrome so <code> renders as a
+            // plain phrase with a purple underline.
+            html.push_str("<code>");
+            push_escaped_html(&mut html, &text[range.clone()]);
+            html.push_str("</code>");
+            cursor = range.end;
+        }
+        if cursor < text.len() {
+            push_escaped_html(&mut html, &text[cursor..]);
+        }
+    }
+    html.push_str("</p>");
+    html
+}
+
 fn reading_paragraph_with_skill(text: AnyElement, hint: Option<AnyElement>) -> AnyElement {
     let Some(hint) = hint else {
         return text;
@@ -32,6 +89,31 @@ fn reading_paragraph_with_skill(text: AnyElement, hint: Option<AnyElement>) -> A
 }
 
 impl AppView {
+    fn skill_marked_paragraph_html(&self, text: &str) -> String {
+        let matches = self.learning_skills.cached_matches(text);
+        marked_paragraph_html(text, &matches)
+    }
+
+    fn reading_skill_underline_style(
+        &self,
+        window: &Window,
+        font_size: Pixels,
+        cx: &Context<Self>,
+    ) -> StyleRefinement {
+        let accent = design::skill_accent(cx);
+        let mut style = StyleRefinement::default()
+            .p_0()
+            .bg(gpui::transparent_black());
+        style.text.font_family = Some(window.text_style().font_family.clone());
+        style.text.font_size = Some(font_size.into());
+        style.text.underline = Some(UnderlineStyle {
+            thickness: px(2.),
+            color: Some(accent),
+            wavy: false,
+        });
+        style
+    }
+
     pub(super) fn document_view(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let ui = self.ui_lang;
         let busy = self.tasks.foreground.is_running();
@@ -471,7 +553,7 @@ impl AppView {
         panel.id("reading-library-panel").into_any_element()
     }
 
-    fn pdf_reading_body(&self, busy: bool, _window: &mut Window, cx: &mut Context<Self>) -> Div {
+    fn pdf_reading_body(&self, busy: bool, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let ui = self.ui_lang;
         let mut body = div().w_full().flex().flex_col().gap_4();
         body = body.child(
@@ -548,11 +630,13 @@ impl AppView {
                     .child(reading_paragraph_with_skill(
                         TextView::html(
                             "pdf-selectable-text",
-                            format!(
-                                "<p>{}</p>",
-                                escaped(&self.reading.document_text).replace('\n', "<br/>")
-                            ),
+                            self.skill_marked_paragraph_html(&self.reading.document_text),
                         )
+                        .inline_code_style(self.reading_skill_underline_style(
+                            window,
+                            window.text_style().font_size.to_pixels(window.rem_size()),
+                            cx,
+                        ))
                         .selectable(true)
                         .into_any_element(),
                         self.learning_skill_hint(
@@ -776,7 +860,7 @@ impl AppView {
     fn reading_body(
         &self,
         reading: &ebook::Reading,
-        _window: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Div {
         let ui = self.ui_lang;
@@ -807,6 +891,7 @@ impl AppView {
                     } else {
                         reading.font_size
                     };
+                    let font_size = px(f32::from(font));
                     // Only escaped text enters the HTML renderer; images are supplied as decoded pixels.
                     body = body.child(reading_paragraph_with_skill(
                         TextView::html(
@@ -814,10 +899,13 @@ impl AppView {
                                 "ebook-{}-{}-{i}",
                                 reading.book.identity, page_index
                             )),
-                            format!("<p>{}</p>", escaped(&block.text).replace('\n', "<br/>")),
+                            self.skill_marked_paragraph_html(&block.text),
+                        )
+                        .inline_code_style(
+                            self.reading_skill_underline_style(window, font_size, cx),
                         )
                         .selectable(true)
-                        .text_size(px(f32::from(font)))
+                        .text_size(font_size)
                         .into_any_element(),
                         self.learning_skill_hint(
                             &format!("ebook-{}-{page_index}-{i}", reading.book.identity),

@@ -372,11 +372,7 @@ impl AppView {
 
         let ui = self.ui_lang;
         let hint_key = format!("skill-hint-{location}-{}", ids.join("-"));
-        let indigo = if cx.theme().is_dark() {
-            rgb(0xa8b4ff)
-        } else {
-            rgb(0x4847a6)
-        };
+        let indigo = design::skill_accent(cx);
         let label = if ids.len() > 1 {
             format!("✦ {} Skills", ids.len())
         } else {
@@ -394,7 +390,7 @@ impl AppView {
             .tab_stop(true)
             .custom(
                 ButtonCustomVariant::new(cx)
-                    .foreground(indigo.into())
+                    .foreground(indigo)
                     .hover(cx.theme().accent)
                     .active(cx.theme().muted),
             );

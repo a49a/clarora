@@ -168,6 +168,15 @@ pub fn annotation_accent(cx: &App) -> Hsla {
     })
     .into()
 }
+/// Purple marker for Learning Skill hints and matched phrase underlines.
+pub fn skill_accent(cx: &App) -> Hsla {
+    rgb(if cx.theme().is_dark() {
+        0xa8b4ff
+    } else {
+        0x4847a6
+    })
+    .into()
+}
 /// Soft warm gold for per-item review stars. Deliberately distinct from the
 /// green primary accent (filters and queue toggles) so a starred item reads as
 /// a personal mark, not as an active selection.
