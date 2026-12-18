@@ -14,6 +14,8 @@ mod audio_group_ui;
 mod audio_player_ui;
 mod audio_remove_ui;
 mod audio_repeat_controller;
+mod audio_sense_groups_controller;
+mod audio_sense_groups_ui;
 mod audio_subtitle_ui;
 mod audio_subtitles_controller;
 mod chat_controller_ui;
@@ -345,6 +347,8 @@ impl AppView {
 
     fn new(lib: Library, window: &mut Window, cx: &mut Context<Self>) -> Self {
         cx.on_release(|this: &mut Self, cx| {
+            this.flush_audio_sense_progress_on_release();
+            let _ = this.exit_audio_sense_groups(false);
             this.save_media_position();
             this.save_video_progress();
             // Leaving the app while a flashcard is open must keep the place.
@@ -999,6 +1003,11 @@ impl AppView {
             {
                 eprintln!("退出前等待音频字幕任务结束超时");
             }
+            this.flush_audio_sense_progress_on_release();
+            if let Some(target) = this.tasks.audio_sense_groups.target.as_ref() {
+                let token = target.job_token.clone();
+                this.cancel_audio_sense_groups(&token);
+            }
             this.tasks.models.cancel();
             if let Err(error) = this.flush_speaking_draft(cx) {
                 eprintln!("退出前口语草稿保存失败：{error:#}");
@@ -1199,10 +1208,16 @@ impl AppView {
     }
     fn save_media_position(&self) {
         if self.page == "listening" && self.media.session.is_audio(&self.audio.current_id) {
+            let position = self
+                .audio
+                .sense
+                .practice
+                .as_ref()
+                .map(|practice| practice.anchor_position)
+                .unwrap_or_else(|| self.audio_saved_position());
             let _ = self.lib.set_setting(
                 "last_listening_position",
-                &json!({"id":self.audio.current_id,"position":self.audio_saved_position()})
-                    .to_string(),
+                &json!({"id":self.audio.current_id,"position":position}).to_string(),
             );
         } else if self.page == "video"
             && let Some(path) = &self.video.path
@@ -1691,13 +1706,19 @@ impl AppView {
                     );
                 }
             }
-            "rn-library" => self.begin("正在读取原版资料快照…", move |lib, _, _| {
-                Ok(Outcome::Message(format!(
-                    "已从快照合并 {} 条，原库保持只读",
-                    backup::import_sqlite(&lib, &path)?
-                )))
-            }),
+            "rn-library" => {
+                let _ = self.exit_audio_sense_groups(false);
+                self.invalidate_audio_sense_groups_for_library_reload();
+                self.begin("正在读取原版资料快照…", move |lib, _, _| {
+                    Ok(Outcome::Message(format!(
+                        "已从快照合并 {} 条，原库保持只读",
+                        backup::import_sqlite(&lib, &path)?
+                    )))
+                });
+            }
             "restore" => {
+                let _ = self.exit_audio_sense_groups(false);
+                self.invalidate_audio_sense_groups_for_library_reload();
                 self.save_media_position();
                 self.save_video_progress();
                 self.begin("正在合并资料备份…", move |lib, cancel, _| {

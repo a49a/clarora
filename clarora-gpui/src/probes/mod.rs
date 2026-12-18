@@ -6,6 +6,7 @@ pub(crate) mod audio_boundary_probe;
 pub(crate) mod audio_remove_probe;
 pub(crate) mod audio_repeat_probe;
 pub(crate) mod audio_selection_probe;
+pub(crate) mod audio_sense_groups_probe;
 pub(crate) mod audio_subtitles_probe;
 pub(crate) mod backup_progress_probe;
 pub(crate) mod flashcard_resume_probe;

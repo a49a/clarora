@@ -78,6 +78,9 @@ impl Command {
     ) -> Result<()> {
         match self {
             Command::Play => {
+                if app.handle_audio_sense_play()? {
+                    return Ok(());
+                }
                 if matches!(app.page.as_str(), "flashcard" | "discover")
                     && let Some(card) = app.current_card().filter(|c| !c.media.is_empty())
                 {
@@ -119,6 +122,9 @@ impl Command {
             }
 
             Command::Seek(delta) => {
+                if app.handle_audio_sense_seek_relative(delta)? {
+                    return Ok(());
+                }
                 if app.handle_card_seek_relative(delta) {
                     return Ok(());
                 }
@@ -138,6 +144,10 @@ impl Command {
             }
 
             Command::Word(start, end, word, extend) => {
+                ensure!(
+                    !(app.page == "listening" && app.sense_active()),
+                    "请先返回字幕模式。"
+                );
                 ensure!(
                     !(app.page == "listening" && app.audio.blind.enabled),
                     "请先切回字幕模式"
@@ -188,6 +198,10 @@ impl Command {
             }
 
             Command::Boundary(time, start) => {
+                ensure!(
+                    !(app.page == "listening" && app.sense_active()),
+                    "请先返回字幕模式。"
+                );
                 if app.page == "listening" && app.audio.repeat_mode.is_sentence() {
                     app.set_audio_repeat_mode(0)?;
                 }
@@ -212,6 +226,9 @@ impl Command {
             }
 
             Command::SeekTo(time) => {
+                if app.handle_audio_sense_seek_to(time)? {
+                    return Ok(());
+                }
                 if app.handle_card_seek_to(time) {
                     return Ok(());
                 }
@@ -269,6 +286,10 @@ impl Command {
             }
 
             Command::Mark(start) => {
+                ensure!(
+                    !(app.page == "listening" && app.sense_active()),
+                    "请先返回字幕模式。"
+                );
                 if app.page == "listening" && app.audio.repeat_mode.is_sentence() {
                     app.set_audio_repeat_mode(0)?;
                 }
@@ -322,6 +343,9 @@ impl Command {
 
             Command::Repeat => {
                 if app.page == "listening" {
+                    if app.sense_active() {
+                        app.exit_audio_sense_groups(true)?;
+                    }
                     for offset in 1..=7 {
                         let mode = (app.audio.repeat_mode.index() + offset) % 7;
                         if mode == 2
@@ -382,6 +406,10 @@ impl Command {
             Command::SavedClips(saved) => app.show_saved_clips(saved, window, cx),
 
             Command::Clip => {
+                ensure!(
+                    !(app.page == "listening" && app.sense_active()),
+                    "请先返回字幕模式再保存片段"
+                );
                 ensure!(
                     !(app.page == "listening" && app.audio.blind.enabled),
                     "请先切回字幕模式再保存片段"

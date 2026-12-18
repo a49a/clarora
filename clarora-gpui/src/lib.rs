@@ -48,6 +48,8 @@ pub mod tts;
 pub mod audio_batch;
 pub mod audio_library;
 pub mod audio_scene_art;
+pub mod audio_sense_groups;
+pub mod audio_sense_groups_ai;
 
 pub mod twitter_doc;
 pub mod ui_language;

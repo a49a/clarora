@@ -101,6 +101,8 @@ impl Command {
                 ensure!(!app.tasks.cloud.is_running(), "请先完成或取消当前云任务");
                 // Persist the in-memory playback position before the restore
                 // replaces the progress map; otherwise it would be lost.
+                let _ = app.exit_audio_sense_groups(false);
+                app.invalidate_audio_sense_groups_for_library_reload();
                 app.save_media_position();
                 app.save_video_progress();
                 app.begin_cloud("正在校验并恢复备份…", move |lib, cancel, _| {
@@ -353,6 +355,7 @@ impl Completed {
                 app.video_progress = video_progress::Progress::load(&app.lib);
                 app.settings.target_lang =
                     clarora_gpui::language::TargetLang::from_library(&app.lib);
+                app.invalidate_audio_sense_groups_for_library_reload();
                 app.refresh_view_data();
                 app.report_status(FeedbackKind::Info, "资料、附件与学习进度已恢复".into());
             }

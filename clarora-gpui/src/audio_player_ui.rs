@@ -498,14 +498,7 @@ impl AppView {
 
     pub(super) fn audio_current_header_menu(&self, cx: &Context<Self>) -> AnyElement {
         let ui = self.ui_lang;
-        let mut audios = self
-            .audio
-            .library
-            .merges
-            .learning(&self.audio.audios, &self.audio.practice_id);
-        if self.audio.starred_review {
-            audios.retain(|r| self.audio.library.starred.contains(&text(r, "id")));
-        }
+        let audios = self.learning_audios();
         let index = audios
             .iter()
             .position(|r| text(r, "id") == self.audio.current_id);
@@ -696,17 +689,11 @@ impl AppView {
         self.sync_audio_scene_art();
         self.sync_audio_annotations();
         let ui = self.ui_lang;
-        let mut audios = self
-            .audio
-            .library
-            .merges
-            .learning(&self.audio.audios, &self.audio.practice_id);
-        if self.audio.starred_review {
-            audios.retain(|r| self.audio.library.starred.contains(&text(r, "id")));
-        }
+        let audios = self.learning_audios();
         let available = !self.audio.current_id.is_empty();
         let header = self.audio_study_header(ui, &audios, available, cx);
         let active = video_subtitles::active(&self.audio.cues, self.media.snapshot.position);
+        let practice = self.sense_active();
         let transcript = self.audio_study_transcript(ui, cx);
         let reading = {
             div()
@@ -715,17 +702,20 @@ impl AppView {
                 .flex()
                 .flex_col()
                 .overflow_hidden()
-                .when_some(self.audio.review.as_ref(), |v, review| {
-                    v.child(self.audio_review_bar(review, cx))
+                .when(!practice, |v| {
+                    v.when_some(self.audio.review.as_ref(), |v, review| {
+                        v.child(self.audio_review_bar(review, cx))
+                    })
+                    .when(
+                        !self.audio.blind.enabled
+                            && self.audio.show_current
+                            && !self.audio.cues.is_empty(),
+                        |v| v.child(self.audio_current_cue(active, window, cx)),
+                    )
                 })
-                .when(
-                    !self.audio.blind.enabled
-                        && self.audio.show_current
-                        && !self.audio.cues.is_empty(),
-                    |v| v.child(self.audio_current_cue(active, window, cx)),
-                )
+                .when(practice, |v| v.child(self.audio_sense_group_list(ui, cx)))
                 .when(audios.is_empty(), |v| v.child(self.audio_empty_state(cx)))
-                .when(!audios.is_empty() && self.audio.cues.is_empty(), |v| {
+                .when(!practice && !audios.is_empty() && self.audio.cues.is_empty(), |v| {
                     v.child(
                         div()
                             .flex_1()
@@ -741,8 +731,8 @@ impl AppView {
                             }),
                     )
                 })
-                .when(!self.audio.cues.is_empty(), |v| v.child(transcript))
-                .when(self.audio.blind.enabled, |v| v.child(self.blind_panel(cx)))
+                .when(!practice && !self.audio.cues.is_empty(), |v| v.child(transcript))
+                .when(!practice && self.audio.blind.enabled, |v| v.child(self.blind_panel(cx)))
                 .into_any_element()
         };
         let footer = self.audio_study_footer(ui, available, cx);
@@ -770,6 +760,7 @@ impl AppView {
         available: bool,
         cx: &mut Context<Self>,
     ) -> Div {
+        let busy = self.tasks.audio_subtitles.lane.is_running();
         let group_starred = self
             .audio
             .audios
@@ -807,6 +798,16 @@ impl AppView {
         let page = index
             .map(|i| format!("{} / {}", i + 1, audios.len()))
             .unwrap_or_else(|| format!("0 / {}", audios.len()));
+        let previous_shortcut = if cfg!(target_os = "macos") {
+            "⌘←"
+        } else {
+            "Ctrl+←"
+        };
+        let next_shortcut = if cfg!(target_os = "macos") {
+            "⌘→"
+        } else {
+            "Ctrl+→"
+        };
         let navigation = div()
             .flex()
             .items_center()
@@ -916,7 +917,12 @@ impl AppView {
                     Action::Audio(previous.clone().unwrap_or_default()),
                     cx,
                 )
-                .disabled(previous.is_none()),
+                .disabled(previous.is_none())
+                .tooltip(if ui == UiLang::Zh {
+                    format!("上一条音频 · {previous_shortcut}")
+                } else {
+                    format!("Audio anterior · {previous_shortcut}")
+                }),
             )
             .child(
                 self.button(
@@ -925,7 +931,12 @@ impl AppView {
                     Action::Audio(next.clone().unwrap_or_default()),
                     cx,
                 )
-                .disabled(next.is_none()),
+                .disabled(next.is_none())
+                .tooltip(if ui == UiLang::Zh {
+                    format!("下一条音频 · {next_shortcut}")
+                } else {
+                    format!("Audio siguiente · {next_shortcut}")
+                }),
             )
             .child(div().flex_1())
             .child(
@@ -963,6 +974,7 @@ impl AppView {
                     )
                     .outline(),
                 )
+                .child(self.audio_subtitle_more(available, busy, audios.len(), cx))
             })
             .child(
                 self.button(
@@ -1010,16 +1022,13 @@ impl AppView {
             .border_color(cx.theme().border)
             .child(navigation);
         header = header
-            .when(!self.audio.blind.enabled, |v| {
-                v.child(self.audio_subtitle_toolbar(cx))
+            .when(!self.audio.blind.enabled && !self.sense_active(), |v| {
+                v.child(self.audio_subtitle_toolbar(audios.len(), cx))
             })
-            .child(div().px_4().pb_3().child(self.audio_group_subtitle_actions(
-                "audio-study",
-                audios.len(),
-                cx,
-            )))
-            .when_some(self.audio_scene_art_card(cx), |v, card| {
-                v.child(div().px_4().pb_3().child(card))
+            .when(!self.sense_active(), |v| {
+                v.when_some(self.audio_scene_art_card(cx), |v, card| {
+                    v.child(div().px_4().pb_3().child(card))
+                })
             });
         header
     }
@@ -1559,18 +1568,6 @@ impl AppView {
                                 )
                             }),
                     )
-                    .child(
-                        this.button(
-                            format!("audio-row-copy-{i}"),
-                            ui.text("复制", "Copiar"),
-                            Action::AudioCopySubtitle(
-                                this.audio.current_id.clone(),
-                                Some(cue.clone()),
-                            ),
-                            cx,
-                        )
-                        .ghost(),
-                    )
                     .into_any_element()
             }),
         )
@@ -1581,6 +1578,9 @@ impl AppView {
     }
 
     fn audio_study_footer(&self, ui: UiLang, available: bool, cx: &mut Context<Self>) -> Div {
+        if self.sense_active() {
+            return self.audio_sense_groups_footer(ui, available, cx);
+        }
         let valid = self.clip_range().is_some();
         let repeat = audio_repeat_controller::MODES
             .into_iter()

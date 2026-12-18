@@ -124,6 +124,7 @@ impl Library {
         // instead of taking a write path on every short-lived connection.
         db.execute_batch("PRAGMA journal_mode=WAL;")?;
         db.execute_batch(include_str!("schema.sql"))?;
+        crate::audio_sense_groups::recover_interrupted_jobs_conn(&db)?;
         let has_practice_note = {
             let mut statement = db.prepare("PRAGMA table_info(listening_practices)")?;
             statement

@@ -164,6 +164,13 @@ model_navigation_native::run(output, results)
 let lib = Library::open(output.join(format!("audio-batch-{}", data::id())))?;
         audio_batch::run(&lib, results)
     },
+    "--audio-sense-groups-only",0,0 => {
+let lib = Library::open(output.join(format!("audio-sense-groups-{}", data::id())))?;
+        audio_sense_groups::run(&lib, results)
+    },
+    "--audio-sense-groups-native-only",0,0 => {
+        audio_sense_groups_native::run(output, results)
+    },
     "--http-only",2,2 => {
 let lib = Library::open(output.join(format!("http-{}", data::id())))?;
         protocol::run(

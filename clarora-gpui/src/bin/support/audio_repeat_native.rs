@@ -49,6 +49,11 @@ pub fn run(root: &Path, results: &mut Vec<Value>) -> Result<()> {
         "audio current card drag selects words without seeking or leaving triple repeat",
         "audio selection floating copy button writes exact OS clipboard text",
         "audio current card ask AI attaches selected words and full context without sending",
+        "audio switch shortcut respects input focus",
+        "next audio shortcut selects adjacent learning audio",
+        "previous audio shortcut returns to adjacent learning audio",
+        "first audio shortcut stops without wrapping",
+        "last audio shortcut stops without wrapping",
         "audio transcript selects across cues Chinese and emoji exactly",
         "audio subtitle native keyboard copy preserves bilingual cross-cue selection",
         "audio transcript ask AI preserves exact multilingual selection",
@@ -79,7 +84,7 @@ pub fn run(root: &Path, results: &mut Vec<Value>) -> Result<()> {
         "right-click copies the full assistant reply in conversation mode",
         "right-click copy menu keeps selected-text copy disabled without selection",
     ];
-    let minimum_cases = if assistant { 64 } else { 52 };
+    let minimum_cases = if assistant { 69 } else { 57 };
     ensure!(
         status.success()
             && report["passed"] == true

@@ -179,7 +179,9 @@ impl AppView {
         panel_changed |= tasks_changed || pending_changed || sentence_changed;
         changed |= self.poll_audio_sentence_repeat();
         changed |= self.poll_audio_review();
+        changed |= self.poll_audio_sense_groups(cx);
         if let (Some(a), Some(b)) = (self.media.session.loop_a, self.media.session.loop_b)
+            && !self.sense_active()
             && self.media.session.sentence().is_none()
             && self.media.session.mode == PlaybackMode::Ab
             && !self.media.snapshot.paused
@@ -190,6 +192,7 @@ impl AppView {
                 .command(["seek".into(), a.to_string(), "absolute+exact".into()]);
         }
         if self.media.session.owner().is_some()
+            && !self.sense_active()
             && self.media.session.sentence().is_none()
             && (self.page != "video" || self.media.session.mode != PlaybackMode::Normal)
         {

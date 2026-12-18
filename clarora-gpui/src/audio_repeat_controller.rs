@@ -82,6 +82,9 @@ impl AppView {
     }
     pub(super) fn set_audio_repeat_mode(&mut self, mode: usize) -> Result<()> {
         ensure!(mode < MODES.len(), "无效循环方式");
+        if self.sense_active() {
+            self.exit_audio_sense_groups(true)?;
+        }
         let mode = PlaybackMode::from_index(mode);
         let index = if mode.is_sentence() {
             let (_, state) = self.audio_repeat_ready()?;
@@ -427,7 +430,9 @@ impl AppView {
             "right" => 1,
             _ => return false,
         };
-        if self.audio.repeat_mode.is_sentence() {
+        if self.sense_active() {
+            self.handle(Action::AudioSenseGroupsStep(direction), window, cx);
+        } else if self.audio.repeat_mode.is_sentence() {
             self.handle(Action::AudioSentence(direction), window, cx);
         } else {
             // Outside single-sentence practice, arrows are ordinary media

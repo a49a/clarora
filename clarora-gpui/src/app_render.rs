@@ -750,17 +750,23 @@ impl AppView {
             }
         }))
         .on_action(cx.listener(|this, _: &CancelTask, window, cx| {
-            this.handle(
-                if this.tasks.foreground.is_running() {
-                    Action::Cancel
-                } else if this.tasks.audio_subtitles.lane.is_running() {
-                    Action::CancelAudioSubtitles
-                } else {
-                    Action::CancelModel
-                },
-                window,
-                cx,
-            );
+            let action = if this.tasks.foreground.is_running() {
+                Action::Cancel
+            } else if this.tasks.audio_subtitles.lane.is_running() {
+                Action::CancelAudioSubtitles
+            } else if this.tasks.audio_sense_groups.lane.is_running() {
+                let token = this
+                    .tasks
+                    .audio_sense_groups
+                    .target
+                    .as_ref()
+                    .map(|target| target.job_token.clone())
+                    .unwrap_or_default();
+                Action::AudioSenseGroupsCancel(token)
+            } else {
+                Action::CancelModel
+            };
+            this.handle(action, window, cx);
         }))
         .on_action(cx.listener(|this, _: &TranscribeVideo, window, cx| {
             this.handle(Action::VideoTranscribe, window, cx);
@@ -844,6 +850,10 @@ impl AppView {
             if this.page == "writing" {
                 return;
             }
+            if this.page == "listening" {
+                this.switch_audio_shortcut(1, window, cx);
+                return;
+            }
             this.handle(
                 if this.page == "pdf" {
                     Action::PdfPage(1)
@@ -872,6 +882,10 @@ impl AppView {
         }))
         .on_action(cx.listener(|this, _: &Backward, window, cx| {
             if this.page == "writing" {
+                return;
+            }
+            if this.page == "listening" {
+                this.switch_audio_shortcut(-1, window, cx);
                 return;
             }
             this.handle(

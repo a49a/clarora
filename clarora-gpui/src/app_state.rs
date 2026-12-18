@@ -260,6 +260,7 @@ pub(super) struct AudioState {
     pub(super) repeat_mode: PlaybackMode,
     pub(super) pending_repeat_pause: Option<bool>,
     pub(super) pending_repeat_position: Option<f64>,
+    pub(super) sense: crate::audio_sense_groups_controller::SenseState,
 }
 impl AudioState {
     pub(super) fn new(lib: &Library) -> Self {
@@ -316,6 +317,7 @@ impl AudioState {
                 .unwrap_or_default(),
             pending_repeat_pause: None,
             pending_repeat_position: None,
+            sense: Default::default(),
         }
     }
 }
@@ -877,9 +879,23 @@ impl PlaybackState {
         paused: bool,
         mode: PlaybackMode,
     ) {
+        self.open_range_requested(owner, path, start, end, paused, mode, 0);
+    }
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn open_range_requested(
+        &mut self,
+        owner: PlaybackOwner,
+        path: PathBuf,
+        start: f64,
+        end: f64,
+        paused: bool,
+        mode: PlaybackMode,
+        request_id: u64,
+    ) {
         self.activate(owner, path.clone(), mode);
         self.load_after = Some(self.player.snapshot().load_revision);
-        self.player.open_range(&path, start, end, paused);
+        self.player
+            .open_range_requested(&path, start, end, paused, request_id);
     }
     pub(super) fn preload_card(&mut self, index: usize, path: &Path, start: f64, end: f64) {
         self.preloaded_index = Some(index);
@@ -935,6 +951,7 @@ pub(super) struct TasksState {
     pub(super) chat_request: Option<clarora_gpui::chat_store::Request>,
     pub(super) models: model_controller::State,
     pub(super) audio_subtitles: audio_subtitles_controller::State,
+    pub(super) audio_sense_groups: audio_sense_groups_controller::SenseTaskState,
     pub(super) backup_progress: Option<backup::UploadProgress>,
     #[cfg(debug_assertions)]
     pub(super) backup_fixture: Option<std::net::SocketAddr>,
@@ -961,6 +978,7 @@ impl TasksState {
             chat_request: None,
             models: Default::default(),
             audio_subtitles: Default::default(),
+            audio_sense_groups: Default::default(),
             backup_progress: None,
             #[cfg(debug_assertions)]
             backup_fixture: None,

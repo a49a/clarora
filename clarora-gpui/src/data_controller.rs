@@ -293,6 +293,8 @@ impl AppView {
         if let Some(points) = snapshot.audio_key_points {
             self.audio.key_points = points;
         }
+        self.sync_audio_sense_groups();
+        self.check_audio_sense_groups_after_cues_change();
         if let Some(cues) = snapshot.video_cues
             && !same_cues(&cues, &self.video.cues)
         {

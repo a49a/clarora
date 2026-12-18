@@ -18,6 +18,8 @@ use std::{
 };
 /// Shared media seek step for keyboard and transport controls.
 pub const SEEK_STEP: f64 = 2.;
+/// Per-file mpv title prefix used to associate a native range load with its request.
+pub const RANGE_TITLE_PREFIX: &str = "__clarora_range_";
 /// Shared playback-rate range and slider step for every study surface.
 pub const RATE_MIN: f64 = 0.5;
 pub const RATE_MAX: f64 = 2.;
@@ -339,6 +341,10 @@ pub struct Playback {
     pub initialized: bool,
     /// Advances only when libmpv confirms a new file has loaded, even for the same path.
     pub load_revision: u64,
+    /// Non-zero for an application-issued native range request. The value is
+    /// read back from mpv's per-file title option so rapid same-path reloads
+    /// cannot be mistaken for an older request.
+    pub range_request_id: u64,
     pub position: f64,
     pub duration: f64,
     pub paused: bool,
@@ -371,6 +377,7 @@ pub fn visible_changed(before: &Playback, after: &Playback) -> bool {
 /// must not make the 50 ms controls poll responsible for frame delivery.
 pub fn controls_changed(before: &Playback, after: &Playback) -> bool {
     before.initialized != after.initialized
+        || before.range_request_id != after.range_request_id
         || (before.position - after.position).abs() > 0.01
         || before.duration != after.duration
         || before.paused != after.paused
@@ -535,16 +542,33 @@ impl Player {
         self.open_range(path, 0., 0., false);
     }
     pub fn open_range(&self, path: &Path, start: f64, end: f64, paused: bool) {
+        self.open_range_requested(path, start, end, paused, 0);
+    }
+    /// Load a range and tag the mpv file-local title so the worker can publish
+    /// the request identity atomically with FILE_LOADED, even for the same path.
+    pub fn open_range_requested(
+        &self,
+        path: &Path,
+        start: f64,
+        end: f64,
+        paused: bool,
+        request_id: u64,
+    ) {
         self.clear_sentence_repeat();
         self.set("pause", "yes");
         self.set("ab-loop-a", "no");
         self.set("ab-loop-b", "no");
         self.set("loop-file", "no");
-        let options = if end > start {
+        let mut options = if end > start {
             format!("start={start},end={end}")
         } else {
             format!("start={start},end=none")
         };
+        if request_id != 0 {
+            options.push_str(&format!(
+                ",force-media-title={RANGE_TITLE_PREFIX}{request_id}"
+            ));
+        }
         self.command([
             "loadfile".into(),
             path.to_string_lossy().into_owned(),
@@ -1624,6 +1648,45 @@ fn worker(
                     subtitle_is_bitmap = bitmap;
                 }
                 let mut media_path = native_path(&api, handle);
+                let mut range_request_id = 0u64;
+                {
+                    let mut title_node: Node = std::mem::zeroed();
+                    if (api.property)(
+                        handle,
+                        c"media-title".as_ptr(),
+                        6,
+                        &mut title_node as *mut _ as _,
+                    ) >= 0
+                    {
+                        let title = node_json(&title_node);
+                        if let Some(value) = title
+                            .as_str()
+                            .and_then(|value| value.strip_prefix(RANGE_TITLE_PREFIX))
+                        {
+                            range_request_id = value.trim().parse::<u64>().unwrap_or(0);
+                        }
+                        (api.node_free)(&mut title_node);
+                    }
+                    if range_request_id == 0 {
+                        let mut forced: Node = std::mem::zeroed();
+                        if (api.property)(
+                            handle,
+                            c"force-media-title".as_ptr(),
+                            6,
+                            &mut forced as *mut _ as _,
+                        ) >= 0
+                        {
+                            let value = node_json(&forced);
+                            if let Some(value) = value
+                                .as_str()
+                                .and_then(|value| value.strip_prefix(RANGE_TITLE_PREFIX))
+                            {
+                                range_request_id = value.trim().parse::<u64>().unwrap_or(0);
+                            }
+                            (api.node_free)(&mut forced);
+                        }
+                    }
+                }
                 // Preserve the caller's path identity once mpv confirms the
                 // equivalent path. Session and frame guards use that identity.
                 if let Some(requested) = &requested_path
@@ -1695,6 +1758,7 @@ fn worker(
                 s.position = pos;
                 s.duration = duration;
                 s.paused = paused != 0;
+                s.range_request_id = range_request_id;
                 s.eof = eof != 0
                     && !sentence_repeat
                         .as_ref()
@@ -1713,6 +1777,7 @@ fn worker(
                     s.duration = 0.;
                     s.paused = true;
                     s.eof = false;
+                    s.range_request_id = 0;
                 }
             }
         }

@@ -28,6 +28,7 @@ pub(super) enum Action {
     NavigateForward,
     Pick(String),
     Audio(String),
+    AudioAdjacent(i8),
     Practice(String),
     AudioPractice(String),
     AudioBlind(bool),
@@ -335,6 +336,16 @@ pub(super) enum Action {
     CheckAudio(String),
     Suspend(bool),
     AudioGroupSubtitles(clarora_gpui::audio_batch::Mode),
+    AudioSenseGroupsOpen,
+    AudioSenseGroupsGenerate(clarora_gpui::audio_sense_groups::Source),
+    AudioSenseGroupsCancel(String),
+    AudioSenseGroupsStep(i8),
+    AudioSenseGroupsExit,
+    AudioSenseGroupsSelect(usize),
+    AudioSenseGroupsPolicy(clarora_gpui::audio_sense_groups::Policy),
+    AudioSenseGroupsRegenerate,
+    AudioSenseGroupsDelete,
+    AudioSenseGroupsDismissTask,
     FloatingWindow,
     Refresh,
     ManageLocalMedia(local_media_ui::ManageTarget),
@@ -371,6 +382,7 @@ impl From<Action> for Command {
             Action::NavigateForward => Routed::Shell(shell::Command::NavigateForward),
             Action::Pick(v0) => Routed::Shell(shell::Command::Pick(v0)),
             Action::Audio(v0) => Routed::Audio(audio::Command::Audio(v0)),
+            Action::AudioAdjacent(v0) => Routed::Audio(audio::Command::AudioAdjacent(v0)),
             Action::Practice(v0) => Routed::Library(library::Command::Practice(v0)),
             Action::AudioPractice(v0) => Routed::Audio(audio::Command::AudioPractice(v0)),
             Action::AudioBlind(v0) => Routed::Audio(audio::Command::AudioBlind(v0)),
@@ -782,6 +794,30 @@ impl From<Action> for Command {
             Action::Suspend(v0) => Routed::Cards(cards::Command::Suspend(v0)),
             Action::AudioGroupSubtitles(v0) => {
                 Routed::Audio(audio::Command::AudioGroupSubtitles(v0))
+            }
+            Action::AudioSenseGroupsOpen => Routed::Audio(audio::Command::AudioSenseGroupsOpen),
+            Action::AudioSenseGroupsGenerate(v0) => {
+                Routed::Audio(audio::Command::AudioSenseGroupsGenerate(v0))
+            }
+            Action::AudioSenseGroupsCancel(v0) => {
+                Routed::Audio(audio::Command::AudioSenseGroupsCancel(v0))
+            }
+            Action::AudioSenseGroupsStep(v0) => {
+                Routed::Audio(audio::Command::AudioSenseGroupsStep(v0))
+            }
+            Action::AudioSenseGroupsExit => Routed::Audio(audio::Command::AudioSenseGroupsExit),
+            Action::AudioSenseGroupsSelect(v0) => {
+                Routed::Audio(audio::Command::AudioSenseGroupsSelect(v0))
+            }
+            Action::AudioSenseGroupsPolicy(v0) => {
+                Routed::Audio(audio::Command::AudioSenseGroupsPolicy(v0))
+            }
+            Action::AudioSenseGroupsRegenerate => {
+                Routed::Audio(audio::Command::AudioSenseGroupsRegenerate)
+            }
+            Action::AudioSenseGroupsDelete => Routed::Audio(audio::Command::AudioSenseGroupsDelete),
+            Action::AudioSenseGroupsDismissTask => {
+                Routed::Audio(audio::Command::AudioSenseGroupsDismissTask)
             }
             Action::FloatingWindow => Routed::Shell(shell::Command::FloatingWindow),
             Action::Refresh => Routed::Shell(shell::Command::Refresh),

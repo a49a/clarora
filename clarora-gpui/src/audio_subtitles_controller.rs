@@ -21,6 +21,18 @@ impl State {
                 .as_ref()
                 .is_some_and(|t| t.audio.as_deref() == Some(audio) && t.mode == mode)
     }
+    pub(super) fn working_audio(&self, audio: &str) -> bool {
+        if !self.lane.is_running() {
+            return false;
+        }
+        match &self.target {
+            Some(target) => target
+                .audio
+                .as_deref()
+                .is_none_or(|target_audio| target_audio == audio),
+            None => true,
+        }
+    }
     pub(super) fn cancel(&mut self) {
         if self.lane.is_running() {
             self.lane.cancel();

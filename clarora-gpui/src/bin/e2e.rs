@@ -24,6 +24,10 @@ mod audio_merge;
 mod audio_remove_native;
 #[path = "support/audio_repeat_native.rs"]
 mod audio_repeat_native;
+#[path = "support/audio_sense_groups.rs"]
+mod audio_sense_groups;
+#[path = "support/audio_sense_groups_native.rs"]
+mod audio_sense_groups_native;
 #[path = "support/backup_cancel.rs"]
 mod backup_cancel;
 #[path = "support/backup_library.rs"]

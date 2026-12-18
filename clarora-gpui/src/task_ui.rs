@@ -11,6 +11,7 @@ impl AppView {
             && self.tasks.video_notice.is_none()
             && self.tasks.models.notice.is_none()
             && self.tasks.audio_subtitles.notice.is_none()
+            && self.tasks.audio_sense_groups.notice.is_none()
             && self.tasks.skill_notice.is_none()
             && self.video.import_recovery.is_none()
             && !foreground
@@ -50,6 +51,22 @@ impl AppView {
                         "background-audio",
                         Action::CancelAudioSubtitles,
                         Action::DismissAudioSubtitles,
+                        cx,
+                    )
+                }))
+                .children(self.tasks.audio_sense_groups.notice.as_ref().map(|n| {
+                    let token = self
+                        .tasks
+                        .audio_sense_groups
+                        .target
+                        .as_ref()
+                        .map(|target| target.job_token.clone())
+                        .unwrap_or_default();
+                    self.task_notice_card(
+                        n,
+                        "audio-sense-groups",
+                        Action::AudioSenseGroupsCancel(token),
+                        Action::AudioSenseGroupsDismissTask,
                         cx,
                     )
                 }))
@@ -395,6 +412,10 @@ impl AppView {
                 "取消模型下载".to_string()
             } else if key == "background-audio" {
                 "取消字幕任务".to_string()
+            } else if key == "audio-sense-groups" {
+                self.ui_lang
+                    .text("取消生成", "Cancelar la generación")
+                    .to_string()
             } else if key == "learning-skill" {
                 self.ui_lang
                     .text("取消提炼", "Cancelar extracción")

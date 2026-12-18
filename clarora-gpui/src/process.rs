@@ -142,7 +142,13 @@ fn download_progress(line: &[u8]) -> Option<VideoDownloadProgress> {
     }
 }
 
-fn drain(mut stream: impl Read, report: Option<DownloadReporter>) -> Vec<u8> {
+#[derive(Clone, Copy)]
+enum Capture {
+    Tail(usize),
+    Head(usize),
+}
+
+fn drain(mut stream: impl Read, report: Option<DownloadReporter>, capture: Capture) -> Vec<u8> {
     let mut tail = vec![];
     let mut line = Vec::new();
     let mut last_transfer = None;
@@ -187,9 +193,19 @@ fn drain(mut stream: impl Read, report: Option<DownloadReporter>) -> Vec<u8> {
                 }
             }
         }
-        tail.extend_from_slice(&chunk[..n]);
-        if tail.len() > 1048576 {
-            tail.drain(..tail.len() - 1048576);
+        match capture {
+            Capture::Tail(limit) => {
+                tail.extend_from_slice(&chunk[..n]);
+                if tail.len() > limit {
+                    tail.drain(..tail.len() - limit);
+                }
+            }
+            Capture::Head(limit) => {
+                if tail.len() < limit {
+                    let take = n.min(limit - tail.len());
+                    tail.extend_from_slice(&chunk[..take]);
+                }
+            }
         }
     }
     tail
@@ -211,11 +227,41 @@ pub fn run(
     cancel: &Cancel,
     timeout: Duration,
 ) -> Result<String> {
-    let output = run_output(executable, args, cancel, timeout, None, false)?;
+    let output = run_output(
+        executable,
+        args,
+        cancel,
+        timeout,
+        None,
+        false,
+        Capture::Tail(1024 * 1024),
+    )?;
     if !output.status.success() {
         return Err(command_failure(executable, &output.stderr));
     }
     String::from_utf8(output.stdout).context("命令输出不是 UTF-8")
+}
+
+/// Run a command and return bounded stdout bytes (for media transcoding pipes).
+pub fn run_bytes(
+    executable: &Path,
+    args: &[String],
+    cancel: &Cancel,
+    timeout: Duration,
+) -> Result<Vec<u8>> {
+    let output = run_output(
+        executable,
+        args,
+        cancel,
+        timeout,
+        None,
+        true,
+        Capture::Head(4 * 1024 * 1024),
+    )?;
+    if !output.status.success() {
+        return Err(command_failure(executable, &output.stderr));
+    }
+    Ok(output.stdout)
 }
 
 /// Like [`run`], but lowers child scheduling priority so heavy background work
@@ -226,7 +272,15 @@ pub fn run_background(
     cancel: &Cancel,
     timeout: Duration,
 ) -> Result<String> {
-    let output = run_output(executable, args, cancel, timeout, None, true)?;
+    let output = run_output(
+        executable,
+        args,
+        cancel,
+        timeout,
+        None,
+        true,
+        Capture::Tail(1024 * 1024),
+    )?;
     if !output.status.success() {
         return Err(command_failure(executable, &output.stderr));
     }
@@ -240,6 +294,7 @@ fn run_output(
     timeout: Duration,
     report: Option<DownloadReporter>,
     low_priority: bool,
+    stdout_capture: Capture,
 ) -> Result<Output> {
     ensure!(!cancel.load(Ordering::SeqCst), "已取消");
     let mut cmd = Command::new(executable);
@@ -303,8 +358,8 @@ fn run_output(
     let stdout = child.stdout.take().context("stdout")?;
     let stderr = child.stderr.take().context("stderr")?;
     let stderr_report = report.clone();
-    let out = thread::spawn(move || drain(stdout, report));
-    let err = thread::spawn(move || drain(stderr, stderr_report));
+    let out = thread::spawn(move || drain(stdout, report, stdout_capture));
+    let err = thread::spawn(move || drain(stderr, stderr_report, Capture::Tail(1024 * 1024)));
     let start = Instant::now();
     let mut aborted = false;
     let status = loop {
@@ -893,8 +948,16 @@ fn download_into(
             "--".into(),
             url.to_owned(),
         ]);
-        let output = run_output(&yt, &args, cancel, Duration::from_secs(1800), report, true)
-            .map_err(|error| describe_browser_download_error(browser, error))?;
+        let output = run_output(
+            &yt,
+            &args,
+            cancel,
+            Duration::from_secs(1800),
+            report,
+            true,
+            Capture::Tail(1024 * 1024),
+        )
+        .map_err(|error| describe_browser_download_error(browser, error))?;
         check_cancel(cancel)?;
         if output.status.success() {
             return finished_download_path(directory, output.stdout);

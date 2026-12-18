@@ -35,6 +35,7 @@ impl AppView {
         (end > position).then_some((position, end))
     }
     pub(super) fn open_audio(&mut self, row: &Row) {
+        let _ = self.exit_audio_sense_groups(false);
         self.loads.restore_pending = false;
         self.reset_audio_sentence_request();
         self.audio.pending_repeat_pause = Some(false);
@@ -105,6 +106,7 @@ impl AppView {
         self.media.session.loop_a = None;
         self.media.session.loop_b = None;
         self.refresh_saved_ranges();
+        self.sync_audio_sense_groups();
         self.refresh();
     }
     pub(super) fn restore_listening(&mut self) {
@@ -150,6 +152,34 @@ impl AppView {
                     tx.send(waveform::extract(&lib, &path, &cancel).map_err(|e| format!("{e:#}")));
             });
         }
+    }
+    pub(super) fn learning_audios(&self) -> Vec<&Row> {
+        let mut audios = self
+            .audio
+            .library
+            .merges
+            .learning(&self.audio.audios, &self.audio.practice_id);
+        if self.audio.starred_review {
+            audios.retain(|row| self.audio.library.starred.contains(&text(row, "id")));
+        }
+        audios
+    }
+    pub(super) fn switch_audio_shortcut(
+        &mut self,
+        direction: i8,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.page != "listening"
+            || window.has_active_dialog(cx)
+            || window
+                .context_stack()
+                .iter()
+                .any(|context| context.contains("Input") || context.contains("PopupMenu"))
+        {
+            return;
+        }
+        self.handle(Action::AudioAdjacent(direction), window, cx);
     }
     pub(super) fn selected(&self) -> Option<Row> {
         self.audio

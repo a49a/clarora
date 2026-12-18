@@ -45,6 +45,7 @@ pub(crate) struct Probe {
     finite_resume: bool,
     observations: Vec<Value>,
     current_card_stage: u8,
+    shortcut_stage: u8,
     current_card_click: Option<Instant>,
     transcript_top: Pixels,
     eof_stage: u8,
@@ -73,6 +74,7 @@ impl Probe {
             finite_resume: false,
             observations: vec![],
             current_card_stage: 0,
+            shortcut_stage: 0,
             current_card_click: None,
             transcript_top: px(0.),
             eof_stage: 0,
@@ -579,6 +581,169 @@ impl Probe {
         self.current_card_stage += 1;
         Ok(false)
     }
+    fn shortcut_step(
+        &mut self,
+        app: &mut AppView,
+        window: &mut Window,
+        cx: &mut Context<AppView>,
+    ) -> Result<bool> {
+        match self.shortcut_stage {
+            0 => {
+                ensure!(
+                    app.page == "listening"
+                        && app.audio.current_id == "repeat-audio"
+                        && app.audio.repeat_mode == PlaybackMode::Normal
+                        && app.media.snapshot.paused,
+                    "audio shortcut fixture is not ready: page={}, current={}, mode={}, paused={}",
+                    app.page,
+                    app.audio.current_id,
+                    app.audio.repeat_mode.index(),
+                    app.media.snapshot.paused
+                );
+                let ids = app
+                    .learning_audios()
+                    .iter()
+                    .map(|row| text(row, "id"))
+                    .collect::<Vec<_>>();
+                ensure!(
+                    ids.first().map(String::as_str) == Some("selection-audio")
+                        && ids.get(1).map(String::as_str) == Some("repeat-audio")
+                        && ids.get(2).map(String::as_str) == Some("repeat-other")
+                        && ids.len() >= 4,
+                    "audio shortcut fixture queue mismatch: {ids:?}"
+                );
+                app.set(crate::InputKey::Question, "abc", window, cx);
+                app.inputs
+                    .textarea(crate::InputKey::Question)
+                    .update(cx, |state, cx| state.focus(window, cx));
+                Self::dispatch_audio_shortcut(window, cx, true);
+            }
+            1 => {
+                ensure!(
+                    app.audio.current_id == "repeat-audio"
+                        && app
+                            .inputs
+                            .textarea(crate::InputKey::Question)
+                            .read(cx)
+                            .focus_handle(cx)
+                            .is_focused(window)
+                        && app.value(crate::InputKey::Question, cx) == "abc",
+                    "audio switch shortcut was not isolated from the focused editor"
+                );
+                self.note("audio switch shortcut respects input focus", app);
+                app.set(crate::InputKey::Question, "", window, cx);
+                window.focus(&app.focus, cx);
+                Self::dispatch_audio_shortcut(window, cx, true);
+            }
+            2 => {
+                let focus_root = window.focused(cx) == Some(app.focus.clone());
+                let contexts = window.context_stack();
+                ensure!(
+                    app.page == "listening"
+                        && app.audio.current_id == "repeat-other"
+                        && app.media.session.is_audio("repeat-other"),
+                    "next audio shortcut did not select the adjacent learning audio: current={}, status={}, focus_root={focus_root}, input_context={}, popup_context={}",
+                    app.audio.current_id,
+                    app.status,
+                    contexts.iter().any(|context| context.contains("Input")),
+                    contexts.iter().any(|context| context.contains("PopupMenu"))
+                );
+                self.note("next audio shortcut selects adjacent learning audio", app);
+                Self::dispatch_audio_shortcut(window, cx, false);
+            }
+            3 => {
+                ensure!(
+                    app.audio.current_id == "repeat-audio"
+                        && app.media.session.is_audio("repeat-audio"),
+                    "previous audio shortcut did not return to the adjacent audio: current={}, status={}",
+                    app.audio.current_id,
+                    app.status
+                );
+                self.note(
+                    "previous audio shortcut returns to adjacent learning audio",
+                    app,
+                );
+                Self::dispatch_audio_shortcut(window, cx, false);
+            }
+            4 => {
+                ensure!(
+                    app.audio.current_id == "selection-audio"
+                        && app.media.session.is_audio("selection-audio"),
+                    "previous audio shortcut did not reach the first queue item: current={}, status={}",
+                    app.audio.current_id,
+                    app.status
+                );
+                Self::dispatch_audio_shortcut(window, cx, false);
+            }
+            5 => {
+                ensure!(
+                    app.audio.current_id == "selection-audio" && app.status == "已经是第一条音频",
+                    "previous audio shortcut wrapped or skipped the first boundary: current={}, status={}",
+                    app.audio.current_id,
+                    app.status
+                );
+                self.note("first audio shortcut stops without wrapping", app);
+                let last = app
+                    .learning_audios()
+                    .last()
+                    .map(|row| text(row, "id"))
+                    .context("audio shortcut fixture has no last item")?;
+                app.handle(Action::Audio(last), window, cx);
+                app.media.player.set("pause", "yes");
+                Self::dispatch_audio_shortcut(window, cx, true);
+            }
+            6 => {
+                let last = app
+                    .learning_audios()
+                    .last()
+                    .map(|row| text(row, "id"))
+                    .context("audio shortcut fixture has no last item")?;
+                ensure!(
+                    app.audio.current_id == last && app.status == "已经是最后一条音频",
+                    "next audio shortcut wrapped or skipped the last boundary: current={}, last={}, status={}",
+                    app.audio.current_id,
+                    last,
+                    app.status
+                );
+                self.note("last audio shortcut stops without wrapping", app);
+                app.handle(Action::Audio("repeat-audio".into()), window, cx);
+                app.media.player.set("pause", "yes");
+                app.media.player.command(["seek", "0", "absolute+exact"]);
+            }
+            7 => {
+                if !Self::eof_fixture_ready(app)
+                    || !app.media.snapshot.paused
+                    || app.media.snapshot.position > 0.1
+                {
+                    return Ok(false);
+                }
+                self.shortcut_stage = 8;
+                return Ok(true);
+            }
+            _ => return Ok(true),
+        }
+        self.shortcut_stage += 1;
+        Ok(false)
+    }
+    fn audio_switch_shortcut(os: gpui::OperatingSystem, next: bool) -> Keystroke {
+        let chord = match (cfg!(target_os = "macos"), next) {
+            (true, true) => "cmd-right",
+            (true, false) => "cmd-left",
+            (false, true) => "ctrl-right",
+            (false, false) => "ctrl-left",
+        };
+        Keystroke::parse_with_os(chord, os).expect("audio switch shortcut")
+    }
+    fn dispatch_audio_shortcut(window: &Window, cx: &mut Context<AppView>, next: bool) {
+        let handle = window.window_handle();
+        let stroke = Self::audio_switch_shortcut(cx.platform_info().os, next);
+        cx.defer(move |cx| {
+            let _ = handle.update(cx, move |_, window, cx| {
+                window.draw(cx).clear(cx);
+                window.dispatch_keystroke(stroke, cx);
+            });
+        });
+    }
     fn step(
         &mut self,
         app: &mut AppView,
@@ -607,7 +772,11 @@ impl Probe {
                 app.handle(Action::Page("listening".into()), window, cx);
             }
             1 => {
-                if self.current_card_stage < 9 && app.audio.current_id != "repeat-audio" {
+                let switching_audio = (2..=6).contains(&self.shortcut_stage);
+                if self.current_card_stage < 9
+                    && !switching_audio
+                    && app.audio.current_id != "repeat-audio"
+                {
                     if !app
                         .audio
                         .audios
@@ -622,6 +791,7 @@ impl Probe {
                     return Ok(false);
                 }
                 if self.current_card_stage < 9
+                    && !switching_audio
                     && (app.audio.cues.len() != 3
                         || app.media.snapshot.duration <= 0.
                         || app.media.snapshot.path
@@ -740,6 +910,9 @@ impl Probe {
                         }
                         self.normal_seek_stage = 6;
                     }
+                }
+                if !self.shortcut_step(app, window, cx)? {
+                    return Ok(false);
                 }
                 if !self.current_card_step(app, window, cx)? {
                     return Ok(false);

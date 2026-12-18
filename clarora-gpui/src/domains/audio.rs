@@ -2,6 +2,7 @@
 use super::*;
 pub(super) enum Command {
     Audio(String),
+    AudioAdjacent(i8),
     AudioPractice(String),
     AudioBlind(bool),
     AudioBlindChinese(bool),
@@ -44,6 +45,16 @@ pub(super) enum Command {
     TranscribeStronger,
     Translate,
     AudioGroupSubtitles(clarora_gpui::audio_batch::Mode),
+    AudioSenseGroupsOpen,
+    AudioSenseGroupsGenerate(clarora_gpui::audio_sense_groups::Source),
+    AudioSenseGroupsCancel(String),
+    AudioSenseGroupsStep(i8),
+    AudioSenseGroupsExit,
+    AudioSenseGroupsSelect(usize),
+    AudioSenseGroupsPolicy(clarora_gpui::audio_sense_groups::Policy),
+    AudioSenseGroupsRegenerate,
+    AudioSenseGroupsDelete,
+    AudioSenseGroupsDismissTask,
 }
 impl Command {
     pub(super) fn effects(&self, app: &AppView) -> Effects {
@@ -52,10 +63,20 @@ impl Command {
                 && matches!(
                     self,
                     Command::Audio(..)
+                        | Command::AudioAdjacent(..)
                         | Command::AudioPractice(..)
                         | Command::AudioBlind(..)
                         | Command::AudioRepeat(..)
                         | Command::AudioSentence(..)
+                        | Command::AudioSenseGroupsOpen
+                        | Command::AudioSenseGroupsGenerate(..)
+                        | Command::AudioSenseGroupsCancel(..)
+                        | Command::AudioSenseGroupsStep(..)
+                        | Command::AudioSenseGroupsExit
+                        | Command::AudioSenseGroupsSelect(..)
+                        | Command::AudioSenseGroupsPolicy(..)
+                        | Command::AudioSenseGroupsRegenerate
+                        | Command::AudioSenseGroupsDelete
                 )),
             sync_audio_mode: app.page == "listening"
                 && matches!(
@@ -123,7 +144,45 @@ impl Command {
                 app.refresh_auto_background(cx)?;
             }
 
+            Command::AudioAdjacent(direction) => {
+                ensure!(matches!(direction, -1 | 1), "无效的音频切换方向");
+                let audios = app.learning_audios();
+                let Some(index) = audios
+                    .iter()
+                    .position(|row| text(row, "id") == app.audio.current_id)
+                else {
+                    app.report_status(
+                        FeedbackKind::Info,
+                        if app.audio.current_id.is_empty() {
+                            "请先选择音频"
+                        } else {
+                            "当前音频不在学习队列中"
+                        }
+                        .into(),
+                    );
+                    return Ok(());
+                };
+                let target = index
+                    .checked_add_signed(isize::from(direction))
+                    .and_then(|index| audios.get(index))
+                    .map(|row| (*row).clone());
+                let Some(target) = target else {
+                    app.report_status(
+                        FeedbackKind::Info,
+                        if direction > 0 {
+                            "已经是最后一条音频"
+                        } else {
+                            "已经是第一条音频"
+                        }
+                        .into(),
+                    );
+                    return Ok(());
+                };
+                Command::Audio(text(&target, "id")).execute(app, window, cx)?;
+            }
+
             Command::AudioPractice(key) => {
+                let _ = app.exit_audio_sense_groups(false);
                 app.reset_audio_sentence_request();
                 app.invalidate_blind();
                 app.audio.note_open = false;
@@ -214,6 +273,9 @@ impl Command {
 
             Command::AudioBlind(enabled) => {
                 if enabled {
+                    if app.sense_active() {
+                        app.exit_audio_sense_groups(true)?;
+                    }
                     app.stop_audio_review(true);
                 }
                 app.subtitle_text.borrow_mut().clear();
@@ -452,6 +514,9 @@ impl Command {
 
             Command::AudioClipMode => {
                 ensure!(!app.audio.blind.enabled, "请先切回字幕模式");
+                if app.sense_active() {
+                    app.exit_audio_sense_groups(true)?;
+                }
                 app.stop_audio_review(true);
                 if app.audio.repeat_mode.is_sentence() {
                     app.set_audio_repeat_mode(0)?;
@@ -498,11 +563,17 @@ impl Command {
 
             Command::AudioReview => {
                 ensure!(app.page == "listening", "请先进入音频学习");
+                if app.sense_active() {
+                    app.exit_audio_sense_groups(true)?;
+                }
                 app.start_audio_review()?;
             }
 
             Command::AudioReviewStep(direction) => {
                 ensure!(app.page == "listening", "请先进入音频学习");
+                if app.sense_active() {
+                    app.exit_audio_sense_groups(true)?;
+                }
                 app.step_audio_review(direction)?;
             }
 
@@ -859,6 +930,38 @@ impl Command {
                 };
                 app.begin_audio_subtitles(plan, target)?;
             }
+            Command::AudioSenseGroupsOpen => {
+                app.open_audio_sense_groups_entry(window, cx)?;
+            }
+            Command::AudioSenseGroupsGenerate(source) => {
+                app.start_audio_sense_groups_generation(source, window, cx)?;
+            }
+            Command::AudioSenseGroupsCancel(token) => {
+                app.cancel_audio_sense_groups(&token);
+            }
+            Command::AudioSenseGroupsStep(direction) => {
+                if app.sense_active() {
+                    app.step_audio_sense_group(direction)?;
+                }
+            }
+            Command::AudioSenseGroupsExit => {
+                app.exit_audio_sense_groups(true)?;
+            }
+            Command::AudioSenseGroupsSelect(index) => {
+                app.select_audio_sense_group(index)?;
+            }
+            Command::AudioSenseGroupsPolicy(policy) => {
+                app.set_audio_sense_group_policy(policy)?;
+            }
+            Command::AudioSenseGroupsRegenerate => {
+                app.regenerate_audio_sense_groups(window, cx)?;
+            }
+            Command::AudioSenseGroupsDelete => {
+                app.open_audio_sense_groups_delete_dialog(window, cx)?;
+            }
+            Command::AudioSenseGroupsDismissTask => {
+                app.dismiss_audio_sense_groups_notice();
+            }
         }
         Ok(())
     }
@@ -1055,6 +1158,7 @@ pub(super) fn prepare_leave(app: &mut AppView) {
 }
 pub(super) fn leave(app: &mut AppView, next: &str) {
     if app.page == "listening" && next != "listening" {
+        let _ = app.exit_audio_sense_groups(false);
         app.audio.starred_review = false;
         app.reset_audio_sentence_request();
         if app.media.session.mode.is_sentence() {

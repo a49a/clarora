@@ -162,3 +162,35 @@ CREATE INDEX IF NOT EXISTS video_locations_instance ON video_locations(instance_
 CREATE INDEX IF NOT EXISTS video_locations_device_path ON video_locations(device_path);
 
 CREATE TABLE IF NOT EXISTS local_commit_markers (operation_id TEXT PRIMARY KEY, created_ms INTEGER NOT NULL);
+
+-- Audio sense-group segmentation: per-audio saved result, per-device playback
+-- progress, and a durable marker for an in-flight generation job.
+CREATE TABLE IF NOT EXISTS audio_sense_group_sets (
+    audio_id TEXT PRIMARY KEY REFERENCES listening_audios(id) ON DELETE CASCADE,
+    revision TEXT NOT NULL UNIQUE,
+    schema_version INTEGER NOT NULL,
+    algorithm_version INTEGER NOT NULL,
+    prompt_version INTEGER NOT NULL,
+    media_sha256 TEXT NOT NULL,
+    duration_ms INTEGER NOT NULL,
+    original_cue_sha256 TEXT,
+    source TEXT NOT NULL CHECK (source IN ('native_audio', 'timed_cues')),
+    provider_label TEXT NOT NULL DEFAULT '',
+    model TEXT NOT NULL DEFAULT '',
+    created_at_ms INTEGER NOT NULL,
+    payload_json TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS audio_sense_group_progress (
+    audio_id TEXT PRIMARY KEY REFERENCES audio_sense_group_sets(audio_id) ON DELETE CASCADE,
+    revision TEXT NOT NULL,
+    segment_index INTEGER NOT NULL CHECK (segment_index >= 0),
+    position_ms INTEGER NOT NULL CHECK (position_ms >= 0),
+    policy TEXT NOT NULL CHECK (policy IN ('stop', 'loop', 'advance')),
+    updated_at_ms INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS audio_sense_group_jobs (
+    audio_id TEXT PRIMARY KEY REFERENCES listening_audios(id) ON DELETE CASCADE,
+    job_token TEXT NOT NULL,
+    state TEXT NOT NULL CHECK (state IN ('running', 'interrupted')),
+    started_at_ms INTEGER NOT NULL
+);
