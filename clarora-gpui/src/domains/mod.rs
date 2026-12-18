@@ -865,7 +865,11 @@ impl Effects {
         if self.refresh_data {
             app.refresh_view_data();
         }
-        if self.restore_focus && !app.subtitle_text.borrow().focus.is_focused(window) {
+        if self.restore_focus
+            && !window.has_active_dialog(cx)
+            && !app.subtitle_text.borrow().focus.is_focused(window)
+            && !app.speed_menu_focus.contains_focused(window, cx)
+        {
             window.focus(&app.focus, cx);
         }
         if self.refresh_chat

@@ -297,6 +297,9 @@ struct AppView {
     learning_skill_generation: learning_skill_generation_ui::State,
     dark: bool,
     focus: FocusHandle,
+    /// Focus target for the open playback-speed popover so arrow keys adjust
+    /// speed without leaking into playback seek shortcuts.
+    speed_menu_focus: FocusHandle,
     assistant_open: bool,
     assistant_embedded: bool,
     assistant_page_mode: bool,
@@ -488,6 +491,7 @@ impl AppView {
             learning_skill_generation: learning_skill_generation_ui::State::new(),
             dark: cx.theme().is_dark(),
             focus: cx.focus_handle(),
+            speed_menu_focus: cx.focus_handle(),
             assistant_open: false,
             assistant_embedded: false,
             assistant_page_mode: false,

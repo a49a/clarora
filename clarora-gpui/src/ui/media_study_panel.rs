@@ -32,7 +32,9 @@ impl AppView {
         )
     }
 
-    /// Shared YouTube/IINA-style speed panel used by audio, video and flashcards.
+    /// Shared speed panel used by audio, video and flashcards. The left/right
+    /// arrow buttons, slider and keyboard Left/Right arrows adjust the rate by
+    /// 0.05×, while preset chips keep the common study speeds one click away.
     pub(crate) fn study_speed_menu(
         &self,
         id: &'static str,
@@ -41,6 +43,10 @@ impl AppView {
         let ui = self.ui_lang;
         let rate = clarora_gpui::media::normalize_rate(self.media.rate);
         let view = cx.entity().downgrade();
+        let speed_focus = self.speed_menu_focus.clone();
+        let open_focus = self.speed_menu_focus.clone();
+        let close_focus = self.speed_menu_focus.clone();
+        let root_focus = self.focus.clone();
         let bounds = std::rc::Rc::new(std::cell::Cell::new(Bounds::<Pixels>::default()));
         let paint_bounds = bounds.clone();
         let down_bounds = bounds.clone();
@@ -76,7 +82,20 @@ impl AppView {
         Popover::new(SharedString::from(format!("speed-popover-{id}")))
             .anchor(Anchor::TopRight)
             .trigger(trigger)
+            .on_open_change(move |open, window, cx| {
+                // Keep focus on the speed panel while it is open. Actions such
+                // as Rate normally restore AppView focus for keyboard transport
+                // keys; without this, the first Left/Right press would both
+                // change speed and steal focus back to timeline seeking.
+                if *open {
+                    open_focus.focus(window, cx);
+                } else if close_focus.contains_focused(window, cx) {
+                    root_focus.focus(window, cx);
+                }
+            })
             .content(move |_, _window, cx| {
+                let key_focus = speed_focus.clone();
+                let key_view = view.clone();
                 let paint_bounds = paint_bounds.clone();
                 let down_bounds = down_bounds.clone();
                 let move_bounds = move_bounds.clone();
@@ -97,14 +116,16 @@ impl AppView {
                     .child({
                         let view = view.clone();
                         Button::new("speed-down")
-                            .label("−")
+                            .label("←")
                             .small()
-                            .w(px(28.))
-                            .h(px(28.))
+                            .w(px(32.))
+                            .h(px(32.))
+                            .tooltip(ui.text("减速 0.05× · ←", "Reducir 0.05× · ←"))
                             .on_click(move |_, window, cx| {
-                                let target = clarora_gpui::media::step_rate(rate, -1);
                                 if let Some(view) = view.upgrade() {
                                     view.update(cx, |this, cx| {
+                                        let target =
+                                            clarora_gpui::media::step_rate(this.media.rate, -1);
                                         this.handle(Action::Rate(target), window, cx)
                                     });
                                 }
@@ -208,14 +229,16 @@ impl AppView {
                     .child({
                         let view = view.clone();
                         Button::new("speed-up")
-                            .label("+")
+                            .label("→")
                             .small()
-                            .w(px(28.))
-                            .h(px(28.))
+                            .w(px(32.))
+                            .h(px(32.))
+                            .tooltip(ui.text("加速 0.05× · →", "Aumentar 0.05× · →"))
                             .on_click(move |_, window, cx| {
-                                let target = clarora_gpui::media::step_rate(rate, 1);
                                 if let Some(view) = view.upgrade() {
                                     view.update(cx, |this, cx| {
+                                        let target =
+                                            clarora_gpui::media::step_rate(this.media.rate, 1);
                                         this.handle(Action::Rate(target), window, cx)
                                     });
                                 }
@@ -244,10 +267,34 @@ impl AppView {
                     );
                 }
                 div()
+                    .id(SharedString::from(format!("speed-menu-{id}")))
                     .flex()
                     .flex_col()
                     .gap_3()
                     .w(px(240.))
+                    .track_focus(&key_focus)
+                    .key_context("SpeedMenu")
+                    .on_key_down(move |event: &KeyDownEvent, window, cx| {
+                        if event.keystroke.modifiers.control
+                            || event.keystroke.modifiers.alt
+                            || event.keystroke.modifiers.platform
+                        {
+                            return;
+                        }
+                        let direction = match event.keystroke.key.as_str() {
+                            "left" => -1,
+                            "right" => 1,
+                            _ => return,
+                        };
+                        if let Some(view) = key_view.upgrade() {
+                            view.update(cx, |this, cx| {
+                                let target =
+                                    clarora_gpui::media::step_rate(this.media.rate, direction);
+                                this.handle(Action::Rate(target), window, cx);
+                            });
+                            cx.stop_propagation();
+                        }
+                    })
                     .child(
                         div()
                             .flex()
