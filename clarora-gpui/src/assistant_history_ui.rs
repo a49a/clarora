@@ -1,13 +1,11 @@
 //! A cached history viewport. Typing in the independent composer must not rebuild Markdown.
 use super::*;
 use clarora_gpui::assistant::{self, Reference};
+use gpui_component::text::TextViewState;
 use gpui_kit::base::TextSelection;
 #[cfg(debug_assertions)]
-use std::{
-    cell::{Cell, RefCell},
-    collections::BTreeMap,
-    rc::Rc,
-};
+use std::cell::Cell;
+use std::{cell::RefCell, collections::BTreeMap, rc::Rc};
 
 struct Model {
     ui_lang: UiLang,
@@ -84,6 +82,185 @@ fn build_turns(model: &Model) -> Vec<TurnEntry> {
 }
 
 const STREAM_PAINT_INTERVAL: Duration = Duration::from_millis(120);
+const TOC_WIDE_MIN: f32 = 650.;
+const TOC_RAIL_MIN: f32 = 460.;
+
+/// Strip legacy embedded quote blocks and template placeholders before using a
+/// user question as a navigation title. Only the first non-empty line is kept.
+fn question_title(raw: Option<&str>, turn_number: usize, ui_lang: UiLang) -> (String, bool, bool) {
+    let fallback = |lang| match lang {
+        UiLang::Zh => format!("第 {turn_number} 轮"),
+        UiLang::Es => format!("Turno {turn_number}"),
+    };
+    let Some(raw) = raw else {
+        return (fallback(ui_lang), false, false);
+    };
+    let mut text = String::new();
+    let mut rest = raw;
+    while let Some(start) = rest.find("<reference") {
+        text.push_str(&rest[..start]);
+        let after = &rest[start..];
+        if let Some(end) = after.find("</reference>") {
+            rest = &after[end + "</reference>".len()..];
+        } else {
+            rest = "";
+            break;
+        }
+    }
+    text.push_str(rest);
+    let mut placeholder = false;
+    let line = text
+        .lines()
+        .map(str::trim)
+        .find(|line| {
+            if line.is_empty() || line.starts_with("</reference") {
+                return false;
+            }
+            if line.contains("{selection}") || (line.starts_with("{{") && line.ends_with("}}")) {
+                placeholder = true;
+                return false;
+            }
+            true
+        })
+        .unwrap_or("")
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    if line.is_empty() {
+        (fallback(ui_lang), true, placeholder)
+    } else {
+        (line, true, placeholder)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum TocMode {
+    None,
+    Wide,
+    Rail,
+    Popup,
+}
+impl TocMode {
+    fn from_width(width: f32) -> Self {
+        if width >= TOC_WIDE_MIN {
+            Self::Wide
+        } else if width >= TOC_RAIL_MIN {
+            Self::Rail
+        } else {
+            Self::Popup
+        }
+    }
+    fn code(self) -> u8 {
+        match self {
+            Self::None => 0,
+            Self::Wide => 1,
+            Self::Rail => 2,
+            Self::Popup => 3,
+        }
+    }
+}
+struct TocEntry {
+    title: String,
+    has_question: bool,
+    generating: bool,
+    failed: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum AnswerKey {
+    Message(usize),
+    Pending,
+}
+
+struct CachedAnswer {
+    state: Entity<TextViewState>,
+    text_ptr: usize,
+    text_len: usize,
+    _observed: Subscription,
+}
+
+fn answer_text_for_turn(model: &Model, entry: TurnEntry) -> Option<(AnswerKey, &str)> {
+    match entry {
+        TurnEntry::Message { index, paired } => {
+            let message = model.history.get(index)?;
+            let user = message["role"] == "user";
+            let (answer, key) = if paired {
+                (model.history.get(index + 1), AnswerKey::Message(index + 1))
+            } else if !user {
+                (Some(message), AnswerKey::Message(index))
+            } else {
+                return None;
+            };
+            let text = answer.and_then(|m| m["content"].as_str())?;
+            (!text.is_empty()).then_some((key, text))
+        }
+        TurnEntry::Pending => {
+            model.pending.as_ref()?;
+            let answer = if !model.error.is_empty() {
+                model.failed_output.as_str()
+            } else if model.output.is_empty() {
+                ""
+            } else {
+                model.output.as_str()
+            };
+            (!answer.is_empty()).then_some((AnswerKey::Pending, answer))
+        }
+    }
+}
+
+fn cached_answer_state(
+    states: &mut BTreeMap<AnswerKey, CachedAnswer>,
+    key: AnswerKey,
+    answer: &str,
+    create: bool,
+    cx: &mut Context<HistoryView>,
+) -> Option<Entity<TextViewState>> {
+    let text_ptr = answer.as_ptr() as usize;
+    let text_len = answer.len();
+    if let Some(cached) = states.get_mut(&key) {
+        if cached.text_ptr != text_ptr || cached.text_len != text_len {
+            cached
+                .state
+                .update(cx, |state, cx| state.set_text(answer, cx));
+            cached.text_ptr = text_ptr;
+            cached.text_len = text_len;
+        }
+        return Some(cached.state.clone());
+    }
+    if !create {
+        return None;
+    }
+    let state = cx.new(|cx| TextViewState::markdown(answer, cx));
+    let observed = cx.observe(&state, move |this, _, cx| {
+        this.answer_state_changed(key, cx);
+    });
+    states.insert(
+        key,
+        CachedAnswer {
+            state: state.clone(),
+            text_ptr,
+            text_len,
+            _observed: observed,
+        },
+    );
+    Some(state)
+}
+
+fn sync_cached_answer_states(
+    states: &mut BTreeMap<AnswerKey, CachedAnswer>,
+    model: &Model,
+    turns: &[TurnEntry],
+    cx: &mut Context<HistoryView>,
+) {
+    let mut live = Vec::new();
+    for &entry in turns {
+        if let Some((key, answer)) = answer_text_for_turn(model, entry) {
+            live.push(key);
+            let _ = cached_answer_state(states, key, answer, false, cx);
+        }
+    }
+    states.retain(|key, _| live.contains(key));
+}
 
 pub(super) struct HistoryView {
     owner: WeakEntity<AppView>,
@@ -93,6 +270,20 @@ pub(super) struct HistoryView {
     conversation_list: ListState,
     show_conversation: bool,
     last_stream_paint: Option<Instant>,
+    available_width: f32,
+    toc_scroll: ScrollHandle,
+    toc_popup_scroll: ScrollHandle,
+    toc_hover: Option<usize>,
+    toc_popup_open: bool,
+    toc_focus: Vec<FocusHandle>,
+    toc_toggle_focus: FocusHandle,
+    last_toc_reveal: Option<(u8, usize, bool)>,
+    pinned_active_turn: Option<usize>,
+    pinned_tail: bool,
+    tail_padding: Pixels,
+    answer_states: BTreeMap<AnswerKey, CachedAnswer>,
+    scroll_handler_installed: bool,
+    row_bounds: Rc<RefCell<BTreeMap<usize, Bounds<Pixels>>>>,
     #[cfg(debug_assertions)]
     mode_bounds: Rc<Cell<Option<[Bounds<Pixels>; 2]>>>,
     #[cfg(debug_assertions)]
@@ -103,13 +294,32 @@ pub(super) struct HistoryView {
     conversation_rows: Rc<RefCell<Vec<Vec<Bounds<Pixels>>>>>,
     #[cfg(debug_assertions)]
     builds: Rc<Cell<u64>>,
+    #[cfg(debug_assertions)]
+    toc_mode: Rc<Cell<u8>>,
+    #[cfg(debug_assertions)]
+    toc_panel_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
+    #[cfg(debug_assertions)]
+    toc_reading_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
+    #[cfg(debug_assertions)]
+    toc_items: Rc<RefCell<Vec<Bounds<Pixels>>>>,
+    #[cfg(debug_assertions)]
+    toc_popup_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
+    #[cfg(debug_assertions)]
+    toc_sticky_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
+    #[cfg(debug_assertions)]
+    toc_sticky_visible: Rc<Cell<bool>>,
+    #[cfg(debug_assertions)]
+    toc_active_turn: Rc<Cell<usize>>,
+    #[cfg(debug_assertions)]
+    toc_titles: Rc<RefCell<Vec<String>>>,
 }
 impl HistoryView {
-    pub fn new(owner: WeakEntity<AppView>, app: &AppView) -> Self {
+    pub fn new(owner: WeakEntity<AppView>, app: &AppView, cx: &mut Context<Self>) -> Self {
         let model = Model::capture(app);
         let turns = build_turns(&model);
         let conversation_list = app.assistant.conversation_list.clone();
         conversation_list.reset(turns.len());
+        let toc_focus = (0..turns.len()).map(|_| cx.focus_handle()).collect();
         Self {
             owner,
             model,
@@ -118,6 +328,20 @@ impl HistoryView {
             conversation_list,
             show_conversation: false,
             last_stream_paint: None,
+            available_width: clarora_gpui::assistant::DEFAULT_COLUMN,
+            toc_scroll: ScrollHandle::new(),
+            toc_popup_scroll: ScrollHandle::new(),
+            toc_hover: None,
+            toc_popup_open: false,
+            toc_focus,
+            toc_toggle_focus: cx.focus_handle(),
+            last_toc_reveal: None,
+            pinned_active_turn: None,
+            pinned_tail: false,
+            tail_padding: px(0.),
+            answer_states: BTreeMap::new(),
+            scroll_handler_installed: false,
+            row_bounds: Default::default(),
             #[cfg(debug_assertions)]
             mode_bounds: Default::default(),
             #[cfg(debug_assertions)]
@@ -128,6 +352,110 @@ impl HistoryView {
             conversation_rows: Default::default(),
             #[cfg(debug_assertions)]
             builds: app.assistant.debug_history_builds.clone(),
+            #[cfg(debug_assertions)]
+            toc_mode: Default::default(),
+            #[cfg(debug_assertions)]
+            toc_panel_bounds: Default::default(),
+            #[cfg(debug_assertions)]
+            toc_reading_bounds: Default::default(),
+            #[cfg(debug_assertions)]
+            toc_items: Default::default(),
+            #[cfg(debug_assertions)]
+            toc_popup_bounds: Default::default(),
+            #[cfg(debug_assertions)]
+            toc_sticky_bounds: Default::default(),
+            #[cfg(debug_assertions)]
+            toc_sticky_visible: Default::default(),
+            #[cfg(debug_assertions)]
+            toc_active_turn: Default::default(),
+            #[cfg(debug_assertions)]
+            toc_titles: Default::default(),
+        }
+    }
+    pub fn set_width(&mut self, width: f32, cx: &mut Context<Self>) {
+        let width = width.max(0.);
+        if (self.available_width - width).abs() < 0.5 {
+            return;
+        }
+        self.available_width = width;
+        self.last_toc_reveal = None;
+        self.row_bounds.borrow_mut().clear();
+        cx.notify();
+    }
+    fn ensure_toc_focus(&mut self, cx: &mut Context<Self>) {
+        let len = self.turns.len();
+        while self.toc_focus.len() < len {
+            self.toc_focus.push(cx.focus_handle());
+        }
+        self.toc_focus.truncate(len);
+    }
+    fn active_turn_index(&self) -> usize {
+        let count = self.turns.len();
+        if count == 0 {
+            return 0;
+        }
+        let top = self.conversation_list.logical_scroll_top();
+        if let Some(pinned) = self.pinned_active_turn {
+            let pinned = pinned.min(count - 1);
+            if top.item_ix >= count || top.item_ix == pinned {
+                return pinned;
+            }
+        }
+        if top.item_ix < count {
+            top.item_ix
+        } else {
+            count - 1
+        }
+    }
+    fn answer_state_changed(&mut self, key: AnswerKey, cx: &mut Context<Self>) {
+        if let Some(row) = self.turns.iter().position(|entry| {
+            answer_text_for_turn(&self.model, *entry).map(|(k, _)| k) == Some(key)
+        }) && row < self.conversation_list.item_count()
+        {
+            self.conversation_list.remeasure_items(row..row + 1);
+        }
+        cx.notify();
+    }
+    fn jump_to_turn(&mut self, index: usize, cx: &mut Context<Self>) {
+        if self.turns.is_empty() {
+            return;
+        }
+        let target = index.min(self.turns.len() - 1);
+        self.conversation_list.scroll_to(gpui::ListOffset {
+            item_ix: target,
+            offset_in_item: px(0.),
+        });
+        self.pinned_active_turn = Some(target);
+        self.pinned_tail = target + 1 == self.turns.len();
+        self.toc_popup_open = false;
+        self.toc_hover = None;
+        self.last_toc_reveal = None;
+        cx.notify();
+    }
+    fn conversation_anchor(&self) -> Option<gpui::ListOffset> {
+        let top = self.conversation_list.logical_scroll_top();
+        let count = self.conversation_list.item_count();
+        (top.item_ix < count).then_some(top)
+    }
+    fn reveal_toc(&self, handle: &ScrollHandle, index: usize, count: usize) {
+        const ITEM_HEIGHT: f32 = 40.;
+        let view_height = {
+            let measured = f32::from(handle.bounds().size.height);
+            if measured > 40. { measured } else { 280. }
+        };
+        let current = -f32::from(handle.offset().y);
+        let top = index as f32 * ITEM_HEIGHT;
+        let bottom = top + ITEM_HEIGHT;
+        let mut target = current;
+        if top < current {
+            target = top;
+        } else if bottom > current + view_height {
+            target = bottom - view_height;
+        }
+        let max = (count as f32 * ITEM_HEIGHT - view_height).max(0.);
+        target = target.clamp(0., max);
+        if (target - current).abs() > 0.5 {
+            handle.set_offset(point(px(0.), px(-target)));
         }
     }
     /// Called by the parent before including the child, never while child Render runs.
@@ -157,16 +485,51 @@ impl HistoryView {
         let next = Model::capture(app);
         self.last_stream_paint = next.running.then(Instant::now);
         let next_turns = build_turns(&next);
-        let reset = self.model.chat_id != next.chat_id
-            || self.model.context != next.context
-            || (next.request.is_some() && self.model.request != next.request);
+        let session_changed =
+            self.model.chat_id != next.chat_id || self.model.context != next.context;
+        let new_request =
+            !session_changed && next.request.is_some() && self.model.request != next.request;
         let old_len = self.turns.len();
         let new_len = next_turns.len();
-        if reset {
+        if session_changed {
             self.show_conversation = false;
             self.scroll.set_offset(Point::default());
             self.conversation_list.reset(new_len);
+            self.toc_scroll.set_offset(Point::default());
+            self.toc_popup_scroll.set_offset(Point::default());
+            self.toc_hover = None;
+            self.toc_popup_open = false;
+            self.last_toc_reveal = None;
+            self.pinned_active_turn = None;
+            self.pinned_tail = false;
+            self.tail_padding = px(0.);
+            self.answer_states.clear();
+            self.row_bounds.borrow_mut().clear();
+        } else if new_request {
+            self.pinned_active_turn = None;
+            self.pinned_tail = false;
+            // Same-session new turn: only the single-turn reading view resets
+            // to its answer start. The full conversation keeps its logical
+            // position (None = GPUI bottom-tail follow; Some = reading anchor).
+            if !self.show_conversation {
+                self.scroll.set_offset(Point::default());
+            }
+            if old_len != new_len {
+                let anchor = self.conversation_anchor();
+                let common = self
+                    .turns
+                    .iter()
+                    .zip(next_turns.iter())
+                    .take_while(|(a, b)| a == b)
+                    .count();
+                self.conversation_list
+                    .splice(common..old_len, new_len.saturating_sub(common));
+                if let Some(anchor) = anchor {
+                    self.conversation_list.scroll_to(anchor);
+                }
+            }
         } else if old_len != new_len {
+            let anchor = self.conversation_anchor();
             let common = self
                 .turns
                 .iter()
@@ -175,6 +538,9 @@ impl HistoryView {
                 .count();
             self.conversation_list
                 .splice(common..old_len, new_len.saturating_sub(common));
+            if let Some(anchor) = anchor {
+                self.conversation_list.scroll_to(anchor);
+            }
         } else if new_len > 0
             && (self.model.output != next.output
                 || self.model.reasoning != next.reasoning
@@ -186,7 +552,7 @@ impl HistoryView {
         {
             // Only re-measure the affected turn(s) instead of resetting scroll to the top.
             if self.model.expanded_turn != next.expanded_turn {
-                let top = self.conversation_list.logical_scroll_top();
+                let anchor = self.conversation_anchor();
                 let mut touched = false;
                 for target in [self.model.expanded_turn, next.expanded_turn]
                     .into_iter()
@@ -199,15 +565,25 @@ impl HistoryView {
                         touched = true;
                     }
                 }
-                if touched {
-                    self.conversation_list.scroll_to(top);
+                if touched && let Some(anchor) = anchor {
+                    self.conversation_list.scroll_to(anchor);
                 }
             } else {
+                let anchor = self.conversation_anchor();
                 self.conversation_list.splice((new_len - 1)..new_len, 1);
+                if let Some(anchor) = anchor {
+                    self.conversation_list.scroll_to(anchor);
+                }
             }
         }
         self.model = next;
         self.turns = next_turns;
+        sync_cached_answer_states(&mut self.answer_states, &self.model, &self.turns, cx);
+        self.ensure_toc_focus(cx);
+        if self.turns.len() < 2 {
+            self.toc_popup_open = false;
+            self.toc_hover = None;
+        }
         cx.notify();
     }
     #[cfg(debug_assertions)]
@@ -228,6 +604,46 @@ impl HistoryView {
     #[cfg(debug_assertions)]
     pub(super) fn conversation_row_bounds(&self) -> Vec<Vec<Bounds<Pixels>>> {
         self.conversation_rows.borrow().clone()
+    }
+    #[cfg(debug_assertions)]
+    pub(super) fn toc_mode(&self) -> u8 {
+        self.toc_mode.get()
+    }
+    #[cfg(debug_assertions)]
+    pub(super) fn toc_titles(&self) -> Vec<String> {
+        self.toc_titles.borrow().clone()
+    }
+    #[cfg(debug_assertions)]
+    pub(super) fn toc_panel_bounds(&self) -> Option<Bounds<Pixels>> {
+        self.toc_panel_bounds.get()
+    }
+    #[cfg(debug_assertions)]
+    pub(super) fn toc_reading_bounds(&self) -> Option<Bounds<Pixels>> {
+        self.toc_reading_bounds.get()
+    }
+    #[cfg(debug_assertions)]
+    pub(super) fn toc_item_bounds(&self) -> Vec<Bounds<Pixels>> {
+        self.toc_items.borrow().clone()
+    }
+    #[cfg(debug_assertions)]
+    pub(super) fn toc_popup_bounds(&self) -> Option<Bounds<Pixels>> {
+        self.toc_popup_bounds.get()
+    }
+    #[cfg(debug_assertions)]
+    pub(super) fn toc_sticky_bounds(&self) -> Option<Bounds<Pixels>> {
+        self.toc_sticky_bounds.get()
+    }
+    #[cfg(debug_assertions)]
+    pub(super) fn toc_sticky_visible(&self) -> bool {
+        self.toc_sticky_visible.get()
+    }
+    #[cfg(debug_assertions)]
+    pub(super) fn toc_active_turn(&self) -> usize {
+        self.toc_active_turn.get()
+    }
+    #[cfg(debug_assertions)]
+    pub(super) fn toc_popup_open(&self) -> bool {
+        self.toc_popup_open
     }
     fn button(
         &self,
@@ -307,11 +723,30 @@ pub(super) fn answer_table_style() -> StyleRefinement {
 }
 
 pub(super) fn render_answer_markdown(id: &str, answer: &str, ui_lang: UiLang) -> AnyElement {
+    let markdown = TextView::markdown(SharedString::from(id.to_string()), answer.to_string());
+    answer_markdown_surface(id, answer, ui_lang, markdown)
+}
+
+fn render_cached_answer_markdown(
+    id: &str,
+    answer: &str,
+    ui_lang: UiLang,
+    state: &Entity<TextViewState>,
+) -> AnyElement {
+    answer_markdown_surface(id, answer, ui_lang, TextView::new(state))
+}
+
+fn answer_markdown_surface(
+    id: &str,
+    answer: &str,
+    ui_lang: UiLang,
+    markdown: TextView,
+) -> AnyElement {
     // gpui-kit 1.0 (gpui-base 1.0) natively supports drag-selection across
     // Markdown table cells, rows, and surrounding blocks inside TextView.
     // Enable horizontal scroll on tables so wide tables in the narrow
     // assistant sidebar remain readable and selectable without clipping.
-    let markdown = TextView::markdown(SharedString::from(id.to_string()), answer.to_string())
+    let markdown = markdown
         .style(gpui_component::text::TextViewStyle::default().table(answer_table_style()))
         .w_full()
         .min_w_0()
@@ -356,6 +791,7 @@ struct Turn<'a> {
     index: usize,
     turn_number: usize,
     answer_index: Option<usize>,
+    answer_key: Option<AnswerKey>,
     question: Option<&'a str>,
     references: Vec<Reference>,
     answer: Option<&'a str>,
@@ -639,7 +1075,7 @@ impl HistoryView {
         let visible_answer = turn.answer.filter(|s| !s.is_empty());
         let mut actions: Option<AnyElement> = None;
         if let Some(answer) = visible_answer {
-            let answer_element = self.answer_view(turn.index, answer);
+            let answer_element = self.answer_view(turn.index, turn.answer_key, answer);
             #[cfg(debug_assertions)]
             let answer_element = {
                 let bounds = self.answer_bounds.clone();
@@ -696,14 +1132,6 @@ impl HistoryView {
             }
         }
         if conversation {
-            let end_label: SharedString = if turn.complete {
-                match self.model.ui_lang {
-                    UiLang::Zh => format!("第 {} 轮结束", turn.turn_number).into(),
-                    UiLang::Es => format!("Fin del turno {}", turn.turn_number).into(),
-                }
-            } else {
-                format!("● {}", turn.status).into()
-            };
             let failed = turn.status == "未完成";
             let mut footer = div()
                 .w_full()
@@ -716,14 +1144,17 @@ impl HistoryView {
                 .flex()
                 .flex_wrap()
                 .items_center()
-                .justify_between()
-                .gap_2()
-                .child(
+                .when(turn.complete, |footer| footer.justify_end())
+                .when(!turn.complete, |footer| footer.justify_between())
+                .gap_2();
+            if !turn.complete {
+                footer = footer.child(
                     div()
                         .text_xs()
                         .text_color(if failed { danger } else { muted_foreground })
-                        .child(end_label),
+                        .child(format!("● {}", turn.status)),
                 );
+            }
             if let Some(actions) = actions {
                 footer = footer.child(actions);
             }
@@ -743,73 +1174,15 @@ impl HistoryView {
         }
         card
     }
-    fn answer_view(&self, index: usize, answer: &str) -> AnyElement {
-        render_answer_markdown(
-            &format!("assistant-answer-{index}"),
-            answer,
-            self.model.ui_lang,
-        )
-    }
-    fn turn_divider(
-        &self,
-        turn_number: usize,
-        current: bool,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let label: SharedString = match self.model.ui_lang {
-            UiLang::Zh => {
-                if current {
-                    format!("第 {} 轮 · 当前", turn_number).into()
-                } else {
-                    format!("第 {} 轮", turn_number).into()
-                }
+    fn answer_view(&self, index: usize, key: Option<AnswerKey>, answer: &str) -> AnyElement {
+        let id = format!("assistant-answer-{index}");
+        match key.and_then(|key| self.answer_states.get(&key)) {
+            Some(cached) => {
+                render_cached_answer_markdown(&id, answer, self.model.ui_lang, &cached.state)
             }
-            UiLang::Es => {
-                if current {
-                    format!("Turno {} · actual", turn_number).into()
-                } else {
-                    format!("Turno {}", turn_number).into()
-                }
-            }
-        };
-        let line = if current {
-            cx.theme().primary.opacity(0.3)
-        } else {
-            cx.theme().border
-        };
-        div()
-            .w_full()
-            .flex()
-            .items_center()
-            .gap_2()
-            .pt_1()
-            .pb_3()
-            .child(div().flex_1().h(px(1.)).bg(line))
-            .child(
-                div()
-                    .px_2p5()
-                    .py_0p5()
-                    .rounded_full()
-                    .bg(cx.theme().background)
-                    .border_1()
-                    .border_color(if current {
-                        cx.theme().primary.opacity(0.55)
-                    } else {
-                        cx.theme().border
-                    })
-                    .text_xs()
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(if current {
-                        cx.theme().primary
-                    } else {
-                        cx.theme().muted_foreground
-                    })
-                    .child(label),
-            )
-            .child(div().flex_1().h(px(1.)).bg(line))
-            .into_any_element()
+            None => render_answer_markdown(&id, answer, self.model.ui_lang),
+        }
     }
-
     fn view_button(&self, conversation: bool, cx: &mut Context<Self>) -> Button {
         let active = self.show_conversation == conversation;
         let owner = self.owner.clone();
@@ -833,20 +1206,346 @@ impl HistoryView {
                     app.assistant.expanded_turn = None;
                 }
                 let _ = history.update(cx, |this, cx| {
+                    let was_conversation = this.show_conversation;
                     this.show_conversation = conversation;
                     this.sync(app, cx);
-                    if this.show_conversation {
-                        this.conversation_list.reset(this.turns.len());
-                    } else {
+                    if !this.show_conversation {
                         this.scroll.set_offset(Point::default());
+                    } else if !was_conversation {
+                        this.last_toc_reveal = None;
                     }
                     cx.notify();
                 });
             });
         })
     }
-    fn render_turn_entry(
+
+    fn toc_item(
         &self,
+        index: usize,
+        entry: &TocEntry,
+        active: bool,
+        mode: TocMode,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let generating = entry.generating;
+        let failed = entry.failed;
+        let ui_lang = self.model.ui_lang;
+        let primary = cx.theme().primary;
+        let foreground = cx.theme().foreground;
+        let muted_foreground = cx.theme().muted_foreground;
+        let accent = cx.theme().accent;
+        let border = cx.theme().border;
+        let focus = self.toc_focus.get(index).cloned();
+        let focused = focus
+            .as_ref()
+            .is_some_and(|handle| handle.is_focused(window));
+        let hovered = self.toc_hover == Some(index) || focused;
+        let entity = cx.entity().downgrade();
+        let hover_entity = entity.clone();
+        let click = cx.listener(move |this, _: &ClickEvent, _window, cx| {
+            this.jump_to_turn(index, cx);
+        });
+        let key = cx.listener(move |this, event: &KeyDownEvent, _window, cx| {
+            match event.keystroke.key.as_str() {
+                "enter" | "space" => {
+                    this.jump_to_turn(index, cx);
+                    cx.stop_propagation();
+                }
+                "escape" if this.toc_popup_open => {
+                    this.toc_popup_open = false;
+                    cx.notify();
+                    cx.stop_propagation();
+                }
+                _ => {}
+            }
+        });
+        let hover = move |is_hovered: &bool, _window: &mut Window, cx: &mut App| {
+            let _ = hover_entity.update(cx, |this, cx| {
+                let next = if *is_hovered {
+                    Some(index)
+                } else if this.toc_hover == Some(index) {
+                    None
+                } else {
+                    this.toc_hover
+                };
+                if this.toc_hover != next {
+                    this.toc_hover = next;
+                    cx.notify();
+                }
+            });
+        };
+        let mut item = div()
+            .id(("assistant-toc-item", index))
+            .relative()
+            .w_full()
+            .h(px(40.))
+            .flex()
+            .cursor_pointer()
+            .bg(if active {
+                primary.opacity(0.14)
+            } else if hovered {
+                accent
+            } else {
+                transparent_black()
+            })
+            .when(active, |item| item.border_l_2().border_color(primary))
+            .on_hover(hover)
+            .on_click(click)
+            .on_key_down(key);
+        if let Some(focus) = focus {
+            item = item
+                .track_focus(&focus)
+                .tab_index(0)
+                .tab_stop(true)
+                .focus(|style| style.bg(primary.opacity(0.1)));
+        }
+        match mode {
+            TocMode::Rail => {
+                item = item
+                    .flex_col()
+                    .items_center()
+                    .justify_center()
+                    .gap_0p5()
+                    .child(
+                        div()
+                            .text_xs()
+                            .font_weight(if active {
+                                FontWeight::BOLD
+                            } else {
+                                FontWeight::MEDIUM
+                            })
+                            .text_color(if active { primary } else { muted_foreground })
+                            .child(format!("{}", index + 1)),
+                    )
+                    .when(failed, |item| {
+                        item.child(div().size(px(5.)).rounded_full().bg(cx.theme().danger))
+                    })
+                    .when(generating && !failed, |item| {
+                        item.child(div().size(px(5.)).rounded_full().bg(primary))
+                    });
+            }
+            _ => {
+                item = item
+                    .items_center()
+                    .gap_2()
+                    .px_2p5()
+                    .child(
+                        div()
+                            .flex_none()
+                            .w(px(20.))
+                            .text_xs()
+                            .text_center()
+                            .font_weight(if active {
+                                FontWeight::BOLD
+                            } else {
+                                FontWeight::MEDIUM
+                            })
+                            .text_color(if active { primary } else { muted_foreground })
+                            .child(format!("{}", index + 1)),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .text_xs()
+                            .font_weight(if active {
+                                FontWeight::SEMIBOLD
+                            } else {
+                                FontWeight::NORMAL
+                            })
+                            .text_color(foreground)
+                            .truncate()
+                            .child(entry.title.clone()),
+                    )
+                    .when(failed, |item| {
+                        item.child(
+                            div()
+                                .flex_none()
+                                .text_xs()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(cx.theme().danger)
+                                .child(match ui_lang {
+                                    UiLang::Zh => "未完成",
+                                    UiLang::Es => "Sin completar",
+                                }),
+                        )
+                    })
+                    .when(generating && !failed, |item| {
+                        item.child(div().flex_none().size(px(6.)).rounded_full().bg(primary))
+                    });
+            }
+        }
+        let _ = border;
+        item.into_any_element()
+    }
+
+    fn toc_panel(
+        &self,
+        mode: TocMode,
+        entries: &[TocEntry],
+        current: usize,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let ui_lang = self.model.ui_lang;
+        let background = cx.theme().background;
+        let border = cx.theme().border;
+        let muted_foreground = cx.theme().muted_foreground;
+        let width = if mode == TocMode::Wide { 172. } else { 48. };
+        let mut inner = div().flex().flex_col().w_full();
+        #[cfg(debug_assertions)]
+        {
+            let items = self.toc_items.clone();
+            inner = inner.on_children_prepainted(move |children, _, _| {
+                *items.borrow_mut() = children;
+            });
+        }
+        for (index, entry) in entries.iter().enumerate() {
+            inner = inner.child(self.toc_item(index, entry, index == current, mode, window, cx));
+        }
+        let scroll = div()
+            .id("assistant-toc-scroll")
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_h_0()
+            .w_full()
+            .overflow_y_scroll()
+            .track_scroll(&self.toc_scroll)
+            .on_scroll(|_, _, cx| cx.stop_propagation())
+            .child(inner);
+        let mut panel = div()
+            .w(px(width))
+            .h_full()
+            .flex_shrink_0()
+            .flex()
+            .flex_col()
+            .bg(background)
+            .border_r_1()
+            .border_color(border);
+        if mode == TocMode::Wide {
+            panel = panel.child(
+                div()
+                    .flex_shrink_0()
+                    .px_3()
+                    .py_2()
+                    .text_xs()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(muted_foreground)
+                    .child(match ui_lang {
+                        UiLang::Zh => "问题目录",
+                        UiLang::Es => "Preguntas",
+                    }),
+            );
+        } else {
+            panel = panel.pt_2();
+        }
+        panel.child(scroll).into_any_element()
+    }
+
+    fn toc_popup(
+        &self,
+        entries: &[TocEntry],
+        current: usize,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let ui_lang = self.model.ui_lang;
+        let background = cx.theme().background;
+        let border = cx.theme().border;
+        let muted_foreground = cx.theme().muted_foreground;
+        let mut inner = div().flex().flex_col().w_full();
+        #[cfg(debug_assertions)]
+        {
+            let items = self.toc_items.clone();
+            inner = inner.on_children_prepainted(move |children, _, _| {
+                *items.borrow_mut() = children;
+            });
+        }
+        for (index, entry) in entries.iter().enumerate() {
+            inner = inner.child(self.toc_item(
+                index,
+                entry,
+                index == current,
+                TocMode::Popup,
+                window,
+                cx,
+            ));
+        }
+        let scroll = div()
+            .id("assistant-toc-popup-scroll")
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_h_0()
+            .w_full()
+            .overflow_y_scroll()
+            .track_scroll(&self.toc_popup_scroll)
+            .on_scroll(|_, _, cx| cx.stop_propagation())
+            .child(inner);
+        div()
+            .id("assistant-toc-popup")
+            .absolute()
+            .top(px(8.))
+            .bottom(px(8.))
+            .right(px(8.))
+            .w(relative(0.94))
+            .max_w(px(260.))
+            .max_h(px(340.))
+            .min_h_0()
+            .flex()
+            .flex_col()
+            .overflow_hidden()
+            .rounded_lg()
+            .bg(background)
+            .border_1()
+            .border_color(border)
+            .shadow_lg()
+            .child(
+                div()
+                    .flex_shrink_0()
+                    .px_3()
+                    .py_2()
+                    .text_xs()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(muted_foreground)
+                    .child(match ui_lang {
+                        UiLang::Zh => "问题目录",
+                        UiLang::Es => "Preguntas",
+                    }),
+            )
+            .child(scroll)
+            .into_any_element()
+    }
+
+    fn pending_status_text(&self) -> SharedString {
+        if !self.model.error.is_empty() {
+            match self.model.ui_lang {
+                UiLang::Zh => "● 未完成".into(),
+                UiLang::Es => "● Sin completar".into(),
+            }
+        } else if self.model.output.is_empty() {
+            match self.model.ui_lang {
+                UiLang::Zh => "● 等待回复".into(),
+                UiLang::Es => "● Esperando".into(),
+            }
+        } else if self.model.running {
+            match self.model.ui_lang {
+                UiLang::Zh => "● 正在回答…".into(),
+                UiLang::Es => "● Respondiendo…".into(),
+            }
+        } else {
+            match self.model.ui_lang {
+                UiLang::Zh => "● 正在保存…".into(),
+                UiLang::Es => "● Guardando…".into(),
+            }
+        }
+    }
+
+    fn render_turn_entry(
+        &mut self,
         entry: TurnEntry,
         turn_number: usize,
         latest: usize,
@@ -876,15 +1575,24 @@ impl HistoryView {
                         ..Default::default()
                     });
                 }
+                let answer_index = if paired {
+                    Some(index + 1)
+                } else {
+                    (!user).then_some(index)
+                };
+                let answer_key = answer_index.map(AnswerKey::Message);
+                if let (Some(key), Some(text)) =
+                    (answer_key, answer.and_then(|m| m["content"].as_str()))
+                    && !text.is_empty()
+                {
+                    let _ = cached_answer_state(&mut self.answer_states, key, text, true, cx);
+                }
                 self.turn(
                     Turn {
                         index,
                         turn_number,
-                        answer_index: if paired {
-                            Some(index + 1)
-                        } else {
-                            (!user).then_some(index)
-                        },
+                        answer_index,
+                        answer_key,
                         question: user.then(|| message["content"].as_str().unwrap_or_default()),
                         references,
                         answer: answer.and_then(|m| m["content"].as_str()),
@@ -915,11 +1623,22 @@ impl HistoryView {
                 } else {
                     (self.model.output.as_str(), "正在保存…")
                 };
+                let answer_key = Some(AnswerKey::Pending);
+                if !answer.is_empty() {
+                    let _ = cached_answer_state(
+                        &mut self.answer_states,
+                        AnswerKey::Pending,
+                        answer,
+                        true,
+                        cx,
+                    );
+                }
                 self.turn(
                     Turn {
                         index: end,
                         turn_number,
                         answer_index: None,
+                        answer_key,
                         question: Some(question),
                         references: references.clone(),
                         answer: Some(answer),
@@ -945,6 +1664,32 @@ impl Render for HistoryView {
             self.answer_bounds.set(None);
             self.answer_bounds_by_turn.borrow_mut().clear();
             self.conversation_rows.borrow_mut().clear();
+            self.toc_panel_bounds.set(None);
+            self.toc_reading_bounds.set(None);
+            self.toc_items.borrow_mut().clear();
+            self.toc_popup_bounds.set(None);
+            self.toc_sticky_bounds.set(None);
+            self.toc_sticky_visible.set(false);
+            self.toc_mode.set(0);
+        }
+        self.ensure_toc_focus(cx);
+        if !self.scroll_handler_installed {
+            self.scroll_handler_installed = true;
+            let entity = cx.entity().downgrade();
+            self.conversation_list
+                .set_scroll_handler(move |event, _window, cx| {
+                    let _ = entity.update(cx, |this, cx| {
+                        let mut changed = this.pinned_active_turn.take().is_some();
+                        if !event.is_scrolled && this.pinned_tail {
+                            this.pinned_tail = false;
+                            this.tail_padding = px(0.);
+                            changed = true;
+                        }
+                        if changed {
+                            cx.notify();
+                        }
+                    });
+                });
         }
         let messages = &self.model.history;
         let end = messages.len();
@@ -959,12 +1704,132 @@ impl Render for HistoryView {
             end.saturating_sub(1)
         };
         let empty = end == 0 && self.model.pending.is_none();
+        let ui_lang = self.model.ui_lang;
+        let pending_failed =
+            !self.model.error.is_empty() && matches!(self.turns.last(), Some(TurnEntry::Pending));
+        let toc_entries: Vec<TocEntry> = self
+            .turns
+            .iter()
+            .enumerate()
+            .map(|(index, entry)| match entry {
+                TurnEntry::Message {
+                    index: message_index,
+                    ..
+                } => {
+                    let message = &self.model.history[*message_index];
+                    let user = message["role"] == "user";
+                    if user {
+                        let (title, _, _) =
+                            question_title(message["content"].as_str(), index + 1, ui_lang);
+                        TocEntry {
+                            title,
+                            has_question: true,
+                            generating: false,
+                            failed: false,
+                        }
+                    } else {
+                        let (title, _, _) = question_title(None, index + 1, ui_lang);
+                        TocEntry {
+                            title,
+                            has_question: false,
+                            generating: false,
+                            failed: false,
+                        }
+                    }
+                }
+                TurnEntry::Pending => {
+                    let (title, _, _) = question_title(
+                        self.model
+                            .pending
+                            .as_ref()
+                            .map(|(question, _)| question.as_str()),
+                        index + 1,
+                        ui_lang,
+                    );
+                    TocEntry {
+                        title,
+                        has_question: true,
+                        generating: !pending_failed,
+                        failed: pending_failed,
+                    }
+                }
+            })
+            .collect();
+        #[cfg(debug_assertions)]
+        {
+            *self.toc_titles.borrow_mut() = toc_entries
+                .iter()
+                .map(|entry| entry.title.clone())
+                .collect();
+        }
+        let toc_mode = if !empty && self.show_conversation && self.turns.len() >= 2 {
+            TocMode::from_width(self.available_width)
+        } else {
+            TocMode::None
+        };
+        #[cfg(debug_assertions)]
+        self.toc_mode.set(toc_mode.code());
+        let active_turn = self.active_turn_index();
+        #[cfg(debug_assertions)]
+        self.toc_active_turn.set(active_turn);
+        if self.turns.len() < 2 && self.toc_popup_open {
+            self.toc_popup_open = false;
+        }
+        let reveal_key = (toc_mode.code(), active_turn, self.toc_popup_open);
+        if self.last_toc_reveal != Some(reveal_key) {
+            match toc_mode {
+                TocMode::Wide | TocMode::Rail => {
+                    self.reveal_toc(&self.toc_scroll, active_turn, self.turns.len());
+                    self.last_toc_reveal = Some(reveal_key);
+                }
+                TocMode::Popup if self.toc_popup_open => {
+                    self.reveal_toc(&self.toc_popup_scroll, active_turn, self.turns.len());
+                    self.last_toc_reveal = Some(reveal_key);
+                }
+                _ => {}
+            }
+        }
         let body: AnyElement = if !empty && self.show_conversation {
             // Virtualized list: only visible turns are laid out, Markdown-shaped,
             // and painted during scrolling, eliminating lag in long conversations.
             let list_state = self.conversation_list.clone();
             let scrollbar_state = self.conversation_list.clone();
-            div()
+            let pin_last = self.pinned_tail && !self.turns.is_empty();
+            let tail_padding = if pin_last {
+                let viewport = self.conversation_list.viewport_bounds().size.height;
+                let last_row = self.turns.len().saturating_sub(1);
+                let rem = window.rem_size();
+                let last_height = self
+                    .conversation_list
+                    .bounds_for_item(last_row)
+                    .map(|bounds| bounds.size.height)
+                    .or_else(|| {
+                        self.row_bounds.borrow().get(&last_row).map(|card| {
+                            card.size.height
+                                + rems(1.25).to_pixels(rem)
+                                + if last_row == 0 {
+                                    rems(0.75).to_pixels(rem)
+                                } else {
+                                    px(0.)
+                                }
+                        })
+                    });
+                match last_height {
+                    Some(last_height) if viewport > px(0.) && last_height > px(0.) => {
+                        let needed = (viewport - last_height).max(px(0.));
+                        if needed > px(0.) {
+                            needed + px(1.)
+                        } else {
+                            px(0.)
+                        }
+                    }
+                    _ => self.tail_padding,
+                }
+            } else {
+                px(0.)
+            };
+            self.tail_padding = tail_padding;
+            let list_container = div()
                 .id("assistant-history")
                 .relative()
                 .flex_1()
@@ -981,46 +1846,276 @@ impl Render for HistoryView {
                                 return div().into_any_element();
                             };
                             let turn_number = row_idx + 1;
-                            let current = match entry {
-                                TurnEntry::Message { index, .. } => index == latest,
-                                TurnEntry::Pending => true,
-                            };
-                            let mut row = div()
+                            let row = div()
                                 .w_full()
                                 .min_w_0()
                                 .px_3()
                                 .when(row_idx == 0, |v| v.pt_3())
-                                .pb_4();
-                            if row_idx > 0 {
-                                row = row.child(this.turn_divider(turn_number, current, cx));
-                            }
-                            let row = row.child(this.render_turn_entry(
-                                entry,
-                                turn_number,
-                                latest,
-                                true,
-                                window,
-                                cx,
-                            ));
+                                .pb_5()
+                                .child(this.render_turn_entry(
+                                    entry,
+                                    turn_number,
+                                    latest,
+                                    true,
+                                    window,
+                                    cx,
+                                ));
+                            let row_bounds = this.row_bounds.clone();
+                            let history_handle = cx.entity().downgrade();
                             #[cfg(debug_assertions)]
-                            let row = {
-                                let rows = this.conversation_rows.clone();
-                                row.on_children_prepainted(move |children, _, _| {
-                                    let mut rows = rows.borrow_mut();
+                            let conversation_rows = this.conversation_rows.clone();
+                            let row = row.on_children_prepainted(move |children, _, cx| {
+                                let mut changed = false;
+                                if let Some(card) = children.last().copied() {
+                                    let mut bounds = row_bounds.borrow_mut();
+                                    if bounds.get(&row_idx).copied() != Some(card) {
+                                        bounds.insert(row_idx, card);
+                                        changed = true;
+                                    }
+                                }
+                                #[cfg(debug_assertions)]
+                                {
+                                    let mut rows = conversation_rows.borrow_mut();
                                     if rows.len() <= row_idx {
                                         rows.resize(row_idx + 1, Vec::new());
                                     }
                                     rows[row_idx] = children;
-                                })
-                            };
+                                }
+                                if changed {
+                                    let _ = history_handle.update(cx, |_, cx| cx.notify());
+                                }
+                            });
                             row.into_any_element()
                         }),
                     )
                     .size_full()
-                    .pr_2(),
+                    .pr_2()
+                    .when(tail_padding > px(0.), |list| list.pb(tail_padding)),
                 )
-                .child(Scrollbar::vertical(&scrollbar_state).mode(ScrollbarMode::Hover))
-                .into_any_element()
+                .child(Scrollbar::vertical(&scrollbar_state).mode(ScrollbarMode::Hover));
+
+            let sticky_visible = if let Some(entry) = toc_entries.get(active_turn) {
+                let row = self
+                    .conversation_list
+                    .bounds_for_item(active_turn)
+                    .or_else(|| self.row_bounds.borrow().get(&active_turn).copied());
+                let viewport_bounds = self.conversation_list.viewport_bounds();
+                row.is_some_and(|row| {
+                    viewport_bounds.size.height > px(0.)
+                        && row.top()
+                            < viewport_bounds.top()
+                                - if entry.has_question { px(44.) } else { px(1.) }
+                })
+            } else {
+                false
+            };
+            #[cfg(debug_assertions)]
+            self.toc_sticky_visible.set(sticky_visible);
+            let sticky = sticky_visible.then(|| {
+                let entry = &toc_entries[active_turn];
+                let generating = entry.generating;
+                let failed = entry.failed;
+                let mut bar = div()
+                    .w_full()
+                    .h(px(40.))
+                    .px_3()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .bg(cx.theme().background)
+                    .border_b_1()
+                    .border_color(cx.theme().border)
+                    .child(
+                        div()
+                            .flex_none()
+                            .px_2()
+                            .py_0p5()
+                            .rounded_md()
+                            .text_xs()
+                            .font_weight(FontWeight::BOLD)
+                            .bg(cx.theme().foreground.opacity(0.08))
+                            .text_color(cx.theme().foreground)
+                            .child(match ui_lang {
+                                UiLang::Zh => format!("问 {}", active_turn + 1),
+                                UiLang::Es => format!("P {}", active_turn + 1),
+                            }),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .text_sm()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(cx.theme().foreground)
+                            .truncate()
+                            .child(entry.title.clone()),
+                    );
+                if generating || failed {
+                    bar = bar.child(
+                        div()
+                            .flex_shrink_0()
+                            .px_2()
+                            .py_0p5()
+                            .rounded_full()
+                            .bg(if failed {
+                                cx.theme().danger.opacity(0.14)
+                            } else {
+                                cx.theme().primary.opacity(0.16)
+                            })
+                            .text_xs()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(if failed {
+                                cx.theme().danger
+                            } else {
+                                cx.theme().primary
+                            })
+                            .child(self.pending_status_text()),
+                    );
+                }
+                div()
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .right(px(8.))
+                    .on_children_prepainted({
+                        #[cfg(debug_assertions)]
+                        let bounds = self.toc_sticky_bounds.clone();
+                        move |children, _, _| {
+                            #[cfg(debug_assertions)]
+                            bounds.set(children.first().copied());
+                        }
+                    })
+                    .child(bar)
+                    .into_any_element()
+            });
+            let popup = (toc_mode == TocMode::Popup && self.toc_popup_open).then(|| {
+                let popup = self.toc_popup(&toc_entries, active_turn, window, cx);
+                #[cfg(debug_assertions)]
+                {
+                    let bounds = self.toc_popup_bounds.clone();
+                    div()
+                        .absolute()
+                        .top_0()
+                        .left_0()
+                        .size_full()
+                        .on_children_prepainted(move |children, _, _| {
+                            bounds.set(children.last().copied());
+                        })
+                        .child(popup)
+                        .into_any_element()
+                }
+                #[cfg(not(debug_assertions))]
+                popup
+            });
+            let reading = div()
+                .relative()
+                .flex()
+                .flex_col()
+                .flex_1()
+                .min_w_0()
+                .min_h_0()
+                .child(list_container)
+                .when_some(sticky, |reading, sticky| reading.child(sticky))
+                .when_some(popup, |reading, popup| reading.child(popup));
+            let mut conversation = div()
+                .relative()
+                .flex()
+                .flex_row()
+                .flex_1()
+                .w_full()
+                .min_w_0()
+                .min_h_0()
+                .bg(design::canvas(cx));
+            if matches!(toc_mode, TocMode::Wide | TocMode::Rail) {
+                let panel = self.toc_panel(toc_mode, &toc_entries, active_turn, window, cx);
+                #[cfg(debug_assertions)]
+                let panel = {
+                    let bounds = self.toc_panel_bounds.clone();
+                    div()
+                        .flex_shrink_0()
+                        .h_full()
+                        .on_children_prepainted(move |children, _, _| {
+                            bounds.set(children.first().copied());
+                        })
+                        .child(panel)
+                        .into_any_element()
+                };
+                conversation = conversation.child(panel);
+            }
+            conversation = conversation.child(reading);
+            #[cfg(debug_assertions)]
+            let conversation = {
+                let panel = self.toc_panel_bounds.clone();
+                let reading = self.toc_reading_bounds.clone();
+                conversation.on_children_prepainted(move |children, _, _| {
+                    let has_panel = matches!(toc_mode, TocMode::Wide | TocMode::Rail);
+                    panel.set(if has_panel {
+                        children.first().copied()
+                    } else {
+                        None
+                    });
+                    reading.set(children.get(usize::from(has_panel)).copied());
+                })
+            };
+            let mut container = conversation;
+            if toc_mode == TocMode::Rail {
+                let focused = self
+                    .toc_focus
+                    .iter()
+                    .position(|handle| handle.is_focused(window));
+                if let Some(reveal) = self.toc_hover.or(focused)
+                    && let Some(entry) = toc_entries.get(reveal)
+                {
+                    let generating = entry.generating;
+                    let failed = entry.failed;
+                    let mut card = div()
+                        .absolute()
+                        .left(px(52.))
+                        .top(px(8.))
+                        .w(px(240.))
+                        .px_3()
+                        .py_2()
+                        .rounded_lg()
+                        .bg(cx.theme().background)
+                        .border_1()
+                        .border_color(cx.theme().border)
+                        .shadow_md()
+                        .flex()
+                        .flex_col()
+                        .gap_1()
+                        .child(
+                            div()
+                                .text_xs()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(cx.theme().muted_foreground)
+                                .child(match ui_lang {
+                                    UiLang::Zh => format!("问 {}", reveal + 1),
+                                    UiLang::Es => format!("P {}", reveal + 1),
+                                }),
+                        )
+                        .child(
+                            div()
+                                .text_sm()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(cx.theme().foreground)
+                                .child(entry.title.clone()),
+                        );
+                    if generating || failed {
+                        card = card.child(
+                            div()
+                                .text_xs()
+                                .text_color(if failed {
+                                    cx.theme().danger
+                                } else {
+                                    cx.theme().primary
+                                })
+                                .child(self.pending_status_text()),
+                        );
+                    }
+                    container = container.child(card.into_any_element());
+                }
+            }
+            container.into_any_element()
         } else {
             let mut history = div()
                 .id("assistant-history")
@@ -1053,10 +2148,26 @@ impl Render for HistoryView {
             history.into_any_element()
         };
         let total_turns = self.turns.len().max(1);
+        let popup_mode = !empty
+            && self.show_conversation
+            && self.turns.len() >= 2
+            && self.available_width < TOC_RAIL_MIN;
         let view_summary: SharedString = if self.show_conversation {
             match self.model.ui_lang {
-                UiLang::Zh => format!("共 {} 轮", total_turns).into(),
-                UiLang::Es => format!("{} turnos", total_turns).into(),
+                UiLang::Zh => {
+                    if popup_mode {
+                        format!("共 {} 轮 ▾", total_turns).into()
+                    } else {
+                        format!("共 {} 轮", total_turns).into()
+                    }
+                }
+                UiLang::Es => {
+                    if popup_mode {
+                        format!("{} turnos ▾", total_turns).into()
+                    } else {
+                        format!("{} turnos", total_turns).into()
+                    }
+                }
             }
         } else {
             match self.model.ui_lang {
@@ -1064,6 +2175,49 @@ impl Render for HistoryView {
                 UiLang::Es => format!("Turno {} / {}", total_turns, total_turns).into(),
             }
         };
+        let mut summary = div()
+            .id("assistant-toc-summary")
+            .flex_shrink_0()
+            .text_xs()
+            .text_color(cx.theme().muted_foreground)
+            .child(view_summary);
+        if popup_mode {
+            let toggle_focus = self.toc_toggle_focus.clone();
+            let click_focus = toggle_focus.clone();
+            summary = summary
+                .cursor_pointer()
+                .rounded_md()
+                .px_2()
+                .py_1()
+                .track_focus(&toggle_focus)
+                .tab_index(0)
+                .tab_stop(true)
+                .hover(|style| style.bg(cx.theme().accent))
+                .focus(|style| style.bg(cx.theme().accent))
+                .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                    window.focus(&click_focus, cx);
+                    this.toc_popup_open = !this.toc_popup_open;
+                    this.last_toc_reveal = None;
+                    cx.notify();
+                }))
+                .on_key_down(cx.listener(|this, event: &KeyDownEvent, _window, cx| {
+                    match event.keystroke.key.as_str() {
+                        "enter" | "space" => {
+                            this.toc_popup_open = !this.toc_popup_open;
+                            this.last_toc_reveal = None;
+                            cx.notify();
+                            cx.stop_propagation();
+                        }
+                        "escape" if this.toc_popup_open => {
+                            this.toc_popup_open = false;
+                            this.last_toc_reveal = None;
+                            cx.notify();
+                            cx.stop_propagation();
+                        }
+                        _ => {}
+                    }
+                }));
+        }
         let mode_buttons = div()
             .flex()
             .items_center()
@@ -1089,13 +2243,7 @@ impl Render for HistoryView {
             .border_b_1()
             .border_color(cx.theme().border)
             .child(mode_buttons)
-            .child(
-                div()
-                    .flex_shrink_0()
-                    .text_xs()
-                    .text_color(cx.theme().muted_foreground)
-                    .child(view_summary),
-            );
+            .child(summary);
         div()
             .size_full()
             .min_w_0()

@@ -1735,14 +1735,29 @@ impl AppView {
     ) -> AnyElement {
         let ui = self.ui_lang;
         let target = self.settings.target_lang;
+        let available_width = match mount {
+            Mount::Column => column_width
+                .max(assistant::MIN_COLUMN)
+                .min(f32::from(window.viewport_size().width) - 16.),
+            Mount::Page => {
+                let fullscreen = self.video.fullscreen && self.page == "video";
+                let navigation_width = if !fullscreen {
+                    224. * self.navigation_progress()
+                } else {
+                    0.
+                };
+                (f32::from(window.viewport_size().width) - navigation_width).max(0.)
+            }
+        };
         let history_view = if let Some(view) = &self.assistant.history_view {
             view.clone()
         } else {
             let owner = cx.entity().downgrade();
-            let view = cx.new(|_| super::assistant_history_ui::HistoryView::new(owner, self));
+            let view = cx.new(|cx| super::assistant_history_ui::HistoryView::new(owner, self, cx));
             self.assistant.history_view = Some(view.clone());
             view
         };
+        history_view.update(cx, |view, cx| view.set_width(available_width, cx));
         let history = AnyView::from(history_view)
             .cached(StyleRefinement::default().flex_1().min_h_0().min_w_0());
         let mut composer = div()
