@@ -348,6 +348,16 @@ impl Flow {
                         && !foreground.load(Ordering::SeqCst),
                     "subtitle cancel affected unrelated task"
                 );
+                ensure!(
+                    app.tasks
+                        .audio_subtitles
+                        .cancel_and_wait(Duration::from_secs(3)),
+                    "audio subtitle cancel_and_wait did not wait for worker termination and cleanup"
+                );
+                self.note(
+                    "translation cancel_and_wait waits for worker termination and cleanup",
+                    app,
+                );
                 app.handle(Action::Cancel, window, cx);
                 self.note(
                     "translation remains navigable and has independent cancellation",

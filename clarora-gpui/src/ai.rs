@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
     fs,
-    path::Path,
+    path::{Path, PathBuf},
     sync::{Mutex, OnceLock, atomic::Ordering},
     time::Duration,
 };
@@ -973,7 +973,21 @@ pub fn transcribe_with_model(
     ensure!(model.is_file(), "请先下载本地转写模型");
     let stem = lib.root.join("recordings").join(id());
     let wav = stem.with_extension("wav");
-    let result = (|| {
+    struct TempTranscriptFiles {
+        wav: PathBuf,
+        srt: PathBuf,
+    }
+    impl Drop for TempTranscriptFiles {
+        fn drop(&mut self) {
+            let _ = fs::remove_file(&self.wav);
+            let _ = fs::remove_file(&self.srt);
+        }
+    }
+    let _temp_files = TempTranscriptFiles {
+        wav: wav.clone(),
+        srt: stem.with_extension("srt"),
+    };
+    (|| {
         crate::process::run_background(
             &tool("ffmpeg")?,
             &[
@@ -1080,10 +1094,7 @@ pub fn transcribe_with_model(
             .collect::<Vec<_>>();
         ensure!(!cues.is_empty(), "端侧转写未生成有效人声字幕");
         Ok(cues)
-    })();
-    let _ = fs::remove_file(wav);
-    let _ = fs::remove_file(stem.with_extension("srt"));
-    result
+    })()
 }
 pub fn translate(lib: &Library, cues: &[Cue], cancel: &Cancel) -> Result<Vec<Cue>> {
     translate_to(

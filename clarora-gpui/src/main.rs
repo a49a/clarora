@@ -976,7 +976,13 @@ impl AppView {
         });
         cx.on_app_quit(|this, cx| {
             this.close_floating_window(false, cx);
-            this.tasks.audio_subtitles.cancel();
+            if !this
+                .tasks
+                .audio_subtitles
+                .cancel_and_wait(Duration::from_secs(5))
+            {
+                eprintln!("退出前等待音频字幕任务结束超时");
+            }
             this.tasks.models.cancel();
             if let Err(error) = this.flush_speaking_draft(cx) {
                 eprintln!("退出前口语草稿保存失败：{error:#}");
@@ -2246,6 +2252,9 @@ fn main() -> Result<()> {
     };
     #[cfg(not(debug_assertions))]
     let library = Library::open(root)?;
+    if let Err(error) = clarora_gpui::local_cache::cleanup_orphan_transcription_temp(&library) {
+        eprintln!("启动清理残留转写临时文件失败：{error:#}");
+    }
     let interactive = startup.diagnostic.is_none();
     let panic_path = library.root.join("last-panic.log");
     std::panic::set_hook(Box::new(move |info| {

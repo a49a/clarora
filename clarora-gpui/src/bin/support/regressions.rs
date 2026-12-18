@@ -484,6 +484,18 @@ pub fn run(output: &Path, results: &mut Vec<Value>) -> Result<()> {
         fs::create_dir_all(&recordings_dir)?;
         let orphan_recording = recordings_dir.join("66666666666666666666666666666666.wav");
         fs::write(&orphan_recording, b"orphan recording wav")?;
+        let orphan_recording_srt = recordings_dir.join("77777777777777777777777777777777.srt");
+        fs::write(
+            &orphan_recording_srt,
+            b"1\n00:00:00,000 --> 00:00:01,000\norphan\n",
+        )?;
+        let orphan_batch_srt = lib
+            .root
+            .join("media/audio-batch-88888888888888888888888888888888-en.srt");
+        fs::write(
+            &orphan_batch_srt,
+            b"1\n00:00:00,000 --> 00:00:01,000\norphan\n",
+        )?;
         let migration_backup = lib.root.join("clarora.db.video-model-pre-v2");
         fs::write(&migration_backup, b"old migration backup db")?;
         let waveforms_dir = lib.root.join("waveforms");
@@ -502,6 +514,8 @@ pub fn run(output: &Path, results: &mut Vec<Value>) -> Result<()> {
             &orphan_audio_srt,
             &orphan_clip,
             &orphan_recording,
+            &orphan_recording_srt,
+            &orphan_batch_srt,
             &migration_backup,
             &orphan_waveform,
         ];
@@ -551,6 +565,27 @@ pub fn run(output: &Path, results: &mut Vec<Value>) -> Result<()> {
                 && std::path::Path::new(&overwritten_srt).is_file()
                 && lib.root.join("clarora.db").is_file(),
             "post-cleanup invariants failed (legacy dir or protected files)"
+        );
+        let startup_srt = recordings_dir.join("99999999999999999999999999999999.srt");
+        let startup_wav = recordings_dir.join("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.wav");
+        let startup_batch = lib
+            .root
+            .join("media/audio-batch-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-zh.srt");
+        let startup_batch_legacy = lib
+            .root
+            .join("media/audio-batch-cccccccccccccccccccccccccccccccc.srt");
+        fs::write(&startup_srt, b"leftover transcript")?;
+        fs::write(&startup_wav, b"leftover conversion wav")?;
+        fs::write(&startup_batch, b"leftover batch subtitle")?;
+        fs::write(&startup_batch_legacy, b"leftover legacy batch subtitle")?;
+        let startup_removed = clarora_gpui::local_cache::cleanup_orphan_transcription_temp(&lib)?;
+        ensure!(
+            startup_removed >= 4
+                && !startup_srt.exists()
+                && !startup_wav.exists()
+                && !startup_batch.exists()
+                && !startup_batch_legacy.exists(),
+            "startup transcription cleanup left residual audio transcription files: removed={startup_removed}"
         );
         cases.push(json!({
             "case": "comprehensive disk cleanup covers subtitle overwrite, legacy downloads, orphan media, recordings, waveforms, and migration backup",

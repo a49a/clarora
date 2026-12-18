@@ -3,6 +3,7 @@ use crate::process::{self, Cancel};
 use anyhow::{Result, ensure};
 use std::{
     sync::{
+        Arc, Condvar, Mutex,
         atomic::{AtomicU64, Ordering},
         mpsc,
     },
@@ -88,11 +89,45 @@ pub enum Event<U, C> {
     Progress { id: Id, value: U },
     Completed(Completion<C>),
 }
+#[derive(Default)]
+struct WorkFinished {
+    done: Mutex<bool>,
+    changed: Condvar,
+}
+impl WorkFinished {
+    fn signal(&self) {
+        let mut done = self.done.lock().unwrap_or_else(|error| error.into_inner());
+        *done = true;
+        self.changed.notify_all();
+    }
+    fn wait(&self, timeout: Duration) -> bool {
+        let deadline = Instant::now() + timeout;
+        let mut done = self.done.lock().unwrap_or_else(|error| error.into_inner());
+        loop {
+            if *done {
+                return true;
+            }
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                return false;
+            }
+            let (guard, result) = self
+                .changed
+                .wait_timeout(done, remaining)
+                .unwrap_or_else(|error| error.into_inner());
+            done = guard;
+            if result.timed_out() && !*done {
+                return false;
+            }
+        }
+    }
+}
 struct Active<U, C> {
     id: Id,
     scope: Scope,
     started: Instant,
     cancel: Cancel,
+    finished: Arc<WorkFinished>,
     rx: mpsc::Receiver<Packet<U, C>>,
 }
 pub struct Lane<U, C> {
@@ -124,6 +159,16 @@ impl<U, C> Lane<U, C> {
             a.cancel.store(true, Ordering::SeqCst);
         }
     }
+    /// Cancel the active task and wait until its worker has returned, including
+    /// any command-child termination and temporary-file cleanup. Returns whether
+    /// the worker was observed to finish before `timeout`.
+    pub fn cancel_and_wait(&self, timeout: Duration) -> bool {
+        let Some(active) = &self.active else {
+            return true;
+        };
+        active.cancel.store(true, Ordering::SeqCst);
+        active.finished.wait(timeout)
+    }
     pub fn cancel_material(&self) {
         if self.scope() == Scope::Material {
             self.cancel();
@@ -143,6 +188,7 @@ impl<U, C> Lane<U, C> {
             scope,
             started: Instant::now(),
             cancel: cancel.clone(),
+            finished: Arc::new(WorkFinished::default()),
             rx,
         });
         Ok(Handle {
@@ -159,9 +205,22 @@ impl<U, C> Lane<U, C> {
     {
         let handle = self.begin(scope)?;
         let id = handle.id();
+        let finished = self
+            .active
+            .as_ref()
+            .expect("begin() created active task")
+            .finished
+            .clone();
         if let Err(error) = std::thread::Builder::new()
             .name(format!("task-{}", id.value()))
             .spawn(move || {
+                struct FinishGuard(Arc<WorkFinished>);
+                impl Drop for FinishGuard {
+                    fn drop(&mut self) {
+                        self.0.signal();
+                    }
+                }
+                let _finished = FinishGuard(finished);
                 let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                     work(handle.cancel_token(), handle.reporter())
                 }))

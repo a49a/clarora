@@ -24,6 +24,7 @@ pub fn run(root: &Path, results: &mut Vec<Value>) -> Result<()> {
         "busy start keeps the active task identity",
         "page leave requests cancellation for material scope",
         "cancelled progress cannot overwrite terminal notice",
+        "cancel_and_wait waits for the cancelled worker to return",
         "application scope and global progress survive navigation",
         "worker panic produces failed notice and releases foreground lane",
         "new task can commit and reopen SQLite after panic",

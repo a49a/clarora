@@ -636,6 +636,9 @@ fn is_managed_media_cache_file(media_dir: &Path, path: &Path) -> bool {
     let Some((stem, ext)) = name.rsplit_once('.') else {
         return false;
     };
+    if is_managed_audio_batch_srt(name) {
+        return true;
+    }
     let ext_lower = ext.to_ascii_lowercase();
     if is_hex_len(stem, 32) && matches!(ext_lower.as_str(), "mp3" | "m4a" | "wav" | "mp4" | "srt") {
         return true;
@@ -660,7 +663,29 @@ fn is_managed_recording_file(recordings_dir: &Path, path: &Path) -> bool {
     let Some((stem, ext)) = name.rsplit_once('.') else {
         return false;
     };
-    is_hex_len(stem, 32) && matches!(ext.to_ascii_lowercase().as_str(), "wav" | "m4a" | "mp3")
+    is_hex_len(stem, 32)
+        && matches!(
+            ext.to_ascii_lowercase().as_str(),
+            "wav" | "m4a" | "mp3" | "srt"
+        )
+}
+
+fn is_managed_audio_batch_srt(name: &str) -> bool {
+    let Some(rest) = name.strip_prefix("audio-batch-") else {
+        return false;
+    };
+    let Some((stem, ext)) = rest.rsplit_once('.') else {
+        return false;
+    };
+    if !ext.eq_ignore_ascii_case("srt") {
+        return false;
+    }
+    let base = stem
+        .strip_suffix("-en")
+        .or_else(|| stem.strip_suffix("-zh"))
+        .or_else(|| stem.strip_suffix("-es"))
+        .unwrap_or(stem);
+    is_hex_len(base, 32)
 }
 
 fn is_managed_temp_file(lib: &Library, path: &Path) -> bool {
@@ -1046,6 +1071,49 @@ fn download_cache_stamp(lib: &Library, path: &Path) -> Result<Stamp> {
             .is_some_and(|origin| crate::video_source::media_matches_origin(path, &origin));
     ensure!(completed || verified_sidecar, "缺少可验证的下载缓存来源");
     Ok(stamp)
+}
+
+/// Remove unreferenced transcription/recording temporary files left by an
+/// interrupted exit or crash. Referenced recordings and subtitles are kept.
+pub fn cleanup_orphan_transcription_temp(lib: &Library) -> Result<usize> {
+    let referenced = referenced_file_basenames(lib)?;
+    let mut removed = 0usize;
+    let recordings_dir = lib.root.join("recordings");
+    if fs::symlink_metadata(&recordings_dir).is_ok_and(|meta| meta.is_dir() && !is_link(&meta)) {
+        for file in fs::read_dir(&recordings_dir)?.flatten() {
+            if !file.file_type().is_ok_and(|kind| kind.is_file()) {
+                continue;
+            }
+            let path = file.path();
+            if !is_managed_recording_file(&recordings_dir, &path) {
+                continue;
+            }
+            let file_name = file.file_name().to_string_lossy().into_owned();
+            if referenced.contains(&file_name) {
+                continue;
+            }
+            if fs::remove_file(&path).is_ok() {
+                removed += 1;
+            }
+        }
+    }
+    let media_dir = lib.root.join("media");
+    if fs::symlink_metadata(&media_dir).is_ok_and(|meta| meta.is_dir() && !is_link(&meta)) {
+        for file in fs::read_dir(&media_dir)?.flatten() {
+            if !file.file_type().is_ok_and(|kind| kind.is_file()) {
+                continue;
+            }
+            let path = file.path();
+            let file_name = file.file_name().to_string_lossy().into_owned();
+            if !is_managed_audio_batch_srt(&file_name) || referenced.contains(&file_name) {
+                continue;
+            }
+            if fs::remove_file(&path).is_ok() {
+                removed += 1;
+            }
+        }
+    }
+    Ok(removed)
 }
 
 pub fn preview_unreferenced_video(

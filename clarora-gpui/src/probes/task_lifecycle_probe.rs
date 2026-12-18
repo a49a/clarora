@@ -217,13 +217,14 @@ impl Probe {
         Ok(())
     }
     fn wait_for_cancel(
-        _lib: Library,
+        lib: Library,
         token: Cancel,
         report: task_runtime::Reporter<TaskUpdate, Outcome>,
     ) -> Result<Outcome> {
         while !token.load(Ordering::SeqCst) {
             std::thread::sleep(Duration::from_millis(5));
         }
+        lib.set_setting("cancel_and_wait_cleaned", "yes")?;
         let _ = report.send(TaskUpdate::SubtitleProgress(
             "late cancelled progress".into(),
         ));
@@ -328,6 +329,15 @@ impl Probe {
                     self.token.as_ref().unwrap().load(Ordering::SeqCst),
                     "cancel action missed application lane"
                 );
+                ensure!(
+                    app.tasks.foreground.cancel_and_wait(Duration::from_secs(2))
+                        && app.lib.setting("cancel_and_wait_cleaned")? == "yes",
+                    "cancel_and_wait returned before worker cleanup completed"
+                );
+                self.record(
+                    "cancel_and_wait waits for the cancelled worker to return",
+                    app,
+                )?;
             }
             3 => {
                 if app.tasks.foreground.is_running() {

@@ -30,6 +30,12 @@ impl State {
             }
         }
     }
+    /// Cancel the audio subtitle worker and wait for the worker thread to end
+    /// after killing its child process and removing temporary files.
+    pub(super) fn cancel_and_wait(&mut self, timeout: Duration) -> bool {
+        self.cancel();
+        self.lane.cancel_and_wait(timeout)
+    }
 }
 impl AppView {
     pub(super) fn begin_audio_subtitles(&mut self, plan: Plan, target: Target) -> Result<()> {
