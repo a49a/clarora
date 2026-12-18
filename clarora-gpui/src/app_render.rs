@@ -184,9 +184,9 @@ impl Render for AppView {
                     |view| view.pb(px(88.)),
                 )
                 .child(content);
-            let content_body = if self.page == "pdf"
-                && (self.reading.pdf_path.is_some() || self.reading.ebook_reading.is_some())
-            {
+            let content_body = if self.page == "pdf" {
+                let selected =
+                    self.reading.pdf_path.is_some() || self.reading.ebook_reading.is_some();
                 div()
                     .relative()
                     .flex()
@@ -195,7 +195,11 @@ impl Render for AppView {
                     .min_w_0()
                     .min_h_0()
                     .child(scroll)
-                    .child(self.reading_nav_dock(cx))
+                    .when(selected, |view| view.child(self.reading_nav_dock(cx)))
+                    .when(self.reading_panel_open(), |view| {
+                        view.child(self.reading_panel_backdrop(cx))
+                    })
+                    .when_some(self.reading_panel(cx), |view, panel| view.child(panel))
                     .into_any_element()
             } else {
                 scroll.into_any_element()

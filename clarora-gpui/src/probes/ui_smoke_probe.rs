@@ -3967,6 +3967,168 @@ impl Probe {
                     "real Tab enters the calendar grid, preserves default keyboard position, and exits to the daily record",
                     app,
                 )?;
+                self.advance();
+                return Ok(false);
+            }
+            69 => {
+                ensure!(
+                    app.reading.ebook_reading.is_some(),
+                    "long EPUB fixture missing before reading toolbar probe"
+                );
+                let viewport = window.viewport_size();
+                if viewport.width < px(900.) || viewport.height < px(800.) {
+                    window.resize(size(px(1100.), px(900.)));
+                    self.stats_probe_retries = 0;
+                    Self::draw(window, cx);
+                    return Ok(false);
+                }
+                app.handle(Action::Page("pdf".into()), window, cx);
+                ensure!(app.page == "pdf", "failed to return to document reader");
+                app.reading.library_open = false;
+                app.reading.toc_open = false;
+                app.reading.link_import_open = false;
+                reset_calendar_probe_bounds();
+                app.page_scroll.set_offset(point(px(0.), px(-240.)));
+                self.stats_probe_retries = 0;
+                self.advance();
+                Self::draw(window, cx);
+                return Ok(false);
+            }
+            70 => {
+                let library = calendar_probe_bounds("reading-library-toggle");
+                let toc = calendar_probe_bounds("reading-toc-toggle");
+                let import = calendar_probe_bounds("reading-import");
+                let (Some(library), Some(toc), Some(import)) = (library, toc, import) else {
+                    if self.stats_probe_retries < 60 {
+                        self.stats_probe_retries += 1;
+                        Self::draw(window, cx);
+                        return Ok(false);
+                    }
+                    anyhow::bail!(
+                        "reading header buttons did not render: keys={:?}",
+                        calendar_probe_keys()
+                    );
+                };
+                ensure!(
+                    f32::from(app.page_scroll.offset().y) <= -200.,
+                    "document reader did not remain scrolled before opening library: offset={:?}",
+                    app.page_scroll.offset()
+                );
+                ensure!(
+                    library.size.height >= px(34.)
+                        && toc.size.height >= px(34.)
+                        && import.size.height >= px(34.)
+                        && library.size.width >= px(68.)
+                        && toc.size.width >= px(68.)
+                        && import.size.width >= px(84.),
+                    "reading toolbar buttons are too small or cramped: library={library:?}, toc={toc:?}, import={import:?}"
+                );
+                let handle = window.window_handle();
+                let at = library.center();
+                cx.defer(move |cx| {
+                    let _ = handle.update(cx, move |_, window, cx| {
+                        probe_mouse_click(window, cx, at);
+                        window.draw(cx).clear(cx);
+                    });
+                });
+                self.advance();
+                return Ok(false);
+            }
+            71 => {
+                ensure!(
+                    app.reading.library_open
+                        && !app.reading.toc_open
+                        && !app.reading.link_import_open,
+                    "library toolbar click did not open the library exclusively"
+                );
+                let panel = probe_calendar_bounds("reading-panel-library")
+                    .context("reading library panel marker missing")?;
+                let scroll = app.page_scroll.bounds();
+                ensure!(
+                    panel.size.width > px(200.)
+                        && panel.size.height > px(60.)
+                        && panel.top() >= scroll.top() - px(1.)
+                        && panel.bottom() <= scroll.bottom() + px(1.)
+                        && panel.left() >= scroll.left() - px(1.)
+                        && panel.right() <= scroll.right() + px(1.),
+                    "library panel is not visible inside the viewport while the article is scrolled: panel={panel:?}, scroll={scroll:?}, page_offset={:?}",
+                    app.page_scroll.offset()
+                );
+                ensure!(
+                    f32::from(app.page_scroll.offset().y) <= -200.,
+                    "opening the library unexpectedly scrolled the article to the top: offset={:?}",
+                    app.page_scroll.offset()
+                );
+                self.note_with_details(
+                    "reading toolbar stays usable and opens a visible library panel over a scrolled article",
+                    app,
+                    json!({
+                        "panel": {"left": f32::from(panel.left()), "top": f32::from(panel.top()), "width": f32::from(panel.size.width), "height": f32::from(panel.size.height)},
+                        "page_offset_y": f32::from(app.page_scroll.offset().y)
+                    }),
+                )?;
+                let toc = probe_calendar_bounds("reading-toc-toggle")
+                    .context("reading toc button marker missing")?;
+                let handle = window.window_handle();
+                let at = toc.center();
+                cx.defer(move |cx| {
+                    let _ = handle.update(cx, move |_, window, cx| {
+                        probe_mouse_click(window, cx, at);
+                        window.draw(cx).clear(cx);
+                    });
+                });
+                self.advance();
+                return Ok(false);
+            }
+            72 => {
+                ensure!(
+                    app.reading.toc_open
+                        && !app.reading.library_open
+                        && !app.reading.link_import_open,
+                    "toc toolbar click did not switch from library to toc"
+                );
+                let panel = probe_calendar_bounds("reading-panel-toc")
+                    .context("reading toc panel marker missing")?;
+                let scroll = app.page_scroll.bounds();
+                ensure!(
+                    panel.size.width > px(200.)
+                        && panel.top() >= scroll.top() - px(1.)
+                        && panel.bottom() <= scroll.bottom() + px(1.)
+                        && f32::from(app.page_scroll.offset().y) <= -200.,
+                    "toc panel is not visible inside the scrolled viewport: panel={panel:?}, scroll={scroll:?}, page_offset={:?}",
+                    app.page_scroll.offset()
+                );
+                app.handle(Action::OpenDocumentLinkImport, window, cx);
+                ensure!(
+                    app.reading.link_import_open,
+                    "link import action did not open the link panel"
+                );
+                Self::draw(window, cx);
+                self.advance();
+                return Ok(false);
+            }
+            73 => {
+                let panel = probe_calendar_bounds("reading-panel-link")
+                    .context("reading link import panel marker missing")?;
+                let scroll = app.page_scroll.bounds();
+                ensure!(
+                    app.reading.link_import_open
+                        && !app.reading.library_open
+                        && !app.reading.toc_open,
+                    "link import panel state is not exclusive"
+                );
+                ensure!(
+                    panel.size.width > px(260.)
+                        && panel.top() >= scroll.top() - px(1.)
+                        && panel.bottom() <= scroll.bottom() + px(1.)
+                        && panel.left() >= scroll.left() - px(1.)
+                        && panel.right() <= scroll.right() + px(1.),
+                    "link import panel is not visible inside the scrolled viewport: panel={panel:?}, scroll={scroll:?}"
+                );
+                self.note(
+                    "reading link import panel stays visible without scrolling the article to the top",
+                    app,
+                )?;
                 self.report(Some(true), None)?;
                 self.finished = true;
                 return Ok(true);

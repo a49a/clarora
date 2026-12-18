@@ -1,5 +1,15 @@
 use super::*;
 
+#[cfg(debug_assertions)]
+fn reading_probe_child(key: impl Into<String>) -> Option<AnyElement> {
+    crate::probes::ui_smoke_probe::calendar_probe_marker(&key.into())
+}
+
+#[cfg(not(debug_assertions))]
+fn reading_probe_child(_key: impl Into<String>) -> Option<AnyElement> {
+    None
+}
+
 fn escaped(text: &str) -> String {
     text.replace('&', "&amp;")
         .replace('<', "&lt;")
@@ -41,24 +51,22 @@ impl AppView {
                     .items_center()
                     .gap_3()
                     .flex_wrap()
-                    .child(
-                        self.button(
-                            "import-document",
-                            ui.text("导入 PDF / EPUB / TXT", "Importar PDF, EPUB o TXT"),
-                            Action::Pick("pdf".into()),
-                            cx,
-                        )
-                        .primary()
-                        .disabled(busy),
-                    )
+                    .child(self.document_import_button(
+                        "import-document",
+                        ui.text("＋ 导入文档", "＋ Importar documento").into(),
+                        true,
+                        cx,
+                    ))
                     .child(
                         div()
                             .text_sm()
                             .text_color(cx.theme().muted_foreground)
-                            .child(ui.text("书籍保存在本机，自动记住阅读进度", "Los libros se guardan localmente y se recuerda tu posición de lectura.")),
+                            .child(ui.text(
+                                "支持本地 PDF、EPUB、TXT，或网页文章 / X 链接；书籍保存在本机，自动记住阅读进度。",
+                                "Admite PDF, EPUB y TXT locales, o artículos web y enlaces de X. Los libros se guardan localmente y se recuerda tu posición de lectura.",
+                            )),
                     ),
             );
-            view = view.child(self.document_link_import_panel(busy, cx));
             view = view.child(self.document_library(busy, cx));
         } else {
             let content = if let Some(reading) = reading {
@@ -73,37 +81,143 @@ impl AppView {
                 self.pdf_reading_body(busy, window, cx)
             };
             view = view.child(content);
-            if self.reading.library_open || self.reading.toc_open {
-                let panel = if self.reading.toc_open {
-                    self.reading_toc_panel(reading, busy, cx)
-                } else {
-                    self.reading_library_panel(busy, cx)
-                };
-                view = view.child(self.reading_panel_backdrop(cx)).child(panel);
-            }
         }
         view.into_any_element()
     }
 
-    fn document_link_import_panel(&self, busy: bool, cx: &Context<Self>) -> AnyElement {
+    pub(super) fn reading_panel_open(&self) -> bool {
+        let selected = self.reading.ebook_reading.is_some() || self.reading.pdf_path.is_some();
+        self.reading.link_import_open
+            || (selected && (self.reading.toc_open || self.reading.library_open))
+    }
+
+    pub(super) fn reading_panel(&self, cx: &Context<Self>) -> Option<AnyElement> {
+        let reading = self.reading.ebook_reading.as_ref();
+        let selected = reading.is_some() || self.reading.pdf_path.is_some();
+        let busy = self.tasks.foreground.is_running();
+        let (key, panel) = if self.reading.link_import_open {
+            (
+                "reading-panel-link",
+                self.reading_link_import_panel(busy, cx),
+            )
+        } else if selected && self.reading.toc_open {
+            (
+                "reading-panel-toc",
+                self.reading_toc_panel(reading, busy, cx),
+            )
+        } else if selected && self.reading.library_open {
+            ("reading-panel-library", self.reading_library_panel(cx))
+        } else {
+            return None;
+        };
+        Some(
+            div()
+                .absolute()
+                .top(px(16.))
+                .left(px(32.))
+                .child(
+                    div()
+                        .relative()
+                        .children(reading_probe_child(key))
+                        .child(panel),
+                )
+                .into_any_element(),
+        )
+    }
+
+    fn document_import_button(
+        &self,
+        key: &'static str,
+        label: SharedString,
+        primary: bool,
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        let ui = self.ui_lang;
+        let busy = self.tasks.foreground.is_running();
+        let button = Button::new(key)
+            .label(label)
+            .h(px(36.))
+            .px_3()
+            .min_w(px(88.))
+            .font_weight(FontWeight::SEMIBOLD)
+            .dropdown_caret(true);
+        let button = if primary {
+            button.primary()
+        } else {
+            button.outline()
+        };
+        if busy {
+            return button.disabled(true).into_any_element();
+        }
+        let view = cx.entity().downgrade();
+        let focus = self.focus.clone();
+        button
+            .dropdown_menu_with_anchor(Anchor::BottomRight, move |mut menu, _, _| {
+                menu = menu.action_context(focus.clone());
+                for (label, action) in [
+                    (
+                        ui.text(
+                            "本地文件（PDF / EPUB / TXT）",
+                            "Archivo local (PDF / EPUB / TXT)",
+                        )
+                        .to_string(),
+                        Action::Pick("pdf".into()),
+                    ),
+                    (
+                        ui.text(
+                            "网页文章或 X / Twitter 链接",
+                            "Artículo web o enlace de X / Twitter",
+                        )
+                        .to_string(),
+                        Action::OpenDocumentLinkImport,
+                    ),
+                ] {
+                    let view = view.clone();
+                    menu = menu.item(PopupMenuItem::new(label).on_click(move |_, window, cx| {
+                        let view = view.clone();
+                        let action = action.clone();
+                        let handle = window.window_handle();
+                        // Let the popup restore its action context before the
+                        // chosen flow focuses its own input or opens a picker.
+                        cx.defer(move |cx| {
+                            let _ = handle.update(cx, move |_, window, cx| {
+                                let _ = view.update(cx, |this, cx| this.handle(action, window, cx));
+                            });
+                        });
+                    }));
+                }
+                menu
+            })
+            .into_any_element()
+    }
+
+    fn reading_link_import_panel(&self, busy: bool, cx: &Context<Self>) -> AnyElement {
         let ui = self.ui_lang;
         panel(cx)
+            .w(px(460.))
+            .max_w_full()
+            .p_4()
+            .shadow_lg()
             .child(
                 div()
+                    .text_sm()
                     .font_weight(FontWeight::SEMIBOLD)
-                    .child(ui.text("从网页文章或 X / Twitter 链接导入", "Importar artículo web o enlace de X / Twitter")),
+                    .child(ui.text("导入网页链接", "Importar enlace web")),
             )
             .child(
                 div()
                     .text_sm()
                     .text_color(cx.theme().muted_foreground)
-                    .child(ui.text("粘贴公开网页文章或推文链接，把正文保存为本机书籍；网页文章会生成 EPUB，长文或带图推文也会生成图文 EPUB 并下载插图，视频不会下载。", "Pega el enlace de un artículo público o de una publicación para guardarlo como libro. Los artículos web se guardan como EPUB con ilustraciones, igual que los textos largos o con imágenes de X / Twitter. Los videos no se descargan.")),
+                    .child(ui.text(
+                        "粘贴公开网页文章或 X / Twitter 推文链接，把正文保存为本机 EPUB；长文或带图推文也会保存插图，视频不会下载。",
+                        "Pega un artículo público o una publicación de X / Twitter para guardarla como EPUB local con sus ilustraciones. Los videos no se descargan.",
+                    )),
             )
             .child(self.field(
                 crate::InputKey::DocumentUrl,
                 ui.text(
-                    "https://example.com/article 或 https://x.com/user/status/…",
-                    "https://example.com/article o https://x.com/user/status/…",
+                    "网页文章或 X / Twitter 链接",
+                    "Artículo web o enlace de X / Twitter",
                 ),
             ))
             .child(
@@ -130,58 +244,86 @@ impl AppView {
                         )
                         .outline()
                         .disabled(busy),
+                    )
+                    .child(
+                        Button::new("document-link-import-cancel")
+                            .label(ui.text("取消", "Cancelar"))
+                            .small()
+                            .outline()
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.reading.link_import_open = false;
+                                cx.notify();
+                            })),
                     ),
             )
+            .id("reading-link-import-panel")
             .into_any_element()
     }
 
     pub(super) fn reading_header_actions(&self, cx: &Context<Self>) -> AnyElement {
         let ui = self.ui_lang;
-        let busy = self.tasks.foreground.is_running();
         div()
             .flex()
             .items_center()
             .gap_2()
             .flex_wrap()
             .child(
-                Button::new("reading-library-toggle")
-                    .label(ui.text("书库", "Biblioteca de libros"))
-                    .small()
-                    .outline()
-                    .selected(self.reading.library_open)
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.reading.library_open = !this.reading.library_open;
-                        this.reading.toc_open = false;
-                        cx.notify();
-                    })),
+                div()
+                    .relative()
+                    .children(reading_probe_child("reading-library-toggle"))
+                    .child(
+                        Button::new("reading-library-toggle")
+                            .label(ui.text("书库", "Biblioteca de libros"))
+                            .h(px(36.))
+                            .px_3()
+                            .min_w(px(72.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .outline()
+                            .selected(self.reading.library_open)
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.reading.library_open = !this.reading.library_open;
+                                this.reading.toc_open = false;
+                                this.reading.link_import_open = false;
+                                cx.notify();
+                            })),
+                    ),
             )
             .child(
-                Button::new("reading-toc-toggle")
-                    .label(ui.text("目录", "Índice"))
-                    .small()
-                    .outline()
-                    .selected(self.reading.toc_open)
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.reading.toc_open = !this.reading.toc_open;
-                        this.reading.library_open = false;
-                        cx.notify();
-                    })),
+                div()
+                    .relative()
+                    .children(reading_probe_child("reading-toc-toggle"))
+                    .child(
+                        Button::new("reading-toc-toggle")
+                            .label(ui.text("目录", "Índice"))
+                            .h(px(36.))
+                            .px_3()
+                            .min_w(px(72.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .outline()
+                            .selected(self.reading.toc_open)
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.reading.toc_open = !this.reading.toc_open;
+                                this.reading.library_open = false;
+                                this.reading.link_import_open = false;
+                                cx.notify();
+                            })),
+                    ),
             )
             .child(
-                self.button(
-                    "reading-import",
-                    ui.text("＋ 导入", "＋ Importar"),
-                    Action::Pick("pdf".into()),
-                    cx,
-                )
-                .small()
-                .outline()
-                .disabled(busy),
+                div()
+                    .relative()
+                    .children(reading_probe_child("reading-import"))
+                    .child(self.document_import_button(
+                        "reading-import",
+                        ui.text("＋ 导入", "＋ Importar").into(),
+                        true,
+                        cx,
+                    )),
             )
             .into_any_element()
     }
 
-    fn reading_panel_backdrop(&self, cx: &Context<Self>) -> AnyElement {
+    pub(super) fn reading_panel_backdrop(&self, cx: &Context<Self>) -> AnyElement {
         div()
             .absolute()
             .top_0()
@@ -192,6 +334,7 @@ impl AppView {
             .on_click(cx.listener(|this, _, _, cx| {
                 this.reading.library_open = false;
                 this.reading.toc_open = false;
+                this.reading.link_import_open = false;
                 cx.notify();
             }))
             .into_any_element()
@@ -279,15 +422,10 @@ impl AppView {
                     .child(list),
             );
         }
-        panel
-            .absolute()
-            .top(px(58.))
-            .left(px(0.))
-            .id("reading-toc-panel")
-            .into_any_element()
+        panel.id("reading-toc-panel").into_any_element()
     }
 
-    fn reading_library_panel(&self, busy: bool, cx: &Context<Self>) -> AnyElement {
+    fn reading_library_panel(&self, cx: &Context<Self>) -> AnyElement {
         let ui = self.ui_lang;
         let selected = self.reading.pdf_path.as_deref();
         let mut books = div().flex().flex_col().gap_1();
@@ -300,61 +438,9 @@ impl AppView {
                 cx,
             ));
         }
-        let link_import = div()
-            .flex()
-            .flex_col()
-            .gap_2()
-            .pb_2()
-            .border_b_1()
-            .border_color(cx.theme().border)
-            .child(
-                div()
-                    .text_xs()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(cx.theme().muted_foreground)
-                    .child(ui.text(
-                        "从网页文章或 X 链接导入",
-                        "Importar artículo web o enlace de X",
-                    )),
-            )
-            .child(self.field(
-                crate::InputKey::DocumentUrl,
-                ui.text(
-                    "https://example.com/article 或 https://x.com/…",
-                    "https://example.com/article o https://x.com/…",
-                ),
-            ))
-            .child(
-                div()
-                    .flex()
-                    .gap_2()
-                    .flex_wrap()
-                    .child(
-                        self.button(
-                            "library-document-url-import",
-                            ui.text("导入链接", "Importar enlace"),
-                            Action::ImportDocumentUrl(self.value(crate::InputKey::DocumentUrl, cx)),
-                            cx,
-                        )
-                        .primary()
-                        .small()
-                        .disabled(busy),
-                    )
-                    .child(
-                        self.button(
-                            "library-document-clipboard-import",
-                            ui.text("粘贴剪贴板", "Pegar enlace"),
-                            Action::ImportDocumentClipboard,
-                            cx,
-                        )
-                        .outline()
-                        .small()
-                        .disabled(busy),
-                    ),
-            );
         let mut panel = panel(cx)
-            .w(px(380.))
-            .max_h(px(620.))
+            .w(px(360.))
+            .max_h(px(560.))
             .p_3()
             .shadow_lg()
             .child(
@@ -362,16 +448,15 @@ impl AppView {
                     .text_sm()
                     .font_weight(FontWeight::SEMIBOLD)
                     .child(ui.text("书库", "Biblioteca de libros")),
-            )
-            .child(link_import);
+            );
         if self.data.document_files.is_empty() {
             panel = panel.child(
                 div()
                     .text_sm()
                     .text_color(cx.theme().muted_foreground)
                     .child(ui.text(
-                        "导入 PDF、EPUB 或 TXT 开始阅读",
-                        "Importa un PDF, EPUB o TXT para empezar a leer",
+                        "书库为空。点击上方「导入」选择本地文件或网页文章 / X 链接。",
+                        "La biblioteca está vacía. Usa «Importar» arriba para elegir un archivo local o un artículo web o enlace de X.",
                     )),
             );
         } else {
@@ -383,12 +468,7 @@ impl AppView {
                     .child(books),
             );
         }
-        panel
-            .absolute()
-            .top(px(58.))
-            .left(px(0.))
-            .id("reading-library-panel")
-            .into_any_element()
+        panel.id("reading-library-panel").into_any_element()
     }
 
     fn pdf_reading_body(&self, busy: bool, _window: &mut Window, cx: &mut Context<Self>) -> Div {
@@ -512,7 +592,7 @@ impl AppView {
                 div()
                     .text_sm()
                     .text_color(cx.theme().muted_foreground)
-                    .child(ui.text("导入 PDF、EPUB 或 TXT 开始阅读。EPUB 支持目录、文字重排和常见插图；暂不支持加密书籍与 MOBI/AZW3。", "Importa un PDF, EPUB o TXT. Los EPUB admiten índice, texto ajustable e imágenes comunes. Formatos sin soporte: MOBI, AZW3 y libros cifrados.")),
+                    .child(ui.text("导入本地 PDF、EPUB、TXT 或网页文章 / X 链接开始阅读。EPUB 支持目录、文字重排和常见插图；暂不支持加密书籍与 MOBI/AZW3。", "Importa PDF, EPUB, TXT locales o artículos web y enlaces de X. Los EPUB admiten índice, texto ajustable e imágenes comunes; formatos sin soporte: MOBI, AZW3 y libros cifrados.")),
             );
         } else {
             panel = panel.child(
@@ -546,6 +626,7 @@ impl AppView {
             .on_click(cx.listener(move |this, _, window, cx| {
                 this.reading.library_open = false;
                 this.reading.toc_open = false;
+                this.reading.link_import_open = false;
                 this.handle(Action::PdfOpen(path.clone()), window, cx);
             }))
     }

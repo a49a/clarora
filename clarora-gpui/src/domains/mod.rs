@@ -208,6 +208,7 @@ pub(super) enum Action {
     ChatSession(String),
     ToggleReasoning,
     PdfOpen(PathBuf),
+    OpenDocumentLinkImport,
     ImportDocumentUrl(String),
     ImportDocumentClipboard,
     Favorite,
@@ -605,6 +606,9 @@ impl From<Action> for Command {
             Action::ChatSession(v0) => Routed::Assistant(assistant::Command::ChatSession(v0)),
             Action::ToggleReasoning => Routed::Assistant(assistant::Command::ToggleReasoning),
             Action::PdfOpen(v0) => Routed::Reading(reading::Command::PdfOpen(v0)),
+            Action::OpenDocumentLinkImport => {
+                Routed::Reading(reading::Command::OpenDocumentLinkImport)
+            }
             Action::ImportDocumentUrl(v0) => {
                 Routed::Reading(reading::Command::ImportDocumentUrl(v0))
             }

@@ -1078,6 +1078,7 @@ pub(super) struct ReadingState {
     pub(super) ebook_reading: Option<ebook::Reading>,
     pub(super) toc_open: bool,
     pub(super) library_open: bool,
+    pub(super) link_import_open: bool,
     pub(super) document_text: String,
 }
 impl Default for ReadingState {
@@ -1092,6 +1093,7 @@ impl Default for ReadingState {
             ebook_reading: None,
             toc_open: false,
             library_open: false,
+            link_import_open: false,
             document_text: String::new(),
         }
     }

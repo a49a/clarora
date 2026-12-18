@@ -5,6 +5,7 @@ pub(super) enum Command {
     PdfPage(i32),
     PdfZoom(i32),
     DocumentCopy,
+    OpenDocumentLinkImport,
     ImportDocumentUrl(String),
     ImportDocumentClipboard,
 }
@@ -15,7 +16,7 @@ impl Command {
     pub(super) fn execute(
         self,
         app: &mut AppView,
-        _window: &mut Window,
+        window: &mut Window,
         cx: &mut Context<AppView>,
     ) -> Result<()> {
         match self {
@@ -33,6 +34,17 @@ impl Command {
                 }
             }
 
+            Command::OpenDocumentLinkImport => {
+                ensure!(
+                    !app.tasks.foreground.is_running(),
+                    "已有任务正在执行，请完成或取消后重试"
+                );
+                app.reading.library_open = false;
+                app.reading.toc_open = false;
+                app.reading.link_import_open = true;
+                app.inputs.focus(crate::InputKey::DocumentUrl, window, cx);
+            }
+
             Command::ImportDocumentUrl(url) => {
                 ensure!(
                     !app.tasks.foreground.is_running(),
@@ -41,6 +53,8 @@ impl Command {
                 let url = url.trim().to_owned();
                 ensure!(!url.is_empty(), "请先粘贴网页文章或 X / Twitter 链接");
                 app.reading.library_open = false;
+                app.reading.toc_open = false;
+                app.reading.link_import_open = false;
                 app.begin(
                     "正在导入网页文章或 X / Twitter 链接…",
                     move |lib, cancel, _| {
@@ -66,6 +80,8 @@ impl Command {
                 ensure!(!url.trim().is_empty(), "剪贴板里没有文本链接");
                 let url = url.trim().to_owned();
                 app.reading.library_open = false;
+                app.reading.toc_open = false;
+                app.reading.link_import_open = false;
                 app.begin(
                     "正在导入网页文章或 X / Twitter 链接…",
                     move |lib, cancel, _| {
@@ -174,6 +190,7 @@ impl Completed {
                     app.reading.ebook_reading = Some(reading);
                     app.reading.toc_open = false;
                     app.reading.library_open = false;
+                    app.reading.link_import_open = false;
                     app.page_scroll.set_offset(point(px(0.), px(0.)));
                 }
             }
@@ -189,6 +206,7 @@ impl Completed {
                 app.reading.pdf_bookmarks = page.bookmarks;
                 app.reading.toc_open = false;
                 app.reading.library_open = false;
+                app.reading.link_import_open = false;
                 app.page_scroll.set_offset(point(px(0.), px(0.)));
                 let _ = app.lib.set_setting(
                     "pdf_current",
