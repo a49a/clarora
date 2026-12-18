@@ -529,58 +529,12 @@ impl AppView {
                     .child(img("branding/clarora-mark.png").size(px(36.)))
                     .child(
                         div()
-                            .flex()
-                            .flex_col()
-                            .gap_0p5()
-                            .child(
-                                div()
-                                    .text_xl()
-                                    .font_weight(FontWeight::BOLD)
-                                    .child("Clarora"),
-                            )
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .text_color(cx.theme().muted_foreground)
-                                    .child(ui.text(
-                                        "把世界，听得更清楚",
-                                        "Escucha el mundo con más claridad",
-                                    )),
-                            ),
+                            .text_xl()
+                            .font_weight(FontWeight::BOLD)
+                            .child("Clarora"),
                     ),
             )
             .child(links)
-            .child(
-                div()
-                    .mt_4()
-                    .p_4()
-                    .rounded_xl()
-                    .bg(cx.theme().background)
-                    .border_1()
-                    .border_color(cx.theme().border)
-                    .child(
-                        div()
-                            .mb_2()
-                            .flex()
-                            .items_center()
-                            .gap_2()
-                            .child(design::icon("meditation", cx.theme().primary))
-                            .child(
-                                div().text_sm().font_weight(FontWeight::MEDIUM).child(
-                                    ui.text("留一点时间给自己", "Reserva un momento para ti"),
-                                ),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(cx.theme().muted_foreground)
-                            .child(ui.text(
-                                "每天一点，积累新的表达。",
-                                "Aprende expresiones nuevas cada día.",
-                            )),
-                    ),
-            )
             .child(
                 div()
                     .pt_4()
