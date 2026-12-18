@@ -114,6 +114,95 @@ pub(super) struct CardContextState {
     pub(super) loaded: Option<String>,
     pub(super) suspended: bool,
     pub(super) source: Option<CardSourceLink>,
+    /// Actual next-interval preview for the visible card's schedule row.
+    pub(super) grade_preview: Option<clarora_gpui::data::GradePreview>,
+}
+
+/// Short-lived undo token for the last grade. Only the database snapshot,
+/// card and queue position are held; timing is enforced at action time.
+pub(super) struct GradeUndoState {
+    pub(super) undo: clarora_gpui::data::GradeUndo,
+    pub(super) card: crate::Card,
+    pub(super) index: usize,
+    pub(super) grade: String,
+    pub(super) at: Instant,
+}
+
+/// In-memory summary for the current scheduled-review round.
+#[derive(Default)]
+pub(super) struct ReviewSessionState {
+    pub(super) started: Option<Instant>,
+    pub(super) elapsed: Duration,
+    pub(super) again: u32,
+    pub(super) hard: u32,
+    pub(super) good: u32,
+    pub(super) weak: Vec<crate::Card>,
+    pub(super) summary_open: bool,
+    pub(super) finished: bool,
+}
+impl ReviewSessionState {
+    pub(super) fn reset(&mut self) {
+        *self = Self::default();
+    }
+    pub(super) fn start(&mut self) {
+        if self.started.is_none() {
+            self.started = Some(Instant::now());
+        }
+    }
+    pub(super) fn total(&self) -> u32 {
+        self.again + self.hard + self.good
+    }
+    pub(super) fn elapsed(&self) -> Duration {
+        if self.finished {
+            self.elapsed
+        } else {
+            self.started
+                .map(|start| start.elapsed())
+                .unwrap_or(self.elapsed)
+        }
+    }
+    pub(super) fn finish(&mut self) {
+        if !self.finished {
+            self.elapsed = self.elapsed();
+            self.finished = true;
+        }
+        self.summary_open = true;
+    }
+    pub(super) fn undo_record(&mut self, card: &crate::Card, grade: &str) {
+        match grade {
+            "again" => self.again = self.again.saturating_sub(1),
+            "hard" => self.hard = self.hard.saturating_sub(1),
+            _ => self.good = self.good.saturating_sub(1),
+        }
+        if grade != "good" {
+            self.weak
+                .retain(|weak| !(weak.kind == card.kind && weak.id == card.id));
+        }
+    }
+    pub(super) fn record(&mut self, card: &crate::Card, grade: &str) {
+        self.start();
+        match grade {
+            "again" => self.again += 1,
+            "hard" => self.hard += 1,
+            _ => self.good += 1,
+        }
+        if grade != "good"
+            && !self
+                .weak
+                .iter()
+                .any(|weak| weak.kind == card.kind && weak.id == card.id)
+        {
+            self.weak.push(card.clone());
+        }
+    }
+    pub(super) fn percent(&self, count: u32) -> u32 {
+        let total = self.total();
+        if total == 0 {
+            0
+        } else {
+            (count as f64 * 100. / total as f64).round() as u32
+        }
+    }
 }
 
 pub(super) struct AudioState {
@@ -662,10 +751,14 @@ impl CardPlaybackState {
             self.mode = mode;
         }
         match mode {
-            clarora_gpui::flashcard_play_mode::FlashcardPlayMode::Loop => {
+            clarora_gpui::flashcard_play_mode::FlashcardPlayMode::Loop
+            | clarora_gpui::flashcard_play_mode::FlashcardPlayMode::ChineseFirstLoop
+            | clarora_gpui::flashcard_play_mode::FlashcardPlayMode::ChineseFirstPasses(_)
+            | clarora_gpui::flashcard_play_mode::FlashcardPlayMode::Passes(_) => {
                 self.repeat_pending = true;
                 self.repeat_armed = false;
                 self.repeat_start = Some(position);
+                self.progress.restart_passes();
             }
             clarora_gpui::flashcard_play_mode::FlashcardPlayMode::BlindThenReveal { .. } => {
                 self.repeat_pending = false;

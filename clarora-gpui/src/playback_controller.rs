@@ -379,6 +379,7 @@ impl AppView {
                 Ok(_) => {
                     self.card_playback.repeat_pending = false;
                     self.card_playback.repeat_armed = true;
+                    self.card_playback.progress.restart_passes();
                 }
                 Err(error) => {
                     self.card_playback.repeat_pending = false;
@@ -405,6 +406,119 @@ impl AppView {
             changed = true;
         }
         changed
+    }
+
+    /// Seek inside the active flashcard clip without breaking the repeat/mode
+    /// state machine. Returns false when the caller should apply the generic
+    /// media seek instead.
+    pub(super) fn handle_card_seek_to(&mut self, time: f64) -> bool {
+        if !matches!(self.page.as_str(), "flashcard" | "discover") || !time.is_finite() {
+            return false;
+        }
+        let Some(card) = self.current_card().filter(|card| !card.media.is_empty()) else {
+            return false;
+        };
+        let active = matches!(
+            self.media.session.owner(),
+            Some(PlaybackOwner::Card { kind, id })
+                if card.kind == kind.as_str() && card.id == id.as_str()
+        ) && self.media.session.path.as_ref().is_some_and(|path| {
+            clarora_gpui::video_progress::same_media_path(path, Path::new(&card.media))
+        });
+        if !active {
+            return false;
+        }
+        let snapshot = self.media.snapshot.clone();
+        if snapshot.duration <= 0.
+            || !self.media.matches_snapshot(&snapshot)
+            || !snapshot.error.is_empty()
+        {
+            return false;
+        }
+        let card_start = card.start.max(0.);
+        let card_end = if card.end > card.start {
+            card.end.min(snapshot.duration)
+        } else {
+            snapshot.duration
+        };
+        if card_end <= card_start {
+            return false;
+        }
+        let margin = 0.001_f64.min((card_end - card_start) * 0.1);
+        let target = time.clamp(card_start, (card_end - margin).max(card_start));
+        let target_key = clarora_gpui::flashcard_play_mode::target_key(&card.kind, &card.id);
+        let path = PathBuf::from(&card.media);
+        // An armed repeat owns its phase/count; seek within it and keep the
+        // pause state and progress intact.
+        if let Some(repeat) = snapshot.sentence_repeat.as_ref().filter(|repeat| {
+            !repeat.finished
+                && clarora_gpui::video_progress::same_media_path(
+                    Path::new(&repeat.path),
+                    Path::new(&card.media),
+                )
+        }) && self
+            .media
+            .player
+            .seek_sentence_repeat(&path, repeat.request_id, target)
+            .is_ok()
+        {
+            self.media.session.end_handled = false;
+            return true;
+        }
+        let zh_hidden = self.card_play_mode.is_chinese_first()
+            && !self.revealed
+            && !card.back.trim().is_empty();
+        let mode = if zh_hidden {
+            clarora_gpui::flashcard_play_mode::FlashcardPlayMode::ChineseFirst
+        } else {
+            self.card_play_mode
+        };
+        if self.card_playback.target != target_key {
+            self.card_playback.begin(target_key, mode);
+            self.card_playback.repeat_pending = false;
+        }
+        if mode.repeats() {
+            if mode.is_blind() {
+                // Finished blind cards stay visible; only a still-pending first
+                // repeat adopts the new start. Never restart a finished blind
+                // cycle from a progress-bar seek.
+                if self.card_playback.repeat_pending {
+                    self.card_playback.repeat_armed = false;
+                    self.card_playback.repeat_start = Some(target);
+                }
+            } else {
+                // Loop/custom modes start a fresh bounded/unbounded repeat at
+                // the seek position; poll_card_playback arms it on the next tick.
+                self.card_playback.repeat_pending = true;
+                self.card_playback.repeat_armed = false;
+                self.card_playback.repeat_start = Some(target);
+                self.card_playback.progress.restart_passes();
+            }
+        }
+        self.media
+            .player
+            .command(["seek".into(), target.to_string(), "absolute+exact".into()]);
+        self.media.session.end_handled = false;
+        true
+    }
+
+    pub(super) fn handle_card_seek_relative(&mut self, delta: f64) -> bool {
+        if !matches!(self.page.as_str(), "flashcard" | "discover") || !delta.is_finite() {
+            return false;
+        }
+        let Some(card) = self.current_card().filter(|card| !card.media.is_empty()) else {
+            return false;
+        };
+        let active = matches!(
+            self.media.session.owner(),
+            Some(PlaybackOwner::Card { kind, id })
+                if card.kind == kind.as_str() && card.id == id.as_str()
+        );
+        if !active {
+            return false;
+        }
+        let position = self.media.snapshot.position + delta;
+        self.handle_card_seek_to(position)
     }
 
     fn settle_media_stats(&mut self, snapshot: &Playback, active: bool) -> bool {

@@ -211,6 +211,8 @@ pub fn load(lib: &Library, key: &Key, include_runtime: bool) -> Result<Snapshot>
                 .parse::<usize>()
                 .unwrap_or(20),
         });
+        let favorites = lib.list("discover_favorites")?;
+        discover_favorites = Some(favorites.iter().map(|r| text(r, "key")).collect());
         Some(cards)
     } else if key.page == "saved" {
         Some(lib.cards_for_kind(false, filter)?)

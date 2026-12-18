@@ -936,6 +936,182 @@ pub fn run(output: &Path, results: &mut Vec<Value>) -> Result<()> {
         }));
     }
 
+    // -------------------------------------------------------------------------
+    // Case 11: Flashcard playback mode composition, blind/reveal phase machine
+    // and persisted legacy/custom pass values.
+    // -------------------------------------------------------------------------
+    {
+        use clarora_gpui::flashcard_play_mode::{
+            FlashcardPhase, FlashcardProgress, PlaybackChoice,
+        };
+        let persisted_modes = [
+            ("once", FlashcardPlayMode::Once),
+            ("loop", FlashcardPlayMode::Loop),
+            ("zh_first", FlashcardPlayMode::ChineseFirst),
+            ("zh_first:loop", FlashcardPlayMode::ChineseFirstLoop),
+            (
+                "zh_first:passes:4",
+                FlashcardPlayMode::ChineseFirstPasses(4),
+            ),
+            ("passes:3", FlashcardPlayMode::Passes(3)),
+            (
+                "blind:2:1",
+                FlashcardPlayMode::BlindThenReveal {
+                    blind: 2,
+                    reveal: 1,
+                },
+            ),
+        ];
+        for (value, mode) in persisted_modes {
+            ensure!(
+                FlashcardPlayMode::parse(value) == mode
+                    && mode.serialize() == value
+                    && FlashcardPlayMode::parse(&mode.serialize()) == mode,
+                "play mode did not round-trip: value={value:?}, mode={mode:?}, serialized={:?}",
+                mode.serialize()
+            );
+        }
+        ensure!(
+            FlashcardPlayMode::parse("zh_first:passes:1") == FlashcardPlayMode::ChineseFirst
+                && FlashcardPlayMode::parse("passes:1") == FlashcardPlayMode::Once
+                && FlashcardPlayMode::parse("passes:0") == FlashcardPlayMode::Once
+                && FlashcardPlayMode::parse("passes:100") == FlashcardPlayMode::Once
+                && FlashcardPlayMode::parse("zh_first:passes:abc") == FlashcardPlayMode::Once
+                && FlashcardPlayMode::parse("blind:60:60") == FlashcardPlayMode::Once
+                && FlashcardPlayMode::Passes(1).serialize() == "once"
+                && FlashcardPlayMode::Passes(100).serialize() == "passes:99"
+                && FlashcardPlayMode::ChineseFirstPasses(99).serialize() == "zh_first:passes:99",
+            "invalid or boundary play mode values were not normalized"
+        );
+        ensure!(
+            FlashcardPlayMode::ChineseFirstLoop.is_chinese_first()
+                && FlashcardPlayMode::ChineseFirstLoop.is_loop()
+                && FlashcardPlayMode::ChineseFirstLoop.total_passes().is_none()
+                && FlashcardPlayMode::ChineseFirstLoop.repeats()
+                && FlashcardPlayMode::ChineseFirstPasses(3).is_chinese_first()
+                && FlashcardPlayMode::ChineseFirstPasses(3).total_passes() == Some(3)
+                && FlashcardPlayMode::ChineseFirstPasses(3).custom_passes() == Some(3)
+                && FlashcardPlayMode::ChineseFirstPasses(3).repeats()
+                && FlashcardPlayMode::Passes(2).total_passes() == Some(2)
+                && FlashcardPlayMode::Passes(2).custom_passes() == Some(2)
+                && FlashcardPlayMode::Passes(2).repeats()
+                && FlashcardPlayMode::ChineseFirst.custom_passes().is_none()
+                && !FlashcardPlayMode::ChineseFirstLoop.is_blind(),
+            "composed play mode helper contract drifted"
+        );
+        ensure!(
+            FlashcardPlayMode::ChineseFirstLoop.with_playback(PlaybackChoice::Passes(4))
+                == FlashcardPlayMode::ChineseFirstPasses(4)
+                && FlashcardPlayMode::ChineseFirstPasses(4).with_playback(PlaybackChoice::Once)
+                    == FlashcardPlayMode::ChineseFirst
+                && FlashcardPlayMode::Loop.with_chinese_first(true)
+                    == FlashcardPlayMode::ChineseFirstLoop
+                && FlashcardPlayMode::ChineseFirstLoop.with_chinese_first(false)
+                    == FlashcardPlayMode::Loop
+                && FlashcardPlayMode::Once.with_playback(PlaybackChoice::Passes(99))
+                    == FlashcardPlayMode::Passes(99)
+                && FlashcardPlayMode::Once.with_playback(PlaybackChoice::Passes(200))
+                    == FlashcardPlayMode::Passes(99)
+                && FlashcardPlayMode::Once.with_playback(PlaybackChoice::Passes(1))
+                    == FlashcardPlayMode::Once
+                && FlashcardPlayMode::BlindThenReveal {
+                    blind: 2,
+                    reveal: 2,
+                }
+                .with_playback(PlaybackChoice::Loop)
+                    == FlashcardPlayMode::BlindThenReveal {
+                        blind: 2,
+                        reveal: 2,
+                    },
+            "learning-order and playback composition lost a mode or blind guard"
+        );
+        ensure!(
+            FlashcardPlayMode::ChineseFirstLoop.learning_label(true) == "中英"
+                && FlashcardPlayMode::ChineseFirstLoop.playback_label(true) == "循环"
+                && FlashcardPlayMode::ChineseFirstPasses(3).playback_label(true) == "3 遍"
+                && FlashcardPlayMode::Passes(4).playback_label(false) == "4 pasadas"
+                && FlashcardPlayMode::BlindThenReveal {
+                    blind: 2,
+                    reveal: 1,
+                }
+                .learning_label(true)
+                    == "盲听 2 + 显字 1",
+            "flashcard mode labels lost the composed Chinese-first/blind wording"
+        );
+
+        let blind = FlashcardPlayMode::BlindThenReveal {
+            blind: 2,
+            reveal: 1,
+        };
+        let mut progress = FlashcardProgress::start();
+        ensure!(
+            progress.blind_active(blind, true)
+                && progress.phase(blind, true)
+                    == Some(FlashcardPhase::Blind {
+                        current: 1,
+                        total: 2
+                    })
+                && !progress.blind_active(blind, false)
+                && progress.phase(blind, false).is_none(),
+            "blind listening did not mask only audio cards on its first pass"
+        );
+        progress.sync_pass(blind, 2);
+        ensure!(
+            progress.pass() == 2
+                && progress.blind_active(blind, true)
+                && progress.phase(blind, true)
+                    == Some(FlashcardPhase::Blind {
+                        current: 2,
+                        total: 2
+                    }),
+            "second blind pass moved out of the blind phase"
+        );
+        progress.sync_pass(blind, 3);
+        ensure!(
+            !progress.blind_active(blind, true)
+                && progress.phase(blind, true)
+                    == Some(FlashcardPhase::Reveal {
+                        current: 1,
+                        total: 1
+                    }),
+            "reveal pass remained masked or showed the wrong badge"
+        );
+        progress.finish(blind);
+        ensure!(
+            progress.finished() && progress.pass() == 3 && !progress.blind_active(blind, true),
+            "finished blind-then-reveal returned to masked text"
+        );
+        let mut early = FlashcardProgress::start();
+        early.reveal_text();
+        ensure!(
+            early.manual_reveal() && !early.blind_active(blind, true),
+            "manual early text reveal did not lift the blind mask"
+        );
+        let timed = FlashcardPlayMode::Passes(3);
+        let mut counted = FlashcardProgress::start();
+        counted.sync_pass(timed, 99);
+        ensure!(
+            counted.pass() == 3,
+            "bounded passes were not clamped to the mode total"
+        );
+        counted.finish(timed);
+        ensure!(
+            counted.finished() && counted.pass() == 3 && counted.phase(timed, true).is_none(),
+            "bounded English-first passes showed a blind/reveal phase or wrong finish"
+        );
+        ensure!(
+            FlashcardProgress::start()
+                .phase(FlashcardPlayMode::ChineseFirst, true)
+                .is_none()
+                && !FlashcardProgress::start().blind_active(FlashcardPlayMode::ChineseFirst, true),
+            "ChineseFirst unexpectedly entered blind listening"
+        );
+        cases.push(json!({
+            "case": "flashcard playback modes round-trip, compose learning order/playback without dropping blind mode, and drive blind/reveal phases",
+            "passed": true
+        }));
+    }
+
     let evidence = root.join("regressions-evidence.json");
     fs::write(
         &evidence,
@@ -945,7 +1121,7 @@ pub fn run(output: &Path, results: &mut Vec<Value>) -> Result<()> {
         }))?,
     )?;
     results.push(json!({
-        "workflow": "回归防护套件：跨句批注落位 / 星标内存缓存一致性 / 2500句长视频字幕 / Learning Skills / 多节点DAG学习计划 / 视频删除清字幕缓存 / 音频闪卡点词定位播放",
+        "workflow": "回归防护套件：跨句批注落位 / 星标内存缓存一致性 / 2500句长视频字幕 / Learning Skills / 多节点DAG学习计划 / 视频删除清字幕缓存 / 音频闪卡点词定位播放 / 闪卡播放模式组合与盲听阶段",
         "passed": true,
         "evidence": evidence
     }));

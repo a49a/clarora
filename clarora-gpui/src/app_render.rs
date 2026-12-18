@@ -982,6 +982,27 @@ impl AppView {
             cx.stop_propagation();
             return;
         }
+        let undo_modifier = event.keystroke.modifiers.control || event.keystroke.modifiers.platform;
+        if self.page == "flashcard"
+            && event.keystroke.key == "z"
+            && undo_modifier
+            && !event.keystroke.modifiers.alt
+            && !event.keystroke.modifiers.shift
+            && !event.is_held
+            && self
+                .grade_undo
+                .as_ref()
+                .is_some_and(|undo| undo.at.elapsed() <= std::time::Duration::from_secs(10))
+            && !window.has_active_dialog(cx)
+            && !window
+                .context_stack()
+                .iter()
+                .any(|context| context.contains("Input") || context.contains("PopupMenu"))
+        {
+            self.handle(Action::UndoGrade, window, cx);
+            cx.stop_propagation();
+            return;
+        }
         if self.handle_card_study_key(event, window, cx) {
             cx.stop_propagation();
             return;
@@ -1056,6 +1077,20 @@ impl AppView {
                     return;
                 }
             }
+            let grade_shortcut_allowed = self.page == "flashcard"
+                && self.due
+                && self.revealed
+                && !event.is_held
+                && !event.keystroke.modifiers.control
+                && !event.keystroke.modifiers.alt
+                && !event.keystroke.modifiers.shift
+                && !event.keystroke.modifiers.platform
+                && !event.keystroke.modifiers.function
+                && !window.has_active_dialog(cx)
+                && !window
+                    .context_stack()
+                    .iter()
+                    .any(|context| context.contains("Input") || context.contains("PopupMenu"));
             match event.keystroke.key.as_str() {
                 "space" if !matches!(self.page.as_str(), "flashcard" | "discover") => {
                     self.handle(Action::Play, window, cx)
@@ -1078,13 +1113,13 @@ impl AppView {
                     window,
                     cx,
                 ),
-                "1" if !event.keystroke.modifiers.alt => {
+                "1" if grade_shortcut_allowed => {
                     self.handle(Action::Grade("again".into()), window, cx)
                 }
-                "2" if !event.keystroke.modifiers.alt => {
+                "2" if grade_shortcut_allowed => {
                     self.handle(Action::Grade("hard".into()), window, cx)
                 }
-                "3" if !event.keystroke.modifiers.alt => {
+                "3" if grade_shortcut_allowed => {
                     self.handle(Action::Grade("good".into()), window, cx)
                 }
                 _ => {}

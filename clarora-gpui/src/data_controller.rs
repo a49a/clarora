@@ -166,6 +166,16 @@ impl AppView {
 
     fn accept_data(&mut self, mut snapshot: Snapshot, window: &mut Window, cx: &mut Context<Self>) {
         let snapshot_key = snapshot.key.clone();
+        let scope_changed = self.loads.accepted.as_ref().is_none_or(|previous| {
+            previous.page != snapshot_key.page
+                || previous.card_filter != snapshot_key.card_filter
+                || previous.due != snapshot_key.due
+                || previous.saved_only != snapshot_key.saved_only
+        });
+        if snapshot_key.page == "flashcard" && scope_changed {
+            self.grade_undo = None;
+            self.review_session.reset();
+        }
         self.audio.practices = snapshot.practices;
         self.audio.audios = snapshot.audios;
         self.audio.practice_id = snapshot.practice_id;
@@ -251,6 +261,14 @@ impl AppView {
         }
         if let Some(summary) = snapshot.card_summary {
             self.card_summary = Some(summary);
+        }
+        if snapshot_key.page == "flashcard"
+            && snapshot_key.due
+            && !self.cards.is_empty()
+            && self.review_session.started.is_none()
+            && !self.review_session.finished
+        {
+            self.review_session.start();
         }
         // Card identity is final here; refresh notes for the visible card so a
         // draft from the previous card can never appear on this one.

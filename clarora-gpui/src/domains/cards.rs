@@ -6,10 +6,16 @@ pub(super) enum Command {
     CardRevealText,
     CardPlayMode(clarora_gpui::flashcard_play_mode::FlashcardPlayMode),
     CardCaptions,
+    CardVideoPicture,
+    CardVideoMask,
     CardPlayWord(usize),
     Next,
     Previous,
     Grade(String),
+    UndoGrade,
+    EndReviewSession,
+    WeakCardsPractice,
+    CloseReviewSummary,
     ReviewMode(bool),
     ReviewLoop(bool),
     ReviewAll,
@@ -48,10 +54,16 @@ impl Command {
                         | Command::CardRevealText
                         | Command::CardPlayMode(..)
                         | Command::CardCaptions
+                        | Command::CardVideoPicture
+                        | Command::CardVideoMask
                         | Command::CardPlayWord(..)
                         | Command::Next
                         | Command::Previous
                         | Command::Grade(..)
+                        | Command::UndoGrade
+                        | Command::EndReviewSession
+                        | Command::WeakCardsPractice
+                        | Command::CloseReviewSummary
                         | Command::ReviewMode(..)
                         | Command::ReviewLoop(..)
                         | Command::ReviewAll
@@ -118,6 +130,8 @@ impl Command {
                 app.due = due;
                 app.lib
                     .set_setting("flashcard_due", if due { "true" } else { "false" })?;
+                app.review_session.reset();
+                app.grade_undo = None;
                 app.index = 0;
                 app.history.clear();
                 app.revealed = false;
@@ -156,6 +170,8 @@ impl Command {
                 app.card_filter = "all".into();
                 app.lib.set_setting("flashcard_due", "false")?;
                 app.lib.set_setting("flashcard_filter", "all")?;
+                app.review_session.reset();
+                app.grade_undo = None;
                 app.index = 0;
                 app.history.clear();
                 app.revealed = false;
@@ -180,6 +196,8 @@ impl Command {
                 if app.page == "flashcard" || app.page == "saved" {
                     app.lib.set_setting("flashcard_filter", &filter)?;
                 }
+                app.review_session.reset();
+                app.grade_undo = None;
                 app.index = 0;
                 app.history.clear();
                 app.revealed = false;
@@ -199,18 +217,25 @@ impl Command {
             }
 
             Command::Flip => {
+                let chinese_first_media = app.card_play_mode.is_chinese_first()
+                    && matches!(app.page.as_str(), "flashcard" | "discover")
+                    && app
+                        .current_card()
+                        .is_some_and(|card| !card.media.is_empty() && !card.back.trim().is_empty());
                 if app.revealed {
                     app.revealed = false;
+                    // Collapsing ChineseFirst back to the Chinese prompt must reload
+                    // the front paused and clear any active repeat, otherwise the
+                    // still-playing clip keeps leaking the English answer.
+                    if chinese_first_media {
+                        app.media.preloaded_index = None;
+                        app.play_card();
+                    }
                 } else {
                     app.revealed = true;
                     // ChineseFirst flips from the Chinese prompt to English:
                     // start the card clip once immediately so the answer is heard.
-                    if app.card_play_mode.is_chinese_first()
-                        && matches!(app.page.as_str(), "flashcard" | "discover")
-                        && let Some(card) = app.current_card()
-                        && !card.media.is_empty()
-                        && !card.back.trim().is_empty()
-                    {
+                    if chinese_first_media {
                         app.media.preloaded_index = None;
                         app.play_card();
                     }
@@ -236,8 +261,72 @@ impl Command {
                 app.card_play_mode = mode;
                 app.lib
                     .set_setting("flashcard_play_mode", &mode.serialize())?;
+                app.grade_undo = None;
                 app.revealed = false;
+                app.card_playback.repeat_pending = false;
+                app.card_playback.repeat_armed = false;
+                app.card_playback.repeat_start = None;
                 app.play_card();
+            }
+
+            Command::CardVideoPicture => {
+                ensure!(
+                    matches!(app.page.as_str(), "flashcard" | "discover"),
+                    "请先打开闪卡"
+                );
+                let card = app.current_card().context("当前没有闪卡")?;
+                ensure!(
+                    card.kind == "video" && !card.media.is_empty(),
+                    "只有视频闪卡可以隐藏画面"
+                );
+                app.card_video_hidden = !app.card_video_hidden;
+                app.lib.set_setting(
+                    "flashcard_video_hidden",
+                    if app.card_video_hidden {
+                        "true"
+                    } else {
+                        "false"
+                    },
+                )?;
+                app.report_status(
+                    FeedbackKind::Info,
+                    if app.card_video_hidden {
+                        "已隐藏视频画面，仅保留声音与字幕控制"
+                    } else {
+                        "已显示视频画面"
+                    }
+                    .into(),
+                );
+            }
+
+            Command::CardVideoMask => {
+                ensure!(
+                    matches!(app.page.as_str(), "flashcard" | "discover"),
+                    "请先打开闪卡"
+                );
+                let card = app.current_card().context("当前没有闪卡")?;
+                ensure!(
+                    card.kind == "video" && !card.media.is_empty(),
+                    "只有视频闪卡可以遮挡硬字幕"
+                );
+                app.card_video_mask_subtitles = !app.card_video_mask_subtitles;
+                app.lib.set_setting(
+                    "flashcard_video_mask_subtitles",
+                    if app.card_video_mask_subtitles {
+                        "true"
+                    } else {
+                        "false"
+                    },
+                )?;
+                app.report_status(
+                    FeedbackKind::Info,
+                    if app.card_video_mask_subtitles {
+                        "已遮挡视频底部硬字幕区域"
+                    } else {
+                        "已取消遮挡硬字幕"
+                    }
+                    .into(),
+                );
             }
 
             Command::CardCaptions => {
@@ -347,6 +436,9 @@ impl Command {
                     && matches!(
                         mode,
                         clarora_gpui::flashcard_play_mode::FlashcardPlayMode::Loop
+                            | clarora_gpui::flashcard_play_mode::FlashcardPlayMode::ChineseFirstLoop
+                            | clarora_gpui::flashcard_play_mode::FlashcardPlayMode::ChineseFirstPasses(_)
+                            | clarora_gpui::flashcard_play_mode::FlashcardPlayMode::Passes(_)
                     )
                 {
                     // Let poll_card_playback install one fresh repeat at repeat_start;
@@ -439,6 +531,7 @@ impl Command {
                         return Ok(());
                     }
                     app.revealed = false;
+                    app.page_scroll.set_offset(Point::default());
                     app.save_flashcard_position()?;
                     app.play_card();
                     // Notes follow the card identity, not the list position.
@@ -456,27 +549,125 @@ impl Command {
                     }
                 });
                 app.revealed = false;
+                app.page_scroll.set_offset(Point::default());
                 app.save_flashcard_position()?;
                 app.play_card();
                 app.sync_card_notes(window, cx);
             }
 
             Command::Grade(grade) => {
+                ensure!(
+                    app.page == "flashcard" && app.due,
+                    "只有在计划复习中才能评分"
+                );
                 let card = app.current_card().context("没有待复习卡片")?;
                 ensure!(app.revealed, "请先翻面再评分");
-                let due = app.lib.grade(&card, &grade)?;
-                app.report_status(FeedbackKind::Info, format!("下次复习：{due}"));
+                let original_index = app.index;
+                let (due, undo) = app.lib.grade_undoable(&card, &grade)?;
+                app.grade_undo = Some(app_state::GradeUndoState {
+                    undo,
+                    card: card.clone(),
+                    index: original_index,
+                    grade: grade.clone(),
+                    at: Instant::now(),
+                });
+                app.review_session.record(&card, &grade);
                 app.cards.remove(app.index);
-                if grade == "again" {
-                    app.cards.push(card);
-                }
+                // A forgotten card is scheduled 10 minutes out by its real
+                // due_at; it must not be pushed back into this same queue.
                 if app.index >= app.cards.len() {
                     app.index = 0;
                 }
                 app.revealed = false;
+                app.page_scroll.set_offset(Point::default());
+                app.save_flashcard_position()?;
+                if app.cards.is_empty() {
+                    app.review_session.finish();
+                }
+                app.play_card();
+                app.sync_card_notes(window, cx);
+                app.report_status(
+                    FeedbackKind::Info,
+                    format!(
+                        "已评分 · 下次复习：{} · 短时可按 Cmd/Ctrl+Z 撤销",
+                        local_due_label(&due)
+                    ),
+                );
+            }
+
+            Command::UndoGrade => {
+                ensure!(
+                    app.page == "flashcard" && app.due && app.cards_ready(),
+                    "评分范围已变化，无法撤销"
+                );
+                let Some(mut state) = app.grade_undo.take() else {
+                    return Ok(());
+                };
+                if state.at.elapsed() > Duration::from_secs(10) {
+                    ensure!(false, "撤销时间已过，请重新评分");
+                }
+                let card = state.card.clone();
+                let grade = state.grade.clone();
+                if let Err(error) = app.lib.undo_grade(&mut state.undo) {
+                    if !state.undo.undone
+                        && !error.to_string().contains("已被修改")
+                        && !error.to_string().contains("已撤销")
+                    {
+                        app.grade_undo = Some(state);
+                    }
+                    return Err(error);
+                }
+                app.cards
+                    .retain(|item| !(item.kind == card.kind && item.id == card.id));
+                let index = state.index.min(app.cards.len());
+                app.cards.insert(index, card.clone());
+                app.index = index;
+                app.revealed = true;
+                app.history.clear();
+                app.review_session.undo_record(&card, &grade);
+                app.review_session.finished = false;
+                app.review_session.summary_open = false;
+                app.page_scroll.set_offset(Point::default());
                 app.save_flashcard_position()?;
                 app.play_card();
                 app.sync_card_notes(window, cx);
+                app.report_status(FeedbackKind::Info, "已撤销上一评分".into());
+            }
+
+            Command::EndReviewSession => {
+                ensure!(app.page == "flashcard", "请先打开闪卡复习");
+                app.review_session.finish();
+                app.report_status(
+                    FeedbackKind::Info,
+                    "本轮复习已结束，可查看总结或再练薄弱卡".into(),
+                );
+            }
+
+            Command::WeakCardsPractice => {
+                ensure!(app.page == "flashcard", "请先打开闪卡复习");
+                let weak = app.review_session.weak.clone();
+                ensure!(!weak.is_empty(), "本轮没有薄弱卡需要再练");
+                app.grade_undo = None;
+                app.cards = weak;
+                app.index = 0;
+                app.history.clear();
+                app.revealed = false;
+                app.page_scroll.set_offset(Point::default());
+                app.review_session.reset();
+                app.review_session.start();
+                app.reset_card_notes(window, cx);
+                app.sync_card_notes(window, cx);
+                app.play_card();
+                app.report_status(
+                    FeedbackKind::Info,
+                    format!("开始再练 {} 张薄弱卡", app.cards.len()),
+                );
+            }
+
+            Command::CloseReviewSummary => {
+                app.review_session.summary_open = false;
+                app.review_session.reset();
+                app.report_status(FeedbackKind::Info, "本轮复习已结束".into());
             }
 
             Command::EditCard => {
@@ -582,7 +773,11 @@ impl Command {
                     *app.card_notes.panel_bounds.borrow_mut() = None;
                     app.clear_card_annotation_form(window, cx);
                 } else {
-                    ensure!(app.current_card().is_some(), "当前没有闪卡");
+                    let card = app.current_card().context("当前没有闪卡")?;
+                    ensure!(
+                        app.revealed && !app.card_blind_active_for(&card),
+                        "请先翻面再查看笔记"
+                    );
                     app.reload_card_notes(window, cx);
                     app.card_notes.open = true;
                     app.reveal_card_notes_panel(window, cx, false);
@@ -594,7 +789,11 @@ impl Command {
                     matches!(app.page.as_str(), "flashcard" | "discover"),
                     "请先打开闪卡"
                 );
-                ensure!(app.current_card().is_some(), "当前没有闪卡");
+                let card = app.current_card().context("当前没有闪卡")?;
+                ensure!(
+                    app.revealed && !app.card_blind_active_for(&card),
+                    "请先翻面再查看笔记"
+                );
                 app.reload_card_notes(window, cx);
                 app.card_notes.open = true;
                 app.reveal_card_notes_panel(window, cx, false);
@@ -672,6 +871,10 @@ impl Command {
 
             Command::CardAnnotationAdd => {
                 let card = app.current_card().context("当前没有闪卡")?;
+                ensure!(
+                    app.revealed && !app.card_blind_active_for(&card),
+                    "请先翻面再添加批注"
+                );
                 let target = clarora_gpui::annotations::card_target_id(&card.kind, &card.id);
                 if app.card_notes.loaded_target.as_deref() != Some(target.as_str()) {
                     app.sync_card_notes(window, cx);
@@ -1097,6 +1300,31 @@ fn stamp_jump_history_confirm(app: &mut AppView, from_delete_confirm: bool) {
     {
         entry.card_delete_confirm = from_delete_confirm;
     }
+}
+
+/// Convert the UTC timestamp stored in `review_schedule.due_at` to a local
+/// display label. Never show the raw UTC database string to the learner.
+fn local_due_label(raw: &str) -> String {
+    let Ok(naive) = chrono::NaiveDateTime::parse_from_str(raw.trim(), "%Y-%m-%d %H:%M:%S") else {
+        return raw.to_string();
+    };
+    let local = naive.and_utc().with_timezone(&chrono::Local);
+    let today = chrono::Local::now().date_naive();
+    let date = local.date_naive();
+    if date == today {
+        format!("今天 {}", local.format("%H:%M"))
+    } else if Some(date) == today.succ_opt() {
+        format!("明天 {}", local.format("%H:%M"))
+    } else if some_year(date) == some_year(today) {
+        local.format("%m-%d %H:%M").to_string()
+    } else {
+        local.format("%Y-%m-%d %H:%M").to_string()
+    }
+}
+
+fn some_year(date: chrono::NaiveDate) -> i32 {
+    use chrono::Datelike;
+    date.year()
 }
 
 /// Keep an open audio/video note cache in step with a card-side edit.

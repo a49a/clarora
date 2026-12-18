@@ -15,6 +15,7 @@ pub(crate) type VaultSnapshot = (BTreeMap<String, Vec<Row>>, BTreeMap<String, St
 mod audio;
 mod cards;
 pub use audio::AudioDirectoryImport;
+pub use cards::{GradePreview, GradeUndo};
 pub(crate) mod schema;
 mod tracking;
 pub use schema::CardKind;

@@ -404,6 +404,128 @@ pub fn run(parent: &Library, results: &mut Vec<Value>) -> Result<()> {
     );
     checks.push(json!({"case":"one_new_card_per_day_rotation_reopen","introduced_types":cycle,"next_kind":rotation.setting("review_new_card_next_kind")?}));
 
+    let undo_lib = Library::open(root.join("grade-undo"))?;
+    seed(&undo_lib)?;
+    let undo_cards = undo_lib.cards_for_kind(false, "sentence")?;
+    let preview_card = undo_cards[0].clone();
+    let fresh_preview = undo_lib.grade_preview(&preview_card)?;
+    ensure!(
+        fresh_preview.again == "10 分钟"
+            && fresh_preview.hard == "1 天"
+            && fresh_preview.good == "4 天"
+            && fresh_preview.label("again") == fresh_preview.again
+            && fresh_preview.label("hard") == fresh_preview.hard
+            && fresh_preview.label("good") == fresh_preview.good,
+        "新卡评分间隔预览与调度公式不一致：{fresh_preview:?}"
+    );
+    let (due, mut undo) = undo_lib.grade_undoable(&preview_card, "good")?;
+    ensure!(
+        !due.is_empty() && !undo.undone,
+        "grade_undoable 未返回有效令牌"
+    );
+    let graded_preview = undo_lib.grade_preview(&preview_card)?;
+    ensure!(
+        graded_preview.again == "10 分钟"
+            && graded_preview.hard == "4.8 天"
+            && graded_preview.good == "10 天",
+        "评分后预览未反映新调度：{graded_preview:?}"
+    );
+    undo_lib.stat("listen_seconds", 42.5)?;
+    let day: String = undo_lib.db()?.query_row(
+        "SELECT day FROM study_stats WHERE review_count=1",
+        [],
+        |row| row.get(0),
+    )?;
+    undo_lib.db()?.execute(
+        "INSERT INTO study_stats(day,pomodoro_count) VALUES(?,1) ON CONFLICT(day) DO UPDATE SET pomodoro_count=pomodoro_count+1",
+        [&day],
+    )?;
+    undo_lib.undo_grade(&mut undo)?;
+    ensure!(undo.undone, "undo_grade 未标记已撤销");
+    ensure!(
+        undo_lib.list("review_schedule")?.is_empty(),
+        "undo_grade 未移除本次评分创建的调度"
+    );
+    let stats_after_undo: (i64, f64, i64) = undo_lib.db()?.query_row(
+        "SELECT review_count,listen_seconds,pomodoro_count FROM study_stats WHERE day=?",
+        [&day],
+        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+    )?;
+    ensure!(
+        stats_after_undo == (0, 42.5, 1),
+        "undo_grade 丢失听力/番茄统计或未精确扣减复习次数：{stats_after_undo:?}"
+    );
+    ensure!(
+        undo_lib.grade_preview(&preview_card)? == fresh_preview,
+        "undo_grade 未恢复评分前的间隔预览"
+    );
+    ensure!(
+        undo_lib
+            .undo_grade(&mut undo)
+            .is_err_and(|error| error.to_string().contains("已撤销")),
+        "重复 undo_grade 没有明确拒绝"
+    );
+    let stats_after_duplicate: (i64, f64, i64) = undo_lib.db()?.query_row(
+        "SELECT review_count,listen_seconds,pomodoro_count FROM study_stats WHERE day=?",
+        [&day],
+        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+    )?;
+    ensure!(
+        stats_after_duplicate == stats_after_undo && undo_lib.list("review_schedule")?.is_empty(),
+        "重复 undo_grade 修改了统计或调度"
+    );
+    checks.push(json!({
+        "case":"grade_undo_preserves_listen_pomodoro_preview_and_rejects_duplicate",
+        "stats_after_undo":{"review_count":stats_after_undo.0,"listen_seconds":stats_after_undo.1,"pomodoro_count":stats_after_undo.2},
+        "preview":{"again":graded_preview.again,"hard":graded_preview.hard,"good":graded_preview.good}
+    }));
+
+    let conflict_card = undo_cards[1].clone();
+    let (_, mut stale) = undo_lib.grade_undoable(&conflict_card, "good")?;
+    let (_, mut fresh) = undo_lib.grade_undoable(&conflict_card, "hard")?;
+    ensure!(
+        !stale.undone
+            && undo_lib
+                .undo_grade(&mut stale)
+                .is_err_and(|error| error.to_string().contains("已被修改")),
+        "冲突 undo_grade 没有拒绝旧评分令牌"
+    );
+    let schedule_after_conflict = undo_lib.list("review_schedule")?;
+    let stats_after_conflict: (i64, f64, i64) = undo_lib.db()?.query_row(
+        "SELECT review_count,listen_seconds,pomodoro_count FROM study_stats WHERE day=?",
+        [&day],
+        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+    )?;
+    ensure!(
+        !stale.undone
+            && schedule_after_conflict.len() == 1
+            && schedule_after_conflict[0]["card_id"].as_str() == Some(conflict_card.id.as_str())
+            && schedule_after_conflict[0]["reps"].as_i64() == Some(2)
+            && stats_after_conflict == (2, 42.5, 1),
+        "冲突 undo_grade 覆盖了新评分或统计：schedule={schedule_after_conflict:?}, stats={stats_after_conflict:?}"
+    );
+    undo_lib.undo_grade(&mut fresh)?;
+    ensure!(fresh.undone, "冲突拒绝后有效 undo_grade 未成功");
+    let schedule_after_fresh = undo_lib.list("review_schedule")?;
+    let stats_after_fresh: (i64, f64, i64) = undo_lib.db()?.query_row(
+        "SELECT review_count,listen_seconds,pomodoro_count FROM study_stats WHERE day=?",
+        [&day],
+        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+    )?;
+    ensure!(
+        schedule_after_fresh.len() == 1
+            && schedule_after_fresh[0]["card_id"].as_str() == Some(conflict_card.id.as_str())
+            && schedule_after_fresh[0]["reps"].as_i64() == Some(1)
+            && stats_after_fresh == (1, 42.5, 1),
+        "撤销最新评分未恢复上一调度或保留听力/番茄：schedule={schedule_after_fresh:?}, stats={stats_after_fresh:?}"
+    );
+    checks.push(json!({
+        "case":"grade_undo_rejects_conflict_restores_previous_schedule_and_preview",
+        "schedule_after_conflict":schedule_after_conflict,
+        "schedule_after_fresh_undo":schedule_after_fresh,
+        "stats_after_fresh_undo":{"review_count":stats_after_fresh.0,"listen_seconds":stats_after_fresh.1,"pomodoro_count":stats_after_fresh.2}
+    }));
+
     let free = Library::open(root.join("unscheduled"))?;
     seed(&free)?;
     free.set_setting("new_cards_per_day", "0")?;
@@ -420,9 +542,9 @@ pub fn run(parent: &Library, results: &mut Vec<Value>) -> Result<()> {
     fs::write(
         root.join("review-queue-evidence.json"),
         serde_json::to_vec_pretty(
-            &json!({"checks":checks,"databases":["mixed/clarora.db","schedule-states/clarora.db","shared-quota/clarora.db","small-quota-rotation/clarora.db","unscheduled/clarora.db"]}),
+            &json!({"checks":checks,"databases":["mixed/clarora.db","schedule-states/clarora.db","shared-quota/clarora.db","small-quota-rotation/clarora.db","grade-undo/clarora.db","unscheduled/clarora.db"]}),
         )?,
     )?;
-    results.push(json!({"workflow":"复习队列：真实 SQLite 五类卡片 → 类型先于额度 → 到期/暂停/恢复 → 首次评分共享额度与重开 → 小额度跨类型轮转", "passed":true,"evidence":"review-queue/review-queue-evidence.json"}));
+    results.push(json!({"workflow":"复习队列：真实 SQLite 五类卡片 → 类型先于额度 → 到期/暂停/恢复 → 首次评分共享额度与重开 → 小额度跨类型轮转 → 评分撤销/冲突拒绝/预览", "passed":true,"evidence":"review-queue/review-queue-evidence.json"}));
     Ok(())
 }

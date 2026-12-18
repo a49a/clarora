@@ -119,6 +119,9 @@ impl Command {
             }
 
             Command::Seek(delta) => {
+                if app.handle_card_seek_relative(delta) {
+                    return Ok(());
+                }
                 if app.seek_audio_repeat(app.media.player.snapshot().position + delta, false)? {
                     return Ok(());
                 }
@@ -209,6 +212,9 @@ impl Command {
             }
 
             Command::SeekTo(time) => {
+                if app.handle_card_seek_to(time) {
+                    return Ok(());
+                }
                 if app.seek_audio_repeat(time, false)? {
                     return Ok(());
                 }

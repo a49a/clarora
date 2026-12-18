@@ -25,6 +25,7 @@ impl AppView {
             self.card_context.loaded = None;
             self.card_context.suspended = false;
             self.card_context.source = None;
+            self.card_context.grade_preview = None;
             self.card_delete_confirm = false;
             return;
         };
@@ -34,6 +35,7 @@ impl AppView {
         }
         self.card_context.loaded = Some(target);
         self.card_delete_confirm = false;
+        self.card_context.grade_preview = self.lib.grade_preview(&card).ok();
         self.card_context.suspended = self
             .lib
             .rows(
@@ -248,8 +250,563 @@ impl AppView {
         let Some(card) = self.current_card() else {
             return false;
         };
-        // ChineseFirst keeps notes hidden until the answer is revealed.
-        !(self.card_play_mode.is_chinese_first() && !self.revealed && !card.back.trim().is_empty())
+        // Notes can quote the answer; keep both the entry and panel hidden
+        // until the card is flipped (and during blind listening).
+        self.revealed && !self.card_blind_active_for(&card)
+    }
+
+    /// Whether the notes entry is offered on the current card face.
+    pub(crate) fn card_notes_entry_visible(&self) -> bool {
+        if !matches!(self.page.as_str(), "flashcard" | "discover") {
+            return false;
+        }
+        let Some(card) = self.current_card() else {
+            return false;
+        };
+        // Once the answer is collapsed, the entry must disappear as well so a
+        // previously opened note cannot advertise or leak its content.
+        self.revealed && !self.card_blind_active_for(&card)
+    }
+
+    /// Exact text the AI reference button attaches for this card face. Keeping
+    /// one helper prevents UI labels, quotes and background context drifting
+    /// apart and prevents hidden answers leaking before the flip.
+    pub(crate) fn card_quote_text(&self, card: &Card) -> String {
+        if self.card_blind_active_for(card) {
+            return String::new();
+        }
+        let zh_first = self.card_play_mode.is_chinese_first();
+        let has_zh = !card.back.trim().is_empty();
+        if zh_first && !self.revealed && has_zh {
+            return card.back.trim().to_string();
+        }
+        if self.revealed && !card.back.trim().is_empty() {
+            format!("{}\n{}", card.front.trim(), card.back.trim())
+        } else {
+            card.front.trim().to_string()
+        }
+    }
+
+    fn card_quote_tooltip(&self, card: &Card) -> String {
+        if self.card_blind_active_for(card) {
+            return self
+                .ui_lang
+                .text(
+                    "盲听阶段不引用文字，翻面或提前显示后再提问",
+                    "Durante la escucha a ciegas no se cita texto",
+                )
+                .to_string();
+        }
+        let zh_first = self.card_play_mode.is_chinese_first();
+        if zh_first && !self.revealed && !card.back.trim().is_empty() {
+            self.ui_lang
+                .text(
+                    "引用当前中文提示并打开学习助手提问",
+                    "Cita el aviso en chino y abre el asistente",
+                )
+                .to_string()
+        } else if self.revealed {
+            self.ui_lang
+                .text(
+                    "引用当前卡片原文与释义并打开学习助手提问",
+                    "Cita el original y la traducción de la tarjeta",
+                )
+                .to_string()
+        } else {
+            self.ui_lang
+                .text(
+                    "引用卡片正面原文并打开学习助手提问",
+                    "Cita el texto visible de la tarjeta y abre el asistente",
+                )
+                .to_string()
+        }
+    }
+
+    pub(crate) fn is_favorite_card(&self, card: &Card) -> bool {
+        self.loads
+            .discover_favorites
+            .contains(&format!("{}:{}", card.kind, card.id))
+    }
+
+    fn grade_preview_label(&self, grade: &str) -> String {
+        self.card_context
+            .grade_preview
+            .as_ref()
+            .map(|preview| preview.label(grade).to_string())
+            .unwrap_or_else(|| match grade {
+                "again" => "10 分钟".into(),
+                "hard" => "1 天".into(),
+                _ => "4 天".into(),
+            })
+    }
+
+    fn card_video_picture_height(&self, window: &Window) -> f32 {
+        (f32::from(window.viewport_size().height) - 420.).clamp(160., 360.)
+    }
+
+    fn card_listen_prompt(&self, has_audio: bool) -> String {
+        if has_audio {
+            self.ui_lang
+                .text(
+                    "按空格键听发音，按回车键核对英文",
+                    "Pulsa Espacio para escuchar y Enter para comprobar el inglés",
+                )
+                .to_string()
+        } else {
+            self.ui_lang
+                .text(
+                    "按空格键或回车键核对英文",
+                    "Pulsa Espacio o Enter para comprobar el inglés",
+                )
+                .to_string()
+        }
+    }
+
+    fn review_undo_banner(&self, cx: &Context<Self>) -> Option<AnyElement> {
+        if self.page != "flashcard" || !self.due {
+            return None;
+        }
+        let state = self.grade_undo.as_ref()?;
+        let elapsed = state.at.elapsed();
+        if elapsed >= Duration::from_secs(10) {
+            return None;
+        }
+        let remaining = Duration::from_secs(10).saturating_sub(elapsed);
+        let seconds = (remaining.as_millis() as u64).div_ceil(1000);
+        let grade_label = match state.grade.as_str() {
+            "again" => self.ui_lang.text("忘了", "Olvidé"),
+            "hard" => self.ui_lang.text("模糊", "Dudé"),
+            _ => self.ui_lang.text("认识", "Sé"),
+        };
+        let front = state.card.front.trim();
+        let mut preview: String = front.chars().take(28).collect();
+        if front.chars().count() > 28 {
+            preview.push('…');
+        }
+        let text = format!(
+            "{} {} · {} · {}",
+            self.ui_lang.text("上一评分：", "Última nota: "),
+            grade_label,
+            preview,
+            self.ui_lang
+                .text("Cmd/Ctrl+Z 也可撤销", "Cmd/Ctrl+Z también deshace"),
+        );
+        Some(
+            div()
+                .id("review-undo-banner")
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap_3()
+                .flex_wrap()
+                .px_4()
+                .py_2()
+                .rounded_xl()
+                .border_1()
+                .border_color(cx.theme().primary.opacity(0.35))
+                .bg(cx.theme().muted)
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w(px(160.))
+                        .text_xs()
+                        .text_color(cx.theme().muted_foreground)
+                        .child(text),
+                )
+                .child(
+                    self.button(
+                        "review-undo",
+                        format!("{}（{seconds}s）", self.ui_lang.text("撤销", "Deshacer")),
+                        Action::UndoGrade,
+                        cx,
+                    )
+                    .outline()
+                    .xsmall()
+                    .tooltip(self.ui_lang.text(
+                        "10 秒内可撤销上一评分，最后一张也可以",
+                        "Deshace la última nota durante 10 segundos, incluso la última tarjeta",
+                    )),
+                )
+                .into_any_element(),
+        )
+    }
+
+    fn review_session_bar(&self, cx: &Context<Self>) -> AnyElement {
+        let ui = self.ui_lang;
+        let session = &self.review_session;
+        let elapsed = clock(session.elapsed().as_secs_f64());
+        let total = session.total();
+        div()
+            .id("review-session-bar")
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap_3()
+            .flex_wrap()
+            .px_4()
+            .py_2()
+            .rounded_xl()
+            .border_1()
+            .border_color(cx.theme().border)
+            .bg(cx.theme().muted)
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_3()
+                    .flex_wrap()
+                    .child(
+                        div()
+                            .text_xs()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(ui.text("本轮计划复习", "Repaso planificado")),
+                    )
+                    .child(
+                        div()
+                            .text_xs()
+                            .font_family("ui-monospace")
+                            .text_color(cx.theme().muted_foreground)
+                            .child(format!(
+                                "{} {elapsed} · {} {total} · {} {} / {} {} / {} {}",
+                                ui.text("用时", "Tiempo"),
+                                ui.text("已评", "Evaluadas"),
+                                session.again,
+                                ui.text("忘了", "olvidé"),
+                                session.hard,
+                                ui.text("模糊", "dudé"),
+                                session.good,
+                                ui.text("认识", "sé"),
+                            )),
+                    ),
+            )
+            .child(
+                self.button(
+                    "end-review-session",
+                    ui.text("结束本轮", "Terminar ronda"),
+                    Action::EndReviewSession,
+                    cx,
+                )
+                .outline()
+                .xsmall()
+                .tooltip(ui.text(
+                    "结束本轮复习并查看总结",
+                    "Termina la ronda y muestra el resumen",
+                )),
+            )
+            .into_any_element()
+    }
+
+    fn review_summary_panel(&self, cx: &Context<Self>) -> AnyElement {
+        let ui = self.ui_lang;
+        let session = &self.review_session;
+        let total = session.total();
+        let elapsed = clock(session.elapsed().as_secs_f64());
+        let mut grades = div().flex().gap_3().flex_wrap().w_full();
+        for (grade, label, count, color) in [
+            (
+                "again",
+                ui.text("忘了", "Olvidé"),
+                session.again,
+                cx.theme().danger,
+            ),
+            (
+                "hard",
+                ui.text("模糊", "Dudé"),
+                session.hard,
+                cx.theme().primary,
+            ),
+            (
+                "good",
+                ui.text("认识", "Sé"),
+                session.good,
+                cx.theme().primary,
+            ),
+        ] {
+            grades = grades.child(
+                div()
+                    .id(SharedString::from(format!("review-summary-{grade}")))
+                    .flex_1()
+                    .min_w(px(130.))
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .p_3()
+                    .rounded_xl()
+                    .border_1()
+                    .border_color(color.opacity(0.4))
+                    .bg(color.opacity(0.08))
+                    .child(div().text_xs().text_color(color).child(label))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .text_2xl()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .child(count.to_string()),
+                            )
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(cx.theme().muted_foreground)
+                                    .child(format!(
+                                        "{} · {}%",
+                                        ui.text("张", "tarjetas"),
+                                        session.percent(count)
+                                    )),
+                            ),
+                    ),
+            );
+        }
+        let mut weak_section = div().flex().flex_col().gap_2().w_full().child(
+            div()
+                .text_sm()
+                .font_weight(FontWeight::SEMIBOLD)
+                .child(format!(
+                    "{} ({})",
+                    ui.text("薄弱卡", "Tarjetas débiles"),
+                    session.weak.len()
+                )),
+        );
+        if session.weak.is_empty() {
+            weak_section = weak_section.child(
+                div()
+                    .text_xs()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(ui.text(
+                        "本轮没有薄弱卡，继续保持。",
+                        "Sin tarjetas débiles en esta ronda.",
+                    )),
+            );
+        } else {
+            let mut list = div().flex().flex_col().gap_1().w_full();
+            for weak in session.weak.iter().take(6) {
+                list = list.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .flex_wrap()
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(cx.theme().primary)
+                                .child(weak.kind.clone()),
+                        )
+                        .child(div().text_sm().child(weak.front.trim().to_string()))
+                        .when(!weak.back.trim().is_empty(), |row| {
+                            row.child(
+                                div()
+                                    .text_xs()
+                                    .text_color(cx.theme().muted_foreground)
+                                    .child(weak.back.trim().to_string()),
+                            )
+                        }),
+                );
+            }
+            if session.weak.len() > 6 {
+                list = list.child(
+                    div()
+                        .text_xs()
+                        .text_color(cx.theme().muted_foreground)
+                        .child(format!("+{}", session.weak.len() - 6)),
+                );
+            }
+            weak_section = weak_section.child(list);
+        }
+        let has_weak = !session.weak.is_empty();
+        let actions = div()
+            .flex()
+            .items_center()
+            .gap_2()
+            .flex_wrap()
+            .when(has_weak, |row| {
+                row.child(
+                    self.button(
+                        "weak-cards-practice",
+                        format!(
+                            "{} ({})",
+                            ui.text("再练薄弱卡", "Repasar débiles"),
+                            session.weak.len()
+                        ),
+                        Action::WeakCardsPractice,
+                        cx,
+                    )
+                    .primary()
+                    .tooltip(ui.text(
+                        "只复习本轮“忘了”和“模糊”的卡片",
+                        "Repasa solo las tarjetas falladas o dudosas",
+                    )),
+                )
+            })
+            .child({
+                let button = self.button(
+                    "review-summary-close",
+                    ui.text("结束", "Terminar"),
+                    Action::CloseReviewSummary,
+                    cx,
+                );
+                if has_weak {
+                    button.outline()
+                } else {
+                    button.primary()
+                }
+            });
+        panel(cx)
+            .id("review-summary")
+            .gap_4()
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_3()
+                    .flex_wrap()
+                    .child(
+                        div()
+                            .text_lg()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(ui.text("本轮复习总结", "Resumen de la ronda")),
+                    )
+                    .child(
+                        div()
+                            .px_3()
+                            .py_1()
+                            .rounded_full()
+                            .bg(cx.theme().muted)
+                            .text_xs()
+                            .font_family("ui-monospace")
+                            .child(format!("{} {elapsed}", ui.text("用时", "Tiempo"))),
+                    ),
+            )
+            .child(
+                div()
+                    .text_sm()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(format!(
+                        "{} {total} · {} {elapsed}",
+                        ui.text("共复习", "Total"),
+                        ui.text("用时", "Tiempo"),
+                    )),
+            )
+            .child(grades)
+            .child(weak_section)
+            .child(actions)
+            .into_any_element()
+    }
+
+    fn card_grade_row(&self, cx: &Context<Self>) -> AnyElement {
+        let ui = self.ui_lang;
+        let mut buttons = div().flex().items_center().gap_2().flex_wrap();
+        for (index, grade, label) in [
+            (1, "again", ui.text("忘了", "Olvidé")),
+            (2, "hard", ui.text("模糊", "Dudé")),
+            (3, "good", ui.text("认识", "Sé")),
+        ] {
+            let preview = self.grade_preview_label(grade);
+            buttons = buttons.child(
+                self.button(
+                    format!("grade-{grade}"),
+                    format!("{index} {label} · {preview}"),
+                    Action::Grade(grade.into()),
+                    cx,
+                )
+                .outline()
+                .tooltip(format!(
+                    "{} {preview}",
+                    ui.text("下次复习：", "Próximo repaso: ")
+                )),
+            );
+        }
+        div()
+            .id("card-grade-row")
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap_2()
+            .flex_wrap()
+            .pt_3()
+            .border_t_1()
+            .border_color(cx.theme().border)
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(ui.text(
+                        "回忆后评分 · 数字键 1 / 2 / 3",
+                        "Califica tras recordar · teclas 1 / 2 / 3",
+                    )),
+            )
+            .child(buttons)
+            .into_any_element()
+    }
+
+    fn video_caption_body(
+        &self,
+        card: &Card,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let ui = self.ui_lang;
+        let zh_first = self.card_play_mode.is_chinese_first();
+        let has_zh = !card.back.trim().is_empty();
+        if zh_first && !self.revealed && has_zh {
+            return div()
+                .flex()
+                .flex_col()
+                .items_center()
+                .gap_1()
+                .w_full()
+                .whitespace_normal()
+                .child(
+                    div()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(card.back.trim().to_string()),
+                )
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(rgb(0xd5e0da))
+                        .child(self.card_listen_prompt(!card.media.is_empty())),
+                )
+                .into_any_element();
+        }
+        let mut body = div().flex().flex_col().items_center().gap_1().w_full();
+        if zh_first && self.revealed && has_zh {
+            body = body.child(
+                div()
+                    .text_sm()
+                    .whitespace_normal()
+                    .text_color(rgb(0xd5e0da))
+                    .child(card.back.trim().to_string()),
+            );
+        }
+        body = body.child(
+            div()
+                .w_full()
+                .flex()
+                .justify_center()
+                .font_weight(FontWeight::SEMIBOLD)
+                .child(self.card_front_view(card, window, cx, true)),
+        );
+        if !zh_first && self.revealed && has_zh {
+            body = body.child(
+                div()
+                    .text_sm()
+                    .whitespace_normal()
+                    .text_color(rgb(0xd5e0da))
+                    .child(card.back.trim().to_string()),
+            );
+        }
+        if zh_first && !has_zh && !self.revealed {
+            body = body.child(div().text_xs().text_color(rgb(0xd5e0da)).child(ui.text(
+                "此卡暂无中文释义，已直接展示原文",
+                "Sin traducción al chino; se muestra el original",
+            )));
+        }
+        body.into_any_element()
     }
 
     /// Request a scroll that brings the notes panel (or its bottom editor
@@ -466,6 +1023,7 @@ impl AppView {
         card: &Card,
         _window: &mut Window,
         cx: &mut Context<Self>,
+        over_video: bool,
     ) -> AnyElement {
         let doc_key = format!("{}:{}", card.kind, card.id);
         self.subtitle_text.borrow_mut().card_document(
@@ -473,12 +1031,21 @@ impl AppView {
         );
         let words = self.subtitle_text.borrow().card_word_ranges();
         if words.is_empty() {
-            return TextView::markdown("card-front", card.front.clone())
-                .selectable(true)
-                .into_any_element();
+            let text = TextView::markdown("card-front", card.front.clone()).selectable(true);
+            return if over_video {
+                div()
+                    .text_color(rgb(0xffffff))
+                    .child(text)
+                    .into_any_element()
+            } else {
+                text.into_any_element()
+            };
         }
-        let spans =
-            clarora_gpui::annotations::quote_byte_spans(&card.front, &self.card_notes.annotations);
+        let spans = if self.revealed && !self.card_blind_active_for(card) {
+            clarora_gpui::annotations::quote_byte_spans(&card.front, &self.card_notes.annotations)
+        } else {
+            Vec::new()
+        };
         let accent = design::annotation_accent(cx);
         let audio_playback = !card.media.is_empty() && card.kind != "video";
         let play_tip = audio_playback.then(|| {
@@ -517,6 +1084,11 @@ impl AppView {
                     Some(word_index),
                     cx,
                 ));
+            cell = if over_video {
+                cell.text_color(rgb(0xffffff))
+            } else {
+                cell.text_color(cx.theme().foreground)
+            };
             if let Some(id) = annotation_id {
                 cell = cell
                     .border_color(accent)
@@ -536,7 +1108,6 @@ impl AppView {
             } else if audio_playback {
                 cell = cell
                     .cursor_pointer()
-                    .text_color(cx.theme().foreground)
                     .hover(|style| style.bg(cx.theme().accent).rounded_sm())
                     .when_some(play_tip.clone(), |cell, tip| {
                         cell.tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
@@ -987,10 +1558,7 @@ impl AppView {
             format!(
                 "{}\n{}",
                 card.back.trim(),
-                self.ui_lang.text(
-                    "先在心里说出英文，按回车键核对原文",
-                    "Piensa la expresión en inglés y pulsa Enter para comprobar",
-                )
+                self.card_listen_prompt(!card.media.is_empty())
             )
         } else if zh_first && !has_zh && !card.front.trim().is_empty() {
             format!(
@@ -1077,7 +1645,10 @@ impl AppView {
             }
         }
         if !matches!(self.page.as_str(), "flashcard" | "discover")
-            || !matches!(event.keystroke.key.as_str(), "space" | "enter")
+            || !matches!(
+                event.keystroke.key.as_str(),
+                "space" | "enter" | "r" | "escape" | "left" | "right"
+            )
             || modifiers.control
             || modifiers.platform
             || modifiers.alt
@@ -1098,22 +1669,54 @@ impl AppView {
         }
         // A held key must not flood flips/playback. Empty/loading cards never act
         // on a previous card's media or acquire a hidden back face.
-        if !event.is_held
-            && self.cards_ready()
-            && let Some(card) = self.current_card()
-        {
-            let action = match event.keystroke.key.as_str() {
-                // Space is the global play/pause/replay key; text-only cards
-                // degrade to flipping because they have no audio to control.
-                "space" if card.media.is_empty() => Action::Flip,
-                "space" => Action::Play,
-                // Enter always reveals answers; during blind listening it only
-                // lifts the mask first so the back remains a manual choice.
-                "enter" if self.card_blind_active_for(&card) => Action::CardRevealText,
-                "enter" => Action::Flip,
-                _ => return false,
-            };
-            self.handle(action, window, cx);
+        if !event.is_held {
+            match event.keystroke.key.as_str() {
+                "escape" => {
+                    if self.card_notes.open {
+                        self.handle(Action::CardNoteToggle, window, cx);
+                        return true;
+                    }
+                    if self.review_session.summary_open {
+                        self.handle(Action::CloseReviewSummary, window, cx);
+                        return true;
+                    }
+                    if self.revealed {
+                        self.handle(Action::Flip, window, cx);
+                        return true;
+                    }
+                    return false;
+                }
+                "left" | "right" if self.cards_ready() && !self.cards.is_empty() => {
+                    let action = if event.keystroke.key == "left" {
+                        Action::Previous
+                    } else {
+                        Action::Next
+                    };
+                    self.handle(action, window, cx);
+                    return true;
+                }
+                "r" if self.cards_ready() && self.current_card().is_some() => {
+                    self.handle(Action::ReplayCard, window, cx);
+                    return true;
+                }
+                _ => {}
+            }
+            if self.cards_ready()
+                && let Some(card) = self.current_card()
+            {
+                let action = match event.keystroke.key.as_str() {
+                    // Space is the global play/pause/replay key; text-only cards
+                    // degrade to flipping because they have no audio to control.
+                    "space" if card.media.is_empty() => Action::Flip,
+                    "space" => Action::Play,
+                    // Enter always reveals answers; during blind listening it only
+                    // lifts the mask first so the back remains a manual choice.
+                    "enter" if self.card_blind_active_for(&card) => Action::CardRevealText,
+                    "enter" => Action::Flip,
+                    _ => return false,
+                };
+                self.handle(action, window, cx);
+            }
         }
         true
     }
@@ -1486,6 +2089,10 @@ impl AppView {
         cx: &mut Context<Self>,
     ) -> Div {
         let discover = self.page == "discover";
+        let ui = self.ui_lang;
+        let summary_open = !discover && self.due && self.review_session.summary_open;
+        let compact_window = f32::from(window.viewport_size().height) < 760.
+            || f32::from(window.viewport_size().width) < 760.;
         // Explain why the due queue can be shorter than the whole scope. The
         // counts arrive with the snapshot; the render path never reads SQLite.
         let queue_hint = if self.due && !discover {
@@ -1717,39 +2324,92 @@ impl AppView {
         if !discover && (self.composer_open || self.editing.is_some()) {
             content = content.child(self.sentence_composer(cx));
         }
-        content = content.child(
-            div()
-                .flex()
-                .gap_2()
-                .flex_wrap()
-                .child(self.button("previous", "← 上一张", Action::Previous, cx))
-                .child(self.button("next", "下一张 →", Action::Next, cx).primary())
-                .child(
-                    self.button(
-                        "review-loop",
-                        if self.review_loop {
-                            "循环复习 ✓"
-                        } else {
-                            "循环复习"
-                        },
-                        Action::ReviewLoop(!self.review_loop),
-                        cx,
+        if !discover
+            && self.due
+            && !summary_open
+            && (!self.cards.is_empty()
+                || self.review_session.total() > 0
+                || self.review_session.started.is_some())
+        {
+            content = content.child(self.review_session_bar(cx));
+        }
+        if !summary_open {
+            let favorite = self
+                .current_card()
+                .is_some_and(|card| self.is_favorite_card(&card));
+            let favorite_label = if favorite {
+                format!("★ {}", ui.text("已收藏", "Favorito"))
+            } else {
+                format!("☆ {}", ui.text("收藏", "Favorito"))
+            };
+            let free_browse_revealed = !self.due && self.revealed && !self.cards.is_empty();
+            let next_button = self
+                .button("next", ui.text("下一张 →", "Siguiente →"), Action::Next, cx)
+                .disabled(self.cards.is_empty());
+            let next_button = if free_browse_revealed {
+                next_button.primary().tooltip(ui.text(
+                    "已看到答案，前往下一张",
+                    "Respuesta visible; pasa a la siguiente",
+                ))
+            } else {
+                next_button
+            };
+            content = content.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .flex_wrap()
+                    .child(
+                        self.button(
+                            "previous",
+                            ui.text("← 上一张", "← Anterior"),
+                            Action::Previous,
+                            cx,
+                        )
+                        .disabled(self.cards.is_empty()),
                     )
-                    .outline()
-                    .selected(self.review_loop)
-                    .tooltip("开启后最后一张的下一张会回到第一张；关闭则停在最后一张"),
-                )
-                .child(self.button("favorite", "收藏 / 取消", Action::Favorite, cx))
-                .child(format!(
-                    "{} / {}",
-                    if self.cards.is_empty() {
-                        0
-                    } else {
-                        self.index + 1
-                    },
-                    self.cards.len()
-                )),
-        );
+                    .child(next_button)
+                    .child(
+                        self.button(
+                            "review-loop",
+                            if self.review_loop {
+                                ui.text("循环复习 ✓", "Bucle ✓")
+                            } else {
+                                ui.text("循环复习", "Bucle")
+                            },
+                            Action::ReviewLoop(!self.review_loop),
+                            cx,
+                        )
+                        .outline()
+                        .selected(self.review_loop)
+                        .tooltip(ui.text(
+                            "开启后最后一张的下一张会回到第一张；关闭则停在最后一张",
+                            "Al activarlo, después de la última vuelve a la primera",
+                        )),
+                    )
+                    .child(
+                        self.button("favorite", favorite_label, Action::Favorite, cx)
+                            .outline()
+                            .selected(favorite)
+                            .disabled(self.current_card().is_none())
+                            .tooltip(if favorite {
+                                ui.text("取消收藏当前卡片", "Quitar de favoritos")
+                            } else {
+                                ui.text("收藏当前卡片", "Añadir a favoritos")
+                            }),
+                    )
+                    .child(format!(
+                        "{} / {}",
+                        if self.cards.is_empty() {
+                            0
+                        } else {
+                            self.index + 1
+                        },
+                        self.cards.len()
+                    )),
+            );
+        }
         if discover {
             content = content.child(
                 div()
@@ -1760,12 +2420,18 @@ impl AppView {
             );
         }
         if !discover
+            && !summary_open
             && self.card_delete_confirm
             && let Some(card) = self.current_card()
         {
             content = content.child(self.card_delete_confirm_panel(&card, cx));
         }
-        if let Some(card) = self.current_card() {
+        if let Some(undo) = self.review_undo_banner(cx) {
+            content = content.child(undo);
+        }
+        if summary_open {
+            content = content.child(self.review_summary_panel(cx));
+        } else if let Some(card) = self.current_card() {
             let has_audio = !card.media.is_empty();
             let blind = self.card_blind_active_for(&card);
             let phase = self.card_phase_for(&card);
@@ -1794,77 +2460,120 @@ impl AppView {
                 .then(|| self.card_notes_preview(cx))
                 .flatten();
             let is_video_card = card.kind == "video" && !card.media.is_empty();
+            let is_media_card = !card.media.is_empty();
+            let video_height = self.card_video_picture_height(window);
+            let video_caption = self.card_video_caption_text(&card);
+            let video_caption_active =
+                is_video_card && !self.card_video_hidden && !video_caption.is_empty();
             if is_video_card {
-                let video_height =
-                    (f32::from(window.viewport_size().height) - 380.).clamp(320., 500.);
-                let video_caption = self.card_video_caption_text(&card);
-                content = content.child(
-                    div()
+                let mask_height = (video_height * 0.24).clamp(44., 104.);
+                let mask_active = self.card_video_mask_subtitles || blind;
+                let mut video_card = div()
+                    .w_full()
+                    .rounded_2xl()
+                    .overflow_hidden()
+                    .border_1()
+                    .border_color(cx.theme().border)
+                    .bg(cx.theme().background)
+                    .shadow_sm()
+                    .flex()
+                    .flex_col();
+                if self.card_video_hidden {
+                    video_card = video_card.child(
+                        div()
+                            .id("card-video-hidden-placeholder")
+                            .w_full()
+                            .px_4()
+                            .py_3()
+                            .bg(cx.theme().muted)
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(cx.theme().muted_foreground)
+                                    .child(ui.text(
+                                        "视频画面已隐藏，仅保留声音与字幕控制",
+                                        "Vídeo oculto; solo audio y subtítulos",
+                                    )),
+                            ),
+                    );
+                } else {
+                    let picture = div()
+                        .id("card-video-picture")
+                        .relative()
                         .w_full()
-                        .rounded_2xl()
+                        .h(px(video_height))
                         .overflow_hidden()
-                        .border_1()
-                        .border_color(cx.theme().border)
-                        .bg(cx.theme().background)
-                        .shadow_sm()
-                        .flex()
-                        .flex_col()
-                        .child(
-                            div()
-                                .id("card-video-picture")
-                                .relative()
-                                .w_full()
-                                .h(px(video_height))
-                                .overflow_hidden()
-                                .cursor_pointer()
-                                .bg(rgb(0x090e0c))
-                                .on_click(cx.listener(|this, event: &ClickEvent, window, cx| {
-                                    if !event.standard_click() || window.has_active_dialog(cx) {
-                                        return;
-                                    }
-                                    this.handle(Action::Play, window, cx);
-                                }))
-                                .child(self.video_viewport_probe(cx))
-                                .when(
-                                    self.media.snapshot.frame.is_some()
-                                        && self.media.snapshot.path == card.media,
-                                    |view| view.child(self.video_frame_surface.clone()),
-                                )
-                                .when(!video_caption.is_empty(), |view| {
-                                    let caption_size = f32::from(self.video.subtitle_size);
-                                    let caption_line = (caption_size * 1.4).round();
-                                    let caption_max = caption_line * 4. + 24.;
-                                    let caption = div()
-                                        .id("card-video-caption")
-                                        .absolute()
-                                        .bottom_2()
-                                        .left_2()
-                                        .right_2()
-                                        .px_4()
-                                        .py_2()
-                                        .rounded_lg()
-                                        .max_h(px(caption_max))
-                                        .overflow_y_scroll()
-                                        .bg(rgba(0x050a08d9))
-                                        .text_color(rgb(0xffffff))
-                                        .text_size(px(caption_size))
-                                        .line_height(px(caption_line))
-                                        .text_center()
-                                        .child(video_caption);
-                                    #[cfg(debug_assertions)]
-                                    let caption = caption.children(ui_smoke_probe::caption_probe());
-                                    view.child(caption)
-                                }),
+                        .cursor_pointer()
+                        .bg(rgb(0x090e0c))
+                        .on_click(cx.listener(|this, event: &ClickEvent, window, cx| {
+                            if !event.standard_click()
+                                || window.has_active_dialog(cx)
+                                || this.subtitle_dragged()
+                            {
+                                return;
+                            }
+                            this.handle(Action::Play, window, cx);
+                        }))
+                        .child(self.video_viewport_probe(cx))
+                        .when(
+                            self.media.snapshot.frame.is_some()
+                                && self.media.snapshot.path == card.media,
+                            |view| view.child(self.video_frame_surface.clone()),
                         )
-                        .child(div().p_2().child(self.transport(cx))),
-                );
+                        .when(mask_active, |view| {
+                            view.child(
+                                div()
+                                    .id("card-video-mask")
+                                    .absolute()
+                                    .bottom_0()
+                                    .left_0()
+                                    .right_0()
+                                    .h(px(mask_height))
+                                    .bg(rgba(0x050a08f5)),
+                            )
+                        })
+                        .when(video_caption_active, |view| {
+                            let caption_size = f32::from(self.video.subtitle_size);
+                            let caption_line = (caption_size * 1.4).round();
+                            let caption_max = caption_line * 4. + 24.;
+                            let caption = div()
+                                .id("card-video-caption")
+                                .absolute()
+                                .bottom_2()
+                                .left_2()
+                                .right_2()
+                                .px_4()
+                                .py_2()
+                                .rounded_lg()
+                                .max_h(px(caption_max))
+                                .overflow_y_scroll()
+                                .bg(rgba(0x050a08d9))
+                                .text_color(rgb(0xffffff))
+                                .text_size(px(caption_size))
+                                .line_height(px(caption_line))
+                                .text_center()
+                                .child(self.video_caption_body(&card, window, cx));
+                            #[cfg(debug_assertions)]
+                            let caption = caption.children(ui_smoke_probe::caption_probe());
+                            view.child(caption)
+                        });
+                    video_card = video_card.child(picture);
+                }
+                video_card = video_card.child(div().p_2().child(self.transport(cx)));
+                content = content.child(video_card);
             }
             content = content.child(
                 div()
                     .id("study-card")
                     .key_context("StudyCard")
-                    .when(is_video_card, |view| view.p_5().gap_3())
-                    .when(!is_video_card, |view| view.p_8().min_h(px(310.)).gap_6())
+                    .when(is_media_card || compact_window, |view| view.p_5().gap_3())
+                    .when(!is_media_card && !compact_window, |view| {
+                        view.p_8().min_h(px(310.)).gap_6()
+                    })
+                    .when(video_caption_active, |view| view.p_4().gap_2())
                     .rounded_2xl()
                     .border_1()
                     .border_color(cx.theme().border)
@@ -1977,8 +2686,11 @@ impl AppView {
                             div()
                                 .relative()
                                 .py_4()
+                                .w_full()
                                 .flex()
                                 .flex_col()
+                                .items_center()
+                                .text_center()
                                 .gap_3()
                                 .child(
                                     div()
@@ -1993,6 +2705,7 @@ impl AppView {
                                     div()
                                         .flex()
                                         .items_center()
+                                        .justify_center()
                                         .gap_2()
                                         .flex_wrap()
                                         .when_some(phase, |row, phase| {
@@ -2013,16 +2726,21 @@ impl AppView {
                                         ),
                                 )
                         } else if zh_front_active {
-                            // Active recall: show only the Chinese meaning and a
-                            // quiet recall prompt; keep English, annotations and
-                            // skill hints hidden until reveal.
+                            // Active recall: show only the centered Chinese
+                            // meaning and a quiet recall/listen prompt; keep
+                            // English, annotations and skill hints hidden.
                             div()
+                                .w_full()
                                 .flex()
                                 .flex_col()
-                                .gap_2()
+                                .items_center()
+                                .justify_center()
+                                .text_center()
+                                .gap_3()
                                 .child(
                                     div()
                                         .relative()
+                                        .w_full()
                                         .when(is_video_card, |view| view.py_1())
                                         .when(!is_video_card, |view| view.py_4())
                                         .text_size(px(if card.kind == "word" {
@@ -2033,26 +2751,27 @@ impl AppView {
                                             23.
                                         }))
                                         .font_weight(FontWeight::SEMIBOLD)
+                                        .whitespace_normal()
                                         .child(card.back.trim().to_string()),
                                 )
                                 .child(
                                     div()
                                         .text_sm()
                                         .text_color(cx.theme().muted_foreground)
-                                        .child(self.ui_lang.text(
-                                            "先在心里说出英文，按回车键核对原文",
-                                            "Piensa la expresión en inglés y pulsa Enter para comprobar",
-                                        )),
+                                        .child(self.card_listen_prompt(has_audio)),
                                 )
                         } else if zh_first && self.revealed && has_zh {
                             // Revealed Chinese-first card: muted Chinese at top,
                             // prominent English below with full annotations/selection.
                             let mut face = div()
+                                .w_full()
                                 .flex()
                                 .flex_col()
                                 .gap_3()
                                 .child(
                                     div()
+                                        .w_full()
+                                        .text_center()
                                         .text_sm()
                                         .whitespace_normal()
                                         .text_color(cx.theme().muted_foreground)
@@ -2071,7 +2790,7 @@ impl AppView {
                                             23.
                                         }))
                                         .font_weight(FontWeight::SEMIBOLD)
-                                        .child(self.card_front_view(&card, window, cx)),
+                                        .child(self.card_front_view(&card, window, cx, false)),
                                 );
                             if !card.front.trim().is_empty()
                                 && let Some(hint) = self.learning_skill_hint(
@@ -2101,7 +2820,7 @@ impl AppView {
                                             23.
                                         }))
                                         .font_weight(FontWeight::SEMIBOLD)
-                                        .child(self.card_front_view(&card, window, cx)),
+                                        .child(self.card_front_view(&card, window, cx, false)),
                                 );
                             if !card.front.trim().is_empty()
                                 && let Some(hint) = self.learning_skill_hint(
@@ -2136,6 +2855,7 @@ impl AppView {
                             .flex()
                             .flex_col()
                             .gap_6()
+                            .when(video_caption_active, |face| face.gap_3())
                             .cursor_pointer()
                             .on_click(cx.listener(|this, event: &ClickEvent, window, cx| {
                                 if window.has_active_dialog(cx)
@@ -2174,8 +2894,8 @@ impl AppView {
                                     ))
                                 })
                             })
-                            .child(front)
-                            .when(!(zh_first && has_zh), |face| {
+                            .when(!video_caption_active, |face| face.child(front))
+                            .when(!(zh_first && has_zh) && !video_caption_active, |face| {
                                 face.child(
                                     div().text_color(cx.theme().muted_foreground).child(
                                         TextView::markdown("card-back", back)
@@ -2187,15 +2907,21 @@ impl AppView {
                     .when_some(notes_preview, |card_view, preview| {
                         card_view.child(preview)
                     })
+                    .when(!discover && self.due && self.revealed, |card_view| {
+                        card_view.child(self.card_grade_row(cx))
+                    })
                     .child(
                         div()
                             .mt_4()
                             .pt_5()
+                            .when(video_caption_active, |footer| footer.mt_2().pt_3())
                             .border_t_1()
                             .border_color(cx.theme().border)
                             .flex()
                             .justify_between()
                             .items_center()
+                            .gap_3()
+                            .flex_wrap()
                             .child(
                                 div()
                                     .flex()
@@ -2204,31 +2930,43 @@ impl AppView {
                                     .text_xs()
                                     .text_color(cx.theme().muted_foreground)
                                     .child(if blind {
-                                        "回车键：提前显示文字"
+                                        ui.text("回车键：提前显示文字", "Intro: mostrar texto")
                                     } else if self.revealed {
-                                        "回车键：收起答案"
+                                        ui.text("回车键：收起答案", "Intro: ocultar respuesta")
                                     } else {
-                                        "回车键：查看答案"
+                                        ui.text("回车键：查看答案", "Intro: ver respuesta")
                                     })
-                                    .when(has_audio, |hint| {
-                                        hint.child("空格键：播放 / 暂停 / 播完重播")
+                                    .when(has_audio && zh_front_active, |hint| {
+                                        hint.child(ui.text(
+                                            "空格键：听发音",
+                                            "Espacio: escuchar",
+                                        ))
                                     })
-                                    .when(!has_audio, |hint| hint.child("空格键：翻面")),
+                                    .when(has_audio && !zh_front_active, |hint| {
+                                        hint.child(if blind {
+                                            ui.text(
+                                                "空格键：播放 / 暂停 / 播完重播",
+                                                "Espacio: reproducir / pausar",
+                                            )
+                                        } else {
+                                            ui.text(
+                                                "空格键：播放 / 暂停（听发音）",
+                                                "Espacio: reproducir / pausar",
+                                            )
+                                        })
+                                    })
+                                    .when(!has_audio, |hint| {
+                                        hint.child(ui.text("空格键：翻面", "Espacio: girar"))
+                                    }),
                             )
                             .child(
                                 div()
                                     .flex()
                                     .items_center()
                                     .gap_2()
+                                    .flex_wrap()
                                     .child({
-                                        let quote_text = if zh_front_active {
-                                            card.back.trim().to_string()
-                                        } else if self.revealed && !card.back.trim().is_empty()
-                                        {
-                                            format!("{}\n{}", card.front.trim(), card.back.trim())
-                                        } else {
-                                            card.front.trim().to_string()
-                                        };
+                                        let quote_text = self.card_quote_text(&card);
                                         self.button(
                                             "card-ask-ai",
                                             "✦ 问 AI",
@@ -2247,64 +2985,52 @@ impl AppView {
                                         )
                                         .outline()
                                         .disabled(quote_text.trim().is_empty())
-                                        .tooltip("引用本张闪卡原文并打开学习助手提问")
+                                        .tooltip(self.card_quote_tooltip(&card))
                                     })
-                                    .child(self.card_notes_toggle_button(cx))
+                                    .when(self.card_notes_entry_visible(), |row| {
+                                        row.child(self.card_notes_toggle_button(cx))
+                                    })
                                     .child(if blind {
                                         self.button(
                                             "card-reveal-footer",
-                                            self.ui_lang.text(
-                                                "提前显示文字",
-                                                "Mostrar texto",
-                                            ),
+                                            ui.text("提前显示文字", "Mostrar texto"),
                                             Action::CardRevealText,
                                             cx,
                                         )
                                         .primary()
-                                        .tooltip("回车键：提前显示文字")
+                                        .tooltip(ui.text(
+                                            "回车键：提前显示文字",
+                                            "Intro: mostrar texto",
+                                        ))
                                     } else {
-                                        self.button(
+                                        let button = self.button(
                                             "flip",
                                             if self.revealed {
-                                                "收起答案"
+                                                ui.text("收起答案", "Ocultar respuesta")
                                             } else {
-                                                "查看答案  →"
+                                                ui.text("查看答案", "Ver respuesta")
                                             },
                                             Action::Flip,
                                             cx,
-                                        )
-                                        .primary()
-                                        .tooltip("回车键：查看或收起答案")
+                                        );
+                                        if self.revealed {
+                                            button.outline()
+                                        } else {
+                                            button.primary()
+                                        }
+                                        .tooltip(ui.text(
+                                            "回车键：查看或收起答案",
+                                            "Intro: ver u ocultar la respuesta",
+                                        ))
                                     }),
                             ),
                     ),
             );
-            if self.card_notes.open && !zh_front_active {
+            if self.card_notes_panel_visible() {
                 content = content.child(self.card_notes_panel(cx));
             }
             if !card.media.is_empty() && !is_video_card {
                 content = content.child(self.transport(cx));
-            }
-            if !discover && self.due {
-                content = content.child(
-                    div().flex().flex_wrap().gap_3().children(
-                        [
-                            ("again", "忘了 · 10 分钟"),
-                            ("hard", "模糊"),
-                            ("good", "认识"),
-                        ]
-                        .into_iter()
-                        .map(|(grade, label)| {
-                            self.button(
-                                format!("grade-{grade}"),
-                                label,
-                                Action::Grade(grade.into()),
-                                cx,
-                            )
-                            .disabled(!self.revealed)
-                        }),
-                    ),
-                );
             }
         } else {
             let scope = match self.card_filter.as_str() {

@@ -2,6 +2,26 @@
 use super::*;
 use clarora_gpui::media::SEEK_STEP;
 
+fn card_menu_action_item(
+    view: WeakEntity<AppView>,
+    label: impl Into<SharedString>,
+    action: Action,
+    checked: bool,
+) -> PopupMenuItem {
+    PopupMenuItem::new(label)
+        .checked(checked)
+        .on_click(move |_, window, cx| {
+            let view = view.clone();
+            let action = action.clone();
+            let handle = window.window_handle();
+            cx.defer(move |cx| {
+                let _ = handle.update(cx, move |_, window, cx| {
+                    let _ = view.update(cx, |this, cx| this.handle(action, window, cx));
+                });
+            });
+        })
+}
+
 pub(super) fn paint_waveform_peaks(
     window: &mut Window,
     bounds: Bounds<Pixels>,
@@ -1901,45 +1921,245 @@ impl AppView {
         }
         footer
     }
-    fn card_play_mode_options(&self) -> Vec<(String, Action, bool, bool)> {
-        use clarora_gpui::flashcard_play_mode::FlashcardPlayMode;
-        FlashcardPlayMode::ALL
-            .into_iter()
-            .map(|mode| {
-                let label = match mode {
-                    FlashcardPlayMode::Once => self.ui_lang.text("单次播放", "Una vez"),
-                    FlashcardPlayMode::Loop => {
-                        self.ui_lang.text("循环播放本卡", "Repetir esta tarjeta")
+    fn card_play_mode_menu(&self, cx: &Context<Self>) -> impl IntoElement {
+        use clarora_gpui::flashcard_play_mode::{
+            FlashcardPlayMode, MAX_CUSTOM_PASSES, PlaybackChoice,
+        };
+        let current = self.card_play_mode;
+        let zh = matches!(self.ui_lang, UiLang::Zh);
+        let learning = current.learning_label(zh);
+        let playback = current.playback_label(zh);
+        let label = if playback.is_empty() {
+            format!("{learning} ▾")
+        } else {
+            format!("{learning} · {playback} ▾")
+        };
+        let view = cx.entity().downgrade();
+        let focus = self.focus.clone();
+        Button::new("card-play-mode")
+            .label(label)
+            .small()
+            .h(px(32.))
+            .px_3()
+            .outline()
+            .dropdown_menu_with_anchor(Anchor::BottomRight, move |mut menu, window, cx| {
+                menu = menu.action_context(focus.clone()).min_w(px(230.));
+                menu = menu.item(PopupMenuItem::label(if zh {
+                    "学习方式"
+                } else {
+                    "Orden de aprendizaje"
+                }));
+                for (zh_label, es_label, checked, target) in [
+                    (
+                        "英中",
+                        "EN → ZH",
+                        !current.is_chinese_first() && !current.is_blind(),
+                        current.with_chinese_first(false),
+                    ),
+                    (
+                        "中英",
+                        "ZH → EN",
+                        current.is_chinese_first(),
+                        current.with_chinese_first(true),
+                    ),
+                    (
+                        "盲听",
+                        "A ciegas",
+                        current.is_blind(),
+                        if current.is_blind() {
+                            current
+                        } else {
+                            FlashcardPlayMode::BlindThenReveal {
+                                blind: 2,
+                                reveal: 2,
+                            }
+                        },
+                    ),
+                ] {
+                    menu = menu.item(card_menu_action_item(
+                        view.clone(),
+                        if zh { zh_label } else { es_label },
+                        Action::CardPlayMode(target),
+                        checked,
+                    ));
+                }
+                menu = menu.separator();
+                if let FlashcardPlayMode::BlindThenReveal { blind, reveal } = current {
+                    menu = menu.item(PopupMenuItem::label(if zh {
+                        "盲听分段次数"
+                    } else {
+                        "Pasadas ciegas y con texto"
+                    }));
+                    for (preset_blind, preset_reveal) in [(2, 2), (3, 3), (2, 1)] {
+                        let preset = FlashcardPlayMode::BlindThenReveal {
+                            blind: preset_blind,
+                            reveal: preset_reveal,
+                        };
+                        menu = menu.item(card_menu_action_item(
+                            view.clone(),
+                            if zh {
+                                format!("盲听 {preset_blind} + 显字 {preset_reveal}")
+                            } else {
+                                format!("{preset_blind} ciegas + {preset_reveal} texto")
+                            },
+                            Action::CardPlayMode(preset),
+                            current == preset,
+                        ));
                     }
-                    FlashcardPlayMode::ChineseFirst => self
-                        .ui_lang
-                        .text("先中后英（主动回忆）", "Chino → inglés (recuerdo activo)"),
-                    FlashcardPlayMode::BlindThenReveal {
-                        blind: 2,
-                        reveal: 2,
-                    } => self.ui_lang.text(
-                        "四遍（前 2 盲听 · 后 2 显字）",
-                        "Cuatro pasadas (2 a ciegas · 2 con texto)",
-                    ),
-                    FlashcardPlayMode::BlindThenReveal {
-                        blind: 3,
-                        reveal: 3,
-                    } => self.ui_lang.text(
-                        "六遍（前 3 盲听 · 后 3 显字）",
-                        "Seis pasadas (3 a ciegas · 3 con texto)",
-                    ),
-                    FlashcardPlayMode::BlindThenReveal { .. } => self
-                        .ui_lang
-                        .text("盲听 2 遍 + 显字 1 遍", "2 a ciegas + 1 con texto"),
-                };
-                (
-                    label.to_string(),
-                    Action::CardPlayMode(mode),
-                    mode == self.card_play_mode,
-                    false,
-                )
+                    let blind_view = view.clone();
+                    let blind_max = MAX_CUSTOM_PASSES.saturating_sub(reveal).max(1);
+                    menu = menu.submenu(
+                        if zh {
+                            format!("盲听次数 · {blind}")
+                        } else {
+                            format!("Pasadas a ciegas · {blind}")
+                        },
+                        window,
+                        cx,
+                        move |mut sub, _, _| {
+                            for n in 1..=blind_max {
+                                let target =
+                                    FlashcardPlayMode::BlindThenReveal { blind: n, reveal };
+                                sub = sub.item(card_menu_action_item(
+                                    blind_view.clone(),
+                                    if zh {
+                                        format!("盲听 {n} 遍")
+                                    } else {
+                                        format!("{n} a ciegas")
+                                    },
+                                    Action::CardPlayMode(target),
+                                    n == blind,
+                                ));
+                            }
+                            sub.max_h(px(260.)).scrollable(true)
+                        },
+                    );
+                    let reveal_view = view.clone();
+                    let reveal_max = MAX_CUSTOM_PASSES.saturating_sub(blind).max(1);
+                    menu = menu.submenu(
+                        if zh {
+                            format!("显字次数 · {reveal}")
+                        } else {
+                            format!("Pasadas con texto · {reveal}")
+                        },
+                        window,
+                        cx,
+                        move |mut sub, _, _| {
+                            for n in 1..=reveal_max {
+                                let target =
+                                    FlashcardPlayMode::BlindThenReveal { blind, reveal: n };
+                                sub = sub.item(card_menu_action_item(
+                                    reveal_view.clone(),
+                                    if zh {
+                                        format!("显字 {n} 遍")
+                                    } else {
+                                        format!("{n} con texto")
+                                    },
+                                    Action::CardPlayMode(target),
+                                    n == reveal,
+                                ));
+                            }
+                            sub.max_h(px(260.)).scrollable(true)
+                        },
+                    );
+                } else {
+                    menu = menu.item(PopupMenuItem::label(if zh {
+                        "播放策略"
+                    } else {
+                        "Estrategia de reproducción"
+                    }));
+                    let choice = current.playback_choice();
+                    for (zh_label, es_label, chosen, choice) in [
+                        (
+                            "单次",
+                            "Una vez",
+                            choice == PlaybackChoice::Once,
+                            PlaybackChoice::Once,
+                        ),
+                        (
+                            "循环",
+                            "Bucle",
+                            choice == PlaybackChoice::Loop,
+                            PlaybackChoice::Loop,
+                        ),
+                    ] {
+                        menu = menu.item(card_menu_action_item(
+                            view.clone(),
+                            if zh { zh_label } else { es_label },
+                            Action::CardPlayMode(current.with_playback(choice)),
+                            chosen,
+                        ));
+                    }
+                    let passes_view = view.clone();
+                    let custom_label = current.custom_passes().map_or_else(
+                        || {
+                            if zh {
+                                "自定义次数".to_string()
+                            } else {
+                                "Pasadas personalizadas".into()
+                            }
+                        },
+                        |n| {
+                            if zh {
+                                format!("自定义次数 · {n} 遍")
+                            } else {
+                                format!("Pasadas personalizadas · {n}")
+                            }
+                        },
+                    );
+                    menu = menu.submenu(custom_label, window, cx, move |mut sub, _, _| {
+                        for n in 2..=MAX_CUSTOM_PASSES {
+                            let target = current.with_playback(PlaybackChoice::Passes(n));
+                            sub = sub.item(card_menu_action_item(
+                                passes_view.clone(),
+                                if zh {
+                                    format!("{n} 遍")
+                                } else {
+                                    format!("{n} pasadas")
+                                },
+                                Action::CardPlayMode(target),
+                                current.custom_passes() == Some(n),
+                            ));
+                        }
+                        sub.max_h(px(260.)).scrollable(true)
+                    });
+                }
+                menu
             })
-            .collect()
+    }
+
+    fn card_video_options_menu(&self, cx: &Context<Self>) -> impl IntoElement {
+        let zh = matches!(self.ui_lang, UiLang::Zh);
+        let options = vec![
+            (
+                if zh {
+                    "隐藏视频画面"
+                } else {
+                    "Ocultar imagen del vídeo"
+                }
+                .to_string(),
+                Action::CardVideoPicture,
+                self.card_video_hidden,
+                false,
+            ),
+            (
+                if zh {
+                    "遮挡底部硬字幕"
+                } else {
+                    "Tapar subtítulos incrustados"
+                }
+                .to_string(),
+                Action::CardVideoMask,
+                self.card_video_mask_subtitles,
+                false,
+            ),
+        ];
+        self.surface_menu(
+            "card-video-options",
+            if zh { "画面 ▾" } else { "Vídeo ▾" }.to_string(),
+            options,
+            cx,
+        )
     }
 
     pub(super) fn audio_seek_step_enabled(&self) -> bool {
@@ -2106,27 +2326,7 @@ impl AppView {
                     .text_color(cx.theme().muted_foreground)
                     .child(format!("{} / {}", clock(rel_pos), clock(span))),
             )
-            .child(self.surface_menu(
-                "card-play-mode",
-                {
-                    use clarora_gpui::flashcard_play_mode::FlashcardPlayMode;
-                    match self.card_play_mode {
-                        FlashcardPlayMode::Once => ui.text("单次播放 ▾", "Una vez ▾").to_string(),
-                        FlashcardPlayMode::Loop => {
-                            ui.text("循环本卡 ▾", "Repetir tarjeta ▾").to_string()
-                        }
-                        FlashcardPlayMode::ChineseFirst => {
-                            ui.text("先中后英 ▾", "Chino → inglés ▾").to_string()
-                        }
-                        FlashcardPlayMode::BlindThenReveal { blind, reveal } => match ui {
-                            UiLang::Zh => format!("盲{blind}显{reveal} ▾"),
-                            UiLang::Es => format!("{blind} ciegas · {reveal} texto ▾"),
-                        },
-                    }
-                },
-                self.card_play_mode_options(),
-                cx,
-            ))
+            .child(self.card_play_mode_menu(cx))
             .child(self.study_speed_menu("card-speed", cx))
             .child(self.study_volume_control(
                 "card-mute",
@@ -2155,6 +2355,7 @@ impl AppView {
                             "Mostrar u ocultar los subtítulos de la tarjeta sobre el vídeo",
                         )),
                     )
+                    .child(self.card_video_options_menu(cx))
                 },
             )
             .into_any_element()

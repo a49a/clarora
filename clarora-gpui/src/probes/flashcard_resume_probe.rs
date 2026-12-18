@@ -9,6 +9,10 @@
 // - A graded/suspended/deleted saved card jumps back to card zero.
 // - A freshly saved sentence card loses to an older restore position.
 // - Corrupt persisted JSON crashes or blocks navigation.
+// - Free browsing accepts a grade or mutates schedules/stats/undo state.
+// - A forgotten card is immediately pushed back into the current round.
+// - Undo loses the restored card/slot or leaves stale summary/round state.
+// - Grading the last card skips the summary, or weak practice includes good cards.
 use crate::*;
 use clarora_gpui::flashcard_resume::{self, Position};
 
@@ -371,6 +375,48 @@ impl Probe {
                     "resume-3",
                     2,
                 )?;
+                // Free browsing can flip and navigate, but grading must be
+                // rejected without touching schedules, stats or saved places.
+                app.handle(Action::Flip, window, cx);
+                ensure!(
+                    app.revealed,
+                    "browsing card did not flip for grade rejection"
+                );
+                let due_before = saved(app, true, SENTENCE).map(position);
+                app.handle(Action::Grade("good".into()), window, cx);
+                ensure!(
+                    app.status.contains("只有在计划复习中才能评分")
+                        && !app.due
+                        && app.revealed
+                        && app.cards.len() == 4
+                        && app.index == 2,
+                    "free browsing grade was not rejected cleanly: status={:?}, due={}, revealed={}, cards={}, index={}",
+                    app.status,
+                    app.due,
+                    app.revealed,
+                    app.cards.len(),
+                    app.index
+                );
+                ensure!(
+                    app.current_card().is_some_and(|card| card.id == "resume-3")
+                        && saved(app, false, SENTENCE)
+                            .is_some_and(|p| p.id == "resume-3" && p.index == 2)
+                        && saved(app, true, SENTENCE).map(position) == due_before
+                        && app.grade_undo.is_none()
+                        && app.review_session.total() == 0
+                        && app.lib.list("review_schedule")?.is_empty()
+                        && app.lib.list("study_stats")?.is_empty(),
+                    "free browsing grade mutated card queue, schedule, stats or undo state"
+                );
+                self.note(
+                    "free browsing rejects grading without mutating review state",
+                    app,
+                )?;
+                app.handle(Action::Flip, window, cx);
+                ensure!(
+                    !app.revealed,
+                    "browsing card did not collapse after rejected grade"
+                );
                 app.handle(Action::ReviewMode(true), window, cx);
                 self.advance();
             }
@@ -386,61 +432,443 @@ impl Probe {
                     "resume-2",
                     1,
                 )?;
-                app.handle(Action::ReviewMode(false), window, cx);
+                ensure!(
+                    !app.revealed && app.review_session.started.is_some(),
+                    "scheduled review did not start cleanly"
+                );
+                app.handle(Action::Flip, window, cx);
+                app.handle(Action::Grade("again".into()), window, cx);
+                ensure!(
+                    app.status.contains("已评分")
+                        && app.due
+                        && app.cards.len() == 3
+                        && !app.revealed
+                        && app.grade_undo.is_some()
+                        && app.review_session.again == 1
+                        && app.review_session.hard == 0
+                        && app.review_session.good == 0
+                        && app.review_session.weak.len() == 1
+                        && app.review_session.weak[0].id == "resume-2",
+                    "forgot grade did not complete cleanly: status={:?}, due={}, cards={}, revealed={}, undo={}, again={}, weak={}",
+                    app.status,
+                    app.due,
+                    app.cards.len(),
+                    app.revealed,
+                    app.grade_undo.is_some(),
+                    app.review_session.again,
+                    app.review_session.weak.len()
+                );
+                let now = clarora_gpui::data::now();
+                let schedule = app.lib.list("review_schedule")?;
+                ensure!(
+                    app.cards.iter().all(|card| card.id != "resume-2")
+                        && app
+                            .lib
+                            .cards_for_kind(true, SENTENCE)?
+                            .iter()
+                            .all(|card| card.id != "resume-2")
+                        && schedule.len() == 1
+                        && schedule[0]["card_kind"] == json!(SENTENCE)
+                        && schedule[0]["card_id"] == json!("resume-2")
+                        && schedule[0]["reps"].as_i64() == Some(1)
+                        && schedule[0]["due_at"]
+                            .as_str()
+                            .is_some_and(|due| due > now.as_str()),
+                    "forgot card immediately returned to the queue or its 10-minute due was not saved: {schedule:?}"
+                );
+                self.require_saved(
+                    "a forgotten card leaves the queue and saves the next card",
+                    app,
+                    true,
+                    SENTENCE,
+                    "resume-3",
+                    1,
+                )?;
                 self.advance();
             }
             12 => {
+                if !Self::ready(app) || !app.due {
+                    return Ok(false);
+                }
+                ensure!(
+                    app.grade_undo.is_some()
+                        && app.current_card().is_some_and(|card| card.id == "resume-3"),
+                    "forgot-grade undo state was lost before undo"
+                );
+                app.handle(Action::UndoGrade, window, cx);
+                ensure!(
+                    app.status.contains("已撤销上一评分")
+                        && app.due
+                        && app.cards.len() == 4
+                        && app.index == 1
+                        && app.revealed
+                        && app.current_card().is_some_and(|card| card.id == "resume-2")
+                        && app.grade_undo.is_none()
+                        && app.review_session.total() == 0
+                        && app.review_session.again == 0
+                        && app.review_session.weak.is_empty()
+                        && app.lib.list("review_schedule")?.is_empty()
+                        && app.lib.list("study_stats")?.is_empty(),
+                    "undo did not restore the forgotten card, schedule, stats or round counters: status={:?}, cards={}, index={}, revealed={}, undo={}, schedule={:?}, stats={:?}",
+                    app.status,
+                    app.cards.len(),
+                    app.index,
+                    app.revealed,
+                    app.grade_undo.is_some(),
+                    app.lib.list("review_schedule")?,
+                    app.lib.list("study_stats")?
+                );
+                self.require_saved(
+                    "undo restores the forgotten card and its saved place",
+                    app,
+                    true,
+                    SENTENCE,
+                    "resume-2",
+                    1,
+                )?;
+                self.advance();
+            }
+            13 => {
+                if !Self::ready(app) || !app.due {
+                    return Ok(false);
+                }
+                ensure!(
+                    app.revealed && app.current_card().is_some_and(|card| card.id == "resume-2"),
+                    "undo did not leave the restored card ready for grading"
+                );
+                app.handle(Action::Grade("good".into()), window, cx);
+                ensure!(
+                    app.status.contains("已评分")
+                        && app.due
+                        && app.cards.len() == 3
+                        && !app.revealed
+                        && app.grade_undo.is_some()
+                        && app.review_session.good == 1
+                        && app.review_session.again == 0
+                        && app.review_session.hard == 0
+                        && app.review_session.weak.is_empty(),
+                    "scheduled review good grade did not complete: status={:?}, due={}, cards={}, revealed={}, good={}, weak={}",
+                    app.status,
+                    app.due,
+                    app.cards.len(),
+                    app.revealed,
+                    app.review_session.good,
+                    app.review_session.weak.len()
+                );
+                self.require_saved(
+                    "scheduled review grade saves the next current card",
+                    app,
+                    true,
+                    SENTENCE,
+                    "resume-3",
+                    1,
+                )?;
+                app.handle(Action::Page("settings".into()), window, cx);
+                self.advance();
+            }
+            14 => {
+                if app.page != "settings" {
+                    return Ok(false);
+                }
+                ensure!(
+                    saved(app, true, SENTENCE)
+                        .is_some_and(|position| position.id == "resume-3" && position.index == 1)
+                        && app
+                            .lib
+                            .cards_for_kind(true, SENTENCE)?
+                            .iter()
+                            .all(|card| card.id != "resume-2"),
+                    "leaving after scheduled grade lost the place or re-queued the graded card"
+                );
+                app.handle(Action::Page("flashcard".into()), window, cx);
+                self.advance();
+            }
+            15 => {
+                if !Self::ready(app) || !app.due {
+                    return Ok(false);
+                }
+                ensure!(
+                    !app.revealed && app.grade_undo.is_none(),
+                    "returning to scheduled review retained stale reveal or undo state"
+                );
+                self.require_saved(
+                    "scheduled review grade survives leaving and returning",
+                    app,
+                    true,
+                    SENTENCE,
+                    "resume-3",
+                    1,
+                )?;
+                app.handle(Action::Flip, window, cx);
+                app.handle(Action::Grade("again".into()), window, cx);
+                let now = clarora_gpui::data::now();
+                ensure!(
+                    app.status.contains("已评分")
+                        && app.due
+                        && app.cards.len() == 2
+                        && !app.revealed
+                        && app.review_session.again == 1
+                        && app.review_session.hard == 0
+                        && app.review_session.good == 0
+                        && app.review_session.weak.len() == 1
+                        && app.review_session.weak[0].id == "resume-3"
+                        && app.lib.list("review_schedule")?.iter().any(|row| {
+                            row["card_id"] == json!("resume-3")
+                                && row["reps"].as_i64() == Some(1)
+                                && row["due_at"].as_str().is_some_and(|due| due > now.as_str())
+                        }),
+                    "resumed round forgot grade failed: status={:?}, cards={}, again={}, weak={:?}",
+                    app.status,
+                    app.cards.len(),
+                    app.review_session.again,
+                    app.review_session
+                        .weak
+                        .iter()
+                        .map(|card| card.id.clone())
+                        .collect::<Vec<_>>()
+                );
+                ensure!(
+                    app.cards.iter().all(|card| card.id != "resume-3")
+                        && app
+                            .lib
+                            .cards_for_kind(true, SENTENCE)?
+                            .iter()
+                            .all(|card| card.id != "resume-3"),
+                    "forgotten card returned to the current round instead of waiting 10 minutes"
+                );
+                self.require_saved(
+                    "a forgotten card in the resumed round stays out of the queue",
+                    app,
+                    true,
+                    SENTENCE,
+                    "resume-4",
+                    1,
+                )?;
+                self.advance();
+            }
+            16 => {
+                if !Self::ready(app) || !app.due {
+                    return Ok(false);
+                }
+                ensure!(
+                    !app.revealed && app.current_card().is_some_and(|card| card.id == "resume-4"),
+                    "expected resume-4 before hard grading"
+                );
+                app.handle(Action::Flip, window, cx);
+                app.handle(Action::Grade("hard".into()), window, cx);
+                ensure!(
+                    app.status.contains("已评分")
+                        && app.due
+                        && app.cards.len() == 1
+                        && app.index == 0
+                        && !app.revealed
+                        && app.review_session.again == 1
+                        && app.review_session.hard == 1
+                        && app.review_session.good == 0
+                        && app.review_session.weak.len() == 2
+                        && app.review_session.weak[0].id == "resume-3"
+                        && app.review_session.weak[1].id == "resume-4",
+                    "hard grade did not record weak cards or wrap to the remaining card: status={:?}, cards={}, index={}, again={}, hard={}, weak={:?}",
+                    app.status,
+                    app.cards.len(),
+                    app.index,
+                    app.review_session.again,
+                    app.review_session.hard,
+                    app.review_session
+                        .weak
+                        .iter()
+                        .map(|card| card.id.clone())
+                        .collect::<Vec<_>>()
+                );
+                self.require_saved(
+                    "hard grade records a weak card and saves the wrapped current card",
+                    app,
+                    true,
+                    SENTENCE,
+                    "resume-1",
+                    0,
+                )?;
+                self.advance();
+            }
+            17 => {
+                if !Self::ready(app) || !app.due {
+                    return Ok(false);
+                }
+                ensure!(
+                    !app.revealed
+                        && app.cards.len() == 1
+                        && app.current_card().is_some_and(|card| card.id == "resume-1"),
+                    "expected resume-1 as the final card of the round"
+                );
+                app.handle(Action::Flip, window, cx);
+                app.handle(Action::Grade("good".into()), window, cx);
+                ensure!(
+                    app.status.contains("已评分")
+                        && app.due
+                        && app.cards.is_empty()
+                        && app.index == 0
+                        && !app.revealed
+                        && app.grade_undo.is_some()
+                        && app.review_session.summary_open
+                        && app.review_session.finished
+                        && app.review_session.total() == 3
+                        && app.review_session.again == 1
+                        && app.review_session.hard == 1
+                        && app.review_session.good == 1
+                        && app.review_session.weak.len() == 2
+                        && app.review_session.weak[0].id == "resume-3"
+                        && app.review_session.weak[1].id == "resume-4",
+                    "last-card summary did not open with final round counts: status={:?}, cards={}, summary={}, finished={}, total={}, weak={:?}",
+                    app.status,
+                    app.cards.len(),
+                    app.review_session.summary_open,
+                    app.review_session.finished,
+                    app.review_session.total(),
+                    app.review_session
+                        .weak
+                        .iter()
+                        .map(|card| card.id.clone())
+                        .collect::<Vec<_>>()
+                );
+                self.note(
+                    "grading the last card opens the summary with weak cards",
+                    app,
+                )?;
+                self.advance();
+            }
+            18 => {
+                if app.page != "flashcard" || !app.cards_ready() || !app.due {
+                    return Ok(false);
+                }
+                ensure!(
+                    app.review_session.summary_open
+                        && app.review_session.finished
+                        && app.cards.is_empty()
+                        && app.grade_undo.is_some(),
+                    "summary state did not survive until the next tick"
+                );
+                app.handle(Action::UndoGrade, window, cx);
+                ensure!(
+                    app.status.contains("已撤销上一评分")
+                        && app.due
+                        && app.cards.len() == 1
+                        && app.index == 0
+                        && app.revealed
+                        && app.current_card().is_some_and(|card| card.id == "resume-1")
+                        && app.grade_undo.is_none()
+                        && !app.review_session.summary_open
+                        && !app.review_session.finished
+                        && app.review_session.total() == 2
+                        && app.review_session.again == 1
+                        && app.review_session.hard == 1
+                        && app.review_session.good == 0
+                        && app.review_session.weak.len() == 2,
+                    "undo from last-card summary did not restore the card and close the summary: status={:?}, cards={}, revealed={}, summary={}, finished={}, total={}, weak={}",
+                    app.status,
+                    app.cards.len(),
+                    app.revealed,
+                    app.review_session.summary_open,
+                    app.review_session.finished,
+                    app.review_session.total(),
+                    app.review_session.weak.len()
+                );
+                self.require_saved(
+                    "undo from the last-card summary restores the card",
+                    app,
+                    true,
+                    SENTENCE,
+                    "resume-1",
+                    0,
+                )?;
+                app.handle(Action::Grade("good".into()), window, cx);
+                ensure!(
+                    app.status.contains("已评分")
+                        && app.due
+                        && app.cards.is_empty()
+                        && app.review_session.summary_open
+                        && app.review_session.finished
+                        && app.review_session.total() == 3
+                        && app.review_session.good == 1
+                        && app.review_session.weak.len() == 2,
+                    "re-grading the restored last card did not reopen the summary: status={:?}, cards={}, summary={}, total={}, good={}",
+                    app.status,
+                    app.cards.len(),
+                    app.review_session.summary_open,
+                    app.review_session.total(),
+                    app.review_session.good
+                );
+                self.note("re-grading the restored last card reopens the summary", app)?;
+                self.advance();
+            }
+            19 => {
+                if app.page != "flashcard" || !app.cards_ready() || !app.due {
+                    return Ok(false);
+                }
+                ensure!(
+                    app.review_session.summary_open && app.review_session.weak.len() == 2,
+                    "weak-card practice requires an open summary with weak cards"
+                );
+                app.handle(Action::WeakCardsPractice, window, cx);
+                let weak_ids: Vec<&str> = app
+                    .review_session
+                    .weak
+                    .iter()
+                    .map(|card| card.id.as_str())
+                    .collect();
+                ensure!(
+                    app.status.contains("开始再练 2 张薄弱卡")
+                        && app.due
+                        && app.cards.len() == 2
+                        && app.cards[0].id == "resume-3"
+                        && app.cards[1].id == "resume-4"
+                        && app.index == 0
+                        && app.current_card().is_some_and(|card| card.id == "resume-3")
+                        && app.history.is_empty()
+                        && !app.revealed
+                        && app.grade_undo.is_none()
+                        && !app.review_session.summary_open
+                        && !app.review_session.finished
+                        && app.review_session.started.is_some()
+                        && app.review_session.total() == 0
+                        && weak_ids.is_empty(),
+                    "weak-card practice did not start a fresh round with only weak cards: status={:?}, cards={:?}, index={}, summary={}, total={}, weak_remaining={:?}",
+                    app.status,
+                    app.cards
+                        .iter()
+                        .map(|card| card.id.clone())
+                        .collect::<Vec<_>>(),
+                    app.index,
+                    app.review_session.summary_open,
+                    app.review_session.total(),
+                    weak_ids
+                );
+                self.note(
+                    "weak-card practice starts a fresh round with forgotten and hard cards",
+                    app,
+                )?;
+                app.handle(Action::ReviewMode(false), window, cx);
+                self.advance();
+            }
+            20 => {
                 if !Self::ready(app) || app.due {
                     return Ok(false);
                 }
+                ensure!(
+                    !app.revealed && app.grade_undo.is_none(),
+                    "browsing retained scheduled review state"
+                );
                 self.require_saved(
-                    "switching review mode again restores browsing",
+                    "switching back to browsing after weak practice restores its own place",
                     app,
                     false,
                     SENTENCE,
                     "resume-3",
                     2,
                 )?;
-                app.handle(Action::Flip, window, cx);
-                app.handle(Action::Grade("good".into()), window, cx);
-                // resume-3 left the queue; the next card takes the same slot.
-                self.require_saved(
-                    "grading saves the newly current card",
-                    app,
-                    false,
-                    SENTENCE,
-                    "resume-4",
-                    2,
-                )?;
                 app.handle(Action::Page("settings".into()), window, cx);
                 self.advance();
             }
-            13 => {
-                if app.page != "settings" {
-                    return Ok(false);
-                }
-                app.handle(Action::Page("flashcard".into()), window, cx);
-                self.advance();
-            }
-            14 => {
-                if !Self::ready(app) {
-                    return Ok(false);
-                }
-                // Browse lists every card again on refresh, so the graded card
-                // returns in its original slot and the saved card moves later.
-                let last = app.cards.len() - 1;
-                self.require_saved(
-                    "graded progress survives leaving and returning",
-                    app,
-                    false,
-                    SENTENCE,
-                    "resume-4",
-                    last,
-                )?;
-                app.handle(Action::Page("settings".into()), window, cx);
-                self.advance();
-            }
-            15 => {
+            21 => {
                 if app.page != "settings" {
                     return Ok(false);
                 }
@@ -449,7 +877,7 @@ impl Probe {
                 app.handle(Action::Page("flashcard".into()), window, cx);
                 self.advance();
             }
-            16 => {
+            22 => {
                 if !Self::ready(app) {
                     return Ok(false);
                 }
@@ -464,7 +892,7 @@ impl Probe {
                 app.handle(Action::Page("settings".into()), window, cx);
                 self.advance();
             }
-            17 => {
+            23 => {
                 if app.page != "settings" {
                     return Ok(false);
                 }
@@ -472,7 +900,7 @@ impl Probe {
                 app.handle(Action::Page("flashcard".into()), window, cx);
                 self.advance();
             }
-            18 => {
+            24 => {
                 if !Self::ready(app) {
                     return Ok(false);
                 }
@@ -496,7 +924,7 @@ impl Probe {
                 );
                 self.advance();
             }
-            19 => {
+            25 => {
                 if app.pending_card_focus.is_some()
                     || !app.cards.iter().any(|card| card.front == NEW_FRONT)
                 {
@@ -523,7 +951,7 @@ impl Probe {
                 app.handle(Action::Page("settings".into()), window, cx);
                 self.advance();
             }
-            20 => {
+            26 => {
                 if app.page != "settings" {
                     return Ok(false);
                 }
@@ -532,7 +960,7 @@ impl Probe {
                 app.handle(Action::Page("flashcard".into()), window, cx);
                 self.advance();
             }
-            21 => {
+            27 => {
                 if !Self::ready(app) {
                     return Ok(false);
                 }
@@ -553,7 +981,7 @@ impl Probe {
                 app.handle(Action::Suspend(true), window, cx);
                 self.advance();
             }
-            22 => {
+            28 => {
                 if app.data.revision <= self.revision {
                     return Ok(false);
                 }

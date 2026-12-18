@@ -49,10 +49,16 @@ impl AppView {
                 | Action::CardRevealText
                 | Action::CardPlayMode(..)
                 | Action::CardCaptions
+                | Action::CardVideoPicture
+                | Action::CardVideoMask
                 | Action::CardPlayWord(..)
                 | Action::Next
                 | Action::Previous
                 | Action::Grade(_)
+                | Action::UndoGrade
+                | Action::EndReviewSession
+                | Action::WeakCardsPractice
+                | Action::CloseReviewSummary
                 | Action::EditCard
                 | Action::Favorite
                 | Action::Play

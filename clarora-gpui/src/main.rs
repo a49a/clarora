@@ -224,6 +224,10 @@ struct AppView {
     card_playback: app_state::CardPlaybackState,
     card_play_mode: clarora_gpui::flashcard_play_mode::FlashcardPlayMode,
     card_captions_enabled: bool,
+    card_video_hidden: bool,
+    card_video_mask_subtitles: bool,
+    grade_undo: Option<app_state::GradeUndoState>,
+    review_session: app_state::ReviewSessionState,
     position_checkpoint: Instant,
     video: app_state::VideoState,
     video_progress: video_progress::Progress,
@@ -397,6 +401,14 @@ impl AppView {
             .setting("flashcard_captions_enabled")
             .map(|value| value != "false")
             .unwrap_or(true);
+        let card_video_hidden = lib
+            .setting("flashcard_video_hidden")
+            .map(|value| value == "true")
+            .unwrap_or(false);
+        let card_video_mask_subtitles = lib
+            .setting("flashcard_video_mask_subtitles")
+            .map(|value| value == "true")
+            .unwrap_or(false);
         let mut this = Self {
             #[cfg(debug_assertions)]
             diagnostic: None,
@@ -414,6 +426,10 @@ impl AppView {
             card_playback: Default::default(),
             card_play_mode,
             card_captions_enabled,
+            card_video_hidden,
+            card_video_mask_subtitles,
+            grade_undo: None,
+            review_session: app_state::ReviewSessionState::default(),
             position_checkpoint: Instant::now(),
             video: app_state::VideoState::new(&lib, cx),
             video_progress,
@@ -1258,14 +1274,21 @@ impl AppView {
         self.media.player.set("pause", "yes");
         if let Some(card) = self.current_card().filter(|card| !card.media.is_empty()) {
             // ChineseFirst hides the English first: entering/advancing must not
-            // auto-play the clip and spoil the answer. Manual play still works.
-            let autoplay = force_play
-                || !(self.card_play_mode.is_chinese_first()
-                    && !self.revealed
-                    && !card.back.trim().is_empty());
+            // auto-play the clip and spoil the answer. Before reveal, a manual
+            // listen hint plays exactly once even when loop/passes are selected;
+            // flipping applies the configured playback mode.
+            let zh_hidden = self.card_play_mode.is_chinese_first()
+                && !self.revealed
+                && !card.back.trim().is_empty();
+            let autoplay = force_play || !zh_hidden;
+            let effective_mode = if zh_hidden {
+                clarora_gpui::flashcard_play_mode::FlashcardPlayMode::ChineseFirst
+            } else {
+                self.card_play_mode
+            };
             self.card_playback.begin(
                 clarora_gpui::flashcard_play_mode::target_key(&card.kind, &card.id),
-                self.card_play_mode,
+                effective_mode,
             );
             let owner = PlaybackOwner::Card {
                 kind: card.kind,

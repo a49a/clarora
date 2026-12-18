@@ -231,6 +231,10 @@ pub(super) fn navigate(
     tasks::leave(app);
     media::leave(app, previous != page);
     app.page = page;
+    if previous != app.page {
+        app.grade_undo = None;
+        app.review_session.reset();
+    }
     if app.page == "skills" {
         app.reload_learning_skills();
     }
