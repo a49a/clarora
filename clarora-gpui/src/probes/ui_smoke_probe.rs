@@ -3295,6 +3295,20 @@ impl Probe {
                             <= 0.6,
                     "calendar header/body/axis alignment drifted: date0={date0:?}, track0={track0:?}, track6={track6:?}, scroll={scroll:?}, viewport={scroll_viewport:?}, axis={axis:?}"
                 );
+                let block = probe_calendar_bounds("cal-block-5-0-0")?;
+                let block_track = probe_calendar_bounds("cal-track-5")?;
+                let left_margin = f32::from(block.origin.x) - f32::from(block_track.origin.x);
+                let right_margin = (f32::from(block_track.origin.x)
+                    + f32::from(block_track.size.width))
+                    - (f32::from(block.origin.x) + f32::from(block.size.width));
+                ensure!(
+                    (f32::from(block.size.width) - crate::stats_ui::calendar_probe_block_width())
+                        .abs()
+                        <= 0.6
+                        && (left_margin - right_margin).abs() <= 1.25
+                        && left_margin <= 4.,
+                    "focus blocks do not fill and center in their day column: block={block:?}, track={block_track:?}, left_margin={left_margin}, right_margin={right_margin}"
+                );
                 let visible_columns = f32::from(scroll.size.width) / column_width;
                 self.calendar_axis_anchor = Some(axis);
                 self.calendar_grid_anchor = Some(grid);

@@ -917,6 +917,7 @@ const CALENDAR_AXIS_WIDTH: f32 = 56.;
 const CALENDAR_AXIS_GAP: f32 = 8.;
 const CALENDAR_HOUR_HEIGHT: f32 = 20.;
 const CALENDAR_DAY_WIDTH: f32 = 2. * CALENDAR_HOUR_HEIGHT * GOLDEN_RATIO;
+const CALENDAR_BLOCK_INSET: f32 = 3.;
 const CALENDAR_HEADER_HEIGHT: f32 = 44.;
 const CALENDAR_BOTTOM_LABEL: f32 = 18.;
 const CALENDAR_BODY_HEIGHT: f32 = 24. * CALENDAR_HOUR_HEIGHT;
@@ -1203,6 +1204,11 @@ fn calendar_reveal_offset(viewport_width: f32, days: u8, column: usize, current:
 #[cfg(debug_assertions)]
 pub(super) fn calendar_probe_day_width() -> f32 {
     CALENDAR_DAY_WIDTH
+}
+
+#[cfg(debug_assertions)]
+pub(super) fn calendar_probe_block_width() -> f32 {
+    CALENDAR_DAY_WIDTH - 2. * CALENDAR_BLOCK_INSET
 }
 
 #[cfg(debug_assertions)]
@@ -2461,18 +2467,18 @@ fn calendar_day_track(
         let pieces = block_pieces[block_index].clone();
         let piece_count = pieces.len();
         for (piece_index, (top, bottom, lane)) in pieces.into_iter().enumerate() {
-            let band_width = CALENDAR_DAY_WIDTH - 26.;
+            let band_width = CALENDAR_DAY_WIDTH - 2. * CALENDAR_BLOCK_INSET;
             let (left, width, available_inner) = match lane {
                 Some(lane) => {
                     let gap = 2.;
                     let half = (band_width - gap) / 2.;
                     (
-                        8. + if lane == 0 { 0. } else { half + gap },
+                        CALENDAR_BLOCK_INSET + if lane == 0 { 0. } else { half + gap },
                         half,
                         half - 8.,
                     )
                 }
-                None => (8., band_width, band_width - 8.),
+                None => (CALENDAR_BLOCK_INSET, band_width, band_width - 8.),
             };
             let top_px = top * body_height;
             let height_px = ((bottom - top) * body_height).max(2.);
