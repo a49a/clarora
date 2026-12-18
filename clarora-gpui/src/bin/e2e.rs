@@ -1505,6 +1505,16 @@ fn main() -> Result<()> {
         .unwrap_or_else(|| "full".into());
     let started = Instant::now();
     let result = scenarios::execute(&output, &args, &mut results);
+    let failed_workflow = results.iter().any(|workflow| {
+        workflow.get("passed") == Some(&Value::Bool(false))
+            && workflow
+                .get("skipped")
+                .is_none_or(|value| value.is_null() || value == &Value::Bool(false))
+    });
+    let result = match result {
+        Ok(()) if failed_workflow => Err(anyhow::anyhow!("E2E 存在未通过的工作流")),
+        other => other,
+    };
     let skipped = results
         .iter()
         .filter(|r| {

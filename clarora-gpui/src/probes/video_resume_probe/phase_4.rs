@@ -130,7 +130,7 @@ impl Probe {
                 if f32::from(window.viewport_size().width) > 902. || !self.stable() {
                     return Ok(false);
                 }
-                Self::draw(window, cx);
+                Self::draw(app, window, cx);
                 ensure!(
                     app.assistant_open && app.assistant_page_mode && app.assistant_columns == 1,
                     "窄窗没有切换到单列助手视图：open={} page={} columns={}",
@@ -148,7 +148,7 @@ impl Probe {
                 if f32::from(window.viewport_size().width) < 1595. || !self.stable() {
                     return Ok(false);
                 }
-                Self::draw(window, cx);
+                Self::draw(app, window, cx);
                 ensure!(
                     app.assistant_open
                         && !app.assistant_page_mode
@@ -162,14 +162,14 @@ impl Probe {
                 );
                 self.record(app, "宽窗实际挂载学习区与助手两列")?;
                 app.video.fullscreen = true;
-                Self::draw(window, cx);
+                Self::draw(app, window, cx);
                 self.advance();
             }
             117 => {
                 if !self.stable() {
                     return Ok(false);
                 }
-                Self::draw(window, cx);
+                Self::draw(app, window, cx);
                 ensure!(
                     app.video.fullscreen
                         && app.assistant_open
@@ -189,7 +189,7 @@ impl Probe {
                 if f32::from(window.viewport_size().width) > 902. || !self.stable() {
                     return Ok(false);
                 }
-                Self::draw(window, cx);
+                Self::draw(app, window, cx);
                 ensure!(
                     app.video.fullscreen
                         && app.assistant_open
@@ -435,6 +435,9 @@ impl Probe {
                 )?;
                 app.video_progress.save(&app.lib)?;
                 app.media.player.set("pause", "yes");
+                // Restore the wide layout so the transcript rows used by the
+                // pointer-drag checks below are inside the window viewport.
+                window.resize(size(px(1600.), px(900.)));
                 ensure!(
                     app.open_continue(transcript_path, false),
                     "字幕换版夹具无法打开"
@@ -442,7 +445,13 @@ impl Probe {
                 self.advance();
             }
             127 => {
-                if !self.stable() || app.video.pending_start.is_some() {
+                if !self.stable()
+                    || app.video.pending_start.is_some()
+                    || f32::from(window.viewport_size().width) < 1595.
+                {
+                    if f32::from(window.viewport_size().width) < 1595. {
+                        Self::draw(app, window, cx);
+                    }
                     return Ok(false);
                 }
                 if app.video.transcript.paragraphs.len() != 200 {
@@ -455,7 +464,7 @@ impl Probe {
                             app.video.transcript_open
                         );
                     }
-                    Self::draw(window, cx);
+                    Self::draw(app, window, cx);
                     return Ok(false);
                 }
                 ensure!(
@@ -464,7 +473,7 @@ impl Probe {
                     app.video.tab,
                     app.video.transcript_open
                 );
-                Self::draw(window, cx);
+                Self::draw(app, window, cx);
                 self.advance();
             }
             128 => {
@@ -508,7 +517,7 @@ impl Probe {
                     })
                     .collect();
                 app.video.set_cues(cues);
-                Self::draw(window, cx);
+                Self::draw(app, window, cx);
                 self.advance();
             }
             129 => {
@@ -535,7 +544,7 @@ impl Probe {
                     })
                     .collect::<Vec<_>>();
                 app.video.set_cues(translated);
-                Self::draw(window, cx);
+                Self::draw(app, window, cx);
                 self.advance();
             }
             130 => {
@@ -579,10 +588,13 @@ impl Probe {
                 if !self.stable() {
                     return Ok(false);
                 }
-                let selection = app
-                    .video
-                    .transcript_selection
-                    .context("跨段拖选没有产生选区")?;
+                let selection = app.video.transcript_selection.context(format!(
+                    "跨段拖选没有产生选区 anchor={:?} bounds150={:?} bounds151={:?} top={:?}",
+                    app.video.transcript_drag_anchor,
+                    app.video.transcript_scroll.bounds_for_item(150),
+                    app.video.transcript_scroll.bounds_for_item(151),
+                    app.video.transcript_scroll.logical_scroll_top()
+                ))?;
                 ensure!(
                     selection.anchor.0 == 150 && selection.focus.0 == 151,
                     "跨段拖选没有覆盖第 151-152 段：{selection:?}"
@@ -636,9 +648,9 @@ impl Probe {
                     window,
                     cx,
                     &[if cfg!(target_os = "macos") {
-                        "cmd-shift-l"
+                        "cmd-shift-u"
                     } else {
-                        "ctrl-shift-l"
+                        "ctrl-shift-u"
                     }],
                 );
                 self.advance();
@@ -713,7 +725,7 @@ impl Probe {
                 if app.assistant_open {
                     app.handle(Action::Assistant, window, cx);
                 }
-                Self::draw(window, cx);
+                Self::draw(app, window, cx);
                 self.advance();
             }
             134 => {
@@ -721,11 +733,11 @@ impl Probe {
                     return Ok(false);
                 }
                 let Some(first) = app.video.transcript_scroll.bounds_for_item(150) else {
-                    Self::draw(window, cx);
+                    Self::draw(app, window, cx);
                     return Ok(false);
                 };
                 let Some(second) = app.video.transcript_scroll.bounds_for_item(151) else {
-                    Self::draw(window, cx);
+                    Self::draw(app, window, cx);
                     return Ok(false);
                 };
                 let start = point(
@@ -769,7 +781,7 @@ impl Probe {
                 app.assistant.offer = None;
                 app.assistant.offer_transcript = None;
                 cx.notify();
-                Self::draw(window, cx);
+                Self::draw(app, window, cx);
                 self.advance();
             }
             136 => {
@@ -777,11 +789,11 @@ impl Probe {
                     return Ok(false);
                 }
                 let Some(first) = app.video.transcript_scroll.bounds_for_item(150) else {
-                    Self::draw(window, cx);
+                    Self::draw(app, window, cx);
                     return Ok(false);
                 };
                 let Some(second) = app.video.transcript_scroll.bounds_for_item(151) else {
-                    Self::draw(window, cx);
+                    Self::draw(app, window, cx);
                     return Ok(false);
                 };
                 let start = point(
@@ -855,7 +867,7 @@ impl Probe {
                 }
                 app.video.reading_restore = Some(reading);
                 app.video.set_cues(inserted);
-                Self::draw(window, cx);
+                Self::draw(app, window, cx);
                 self.advance();
             }
             138 => {
@@ -895,7 +907,7 @@ impl Probe {
                     .collect::<Vec<_>>();
                 app.video.reading_restore = Some(reading);
                 app.video.set_cues(removed);
-                Self::draw(window, cx);
+                Self::draw(app, window, cx);
                 self.advance();
             }
             139 => {
@@ -935,7 +947,7 @@ impl Probe {
                         text: "Next paragraph".into(),
                     },
                 ]);
-                Self::draw(window, cx);
+                Self::draw(app, window, cx);
                 self.advance();
             }
             140 => {
@@ -983,7 +995,7 @@ impl Probe {
                     });
                 }
                 app.video.set_cues(overlapping);
-                Self::draw(window, cx);
+                Self::draw(app, window, cx);
                 self.advance();
             }
             141 => {
@@ -1030,9 +1042,9 @@ impl Probe {
                             "ctrl-a"
                         },
                         if cfg!(target_os = "macos") {
-                            "cmd-shift-l"
+                            "cmd-shift-u"
                         } else {
-                            "ctrl-shift-l"
+                            "ctrl-shift-u"
                         },
                     ],
                 );

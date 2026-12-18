@@ -217,6 +217,15 @@ impl Probe {
                 if !Self::at(app, &path, 0.) {
                     return Ok(false);
                 }
+                // The previous stage closes a native dialog, whose 250 ms exit
+                // transition keeps a deferred Base Dialog host mounted. Its
+                // track-focus mouse handler steals focus and prevents the
+                // default while leaving, so wait for the transition to finish
+                // before testing real pointer selection in the assistant.
+                if self.entered.elapsed() < Duration::from_millis(350) {
+                    Self::draw(app, window, cx);
+                    return Ok(false);
+                }
                 match self.fullscreen_edit_stage {
                     0 => {
                         ensure!(app.assistant_open, "fullscreen assistant was not open");
@@ -224,7 +233,7 @@ impl Probe {
                         app.assistant.offer = None;
                         app.set(crate::InputKey::Question, "before REMOVE after", window, cx);
                         window.focus(&app.focus, cx);
-                        Self::draw(window, cx);
+                        Self::draw(app, window, cx);
                         self.fullscreen_edit_stage = 1;
                         return Ok(false);
                     }

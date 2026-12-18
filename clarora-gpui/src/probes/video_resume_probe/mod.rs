@@ -186,11 +186,11 @@ impl Probe {
             // panel again before checking its restored offset.
             app.video.tab = 1;
             cx.notify();
-            Self::draw(window, cx);
+            Self::draw(app, window, cx);
             return false;
         }
         if app.video.parts_scroll.0.borrow().last_item_size.is_none() {
-            Self::draw(window, cx);
+            Self::draw(app, window, cx);
             return false;
         }
         true
@@ -398,12 +398,16 @@ impl Probe {
             });
         });
     }
-    fn draw(window: &Window, cx: &mut Context<AppView>) {
+    fn draw(app: &mut AppView, window: &Window, cx: &mut Context<AppView>) {
+        // Probe stages mutate video state directly rather than through
+        // AppView::handle; bust the cached study panel before drawing so hidden
+        // layout checks observe the same state as a real UI redraw.
+        app.video_study_panel.update(cx, |_panel, cx| cx.notify());
         let handle = window.window_handle();
         cx.defer(move |cx| {
-            handle
-                .update(cx, |_, window, cx| window.draw(cx).clear(cx))
-                .expect("draw fullscreen assistant diagnostic");
+            // The diagnostic may remove the window before this deferred draw
+            // runs on failure cleanup.
+            let _ = handle.update(cx, |_, window, cx| window.draw(cx).clear(cx));
         });
     }
 }

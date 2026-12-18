@@ -162,6 +162,13 @@ pub(crate) fn prepare(out: &Path) -> Result<Library> {
     Ok(lib)
 }
 
+/// TextView parses appended Markdown asynchronously. Keep the base layout
+/// measurement across frames so the same-ID streamed row can be measured after
+/// its background parse commits.
+struct WideTableStreamCheck {
+    base: Option<Size<Pixels>>,
+    started: Instant,
+}
 pub(crate) struct Probe {
     out: PathBuf,
     started: Instant,
@@ -872,7 +879,7 @@ impl Probe {
         app: &mut AppView,
         window: &mut Window,
         cx: &mut Context<AppView>,
-    ) -> Result<Vec<Value>> {
+    ) -> Result<Option<Vec<Value>>> {
         use clarora_gpui::chatgpt::{Model, Profile, Snapshot};
         let saved = app.chatgpt.snapshot.clone();
         let saved_ai = app.data.saved_ai.clone();
@@ -884,7 +891,7 @@ impl Probe {
         let advanced_open = app.chatgpt.custom_advanced_open;
         let save_as_open = app.chatgpt.save_as_open;
         let theme = cx.theme().mode;
-        let result = (|| -> Result<Vec<Value>> {
+        let result = (|| -> Result<Option<Vec<Value>>> {
             check_ai_error_and_model_helpers()?;
             ensure!(
                 clarora_gpui::ai::key_hint("sk-live-12345678") == "…5678"
@@ -1201,19 +1208,47 @@ impl Probe {
             let wide_table_streamed = format!(
                 "{wide_table_base}\n| New students **will be directed** to the desk. | 新生会被指引去前台。 | 被动语态 | D:\\Data\\notes | c\\|d |"
             );
-            let mut base_el = assistant_history_ui::render_answer_markdown(
-                "probe-wide-table-stream",
-                wide_table_base,
-                UiLang::Zh,
-            );
-            let base_measured = base_el.layout_as_root(
-                size(
-                    AvailableSpace::Definite(px(340.)),
-                    AvailableSpace::MaxContent,
-                ),
-                window,
-                cx,
-            );
+            let table_check =
+                window.use_keyed_state("probe-wide-table-stream-check", cx, |_, _| {
+                    WideTableStreamCheck {
+                        base: None,
+                        started: Instant::now(),
+                    }
+                });
+            let base_measured = if let Some(base) = table_check.read(cx).base {
+                base
+            } else {
+                let mut base_el = assistant_history_ui::render_answer_markdown(
+                    "probe-wide-table-stream",
+                    wide_table_base,
+                    UiLang::Zh,
+                );
+                let base_measured = base_el.layout_as_root(
+                    size(
+                        AvailableSpace::Definite(px(340.)),
+                        AvailableSpace::MaxContent,
+                    ),
+                    window,
+                    cx,
+                );
+                // Kick off the same-ID append; TextView commits appended
+                // Markdown on the background parser's next turn.
+                let mut streamed_el = assistant_history_ui::render_answer_markdown(
+                    "probe-wide-table-stream",
+                    &wide_table_streamed,
+                    UiLang::Zh,
+                );
+                let _ = streamed_el.layout_as_root(
+                    size(
+                        AvailableSpace::Definite(px(340.)),
+                        AvailableSpace::MaxContent,
+                    ),
+                    window,
+                    cx,
+                );
+                table_check.update(cx, |check, _| check.base = Some(base_measured));
+                return Ok(None);
+            };
             let mut streamed_el = assistant_history_ui::render_answer_markdown(
                 "probe-wide-table-stream",
                 &wide_table_streamed,
@@ -1227,13 +1262,18 @@ impl Probe {
                 window,
                 cx,
             );
-            ensure!(
-                f32::from(base_measured.width) <= 341.
-                    && f32::from(base_measured.height) > 40.
-                    && f32::from(streamed_measured.width) <= 341.
-                    && f32::from(streamed_measured.height) > f32::from(base_measured.height) + 16.,
-                "narrow assistant wide Markdown table failed same-id streaming layout check: base={base_measured:?}, streamed={streamed_measured:?}"
-            );
+            if !(f32::from(base_measured.width) <= 341.
+                && f32::from(base_measured.height) > 40.
+                && f32::from(streamed_measured.width) <= 341.
+                && f32::from(streamed_measured.height) > f32::from(base_measured.height) + 16.)
+            {
+                if table_check.read(cx).started.elapsed() < Duration::from_secs(2) {
+                    return Ok(None);
+                }
+                anyhow::bail!(
+                    "narrow assistant wide Markdown table failed same-id streaming layout check: base={base_measured:?}, streamed={streamed_measured:?}"
+                );
+            }
             let fenced_table = "```\n| not | a | table |\n| --- | --- | --- |\n| 1 | 2 | 3 |\n```";
             let mut fenced_el = assistant_history_ui::render_answer_markdown(
                 "probe-fenced-table",
@@ -1252,7 +1292,7 @@ impl Probe {
                 f32::from(fenced_measured.width) <= 341. && f32::from(fenced_measured.height) > 24.,
                 "fenced table code block failed 340px layout check: {fenced_measured:?}"
             );
-            Ok(layouts)
+            Ok(Some(layouts))
         })();
         app.chatgpt.snapshot = saved;
         app.data.saved_ai = saved_ai;
@@ -1277,11 +1317,13 @@ impl AppView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.diagnostic.as_ref().is_some_and(|d| d.needs_layouts()) {
-            let result = Probe::chatgpt_layouts(self, window, cx).map_err(|e| format!("{e:#}"));
-            if let Some(diagnostic) = &mut self.diagnostic {
-                diagnostic.layouts_ready(result);
-            }
+        if self.diagnostic.as_ref().is_some_and(|d| d.needs_layouts())
+            && let Some(result) = Probe::chatgpt_layouts(self, window, cx)
+                .map_err(|e| format!("{e:#}"))
+                .transpose()
+            && let Some(diagnostic) = &mut self.diagnostic
+        {
+            diagnostic.layouts_ready(result);
         }
     }
 }

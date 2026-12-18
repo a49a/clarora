@@ -168,9 +168,8 @@ impl Probe {
     fn draw(window: &Window, cx: &mut Context<AppView>) {
         let handle = window.window_handle();
         cx.defer(move |cx| {
-            handle
-                .update(cx, |_, window, cx| window.draw(cx).clear(cx))
-                .expect("draw assistant selection diagnostic");
+            // Failure cleanup can remove the window before this deferred draw.
+            let _ = handle.update(cx, |_, window, cx| window.draw(cx).clear(cx));
         });
     }
 

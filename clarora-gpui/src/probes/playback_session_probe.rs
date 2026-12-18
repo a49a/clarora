@@ -695,9 +695,25 @@ impl Probe {
                 app.handle(Action::Page("video".into()), window, cx);
             }
             24 => {
+                // Wait until the restored sentence repeat request is actually
+                // installed in the native player and its within-sentence seek
+                // has settled. Stopping the request while RepeatSentence and
+                // SeekSentenceRepeat are still queued lets the stale start
+                // seek overwrite the saved bookmark before the page switch.
+                let sentence_ready = app.media.session.video_sentence().is_some_and(|session| {
+                    app.media
+                        .player
+                        .snapshot()
+                        .sentence_repeat
+                        .as_ref()
+                        .is_some_and(|repeat| {
+                            repeat.request_id == session.request_id && !repeat.finished
+                        })
+                });
                 if !Self::loaded(app, &path)
                     || !Self::paused_at(app, VIDEO_RESUME_POSITION)
                     || app.video.pending_start.is_some()
+                    || !sentence_ready
                 {
                     return Ok(false);
                 }

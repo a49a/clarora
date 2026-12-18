@@ -63,6 +63,10 @@ pub(crate) struct Probe {
     baseline: usize,
     layouts: LayoutResult,
     original_theme: Option<ThemeMode>,
+    /// Keep the pre-measurement Root entity alive. Releasing it after a new
+    /// component Root is installed would run its WindowStateHost release
+    /// callback and delete the new root's window state for the same window id.
+    _retained_root: Option<Entity<Root>>,
 }
 impl Probe {
     pub fn new(out: &Path) -> Self {
@@ -74,6 +78,7 @@ impl Probe {
             baseline: 0,
             layouts: Arc::new(Mutex::new(None)),
             original_theme: None,
+            _retained_root: None,
         }
     }
     fn note(&mut self, name: &str, app: &AppView) -> Result<()> {
@@ -191,6 +196,7 @@ impl Probe {
                     !app.timer.is_running() && !app.focus_mode.active(),
                     "waiting confirmation is not explicit in the timer UI"
                 );
+                self._retained_root = w.root::<Root>().flatten();
                 let handle = w.window_handle();
                 let app = cx.entity();
                 let result = self.layouts.clone();

@@ -254,6 +254,10 @@ pub(crate) struct Probe {
     theme_before: Option<(ThemeMode, bool)>,
     layouts: Vec<Value>,
     layout_evidence: Arc<Mutex<LayoutEvidence>>,
+    /// Retain the original Root entity after replacing the window root for
+    /// layout measurement so its WindowStateHost release does not delete the
+    /// new root's window state for the same window id.
+    _retained_root: Option<Entity<Root>>,
 }
 impl Probe {
     pub(crate) fn new(out: &Path) -> Self {
@@ -268,6 +272,7 @@ impl Probe {
             theme_before: None,
             layouts: vec![],
             layout_evidence: Arc::new(Mutex::new(LayoutEvidence::default())),
+            _retained_root: None,
         }
     }
     fn report(&self, passed: Option<bool>, error: Option<String>) -> Result<()> {
@@ -384,7 +389,8 @@ impl Probe {
             });
         });
     }
-    fn draw_workbench(&self, window: &Window, cx: &mut Context<AppView>) {
+    fn draw_workbench(&mut self, window: &Window, cx: &mut Context<AppView>) {
+        self._retained_root = window.root::<Root>().flatten();
         let handle = window.window_handle();
         let app = cx.entity();
         let evidence = self.layout_evidence.clone();
