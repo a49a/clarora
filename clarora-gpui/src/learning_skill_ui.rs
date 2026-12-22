@@ -331,6 +331,40 @@ impl AppView {
         Ok(())
     }
 
+    /// Byte ranges of Skill matches in `text` for precise inline underlines.
+    pub(super) fn skill_match_ranges(&self, text: &str) -> Vec<std::ops::Range<usize>> {
+        if text.trim().is_empty() {
+            return Vec::new();
+        }
+        self.learning_skills
+            .cached_matches(text)
+            .into_iter()
+            .map(|hit| hit.range)
+            .collect()
+    }
+
+    /// One flag per whitespace-separated word, aligned with `subtitles::words`
+    /// and `annotations::word_byte_spans`, for purple Skill underlines on
+    /// word-rendered audio/video subtitle cells.
+    pub(super) fn skill_word_matches(&self, text: &str) -> Vec<bool> {
+        if text.trim().is_empty() {
+            return Vec::new();
+        }
+        let spans = clarora_gpui::annotations::word_byte_spans(text);
+        let matches = self.learning_skills.cached_matches(text);
+        if matches.is_empty() {
+            return vec![false; spans.len()];
+        }
+        spans
+            .iter()
+            .map(|span| {
+                matches
+                    .iter()
+                    .any(|hit| hit.range.start < span.end && hit.range.end > span.start)
+            })
+            .collect()
+    }
+
     /// One clickable Skill label for a material line. Matching uses the cached
     /// book so rendering never reads the Markdown file.
     pub(super) fn learning_skill_hint(

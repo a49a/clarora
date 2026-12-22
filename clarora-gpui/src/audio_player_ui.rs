@@ -1402,6 +1402,12 @@ impl AppView {
                     .flatten();
                 let (original, _) = subtitles::languages(std::slice::from_ref(cue));
                 let word_spans = clarora_gpui::annotations::word_char_spans(&original);
+                let skill_flags = if this.audio.blind.enabled {
+                    Vec::new()
+                } else {
+                    this.skill_word_matches(&original)
+                };
+                let skill_accent = design::skill_accent(cx);
                 let cue_marks = this
                     .audio
                     .annotation_placements
@@ -1432,6 +1438,7 @@ impl AppView {
                     let annotation_id = annotation.map(|annotation| annotation.id.clone());
                     let saved = this.saved_at(true, word.start, word.end);
                     let is_saved = !saved.is_empty();
+                    let skill_matched = skill_flags.get(j).copied().unwrap_or(false);
                     let tip = if let Some(annotation) = annotation {
                         Some(format!(
                             "{}：{}",
@@ -1466,6 +1473,11 @@ impl AppView {
                             })
                             .when(current || selected, |v| v.bg(cx.theme().accent))
                             .when(is_saved, |v| v.underline().text_color(cx.theme().primary))
+                            .when(skill_matched, |v| {
+                                v.underline()
+                                    .text_decoration_2()
+                                    .text_decoration_color(skill_accent)
+                            })
                             .border_b_2()
                             .border_color(gpui::transparent_black())
                             .when(marked.is_some(), |v| v.border_color(rgb(0xd8a947)))

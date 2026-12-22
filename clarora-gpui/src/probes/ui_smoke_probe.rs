@@ -1216,6 +1216,29 @@ impl Probe {
                         &app.video.cues,
                     ),
                 );
+                // Exercise Skill purple underline rendering in both the annotated
+                // and plain video subtitle cells before replacing this fixture.
+                let underline_dir = app.lib.root.join("ui-smoke-video-underlines");
+                fs::create_dir_all(&underline_dir)?;
+                for pattern in ["in niche", "qualifies as"] {
+                    let book = clarora_gpui::learning_skills::SkillBook::load(&underline_dir)?;
+                    let _ = book.upsert(
+                        &underline_dir,
+                        &clarora_gpui::learning_skills::Skill {
+                            id: String::new(),
+                            title: pattern.into(),
+                            summary: "视频下划线测试".into(),
+                            examples: vec![],
+                            patterns: vec![pattern.into()],
+                            sources: vec![],
+                            enabled: true,
+                        },
+                    )?;
+                }
+                app.learning_skills
+                    .set_book(clarora_gpui::learning_skills::SkillBook::load(
+                        &underline_dir,
+                    )?);
                 app.video.scroll.scroll_to(ListOffset {
                     item_ix: 0,
                     offset_in_item: px(0.),
@@ -1337,6 +1360,17 @@ impl Probe {
                         .len()
                         == 1,
                     "skill match_cache did not return match after set_book"
+                );
+                let text = "Survived only in niche markets.";
+                let ranges = app.skill_match_ranges(text);
+                ensure!(
+                    ranges.len() == 1 && &text[ranges[0].clone()] == "in niche",
+                    "skill range helper returned wrong byte range: {ranges:?}"
+                );
+                ensure!(
+                    app.skill_word_matches(text) == vec![false, false, true, true, false],
+                    "skill word-underline flags did not mark matched words: {:?}",
+                    app.skill_word_matches(text)
                 );
                 app.learning_skills
                     .set_book(clarora_gpui::learning_skills::SkillBook::default());

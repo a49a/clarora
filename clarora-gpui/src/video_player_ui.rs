@@ -383,6 +383,51 @@ impl AppView {
                 }
             })
         };
+        let caption_skill_ranges = if active_caption.is_empty() {
+            Vec::new()
+        } else {
+            self.video_current_original_cue(active)
+                .map(|cue| {
+                    let original = clarora_gpui::annotations::cue_original(cue);
+                    let Some(offset) = active_caption.find(&original) else {
+                        return Vec::new();
+                    };
+                    self.skill_match_ranges(&original)
+                        .into_iter()
+                        .filter_map(|range| {
+                            let start = offset.checked_add(range.start)?;
+                            let end = offset.checked_add(range.end)?;
+                            (start < end
+                                && end <= active_caption.len()
+                                && active_caption.is_char_boundary(start)
+                                && active_caption.is_char_boundary(end))
+                            .then_some(start..end)
+                        })
+                        .collect::<Vec<_>>()
+                })
+                .unwrap_or_default()
+        };
+        let caption_skill_color = design::skill_accent(cx);
+        let caption_element = if caption_skill_ranges.is_empty() {
+            active_caption.clone().into_any_element()
+        } else {
+            StyledText::new(active_caption.clone())
+                .with_highlights(caption_skill_ranges.into_iter().map(|range| {
+                    (
+                        range,
+                        HighlightStyle {
+                            underline: Some(UnderlineStyle {
+                                thickness: px(2.),
+                                color: Some(caption_skill_color),
+                                wavy: false,
+                            }),
+                            ..Default::default()
+                        },
+                    )
+                }))
+                .into_any_element()
+        };
+        let has_caption = !active_caption.is_empty();
         div()
             .relative()
             .w_full()
@@ -425,7 +470,7 @@ impl AppView {
                         }),
                 )
             })
-            .when(!active_caption.is_empty(), |v| {
+            .when(has_caption, |v| {
                 let caption_size = f32::from(self.video.subtitle_size);
                 // Keep the bilingual caption clear of the control bar at the
                 // bottom of the player. Four lines are enough for a wrapped
@@ -450,7 +495,7 @@ impl AppView {
                         .text_size(px(caption_size))
                         .line_height(px(caption_line))
                         .text_center()
-                        .child(active_caption)
+                        .child(caption_element)
                         .when_some(caption_skill_hint, |v, hint| {
                             v.child(div().mt_1().flex().justify_center().child(hint))
                         }),

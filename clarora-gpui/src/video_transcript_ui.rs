@@ -59,33 +59,61 @@ fn transcript_runs(
     index: usize,
     window: &Window,
     selection_color: Hsla,
+    skill_ranges: &[std::ops::Range<usize>],
+    skill_color: Hsla,
 ) -> Vec<TextRun> {
     let style = window.text_style();
     let font = style.font();
-    let selected = transcript_selected_bytes(selection, index, text.len());
+    let selection = transcript_selected_bytes(selection, index, text.len()).filter(|range| {
+        range.start <= range.end
+            && range.end <= text.len()
+            && text.is_char_boundary(range.start)
+            && text.is_char_boundary(range.end)
+    });
+    let skill_ranges = skill_ranges
+        .iter()
+        .filter_map(|range| {
+            let start = range.start.min(text.len());
+            let end = range.end.min(text.len());
+            (start < end && text.is_char_boundary(start) && text.is_char_boundary(end))
+                .then_some(start..end)
+        })
+        .collect::<Vec<_>>();
+    let mut points = vec![0usize, text.len()];
+    if let Some(selected) = &selection {
+        points.push(selected.start);
+        points.push(selected.end);
+    }
+    for range in &skill_ranges {
+        points.push(range.start);
+        points.push(range.end);
+    }
+    points.sort_unstable();
+    points.dedup();
     let mut runs = Vec::new();
-    let mut push = |range: std::ops::Range<usize>, selected: bool| {
-        let Some(slice) = text.get(range) else {
-            return;
-        };
-        if slice.is_empty() {
-            return;
+    for pair in points.windows(2) {
+        let (start, end) = (pair[0], pair[1]);
+        if start >= end {
+            continue;
         }
+        let selected = selection
+            .as_ref()
+            .is_some_and(|selected| selected.start <= start && end <= selected.end);
+        let underlined = skill_ranges
+            .iter()
+            .any(|range| range.start <= start && end <= range.end);
         runs.push(TextRun {
-            len: slice.len(),
+            len: end - start,
             font: font.clone(),
             color: style.color,
             background_color: selected.then_some(selection_color),
-            underline: None,
+            underline: underlined.then_some(UnderlineStyle {
+                thickness: px(2.),
+                color: Some(skill_color),
+                wavy: false,
+            }),
             strikethrough: None,
         });
-    };
-    if let Some(selected) = selected {
-        push(0..selected.start, false);
-        push(selected.clone(), true);
-        push(selected.end..text.len(), false);
-    } else {
-        push(0..text.len(), false);
     }
     runs
 }
@@ -297,6 +325,18 @@ impl AppView {
         };
         let original = clarora_gpui::annotations::cue_original(cue);
         let word_spans = clarora_gpui::annotations::word_char_spans(&original);
+        let masked = self.video_repeat_blind()
+            && self
+                .media
+                .session
+                .video_sentence()
+                .is_some_and(|session| session.index == index);
+        let skill_flags = if masked {
+            Vec::new()
+        } else {
+            self.skill_word_matches(&original)
+        };
+        let skill_accent = design::skill_accent(cx);
         let accent = design::annotation_accent(cx);
         let mut line = div()
             .w_full()
@@ -320,6 +360,7 @@ impl AppView {
                 .filter(|note| !note.is_empty());
             let saved = self.saved_at(false, word.start, word.end);
             let is_saved = !saved.is_empty();
+            let skill_matched = skill_flags.get(j).copied().unwrap_or(false);
             let saved_tip = is_saved.then(|| "已加入闪卡 · 右键管理收藏复习".to_string());
             let tip = match (note, saved_tip) {
                 (Some(note), Some(saved)) => Some(format!("{note}\n{saved}")),
@@ -361,6 +402,11 @@ impl AppView {
                                 this.handle(Action::SavedClips(saved.clone()), window, cx);
                             }),
                         )
+                })
+                .when(skill_matched, |cell| {
+                    cell.underline()
+                        .text_decoration_2()
+                        .text_decoration_color(skill_accent)
                 });
             line = line.child(cell);
         }
@@ -786,8 +832,16 @@ impl AppView {
                       window: &mut Window,
                       cx: &mut Context<AppView>| {
                     let paragraph = paragraphs.get(index).cloned().unwrap_or_default();
-                    let runs =
-                        transcript_runs(&paragraph, selection, index, window, selection_color);
+                    let skill_ranges = this.skill_match_ranges(&paragraph);
+                    let runs = transcript_runs(
+                        &paragraph,
+                        selection,
+                        index,
+                        window,
+                        selection_color,
+                        &skill_ranges,
+                        design::skill_accent(cx),
+                    );
                     let hint = this.learning_skill_hint(
                         &format!("transcript-{index}"),
                         paragraph.as_ref(),

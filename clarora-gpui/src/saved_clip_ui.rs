@@ -143,6 +143,21 @@ impl AppView {
         cx: &Context<Self>,
     ) -> AnyElement {
         let selecting = audio && self.audio.clip_mode && !self.audio.blind.enabled;
+        let original = clarora_gpui::annotations::cue_original(cue);
+        let skill_hidden = (audio && self.audio.blind.enabled)
+            || (!audio
+                && self.video_repeat_blind()
+                && self
+                    .media
+                    .session
+                    .video_sentence()
+                    .is_some_and(|session| session.index == index));
+        let skill_flags = if skill_hidden {
+            Vec::new()
+        } else {
+            self.skill_word_matches(&original)
+        };
+        let skill_accent = design::skill_accent(cx);
         let edges = selecting
             .then(|| {
                 subtitles::selection_edges(
@@ -163,6 +178,7 @@ impl AppView {
         for (j, word) in subtitles::words(cue).into_iter().enumerate() {
             let saved = self.saved_at(audio, word.start, word.end);
             let marked = !saved.is_empty();
+            let skill_matched = skill_flags.get(j).copied().unwrap_or(false);
             line = line.child(
                 div()
                     .id((
@@ -234,6 +250,11 @@ impl AppView {
                                 );
                             },
                         ))
+                    })
+                    .when(skill_matched, |v| {
+                        v.underline()
+                            .text_decoration_2()
+                            .text_decoration_color(skill_accent)
                     })
                     .when(marked, |v| {
                         v.underline()
