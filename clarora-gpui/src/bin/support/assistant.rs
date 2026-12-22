@@ -1,5 +1,5 @@
 //! Real HTTP / explicit selected-text / SQLite conversation workflow.
-use anyhow::{Result, ensure};
+use anyhow::{Context, Result, ensure};
 use clarora_gpui::{
     ai,
     assistant::{self, ColumnWidth, Reference, ReferenceKind},
@@ -410,5 +410,278 @@ pub fn run(parent: &Library, results: &mut Vec<Value>) -> Result<()> {
         serde_json::to_vec_pretty(&loaded.messages)?,
     )?;
     results.push(json!({"workflow":"global_assistant_selected_references_and_history","passed":true,"requests":requests.len(),"evidence":lib.root}));
+
+    // Dual-model comparison schema: primary content/reasoning plus comparison
+    // metadata survive SQLite and drive the next outbound context.
+    let session_lib = Library::open(parent.root.join("assistant-compare-session"))?;
+    let comparison = assistant::Comparison {
+        primary: assistant::ComparisonSide::B,
+        a: assistant::ComparisonEntry {
+            model: assistant::ComparisonModel {
+                id: "api:a".into(),
+                name: "模型 A".into(),
+                model: "model-a".into(),
+            },
+            content: "answer A".into(),
+            reasoning: "reason A".into(),
+            error: String::new(),
+        },
+        b: assistant::ComparisonEntry {
+            model: assistant::ComparisonModel {
+                id: "api:b".into(),
+                name: "模型 B".into(),
+                model: "model-b".into(),
+            },
+            content: "answer B".into(),
+            reasoning: "reason B".into(),
+            error: String::new(),
+        },
+    };
+    let mut assistant_message = json!({
+        "role": "assistant",
+        "content": "answer B",
+        "reasoning_content": "reason B"
+    });
+    assistant_message["comparison"] = serde_json::to_value(&comparison)?;
+    let comparison_messages = vec![
+        assistant::user_turn(
+            "比较问题",
+            &[Reference {
+                text: "比较材料".into(),
+                ..Default::default()
+            }],
+        ),
+        assistant_message,
+    ];
+    ai::save_chat(
+        &session_lib,
+        "compare-session",
+        assistant::CONTEXT,
+        "比较问题",
+        &comparison_messages,
+    )?;
+    let reopened = Library::open(session_lib.root.clone())?;
+    let loaded = chat_store::get(&reopened, assistant::CONTEXT, "compare-session")?
+        .context("comparison session missing after reopen")?;
+    let parsed = assistant::Comparison::from_message(&loaded.messages[1])
+        .context("comparison metadata did not round-trip")?;
+    ensure!(
+        parsed == comparison
+            && loaded.messages[1]["content"] == "answer B"
+            && loaded.messages[1]["reasoning_content"] == "reason B",
+        "comparison metadata or primary mirror changed after SQLite reopen"
+    );
+    let outbound = assistant::messages_for(
+        "下一问",
+        &[],
+        &loaded.messages,
+        clarora_gpui::language::TargetLang::Zh,
+    )?;
+    let assistant_contents = outbound
+        .iter()
+        .filter(|message| message["role"] == "assistant")
+        .filter_map(|message| message["content"].as_str())
+        .collect::<Vec<_>>();
+    ensure!(
+        assistant_contents == vec!["answer B"],
+        "outbound context did not use the selected primary answer: {assistant_contents:?}"
+    );
+    let preference = assistant::ComparePreference {
+        enabled: true,
+        a: "api:a".into(),
+        b: "api:b".into(),
+    };
+    assistant::save_compare_preference(&reopened, &preference)?;
+    ensure!(
+        assistant::load_compare_preference(&Library::open(reopened.root.clone())?) == preference,
+        "compare preference did not persist across reopen"
+    );
+    results.push(json!({
+        "workflow": "双模型消息 comparison 元数据往返 SQLite 且下一轮上下文使用主回答",
+        "passed": true
+    }));
+
+    // Explicit API target routing must bypass the global ChatGPT switch and
+    // use the captured profile's credential/model instead of the active one.
+    let route_lib = Library::open(parent.root.join("assistant-compare-route"))?;
+    let listener = TcpListener::bind("127.0.0.1:0")?;
+    let route_address = format!("http://{}", listener.local_addr()?);
+    let route_server = thread::spawn(move || -> Result<(String, String, Value)> {
+        let (mut socket, _) = listener.accept()?;
+        socket.set_read_timeout(Some(Duration::from_secs(10)))?;
+        let mut bytes = vec![];
+        let mut block = [0u8; 4096];
+        let split = loop {
+            let count = socket.read(&mut block)?;
+            ensure!(count > 0, "explicit target fixture header closed");
+            bytes.extend_from_slice(&block[..count]);
+            if let Some(index) = bytes.windows(4).position(|w| w == b"\r\n\r\n") {
+                break index + 4;
+            }
+        };
+        let headers = String::from_utf8_lossy(&bytes[..split]).into_owned();
+        let length = headers
+            .lines()
+            .find_map(|line| {
+                line.to_ascii_lowercase()
+                    .strip_prefix("content-length:")
+                    .and_then(|value| value.trim().parse::<usize>().ok())
+            })
+            .unwrap_or(0);
+        while bytes.len() < split + length {
+            let count = socket.read(&mut block)?;
+            ensure!(count > 0, "explicit target fixture body closed");
+            bytes.extend_from_slice(&block[..count]);
+        }
+        let path = headers
+            .lines()
+            .next()
+            .and_then(|line| line.split_whitespace().nth(1))
+            .unwrap_or("")
+            .to_string();
+        let authorization = headers
+            .lines()
+            .find_map(|line| {
+                let (key, value) = line.split_once(':')?;
+                key.trim()
+                    .eq_ignore_ascii_case("authorization")
+                    .then(|| value.trim().to_string())
+            })
+            .unwrap_or_default();
+        let body: Value = serde_json::from_slice(&bytes[split..split + length])?;
+        let payload = "data: {\"choices\":[{\"delta\":{\"content\":\"explicit-target-answer\"},\"finish_reason\":null}]}\n\ndata: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n";
+        write!(
+            socket,
+            "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+            payload.len(),
+            payload
+        )?;
+        Ok((path, authorization, body))
+    });
+    let profile_a = ai::save_profile(
+        &route_lib,
+        "路由模型 A",
+        ai::Config {
+            base_url: format!("{route_address}/a/v1"),
+            model: "model-a".into(),
+            ..Default::default()
+        },
+        "key-a",
+    )?;
+    let target_a = ai::ModelTarget::from_profile(&profile_a);
+    ai::save_profile(
+        &route_lib,
+        "路由模型 B",
+        ai::Config {
+            base_url: format!("{route_address}/b/v1"),
+            model: "model-b".into(),
+            ..Default::default()
+        },
+        "key-b",
+    )?;
+    ensure!(
+        ai::load_chat(&route_lib)?.0.model == "model-b",
+        "second saved profile did not become the active single model"
+    );
+    let chatgpt_dir = route_lib.root.join("chatgpt");
+    std::fs::create_dir_all(&chatgpt_dir)?;
+    let chatgpt_id = "11111111-1111-4111-8111-111111111111";
+    std::fs::write(
+        chatgpt_dir.join("state.json"),
+        json!({
+            "host_id": "",
+            "enabled": true,
+            "active": chatgpt_id,
+            "profiles": [{
+                "id": chatgpt_id,
+                "client_id": "fixture-client",
+                "subject": "fixture-subject",
+                "email": "fixture@example.invalid",
+                "connected": true,
+                "sharing": true,
+                "model": "chatgpt-global-model",
+                "models": []
+            }]
+        })
+        .to_string(),
+    )?;
+    std::fs::write(
+        chatgpt_dir.join(format!("{chatgpt_id}.session")),
+        b"CLARORA-CGPT-VAULT-1\nfixture",
+    )?;
+    ensure!(
+        clarora_gpui::chatgpt::enabled(&route_lib)?,
+        "fixture did not enable the global ChatGPT switch"
+    );
+    let cancel = process::cancel_token();
+    let reply = ai::chat_messages_with_target(
+        &route_lib,
+        &target_a,
+        assistant::messages("路由问题", &[], &[])?,
+        &cancel,
+        |_| {},
+    )?;
+    let (path, authorization, body) = route_server.join().unwrap()?;
+    ensure!(
+        reply.answer == "explicit-target-answer"
+            && path == "/a/v1/chat/completions"
+            && authorization == "Bearer key-a"
+            && body["model"] == "model-a"
+            && body["messages"][1]["content"] == "路由问题",
+        "explicit target did not bypass ChatGPT/active profile routing: path={path}, auth={authorization}, model={}",
+        body["model"]
+    );
+    let chatgpt_profile = clarora_gpui::chatgpt::Profile {
+        id: chatgpt_id.into(),
+        model: "gpt-a".into(),
+        reasoning_effort: "high".into(),
+        models: vec![
+            clarora_gpui::chatgpt::Model {
+                slug: "gpt-a".into(),
+                display_name: "GPT A".into(),
+                reasoning_levels: vec!["high".into()],
+                default_reasoning_level: "high".into(),
+            },
+            clarora_gpui::chatgpt::Model {
+                slug: "gpt-b".into(),
+                display_name: "GPT B".into(),
+                reasoning_levels: vec!["low".into()],
+                default_reasoning_level: "low".into(),
+            },
+        ],
+        ..Default::default()
+    };
+    let target_gpt_a = ai::ModelTarget::from_chatgpt(&chatgpt_profile, &chatgpt_profile.models[0]);
+    let target_gpt_b = ai::ModelTarget::from_chatgpt(&chatgpt_profile, &chatgpt_profile.models[1]);
+    let round_trip: ai::ModelTarget = serde_json::from_value(serde_json::to_value(&target_gpt_a)?)?;
+    ensure!(
+        round_trip == target_gpt_a
+            && target_gpt_a.id != target_gpt_b.id
+            && target_gpt_a.model == "GPT A"
+            && target_gpt_b.model == "GPT B"
+            && matches!(
+                &target_gpt_a.kind,
+                ai::ModelTargetKind::ChatGpt {
+                    profile_id,
+                    model,
+                    reasoning_effort,
+                } if profile_id == chatgpt_id
+                    && model == "gpt-a"
+                    && reasoning_effort == "high"
+            )
+            && matches!(
+                &target_gpt_b.kind,
+                ai::ModelTargetKind::ChatGpt {
+                    model,
+                    reasoning_effort,
+                    ..
+                } if model == "gpt-b" && reasoning_effort.is_empty()
+            ),
+        "ChatGPT model targets did not snapshot account/model/effort independently: {target_gpt_a:?} {target_gpt_b:?}"
+    );
+    results.push(json!({
+        "workflow": "显式 ModelTarget 在 ChatGPT 启用且其他配置为当前模型时仍按快照配置与凭证路由，ChatGPT 目标按账号/模型/强度快照",
+        "passed": true
+    }));
     Ok(())
 }

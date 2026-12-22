@@ -1,5 +1,6 @@
 //! Debug-only native diagnostic probes consolidated under a single module root.
 
+pub(crate) mod assistant_compare_probe;
 pub(crate) mod assistant_latency_probe;
 pub(crate) mod assistant_selection_probe;
 pub(crate) mod audio_boundary_probe;

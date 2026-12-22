@@ -205,6 +205,83 @@ pub struct Profile {
     pub config: Config,
 }
 
+/// Immutable model snapshot captured when a comparison request starts. API
+/// targets retain only the credential reference; the worker resolves the key
+/// on its own thread. ChatGPT targets name one connected account and model so
+/// two requests never fall back to the active account or model.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ModelTarget {
+    pub id: String,
+    pub name: String,
+    pub model: String,
+    pub kind: ModelTargetKind,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum ModelTargetKind {
+    Api {
+        config: Box<Config>,
+    },
+    ChatGpt {
+        profile_id: String,
+        model: String,
+        reasoning_effort: String,
+    },
+}
+
+impl ModelTarget {
+    pub fn from_profile(profile: &Profile) -> Self {
+        Self {
+            id: format!("api:{}", profile.id),
+            name: display_profile_name(profile),
+            model: profile.config.model.clone(),
+            kind: ModelTargetKind::Api {
+                config: Box::new(profile.config.clone()),
+            },
+        }
+    }
+
+    pub fn from_chatgpt(profile: &crate::chatgpt::Profile, model: &crate::chatgpt::Model) -> Self {
+        let reasoning_effort = if profile.reasoning_effort.is_empty() {
+            String::new()
+        } else if profile.model == model.slug
+            || model
+                .reasoning_levels
+                .iter()
+                .any(|level| level == &profile.reasoning_effort)
+        {
+            profile.reasoning_effort.clone()
+        } else {
+            String::new()
+        };
+        Self {
+            id: format!("chatgpt:{}:{}", profile.id, model.slug),
+            name: profile.label(),
+            model: if model.display_name.trim().is_empty() {
+                model.slug.clone()
+            } else {
+                model.display_name.clone()
+            },
+            kind: ModelTargetKind::ChatGpt {
+                profile_id: profile.id.clone(),
+                model: model.slug.clone(),
+                reasoning_effort,
+            },
+        }
+    }
+
+    pub fn display_label(&self) -> String {
+        if self.name.trim().is_empty() || self.name == self.model {
+            self.model.clone()
+        } else if self.model.trim().is_empty() {
+            self.name.clone()
+        } else {
+            format!("{} · {}", self.name, self.model)
+        }
+    }
+}
+
 /// Build a starting name for a new saved configuration. Uses the provider label
 /// plus the draft model, then appends an increasing suffix so saving twice never
 /// reuses an existing name (comparison ignores ASCII case).
@@ -557,6 +634,15 @@ pub fn load_chat(lib: &Library) -> Result<(Config, String)> {
     let key = credential(lib, &config, CredentialSource::Chat)?;
     Ok((config, key))
 }
+
+/// Resolve the saved key for a captured chat configuration inside the worker
+/// thread. The UI only carries credential references, never secret material.
+pub(crate) fn credential_for_chat(lib: &Library, config: &Config) -> Result<String> {
+    let _guard = config_lock()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    credential(lib, config, CredentialSource::Chat)
+}
 /// An untouched password field retains the credential reference without reading its secret.
 pub fn save_preferences(lib: &Library, config: Config, key: &str) -> Result<()> {
     if !key.is_empty() {
@@ -764,6 +850,18 @@ pub(crate) fn endpoint_url(base: &str) -> Result<String> {
     Ok(base.trim_end_matches('/').to_string())
 }
 pub use crate::ai_chat::{ChatReply, chat_stream};
+
+/// Stream one chat request to an explicit model target. Unlike `chat_stream`,
+/// this never follows the global ChatGPT switch or the active API profile.
+pub fn chat_messages_with_target(
+    lib: &Library,
+    target: &ModelTarget,
+    messages: Vec<Value>,
+    cancel: &Cancel,
+    progress: impl FnMut(ChatReply),
+) -> Result<ChatReply> {
+    crate::ai_chat::chat_messages_with_target(lib, target, messages, cancel, progress)
+}
 pub fn chat(
     lib: &Library,
     question: &str,

@@ -90,6 +90,16 @@ pub(super) enum TaskUpdate {
     SubtitleProgress(String),
     VideoDownloadProgress(Option<process::VideoDownloadProgress>),
     Chunk(clarora_gpui::chat_store::Request, ai::ChatReply),
+    ComparisonChunk {
+        request: clarora_gpui::chat_store::Request,
+        side: clarora_gpui::assistant::ComparisonSide,
+        chunk: ai::ChatReply,
+    },
+    ComparisonDone {
+        request: clarora_gpui::chat_store::Request,
+        side: clarora_gpui::assistant::ComparisonSide,
+        result: std::result::Result<ai::ChatReply, String>,
+    },
     BackupProgress(backup::UploadProgress),
 }
 
@@ -266,6 +276,26 @@ impl AppView {
                         // The global assistant renders streaming tokens inside its
                         // own HistoryView entity (throttled via sync_assistant_history),
                         // so chunks should not force a full AppView re-render at 20 FPS.
+                        if !self.assistant.enabled {
+                            changed = true;
+                        }
+                    }
+                    TaskUpdate::ComparisonChunk {
+                        request,
+                        side,
+                        chunk,
+                    } => {
+                        self.update_comparison_chunk(&request, side, chunk);
+                        if !self.assistant.enabled {
+                            changed = true;
+                        }
+                    }
+                    TaskUpdate::ComparisonDone {
+                        request,
+                        side,
+                        result,
+                    } => {
+                        self.finish_comparison_side(&request, side, &result);
                         if !self.assistant.enabled {
                             changed = true;
                         }

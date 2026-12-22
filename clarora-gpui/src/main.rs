@@ -522,6 +522,7 @@ impl AppView {
             floating_window_opening: false,
         };
         this.assistant.templates = assistant_templates;
+        this.assistant.compare = clarora_gpui::assistant::load_compare_preference(&this.lib);
         if assistant_templates_warning {
             this.report_status(
                 FeedbackKind::Info,

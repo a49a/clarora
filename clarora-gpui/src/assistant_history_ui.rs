@@ -1,6 +1,6 @@
 //! A cached history viewport. Typing in the independent composer must not rebuild Markdown.
 use super::*;
-use clarora_gpui::assistant::{self, Reference};
+use clarora_gpui::assistant::{self, ComparisonSide, Reference};
 use gpui_component::text::TextViewState;
 use gpui_kit::base::TextSelection;
 #[cfg(debug_assertions)]
@@ -20,6 +20,9 @@ struct Model {
     pending: Option<(String, Vec<Reference>)>,
     error: String,
     failed_output: String,
+    comparison: Option<assistant::ComparisonRun>,
+    failed_comparison: Option<assistant::ComparisonRun>,
+    comparison_reasoning: std::collections::BTreeSet<(usize, ComparisonSide)>,
     expanded_turn: Option<usize>,
 }
 impl Model {
@@ -37,6 +40,9 @@ impl Model {
             pending: app.assistant.pending.clone(),
             error: app.assistant.error.clone(),
             failed_output: app.assistant.failed_output.clone(),
+            comparison: app.chat.comparison.clone(),
+            failed_comparison: app.assistant.failed_comparison.clone(),
+            comparison_reasoning: app.assistant.comparison_reasoning.clone(),
             expanded_turn: app.assistant.expanded_turn,
         }
     }
@@ -53,6 +59,9 @@ impl Model {
             && self.pending == app.assistant.pending
             && self.error == app.assistant.error
             && self.failed_output == app.assistant.failed_output
+            && self.comparison == app.chat.comparison
+            && self.failed_comparison == app.assistant.failed_comparison
+            && self.comparison_reasoning == app.assistant.comparison_reasoning
             && self.expanded_turn == app.assistant.expanded_turn
     }
 }
@@ -82,6 +91,8 @@ fn build_turns(model: &Model) -> Vec<TurnEntry> {
 }
 
 const STREAM_PAINT_INTERVAL: Duration = Duration::from_millis(120);
+/// Below this answer-area width the two comparison cards stack vertically.
+const COMPARISON_SIDE_BY_SIDE_MIN: f32 = 520.;
 const TOC_WIDE_MIN: f32 = 650.;
 const TOC_RAIL_MIN: f32 = 460.;
 
@@ -169,7 +180,9 @@ struct TocEntry {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum AnswerKey {
     Message(usize),
+    MessageSide(usize, ComparisonSide),
     Pending,
+    PendingSide(ComparisonSide),
 }
 
 struct CachedAnswer {
@@ -179,23 +192,63 @@ struct CachedAnswer {
     _observed: Subscription,
 }
 
-fn answer_text_for_turn(model: &Model, entry: TurnEntry) -> Option<(AnswerKey, &str)> {
+fn pending_comparison(model: &Model) -> Option<&assistant::ComparisonRun> {
+    model.pending.as_ref()?;
+    if !model.error.is_empty() {
+        model.failed_comparison.as_ref()
+    } else {
+        model.comparison.as_ref()
+    }
+}
+
+/// Answer text keys for one turn. Comparison turns cache each column
+/// separately so partial Markdown never replaces the other model's answer.
+fn answer_entries_for_turn(model: &Model, entry: TurnEntry) -> Vec<(AnswerKey, &str)> {
     match entry {
         TurnEntry::Message { index, paired } => {
-            let message = model.history.get(index)?;
-            let user = message["role"] == "user";
-            let (answer, key) = if paired {
-                (model.history.get(index + 1), AnswerKey::Message(index + 1))
-            } else if !user {
-                (Some(message), AnswerKey::Message(index))
-            } else {
-                return None;
+            let Some(message) = model.history.get(index) else {
+                return Vec::new();
             };
-            let text = answer.and_then(|m| m["content"].as_str())?;
-            (!text.is_empty()).then_some((key, text))
+            let user = message["role"] == "user";
+            let (answer_index, answer) = if paired {
+                let Some(answer) = model.history.get(index + 1) else {
+                    return Vec::new();
+                };
+                (index + 1, answer)
+            } else if !user {
+                (index, message)
+            } else {
+                return Vec::new();
+            };
+            if answer.get("comparison").is_some_and(Value::is_object) {
+                let mut entries = Vec::new();
+                for side in ComparisonSide::ALL {
+                    if let Some(content) = answer["comparison"][side.key()]["content"].as_str()
+                        && !content.is_empty()
+                    {
+                        entries.push((AnswerKey::MessageSide(answer_index, side), content));
+                    }
+                }
+                if !entries.is_empty() {
+                    return entries;
+                }
+            }
+            let Some(text) = answer["content"].as_str().filter(|text| !text.is_empty()) else {
+                return Vec::new();
+            };
+            vec![(AnswerKey::Message(answer_index), text)]
         }
         TurnEntry::Pending => {
-            model.pending.as_ref()?;
+            if let Some(run) = pending_comparison(model) {
+                let mut entries = Vec::new();
+                for side in ComparisonSide::ALL {
+                    let slot = run.side(side);
+                    if !slot.content.is_empty() {
+                        entries.push((AnswerKey::PendingSide(side), slot.content.as_str()));
+                    }
+                }
+                return entries;
+            }
             let answer = if !model.error.is_empty() {
                 model.failed_output.as_str()
             } else if model.output.is_empty() {
@@ -203,9 +256,19 @@ fn answer_text_for_turn(model: &Model, entry: TurnEntry) -> Option<(AnswerKey, &
             } else {
                 model.output.as_str()
             };
-            (!answer.is_empty()).then_some((AnswerKey::Pending, answer))
+            if answer.is_empty() {
+                Vec::new()
+            } else {
+                vec![(AnswerKey::Pending, answer)]
+            }
         }
     }
+}
+
+fn turn_has_answer_key(model: &Model, entry: TurnEntry, key: AnswerKey) -> bool {
+    answer_entries_for_turn(model, entry)
+        .iter()
+        .any(|(candidate, _)| *candidate == key)
 }
 
 fn cached_answer_state(
@@ -254,7 +317,7 @@ fn sync_cached_answer_states(
 ) {
     let mut live = Vec::new();
     for &entry in turns {
-        if let Some((key, answer)) = answer_text_for_turn(model, entry) {
+        for (key, answer) in answer_entries_for_turn(model, entry) {
             live.push(key);
             let _ = cached_answer_state(states, key, answer, false, cx);
         }
@@ -290,6 +353,8 @@ pub(super) struct HistoryView {
     answer_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
     #[cfg(debug_assertions)]
     answer_bounds_by_turn: Rc<RefCell<BTreeMap<usize, Bounds<Pixels>>>>,
+    #[cfg(debug_assertions)]
+    comparison_bounds: Rc<RefCell<ComparisonBounds>>,
     #[cfg(debug_assertions)]
     conversation_rows: Rc<RefCell<Vec<Vec<Bounds<Pixels>>>>>,
     #[cfg(debug_assertions)]
@@ -348,6 +413,8 @@ impl HistoryView {
             answer_bounds: Default::default(),
             #[cfg(debug_assertions)]
             answer_bounds_by_turn: Default::default(),
+            #[cfg(debug_assertions)]
+            comparison_bounds: Default::default(),
             #[cfg(debug_assertions)]
             conversation_rows: Default::default(),
             #[cfg(debug_assertions)]
@@ -408,9 +475,11 @@ impl HistoryView {
         }
     }
     fn answer_state_changed(&mut self, key: AnswerKey, cx: &mut Context<Self>) {
-        if let Some(row) = self.turns.iter().position(|entry| {
-            answer_text_for_turn(&self.model, *entry).map(|(k, _)| k) == Some(key)
-        }) && row < self.conversation_list.item_count()
+        if let Some(row) = self
+            .turns
+            .iter()
+            .position(|entry| turn_has_answer_key(&self.model, *entry, key))
+            && row < self.conversation_list.item_count()
         {
             self.conversation_list.remeasure_items(row..row + 1);
         }
@@ -474,7 +543,8 @@ impl HistoryView {
             && self.model.expanded_turn == app.assistant.expanded_turn
             && self.model.reasoning_open == app.chat.reasoning_open
             && self.model.error == app.assistant.error
-            && self.model.failed_output == app.assistant.failed_output;
+            && self.model.failed_output == app.assistant.failed_output
+            && self.model.comparison_reasoning == app.assistant.comparison_reasoning;
         if stream_only
             && self
                 .last_stream_paint
@@ -505,6 +575,8 @@ impl HistoryView {
             self.tail_padding = px(0.);
             self.answer_states.clear();
             self.row_bounds.borrow_mut().clear();
+            #[cfg(debug_assertions)]
+            self.comparison_bounds.borrow_mut().clear();
         } else if new_request {
             self.pinned_active_turn = None;
             self.pinned_tail = false;
@@ -547,6 +619,9 @@ impl HistoryView {
                 || self.model.reasoning_open != next.reasoning_open
                 || self.model.error != next.error
                 || self.model.failed_output != next.failed_output
+                || self.model.comparison != next.comparison
+                || self.model.failed_comparison != next.failed_comparison
+                || self.model.comparison_reasoning != next.comparison_reasoning
                 || self.model.history != next.history
                 || self.model.expanded_turn != next.expanded_turn)
         {
@@ -600,6 +675,17 @@ impl HistoryView {
             .borrow()
             .get(&turn_number)
             .copied()
+    }
+    #[cfg(debug_assertions)]
+    pub(super) fn comparison_column_bounds(
+        &self,
+        turn_number: usize,
+    ) -> Option<(Bounds<Pixels>, Bounds<Pixels>)> {
+        let bounds = self.comparison_bounds.borrow();
+        Some((
+            *bounds.get(&(turn_number, 0))?,
+            *bounds.get(&(turn_number, 1))?,
+        ))
     }
     #[cfg(debug_assertions)]
     pub(super) fn conversation_row_bounds(&self) -> Vec<Vec<Bounds<Pixels>>> {
@@ -787,6 +873,147 @@ fn answer_markdown_surface(
         .into_any_element()
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SideStatus {
+    Waiting,
+    Streaming,
+    Saving,
+    Complete,
+    Failed,
+    Cancelled,
+}
+impl SideStatus {
+    fn label(self, ui: UiLang) -> &'static str {
+        match (self, ui) {
+            (Self::Waiting, UiLang::Zh) => "等待回复",
+            (Self::Waiting, UiLang::Es) => "Esperando",
+            (Self::Streaming, UiLang::Zh) => "正在回答…",
+            (Self::Streaming, UiLang::Es) => "Respondiendo…",
+            (Self::Saving, UiLang::Zh) => "正在保存…",
+            (Self::Saving, UiLang::Es) => "Guardando…",
+            (Self::Complete, UiLang::Zh) => "已完成",
+            (Self::Complete, UiLang::Es) => "Completado",
+            (Self::Failed, UiLang::Zh) => "失败",
+            (Self::Failed, UiLang::Es) => "Error",
+            (Self::Cancelled, UiLang::Zh) => "已取消",
+            (Self::Cancelled, UiLang::Es) => "Cancelado",
+        }
+    }
+    fn incomplete(self) -> bool {
+        matches!(self, Self::Waiting | Self::Streaming | Self::Saving)
+    }
+}
+
+struct ComparisonSideRender<'a> {
+    side: ComparisonSide,
+    model: &'a assistant::ComparisonModel,
+    content: &'a str,
+    reasoning: &'a str,
+    error: &'a str,
+    status: SideStatus,
+    answer_key: Option<AnswerKey>,
+}
+
+struct ComparisonRender<'a> {
+    primary: Option<ComparisonSide>,
+    sides: [ComparisonSideRender<'a>; 2],
+    allow_switch: bool,
+    persisted: bool,
+}
+
+fn saved_comparison_render<'a>(
+    comparison: &'a assistant::Comparison,
+    answer_index: usize,
+    allow_switch: bool,
+) -> ComparisonRender<'a> {
+    let render_side = |side: ComparisonSide| {
+        let entry = comparison.entry(side);
+        let status = if !entry.error.is_empty() {
+            SideStatus::Failed
+        } else if entry.content.is_empty() {
+            SideStatus::Waiting
+        } else {
+            SideStatus::Complete
+        };
+        ComparisonSideRender {
+            side,
+            model: &entry.model,
+            content: &entry.content,
+            reasoning: &entry.reasoning,
+            error: &entry.error,
+            status,
+            answer_key: (!entry.content.is_empty())
+                .then_some(AnswerKey::MessageSide(answer_index, side)),
+        }
+    };
+    ComparisonRender {
+        primary: Some(comparison.primary),
+        sides: [
+            render_side(ComparisonSide::A),
+            render_side(ComparisonSide::B),
+        ],
+        allow_switch,
+        persisted: true,
+    }
+}
+
+fn pending_comparison_render<'a>(
+    model: &'a Model,
+    run: &'a assistant::ComparisonRun,
+) -> ComparisonRender<'a> {
+    let top_failed = !model.error.is_empty();
+    let running = model.running;
+    let render_side = |side: ComparisonSide| {
+        let slot = run.side(side);
+        let status = if !slot.error.is_empty() {
+            if slot.error == "已取消" {
+                SideStatus::Cancelled
+            } else {
+                SideStatus::Failed
+            }
+        } else if slot.finished {
+            if slot.content.is_empty() {
+                SideStatus::Waiting
+            } else {
+                SideStatus::Complete
+            }
+        } else if running {
+            if slot.content.is_empty() {
+                SideStatus::Waiting
+            } else {
+                SideStatus::Streaming
+            }
+        } else if top_failed {
+            SideStatus::Failed
+        } else if slot.content.is_empty() {
+            SideStatus::Waiting
+        } else {
+            SideStatus::Saving
+        };
+        ComparisonSideRender {
+            side,
+            model: &slot.model,
+            content: &slot.content,
+            reasoning: &slot.reasoning,
+            error: &slot.error,
+            status,
+            answer_key: (!slot.content.is_empty()).then_some(AnswerKey::PendingSide(side)),
+        }
+    };
+    let preferred = run.preferred_primary();
+    ComparisonRender {
+        primary: (!run.side(preferred).failed()).then_some(preferred),
+        sides: [
+            render_side(ComparisonSide::A),
+            render_side(ComparisonSide::B),
+        ],
+        allow_switch: false,
+        persisted: false,
+    }
+}
+
+type ComparisonBounds = BTreeMap<(usize, u8), Bounds<Pixels>>;
+
 struct Turn<'a> {
     index: usize,
     turn_number: usize,
@@ -795,6 +1022,7 @@ struct Turn<'a> {
     question: Option<&'a str>,
     references: Vec<Reference>,
     answer: Option<&'a str>,
+    comparison: Option<ComparisonRender<'a>>,
     status: &'static str,
     current: bool,
     complete: bool,
@@ -1032,8 +1260,9 @@ impl HistoryView {
                     .child(format!("● {}", turn.status)),
             );
         }
+        let ui = self.model.ui_lang;
         card = card.child(start_bar);
-        if turn.current && !self.model.reasoning.is_empty() {
+        if turn.current && turn.comparison.is_none() && !self.model.reasoning.is_empty() {
             let mut reasoning = div()
                 .w_full()
                 .min_w_0()
@@ -1074,7 +1303,286 @@ impl HistoryView {
         }
         let visible_answer = turn.answer.filter(|s| !s.is_empty());
         let mut actions: Option<AnyElement> = None;
-        if let Some(answer) = visible_answer {
+        if let Some(comparison) = &turn.comparison {
+            let side_by_side = self.available_width >= COMPARISON_SIDE_BY_SIDE_MIN;
+            let mut columns = div()
+                .w_full()
+                .min_w_0()
+                .flex()
+                .gap_3()
+                .when(side_by_side, |v| v.flex_row().items_start())
+                .when(!side_by_side, |v| v.flex_col());
+            for side in &comparison.sides {
+                let is_primary = comparison.primary == Some(side.side);
+                let mut column = div()
+                    .w_full()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .p_3()
+                    .rounded_lg()
+                    .border_1()
+                    .border_color(if is_primary && side.error.is_empty() {
+                        primary.opacity(0.5)
+                    } else {
+                        border
+                    })
+                    .bg(if is_primary {
+                        primary.opacity(0.04)
+                    } else {
+                        background
+                    });
+                let title = side.model.title();
+                let subtitle = side.model.name.trim();
+                let mut head = div()
+                    .w_full()
+                    .min_w_0()
+                    .flex()
+                    .items_center()
+                    .flex_wrap()
+                    .gap_2()
+                    .child(
+                        div()
+                            .flex_none()
+                            .px_1p5()
+                            .py_0p5()
+                            .rounded_md()
+                            .text_xs()
+                            .font_weight(FontWeight::BOLD)
+                            .bg(primary.opacity(0.14))
+                            .text_color(primary)
+                            .child(side.side.label()),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(foreground)
+                                    .truncate()
+                                    .child(title.clone()),
+                            )
+                            .when(!subtitle.is_empty() && subtitle != title.trim(), |v| {
+                                v.child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(muted_foreground)
+                                        .truncate()
+                                        .child(subtitle.to_string()),
+                                )
+                            }),
+                    );
+                if is_primary {
+                    head = head.child(
+                        div()
+                            .flex_none()
+                            .px_1p5()
+                            .py_0p5()
+                            .rounded_full()
+                            .bg(primary.opacity(0.16))
+                            .text_xs()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(primary)
+                            .child(ui.text("主回答", "Principal")),
+                    );
+                }
+                let (pill_bg, pill_fg) = match side.status {
+                    SideStatus::Failed | SideStatus::Cancelled => (danger.opacity(0.14), danger),
+                    SideStatus::Complete => (primary.opacity(0.16), primary),
+                    SideStatus::Waiting => (muted, muted_foreground),
+                    SideStatus::Streaming | SideStatus::Saving => (primary.opacity(0.12), primary),
+                };
+                head = head.child(
+                    div()
+                        .flex_none()
+                        .px_2()
+                        .py_0p5()
+                        .rounded_full()
+                        .bg(pill_bg)
+                        .text_xs()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(pill_fg)
+                        .child(format!("● {}", side.status.label(ui))),
+                );
+                column = column.child(head);
+                if !side.error.is_empty() {
+                    let detail = side.error.split("\n诊断：").next().unwrap_or(side.error);
+                    column = column.child(
+                        div()
+                            .w_full()
+                            .min_w_0()
+                            .p_2()
+                            .rounded_md()
+                            .bg(danger.opacity(0.08))
+                            .text_xs()
+                            .text_color(danger)
+                            .child(detail.to_string()),
+                    );
+                }
+                if turn.current && !side.reasoning.is_empty() {
+                    let open = self
+                        .model
+                        .comparison_reasoning
+                        .contains(&(turn.index, side.side));
+                    column = column.child(self.button(
+                        format!("comparison-reasoning-{}-{}", turn.index, side.side.key()),
+                        if open {
+                            "收起思考过程"
+                        } else {
+                            "查看思考过程"
+                        },
+                        Action::AssistantComparisonReasoning(turn.index, side.side),
+                        cx,
+                    ));
+                    if open {
+                        column = column.child(
+                            div()
+                                .w_full()
+                                .min_w_0()
+                                .px_3()
+                                .py_2()
+                                .rounded_lg()
+                                .bg(muted.opacity(0.65))
+                                .border_l_2()
+                                .border_color(muted_foreground.opacity(0.45))
+                                .child(
+                                    TextView::markdown(
+                                        SharedString::from(format!(
+                                            "assistant-comparison-reasoning-{}-{}",
+                                            turn.index,
+                                            side.side.key()
+                                        )),
+                                        side.reasoning.to_string(),
+                                    )
+                                    .w_full()
+                                    .min_w_0()
+                                    .selectable(true),
+                                ),
+                        );
+                    }
+                }
+                if !side.content.is_empty() {
+                    let id = format!("assistant-answer-{}-{}", turn.index, side.side.key());
+                    let answer_element =
+                        self.answer_view_with_key(&id, side.answer_key, side.content);
+                    column = column.child(
+                        div()
+                            .w_full()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .gap_2()
+                            .child(answer_element),
+                    );
+                }
+                if !side.content.is_empty() || !side.error.is_empty() {
+                    let mut row = div().flex().flex_wrap().items_center().gap_2();
+                    if !side.content.is_empty() {
+                        row = row.child(self.button(
+                            format!("copy-comparison-{}-{}", turn.index, side.side.key()),
+                            ui.text("复制", "Copiar"),
+                            Action::AssistantCopy(side.content.to_string()),
+                            cx,
+                        ));
+                    }
+                    if comparison.persisted
+                        && side.error.is_empty()
+                        && !side.content.trim().is_empty()
+                        && let Some(answer_index) = turn.answer_index
+                    {
+                        row = row.child(self.button(
+                            format!("save-comparison-{}-{}", turn.index, side.side.key()),
+                            ui.text("存为问答卡", "Guardar tarjeta"),
+                            Action::SaveComparisonAnswer(answer_index, side.side),
+                            cx,
+                        ));
+                    }
+                    if !side.error.is_empty() {
+                        row = row.child(self.button(
+                            format!("copy-comparison-error-{}-{}", turn.index, side.side.key()),
+                            ui.text("复制错误", "Copiar error"),
+                            Action::AssistantCopy(side.error.to_string()),
+                            cx,
+                        ));
+                    }
+                    column = column.child(row);
+                }
+                let mut wrapper = if side_by_side {
+                    div().flex_1().min_w_0()
+                } else {
+                    div().w_full().min_w_0()
+                };
+                #[cfg(debug_assertions)]
+                {
+                    let bounds = self.comparison_bounds.clone();
+                    let turn_number = turn.turn_number;
+                    let side_index = side.side.index();
+                    wrapper = wrapper.on_children_prepainted(move |children, _, _| {
+                        if let Some(found) = children.first().copied() {
+                            bounds.borrow_mut().insert((turn_number, side_index), found);
+                        }
+                    });
+                }
+                columns = columns.child(wrapper.child(column));
+            }
+            let comparison_box = div()
+                .w_full()
+                .min_w_0()
+                .flex()
+                .flex_col()
+                .gap_3()
+                .when(conversation, |v| v.px_3p5().py_3())
+                .when(!conversation, |v| v.pt_3())
+                .child(columns);
+            card = card.child(comparison_box);
+            if turn.complete && comparison.persisted {
+                let mut row = div().flex().flex_wrap().items_center().gap_2();
+                if comparison.allow_switch
+                    && let Some(answer_index) = turn.answer_index
+                {
+                    row = row.child(
+                        div()
+                            .text_xs()
+                            .text_color(muted_foreground)
+                            .child(ui.text("下一轮主回答：", "Principal siguiente:")),
+                    );
+                    for side in &comparison.sides {
+                        let selectable = side.error.is_empty() && !side.content.trim().is_empty();
+                        let selected = comparison.primary == Some(side.side);
+                        let label = format!(
+                            "{}{} · {}",
+                            if selected { "✓ " } else { "" },
+                            side.side.label(),
+                            crate::ui::chip_label(&side.model.title())
+                        );
+                        let button = self
+                            .button(
+                                format!("comparison-primary-{}-{}", turn.index, side.side.key()),
+                                label,
+                                Action::AssistantComparisonPrimary(answer_index, side.side),
+                                cx,
+                            )
+                            .disabled(!selectable);
+                        row = row.child(if selected { button.primary() } else { button });
+                    }
+                }
+                if let Some(answer_index) = turn.answer_index {
+                    row = row.child(self.button(
+                        format!("extract-skill-answer-{answer_index}"),
+                        ui.text("提炼为 Skill", "Extraer como Skill"),
+                        Action::Skill(crate::domains::skills::Command::StartChat(answer_index)),
+                        cx,
+                    ));
+                }
+                actions = Some(row.into_any_element());
+            }
+        } else if let Some(answer) = visible_answer {
             let answer_element = self.answer_view(turn.index, turn.answer_key, answer);
             #[cfg(debug_assertions)]
             let answer_element = {
@@ -1175,12 +1683,14 @@ impl HistoryView {
         card
     }
     fn answer_view(&self, index: usize, key: Option<AnswerKey>, answer: &str) -> AnyElement {
-        let id = format!("assistant-answer-{index}");
+        self.answer_view_with_key(&format!("assistant-answer-{index}"), key, answer)
+    }
+    fn answer_view_with_key(&self, id: &str, key: Option<AnswerKey>, answer: &str) -> AnyElement {
         match key.and_then(|key| self.answer_states.get(&key)) {
             Some(cached) => {
-                render_cached_answer_markdown(&id, answer, self.model.ui_lang, &cached.state)
+                render_cached_answer_markdown(id, answer, self.model.ui_lang, &cached.state)
             }
-            None => render_answer_markdown(&id, answer, self.model.ui_lang),
+            None => render_answer_markdown(id, answer, self.model.ui_lang),
         }
     }
     fn view_button(&self, conversation: bool, cx: &mut Context<Self>) -> Button {
@@ -1581,6 +2091,46 @@ impl HistoryView {
                     (!user).then_some(index)
                 };
                 let answer_key = answer_index.map(AnswerKey::Message);
+                if let Some(comparison) = answer.and_then(assistant::Comparison::from_message)
+                    && let Some(answer_index) = answer_index
+                {
+                    let allow_switch = self.model.pending.is_none()
+                        && answer_index + 1 == self.model.history.len();
+                    let display = saved_comparison_render(&comparison, answer_index, allow_switch);
+                    for side in &display.sides {
+                        if let Some(key) = side.answer_key {
+                            let _ = cached_answer_state(
+                                &mut self.answer_states,
+                                key,
+                                side.content,
+                                true,
+                                cx,
+                            );
+                        }
+                    }
+                    let primary_content = comparison.entry(comparison.primary).content.as_str();
+                    return self
+                        .turn(
+                            Turn {
+                                index,
+                                turn_number,
+                                answer_index: Some(answer_index),
+                                answer_key: None,
+                                question: user
+                                    .then(|| message["content"].as_str().unwrap_or_default()),
+                                references,
+                                answer: Some(primary_content),
+                                comparison: Some(display),
+                                status: "已完成",
+                                current: index == latest,
+                                complete: true,
+                            },
+                            conversation,
+                            window,
+                            cx,
+                        )
+                        .into_any_element();
+                }
                 if let (Some(key), Some(text)) =
                     (answer_key, answer.and_then(|m| m["content"].as_str()))
                     && !text.is_empty()
@@ -1596,6 +2146,7 @@ impl HistoryView {
                         question: user.then(|| message["content"].as_str().unwrap_or_default()),
                         references,
                         answer: answer.and_then(|m| m["content"].as_str()),
+                        comparison: None,
                         status: if answer.is_some() {
                             "已完成"
                         } else {
@@ -1614,6 +2165,51 @@ impl HistoryView {
                 let Some((question, references)) = &self.model.pending else {
                     return div().into_any_element();
                 };
+                if let Some(run) = pending_comparison(&self.model) {
+                    let display = pending_comparison_render(&self.model, run);
+                    for side in &display.sides {
+                        if let Some(key) = side.answer_key {
+                            let _ = cached_answer_state(
+                                &mut self.answer_states,
+                                key,
+                                side.content,
+                                true,
+                                cx,
+                            );
+                        }
+                    }
+                    let status: &'static str = if !self.model.error.is_empty() {
+                        "未完成"
+                    } else if !self.model.running
+                        || display.sides.iter().all(|side| !side.status.incomplete())
+                    {
+                        "正在保存…"
+                    } else if display.sides.iter().any(|side| !side.content.is_empty()) {
+                        "正在回答…"
+                    } else {
+                        "等待回复"
+                    };
+                    return self
+                        .turn(
+                            Turn {
+                                index: end,
+                                turn_number,
+                                answer_index: None,
+                                answer_key: None,
+                                question: Some(question),
+                                references: references.clone(),
+                                answer: None,
+                                comparison: Some(display),
+                                status,
+                                current: true,
+                                complete: false,
+                            },
+                            conversation,
+                            window,
+                            cx,
+                        )
+                        .into_any_element();
+                }
                 let (answer, status) = if !self.model.error.is_empty() {
                     (self.model.failed_output.as_str(), "未完成")
                 } else if self.model.output.is_empty() {
@@ -1642,6 +2238,7 @@ impl HistoryView {
                         question: Some(question),
                         references: references.clone(),
                         answer: Some(answer),
+                        comparison: None,
                         status,
                         current: true,
                         complete: false,
@@ -1663,6 +2260,7 @@ impl Render for HistoryView {
             self.builds.set(self.builds.get().saturating_add(1));
             self.answer_bounds.set(None);
             self.answer_bounds_by_turn.borrow_mut().clear();
+            self.comparison_bounds.borrow_mut().clear();
             self.conversation_rows.borrow_mut().clear();
             self.toc_panel_bounds.set(None);
             self.toc_reading_bounds.set(None);

@@ -1,6 +1,9 @@
 //! Assistant commands own their action effects and execution.
 use super::*;
-use clarora_gpui::assistant::{Reference, ReferenceKind, plain_reference};
+use clarora_gpui::assistant::{
+    Comparison, ComparisonEntry, ComparisonModel, ComparisonSide, Reference, ReferenceKind,
+    plain_reference,
+};
 use clarora_gpui::prompt_templates::{self, PromptTemplate, TemplateFieldError};
 pub(super) enum Command {
     Assistant,
@@ -15,6 +18,10 @@ pub(super) enum Command {
     AssistantSessions,
     AssistantWide,
     AssistantLegacy,
+    AssistantCompareToggle,
+    AssistantCompareTarget(ComparisonSide, String),
+    AssistantComparisonReasoning(usize, ComparisonSide),
+    AssistantComparisonPrimary(usize, ComparisonSide),
     AssistantCopy(String),
     AssistantPrompt(String),
     AssistantTemplatesToggle,
@@ -30,6 +37,7 @@ pub(super) enum Command {
     AssistantTemplateRestoreDefaults,
     AssistantTemplateInsertVar,
     SaveAnswer,
+    SaveComparisonAnswer(usize, ComparisonSide),
     ChatSession(String),
     ToggleReasoning,
 }
@@ -230,6 +238,131 @@ impl Command {
                 app.assistant.error.clear();
                 app.chat_requested_context.clear();
                 app.sync_chat(window, cx);
+            }
+
+            Command::AssistantCompareToggle => {
+                ensure!(
+                    app.assistant.enabled && !app.assistant.legacy,
+                    "双模型对比仅用于全局学习助手"
+                );
+                ensure!(
+                    !app.chat.running && !app.tasks.foreground.is_running(),
+                    "请先等待当前回答结束"
+                );
+                if app.assistant.compare.enabled {
+                    app.assistant.compare.enabled = false;
+                } else {
+                    let (a, b) = app.assistant_compare_targets()?;
+                    app.assistant.compare = clarora_gpui::assistant::ComparePreference {
+                        enabled: true,
+                        a: a.id,
+                        b: b.id,
+                    };
+                }
+                clarora_gpui::assistant::save_compare_preference(&app.lib, &app.assistant.compare)?;
+            }
+
+            Command::AssistantCompareTarget(side, id) => {
+                ensure!(
+                    app.assistant.enabled && !app.assistant.legacy,
+                    "双模型对比仅用于全局学习助手"
+                );
+                ensure!(
+                    !app.chat.running && !app.tasks.foreground.is_running(),
+                    "请先等待当前回答结束"
+                );
+                ensure!(app.assistant.compare.enabled, "请先开启双模型对比");
+                ensure!(
+                    app.assistant_model_targets()
+                        .iter()
+                        .any(|target| target.id == id),
+                    "模型配置不存在，请刷新后重试"
+                );
+                let (a, b) = app.assistant_compare_targets()?;
+                let (mut a, mut b) = (a.id, b.id);
+                match side {
+                    ComparisonSide::A => {
+                        if id == b {
+                            b = a;
+                        }
+                        a = id;
+                    }
+                    ComparisonSide::B => {
+                        if id == a {
+                            a = b;
+                        }
+                        b = id;
+                    }
+                }
+                ensure!(a != b, "请为 A/B 选择两个不同的模型配置");
+                app.assistant.compare.a = a;
+                app.assistant.compare.b = b;
+                clarora_gpui::assistant::save_compare_preference(&app.lib, &app.assistant.compare)?;
+            }
+
+            Command::AssistantComparisonReasoning(index, side) => {
+                let key = (index, side);
+                if !app.assistant.comparison_reasoning.remove(&key) {
+                    app.assistant.comparison_reasoning.insert(key);
+                }
+            }
+
+            Command::AssistantComparisonPrimary(index, side) => {
+                ensure!(
+                    !app.chat.is_loading() && app.chat.context == app.chat_context_key(cx),
+                    "请先恢复会话读取"
+                );
+                ensure!(!app.tasks.foreground.is_running(), "请等待 AI 回答完成");
+                ensure!(app.assistant.pending.is_none(), "请先完成当前回答");
+                ensure!(
+                    index + 1 == app.chat.history.len(),
+                    "只能切换本轮回答的主回答"
+                );
+                let message = app.chat.history.get(index).context("本轮回答不存在")?;
+                let comparison =
+                    Comparison::from_message(message).context("本轮没有可切换的双模型回答")?;
+                let entry = comparison.entry(side);
+                ensure!(entry.succeeded(), "该栏回答未完成，不能作为主回答");
+                if comparison.primary == side {
+                    return Ok(());
+                }
+                let mut next = app.chat.history.clone();
+                let message = &mut next[index];
+                message["content"] = json!(entry.content);
+                message["reasoning_content"] = json!(entry.reasoning);
+                message["comparison"]["primary"] = json!(side.key());
+                let title = app
+                    .chat
+                    .sessions
+                    .iter()
+                    .find(|session| session.id == app.chat.id)
+                    .map(|session| session.title.clone())
+                    .or_else(|| {
+                        next[..index]
+                            .iter()
+                            .rev()
+                            .find(|message| message["role"] == "user")
+                            .and_then(|message| message["content"].as_str())
+                            .map(str::to_owned)
+                    })
+                    .unwrap_or_else(|| "会话".into());
+                clarora_gpui::ai::save_chat(
+                    &app.lib,
+                    &app.chat.id,
+                    &app.chat.context,
+                    &title,
+                    &next,
+                )?;
+                app.chat.history = next;
+                app.chat.output = entry.content.clone();
+                app.chat.reasoning = entry.reasoning.clone();
+                let status = match app.ui_lang {
+                    UiLang::Zh => format!("后续回答将以 {} 栏为主回答", side.label()),
+                    UiLang::Es => {
+                        format!("Las próximas respuestas usarán la columna {}", side.label())
+                    }
+                };
+                app.report_status(FeedbackKind::Info, status);
             }
 
             Command::AssistantCopy(answer) => {
@@ -661,10 +794,25 @@ impl Command {
                 };
                 let history = app.outbound_chat_history();
                 ensure!(!question.trim().is_empty(), "请输入问题");
+                let compare_targets =
+                    if global && !app.assistant.legacy && app.assistant.compare.enabled {
+                        Some(app.assistant_compare_targets()?)
+                    } else {
+                        None
+                    };
                 app.assistant.auto_applied_template = None;
                 app.assistant.pending_auto_template = None;
                 app.chat.output.clear();
                 app.chat.reasoning.clear();
+                app.assistant.failed_comparison = None;
+                if let Some((a, b)) = &compare_targets {
+                    app.chat.begin_comparison(
+                        ComparisonModel::from_target(a),
+                        ComparisonModel::from_target(b),
+                    );
+                } else {
+                    app.chat.clear_comparison();
+                }
                 if global {
                     app.assistant.pending = Some((question.clone(), references.clone()));
                     app.assistant.error.clear();
@@ -672,6 +820,160 @@ impl Command {
                 }
                 let request = app.chat.begin_request();
                 app.begin_chat_task(if global {TaskScope::Application}else{TaskScope::Material},"AI 正在回答…", request.clone(), move |lib, cancel, tx| {
+                    if let Some((target_a, target_b)) = compare_targets {
+                        if cancel.load(Ordering::SeqCst) {
+                            anyhow::bail!("已取消");
+                        }
+                        let messages = clarora_gpui::assistant::messages_for(
+                            &question,
+                            &references,
+                            &history,
+                            clarora_gpui::language::TargetLang::from_library(&lib),
+                        )?;
+                        let a_model = ComparisonModel::from_target(&target_a);
+                        let b_model = ComparisonModel::from_target(&target_b);
+                        let (result_a, result_b) = std::thread::scope(|scope| {
+                            let lib_a = lib.clone();
+                            let cancel_a = cancel.clone();
+                            let tx_a = tx.clone();
+                            let request_a = request.clone();
+                            let messages_a = messages.clone();
+                            let handle_a = scope.spawn(move || {
+                                let mut last = ai::ChatReply::default();
+                                let result = {
+                                    let mut notify = |chunk: ai::ChatReply| {
+                                        last = chunk.clone();
+                                        let _ = tx_a.send(TaskUpdate::ComparisonChunk {
+                                            request: request_a.clone(),
+                                            side: ComparisonSide::A,
+                                            chunk,
+                                        });
+                                    };
+                                    clarora_gpui::ai::chat_messages_with_target(
+                                        &lib_a,
+                                        &target_a,
+                                        messages_a,
+                                        &cancel_a,
+                                        &mut notify,
+                                    )
+                                    .map_err(|error| format!("{error:#}"))
+                                };
+                                let _ = tx_a.send(TaskUpdate::ComparisonDone {
+                                    request: request_a,
+                                    side: ComparisonSide::A,
+                                    result: result.clone(),
+                                });
+                                (result, last)
+                            });
+                            let lib_b = lib.clone();
+                            let cancel_b = cancel.clone();
+                            let tx_b = tx.clone();
+                            let request_b = request.clone();
+                            let messages_b = messages;
+                            let handle_b = scope.spawn(move || {
+                                let mut last = ai::ChatReply::default();
+                                let result = {
+                                    let mut notify = |chunk: ai::ChatReply| {
+                                        last = chunk.clone();
+                                        let _ = tx_b.send(TaskUpdate::ComparisonChunk {
+                                            request: request_b.clone(),
+                                            side: ComparisonSide::B,
+                                            chunk,
+                                        });
+                                    };
+                                    clarora_gpui::ai::chat_messages_with_target(
+                                        &lib_b,
+                                        &target_b,
+                                        messages_b,
+                                        &cancel_b,
+                                        &mut notify,
+                                    )
+                                    .map_err(|error| format!("{error:#}"))
+                                };
+                                let _ = tx_b.send(TaskUpdate::ComparisonDone {
+                                    request: request_b,
+                                    side: ComparisonSide::B,
+                                    result: result.clone(),
+                                });
+                                (result, last)
+                            });
+                            let fallback = |error: &str| {
+                                (
+                                    Err(error.to_string()),
+                                    ai::ChatReply::default(),
+                                )
+                            };
+                            let a = handle_a
+                                .join()
+                                .unwrap_or_else(|_| fallback("后台任务异常结束，请重试"));
+                            let b = handle_b
+                                .join()
+                                .unwrap_or_else(|_| fallback("后台任务异常结束，请重试"));
+                            (a, b)
+                        });
+                        if cancel.load(Ordering::SeqCst) {
+                            anyhow::bail!("已取消");
+                        }
+                        let to_entry = |model: ComparisonModel,
+                                        (result, last): (
+                            std::result::Result<ai::ChatReply, String>,
+                            ai::ChatReply,
+                        )|
+                         -> ComparisonEntry {
+                            match result {
+                                Ok(reply) => ComparisonEntry {
+                                    model,
+                                    content: reply.answer,
+                                    reasoning: reply.reasoning,
+                                    error: String::new(),
+                                },
+                                Err(error) => ComparisonEntry {
+                                    model,
+                                    content: last.answer,
+                                    reasoning: last.reasoning,
+                                    error,
+                                },
+                            }
+                        };
+                        let a_entry = to_entry(a_model, result_a);
+                        let b_entry = to_entry(b_model, result_b);
+                        let a_ok = a_entry.succeeded();
+                        let b_ok = b_entry.succeeded();
+                        if !a_ok && !b_ok {
+                            anyhow::bail!(
+                                "双模型均未完成回答。A：{}；B：{}",
+                                a_entry.error,
+                                b_entry.error
+                            );
+                        }
+                        let comparison = Comparison {
+                            primary: if a_ok {
+                                ComparisonSide::A
+                            } else {
+                                ComparisonSide::B
+                            },
+                            a: a_entry,
+                            b: b_entry,
+                        };
+                        let primary = comparison.primary;
+                        let primary_entry = comparison.entry(primary);
+                        let answer = primary_entry.content.clone();
+                        let reasoning = primary_entry.reasoning.clone();
+                        let mut assistant_message = json!({
+                            "role": "assistant",
+                            "content": answer,
+                            "reasoning_content": reasoning
+                        });
+                        assistant_message["comparison"] = serde_json::to_value(&comparison)?;
+                        let mut next = history;
+                        next.push(clarora_gpui::assistant::user_turn(&question, &references));
+                        next.push(assistant_message);
+                        if next.len() > 60 {
+                            next.drain(..next.len() - 60);
+                        }
+                        ai::save_chat(&lib, &session_id, &context, &question, &next)?;
+                        return Ok(Outcome::Output(answer));
+                    }
                     let mut notify=|chunk|{let _=tx.send(TaskUpdate::Chunk(request.clone(), chunk));};
                     let video_material=video_material.map(|mut material|{material.text=clarora_gpui::assistant::plain_reference(&material.text);material});
                     let reply=if global {clarora_gpui::assistant::ask(&lib,&question,&references,&history,&cancel,&mut notify)?}else if let Some(material)=video_material {
@@ -720,22 +1022,32 @@ impl Command {
                     .iter()
                     .rev()
                     .find(|m| m["role"] == "user")
-                    .and_then(|m| m["reference"].as_str())
-                    .map(str::to_owned)
-                    .unwrap_or_else(|| {
-                        app.chat
-                            .history
-                            .iter()
-                            .rev()
-                            .find(|m| m["role"] == "user")
-                            .map(clarora_gpui::assistant::references)
-                            .unwrap_or_default()
-                            .iter()
-                            .map(|r| r.text.clone())
-                            .collect::<Vec<_>>()
-                            .join("\n\n")
-                    });
+                    .map(saved_card_context)
+                    .unwrap_or_default();
                 app.lib.put("ai_cards",json!({"id":id(),"question":question,"answer":answer,"context_text":reference,"created_at":now()}))?;
+                app.report_status(FeedbackKind::Info, "已存为 AI 问答卡".into());
+            }
+
+            Command::SaveComparisonAnswer(index, side) => {
+                ensure!(
+                    !app.chat.is_loading() && app.chat.context == app.chat_context_key(cx),
+                    "请先等待当前材料会话读取完成"
+                );
+                ensure!(!app.tasks.foreground.is_running(), "请等待 AI 回答完成");
+                let message = app.chat.history.get(index).context("回答不存在")?;
+                let comparison = Comparison::from_message(message).context("本轮没有双模型回答")?;
+                let entry = comparison.entry(side);
+                ensure!(entry.succeeded(), "该栏回答未完成，不能存为问答卡");
+                let question_message = app.chat.history[..index]
+                    .iter()
+                    .rev()
+                    .find(|m| m["role"] == "user")
+                    .context("会话缺少问题")?;
+                let question = question_message["content"]
+                    .as_str()
+                    .context("会话缺少问题")?;
+                let context_text = saved_card_context(question_message);
+                app.lib.put("ai_cards",json!({"id":id(),"question":question,"answer":entry.content,"context_text":context_text,"created_at":now()}))?;
                 app.report_status(FeedbackKind::Info, "已存为 AI 问答卡".into());
             }
         }
@@ -771,6 +1083,16 @@ impl Completed {
 }
 
 impl AppView {
+    fn sync_comparison_output(&mut self) {
+        let Some((output, reasoning)) = self.chat.comparison.as_ref().map(|run| {
+            let slot = run.side(run.preferred_primary());
+            (slot.content.clone(), slot.reasoning.clone())
+        }) else {
+            return;
+        };
+        self.chat.output = output;
+        self.chat.reasoning = reasoning;
+    }
     pub(crate) fn update_chat_task(
         &mut self,
         request: &clarora_gpui::chat_store::Request,
@@ -786,6 +1108,35 @@ impl AppView {
         {
             self.chat.output = chunk.answer;
             self.chat.reasoning = chunk.reasoning;
+        }
+    }
+    pub(crate) fn update_comparison_chunk(
+        &mut self,
+        request: &clarora_gpui::chat_store::Request,
+        side: ComparisonSide,
+        chunk: ai::ChatReply,
+    ) {
+        if self.tasks.chat_request.as_ref() == Some(request)
+            && self.chat.accepts(request)
+            && self
+                .tasks
+                .foreground
+                .cancel_token()
+                .is_some_and(|t| !t.load(Ordering::SeqCst))
+        {
+            self.chat.update_comparison_chunk(side, &chunk);
+            self.sync_comparison_output();
+        }
+    }
+    pub(crate) fn finish_comparison_side(
+        &mut self,
+        request: &clarora_gpui::chat_store::Request,
+        side: ComparisonSide,
+        result: &std::result::Result<ai::ChatReply, String>,
+    ) {
+        if self.tasks.chat_request.as_ref() == Some(request) && self.chat.accepts(request) {
+            self.chat.finish_comparison_side(side, result);
+            self.sync_comparison_output();
         }
     }
     pub(crate) fn accept_chat_task(
@@ -806,6 +1157,22 @@ impl AppView {
         if self.assistant.enabled {
             if cancelled || result.is_err() {
                 self.assistant.failed_output = self.chat.output.clone();
+                if cancelled {
+                    self.chat.mark_comparison_cancelled();
+                } else if let Err(error) = result
+                    && let Some(run) = &mut self.chat.comparison
+                {
+                    for side in ComparisonSide::ALL {
+                        let slot = run.side_mut(side);
+                        if !slot.finished && slot.error.is_empty() {
+                            slot.finished = true;
+                            slot.error = error.clone();
+                        }
+                    }
+                }
+                self.assistant.failed_comparison = self.chat.comparison.clone();
+            } else {
+                self.assistant.failed_comparison = None;
             }
             self.assistant.error = if cancelled {
                 "已停止回答。问题和引用已保留，可再次发送。".into()
@@ -827,6 +1194,19 @@ impl AppView {
             self.tasks.foreground.cancel();
         }
     }
+}
+
+fn saved_card_context(message: &Value) -> String {
+    message["reference"]
+        .as_str()
+        .map(str::to_owned)
+        .unwrap_or_else(|| {
+            clarora_gpui::assistant::references(message)
+                .iter()
+                .map(|reference| reference.text.clone())
+                .collect::<Vec<_>>()
+                .join("\n\n")
+        })
 }
 
 fn template_missing_error(ui: UiLang) -> anyhow::Error {

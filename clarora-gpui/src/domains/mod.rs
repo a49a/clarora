@@ -195,6 +195,10 @@ pub(super) enum Action {
     AssistantSessions,
     AssistantWide,
     AssistantLegacy,
+    AssistantCompareToggle,
+    AssistantCompareTarget(clarora_gpui::assistant::ComparisonSide, String),
+    AssistantComparisonReasoning(usize, clarora_gpui::assistant::ComparisonSide),
+    AssistantComparisonPrimary(usize, clarora_gpui::assistant::ComparisonSide),
     AssistantCopy(String),
     /// Kept for compatibility with existing action routing/tests; new
     /// template buttons dispatch `AssistantTemplateApply` instead.
@@ -213,6 +217,7 @@ pub(super) enum Action {
     AssistantTemplateRestoreDefaults,
     AssistantTemplateInsertVar,
     SaveAnswer,
+    SaveComparisonAnswer(usize, clarora_gpui::assistant::ComparisonSide),
     ChatSession(String),
     ToggleReasoning,
     PdfOpen(PathBuf),
@@ -590,6 +595,18 @@ impl From<Action> for Command {
             Action::AssistantSessions => Routed::Assistant(assistant::Command::AssistantSessions),
             Action::AssistantWide => Routed::Assistant(assistant::Command::AssistantWide),
             Action::AssistantLegacy => Routed::Assistant(assistant::Command::AssistantLegacy),
+            Action::AssistantCompareToggle => {
+                Routed::Assistant(assistant::Command::AssistantCompareToggle)
+            }
+            Action::AssistantCompareTarget(side, id) => {
+                Routed::Assistant(assistant::Command::AssistantCompareTarget(side, id))
+            }
+            Action::AssistantComparisonReasoning(index, side) => Routed::Assistant(
+                assistant::Command::AssistantComparisonReasoning(index, side),
+            ),
+            Action::AssistantComparisonPrimary(index, side) => {
+                Routed::Assistant(assistant::Command::AssistantComparisonPrimary(index, side))
+            }
             Action::AssistantCopy(v0) => Routed::Assistant(assistant::Command::AssistantCopy(v0)),
             Action::AssistantPrompt(v0) => {
                 Routed::Assistant(assistant::Command::AssistantPrompt(v0))
@@ -631,6 +648,9 @@ impl From<Action> for Command {
                 Routed::Assistant(assistant::Command::AssistantTemplateInsertVar)
             }
             Action::SaveAnswer => Routed::Assistant(assistant::Command::SaveAnswer),
+            Action::SaveComparisonAnswer(index, side) => {
+                Routed::Assistant(assistant::Command::SaveComparisonAnswer(index, side))
+            }
             Action::ChatSession(v0) => Routed::Assistant(assistant::Command::ChatSession(v0)),
             Action::ToggleReasoning => Routed::Assistant(assistant::Command::ToggleReasoning),
             Action::PdfOpen(v0) => Routed::Reading(reading::Command::PdfOpen(v0)),

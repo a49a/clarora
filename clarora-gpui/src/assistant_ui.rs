@@ -1,6 +1,6 @@
 //! App-wide sidecar: explicit references, readable transcript and a fixed composer.
 use super::*;
-use clarora_gpui::assistant::{self, ColumnWidth, Reference, ReferenceKind};
+use clarora_gpui::assistant::{self, ColumnWidth, ComparisonSide, Reference, ReferenceKind};
 use clarora_gpui::prompt_templates::{self, TemplateStore};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -43,6 +43,10 @@ pub(super) struct State {
     pub draft_initialized: bool,
     pub error: String,
     pub failed_output: String,
+    pub failed_comparison: Option<clarora_gpui::assistant::ComparisonRun>,
+    pub compare: clarora_gpui::assistant::ComparePreference,
+    pub comparison_reasoning:
+        std::collections::BTreeSet<(usize, clarora_gpui::assistant::ComparisonSide)>,
     pub expanded: bool,
     pub expanded_turn: Option<usize>,
     pub sessions_open: bool,
@@ -197,6 +201,9 @@ impl Default for State {
             draft_initialized: false,
             error: String::new(),
             failed_output: String::new(),
+            failed_comparison: None,
+            compare: clarora_gpui::assistant::ComparePreference::default(),
+            comparison_reasoning: Default::default(),
             expanded: false,
             expanded_turn: None,
             sessions_open: false,
@@ -224,6 +231,67 @@ impl Default for State {
     }
 }
 impl AppView {
+    /// Available comparison targets: saved API profiles plus every connected,
+    /// membership-authorized ChatGPT account/model. Constructing targets never
+    /// reads a secret and never changes the active single-model service.
+    pub(super) fn assistant_model_targets(&self) -> Vec<clarora_gpui::ai::ModelTarget> {
+        let mut targets = self
+            .data
+            .ai_profiles
+            .iter()
+            .map(clarora_gpui::ai::ModelTarget::from_profile)
+            .collect::<Vec<_>>();
+        for profile in &self.chatgpt.snapshot.profiles {
+            if !profile.connected || !profile.sharing {
+                continue;
+            }
+            if profile.models.is_empty() {
+                if profile.model.is_empty() {
+                    continue;
+                }
+                let model = clarora_gpui::chatgpt::Model {
+                    slug: profile.model.clone(),
+                    display_name: profile.model.clone(),
+                    ..Default::default()
+                };
+                targets.push(clarora_gpui::ai::ModelTarget::from_chatgpt(profile, &model));
+            } else {
+                for model in &profile.models {
+                    targets.push(clarora_gpui::ai::ModelTarget::from_chatgpt(profile, model));
+                }
+            }
+        }
+        targets
+    }
+    pub(super) fn assistant_compare_targets(
+        &self,
+    ) -> Result<(clarora_gpui::ai::ModelTarget, clarora_gpui::ai::ModelTarget)> {
+        let targets = self.assistant_model_targets();
+        ensure!(
+            targets.len() >= 2,
+            "双模型对比需要至少两个可用模型配置，请先在设置中配置第二个模型"
+        );
+        let find = |id: &str| targets.iter().find(|target| target.id == id).cloned();
+        let active = if self.chatgpt.snapshot.enabled
+            && let Some(profile) = self.chatgpt.snapshot.current()
+            && profile.connected
+            && profile.sharing
+            && !profile.model.is_empty()
+        {
+            format!("chatgpt:{}:{}", profile.id, profile.model)
+        } else {
+            format!("api:{}", self.data.active_ai_profile)
+        };
+        let a = find(&self.assistant.compare.a)
+            .or_else(|| find(&active))
+            .or_else(|| targets.first().cloned())
+            .context("没有可用的模型配置")?;
+        let b = find(&self.assistant.compare.b)
+            .filter(|target| target.id != a.id)
+            .or_else(|| targets.iter().find(|target| target.id != a.id).cloned())
+            .context("双模型对比至少需要两个不同的模型配置")?;
+        Ok((a, b))
+    }
     // Synchronize at action/tick boundaries, before drawing. Notifying a cached
     // child from inside parent Render can leave it stale until another event.
     pub(super) fn sync_assistant_history(&self, cx: &mut Context<Self>) {
@@ -258,6 +326,7 @@ impl AppView {
         let selected = match &action {
             Action::AssistantSessions => self.assistant.sessions_open,
             Action::AssistantTemplatesToggle => self.assistant.templates_open,
+            Action::AssistantCompareToggle => self.assistant.compare.enabled,
             Action::ChatSession(id) => !id.is_empty() && *id == self.chat.id,
             _ => false,
         };
@@ -291,6 +360,53 @@ impl AppView {
                 "false"
             },
         )
+    }
+    fn assistant_dropdown(
+        &self,
+        key: impl Into<SharedString>,
+        label: impl Into<SharedString>,
+        disabled: bool,
+        options: Vec<(String, Action, bool, bool)>,
+        cx: &Context<Self>,
+    ) -> impl IntoElement {
+        let view = cx.entity().downgrade();
+        let focus = self.focus.clone();
+        Button::new(ElementId::Name(key.into()))
+            .label(label)
+            .xsmall()
+            .px_2()
+            .custom(
+                ButtonCustomVariant::new(cx)
+                    .color(cx.theme().background.opacity(0.7))
+                    .foreground(cx.theme().foreground)
+                    .hover(cx.theme().accent)
+                    .active(cx.theme().primary.opacity(0.2)),
+            )
+            .border_color(cx.theme().border)
+            .disabled(disabled)
+            .dropdown_menu_with_anchor(Anchor::BottomRight, move |mut menu, _, _| {
+                menu = menu.action_context(focus.clone());
+                for (label, action, checked, disabled) in options.clone() {
+                    let view = view.clone();
+                    menu = menu.item(
+                        PopupMenuItem::new(label)
+                            .checked(checked)
+                            .disabled(disabled)
+                            .on_click(move |_, window, cx| {
+                                let view = view.clone();
+                                let action = action.clone();
+                                let handle = window.window_handle();
+                                cx.defer(move |cx| {
+                                    let _ = handle.update(cx, move |_, window, cx| {
+                                        let _ = view
+                                            .update(cx, |this, cx| this.handle(action, window, cx));
+                                    });
+                                });
+                            }),
+                    );
+                }
+                menu
+            })
     }
     /// A transcript background belongs to the page that produced it. The
     /// prefixes mirror `subtitle_source`: audio IDs for listening and the two
@@ -1890,6 +2006,70 @@ impl AppView {
             // original? It sits directly above the question box, so the answer
             // is in view while the user is typing.
             .child(self.assistant_reference_status(refs, ui, cx));
+        if self.assistant.enabled && !self.assistant.legacy && self.assistant.compare.enabled {
+            let targets = self.assistant_model_targets();
+            let effective = self.assistant_compare_targets().ok();
+            let locked =
+                self.chat.running || self.chat.is_loading() || self.tasks.foreground.is_running();
+            let a_selected = effective.as_ref().map(|(a, _)| a.id.as_str()).unwrap_or("");
+            let b_selected = effective.as_ref().map(|(_, b)| b.id.as_str()).unwrap_or("");
+            let a_label = effective
+                .as_ref()
+                .map(|(a, _)| crate::ui::chip_label(&a.display_label()))
+                .unwrap_or_else(|| "A".into());
+            let b_label = effective
+                .as_ref()
+                .map(|(_, b)| crate::ui::chip_label(&b.display_label()))
+                .unwrap_or_else(|| "B".into());
+            let options = |side: ComparisonSide, selected: &str| {
+                targets
+                    .iter()
+                    .map(|target| {
+                        (
+                            target.display_label(),
+                            Action::AssistantCompareTarget(side, target.id.clone()),
+                            target.id == selected,
+                            false,
+                        )
+                    })
+                    .collect::<Vec<_>>()
+            };
+            let row = div()
+                .flex()
+                .items_center()
+                .flex_wrap()
+                .gap_2()
+                .child(self.assistant_dropdown(
+                    "assistant-compare-a",
+                    format!("A：{a_label} ▾"),
+                    locked,
+                    options(ComparisonSide::A, a_selected),
+                    cx,
+                ))
+                .child(self.assistant_dropdown(
+                    "assistant-compare-b",
+                    format!("B：{b_label} ▾"),
+                    locked,
+                    options(ComparisonSide::B, b_selected),
+                    cx,
+                ));
+            composer = composer.child(row).child(
+                div()
+                    .text_xs()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(ui.text(
+                        "两路同时请求会消耗两份额度；回答在同一轮内左右对比，并选择下一轮主回答。",
+                        "Dos solicitudes simultáneas consumen doble cuota; compara las respuestas y elige la principal para el siguiente turno.",
+                    )),
+            );
+            if effective.is_none() {
+                composer =
+                    composer.child(div().text_xs().text_color(cx.theme().danger).child(ui.text(
+                        "双模型对比需要两个可用模型配置，请先在设置中配置第二个模型。",
+                        "La comparación necesita dos configuraciones de modelo disponibles.",
+                    )));
+            }
+        }
         if !refs.is_empty() && self.assistant.expanded {
             let groups = assistant::group_indices(refs);
             let mut attachments = div()
@@ -2099,22 +2279,56 @@ impl AppView {
                     .gap_2()
                     .child(
                         div()
+                            .flex_1()
+                            .min_w_0()
                             .text_lg()
                             .font_weight(FontWeight::SEMIBOLD)
+                            .truncate()
                             .child(ui.text("✦ 学习助手", "✦ Asistente de estudio")),
                     )
-                    .child(self.assistant_button(
-                        "close-assistant",
-                        if mount == Mount::Column {
-                            ui.text("收起", "Ocultar")
-                        } else if matches!(self.page.as_str(), "video" | "listening") {
-                            ui.text("返回字幕", "Volver a los subtítulos")
-                        } else {
-                            ui.text("返回学习", "Volver al estudio")
-                        },
-                        Action::Assistant,
-                        cx,
-                    )),
+                    .child(
+                        div()
+                            .flex_none()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .when(self.assistant.enabled && !self.assistant.legacy, |row| {
+                                row.child(
+                                    self.assistant_button(
+                                        "assistant-compare-toggle",
+                                        match (ui, self.assistant.compare.enabled) {
+                                            (UiLang::Zh, true) => "✓ 对比",
+                                            (UiLang::Zh, false) => "对比",
+                                            (UiLang::Es, true) => "✓ Comparar",
+                                            (UiLang::Es, false) => "Comparar",
+                                        },
+                                        Action::AssistantCompareToggle,
+                                        cx,
+                                    )
+                                    .disabled(
+                                        self.chat.running
+                                            || self.chat.is_loading()
+                                            || self.tasks.foreground.is_running(),
+                                    )
+                                    .tooltip(ui.text(
+                                        "双模型对比：同一轮并行询问两个模型，消耗两份额度",
+                                        "Comparar dos modelos en paralelo; consume doble cuota",
+                                    )),
+                                )
+                            })
+                            .child(self.assistant_button(
+                                "close-assistant",
+                                if mount == Mount::Column {
+                                    ui.text("收起", "Ocultar")
+                                } else if matches!(self.page.as_str(), "video" | "listening") {
+                                    ui.text("返回字幕", "Volver a los subtítulos")
+                                } else {
+                                    ui.text("返回学习", "Volver al estudio")
+                                },
+                                Action::Assistant,
+                                cx,
+                            )),
+                    ),
             )
             .child(
                 div()

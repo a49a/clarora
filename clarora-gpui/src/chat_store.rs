@@ -1,5 +1,9 @@
 //! Material-scoped chat persistence and UI state. Rendering consumes `State` only.
-use crate::data::Library;
+use crate::{
+    ai,
+    assistant::{ComparisonModel, ComparisonRun, ComparisonSide},
+    data::Library,
+};
 use anyhow::{Context, Result, ensure};
 use rusqlite::{OptionalExtension, params};
 use serde::Serialize;
@@ -100,6 +104,10 @@ pub struct State {
     pub reasoning_open: bool,
     pub output: String,
     pub error: String,
+    /// Live dual-model comparison for the active request. Cleared when a
+    /// persisted session is loaded; finished comparison data lives in the
+    /// assistant message's `comparison` field.
+    pub comparison: Option<ComparisonRun>,
     generation: u64,
     request: Option<Request>,
 }
@@ -110,6 +118,7 @@ impl State {
         self.history.clear();
         self.output.clear();
         self.reasoning.clear();
+        self.comparison = None;
         if let Some(session) = session {
             self.id = session.id;
             self.history = session.messages;
@@ -206,6 +215,59 @@ impl State {
         self.checked(saved)?;
         self.draft = draft.into();
         Ok(())
+    }
+
+    pub fn begin_comparison(&mut self, a: ComparisonModel, b: ComparisonModel) {
+        self.comparison = Some(ComparisonRun::new(a, b));
+    }
+
+    pub fn clear_comparison(&mut self) {
+        self.comparison = None;
+    }
+
+    pub fn update_comparison_chunk(&mut self, side: ComparisonSide, chunk: &ai::ChatReply) {
+        if let Some(run) = &mut self.comparison {
+            let slot = run.side_mut(side);
+            slot.content = chunk.answer.clone();
+            slot.reasoning = chunk.reasoning.clone();
+        }
+    }
+
+    pub fn finish_comparison_side(
+        &mut self,
+        side: ComparisonSide,
+        result: &Result<ai::ChatReply, String>,
+    ) {
+        if let Some(run) = &mut self.comparison {
+            let slot = run.side_mut(side);
+            slot.finished = true;
+            match result {
+                Ok(chunk) => {
+                    slot.content = chunk.answer.clone();
+                    slot.reasoning = chunk.reasoning.clone();
+                    slot.error.clear();
+                }
+                Err(error) => {
+                    if slot.error.is_empty() {
+                        slot.error = error.clone();
+                    }
+                }
+            }
+        }
+    }
+
+    pub fn mark_comparison_cancelled(&mut self) {
+        if let Some(run) = &mut self.comparison {
+            for side in ComparisonSide::ALL {
+                let slot = run.side_mut(side);
+                if !slot.finished {
+                    slot.finished = true;
+                    if slot.error.is_empty() {
+                        slot.error = "已取消".into();
+                    }
+                }
+            }
+        }
     }
 
     pub fn begin_request(&mut self) -> Request {

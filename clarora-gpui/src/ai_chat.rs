@@ -364,17 +364,14 @@ pub(crate) fn provider_headers(
     }
 }
 
-pub(crate) fn chat_messages(
-    lib: &Library,
+fn openai_compatible_chat(
+    config: &ai::Config,
+    key: &str,
     messages: Vec<Value>,
     cancel: &Cancel,
     mut progress: impl FnMut(ChatReply),
 ) -> Result<ChatReply> {
     ensure!(!cancel.load(Ordering::SeqCst), "已取消");
-    if crate::chatgpt::enabled(lib)? {
-        return crate::chatgpt::Client::new(lib).stream(messages, cancel, progress);
-    }
-    let (config, key) = ai::load_chat(lib)?;
     ensure!(!config.model.is_empty(), "请先设置聊天模型");
     let base = ai::endpoint_url(&config.base_url)?;
     let session = conversation_session(&messages);
@@ -396,7 +393,7 @@ pub(crate) fn chat_messages(
                 let mut builder = client.post(format!("{base}/chat/completions")).json(&body);
                 builder = provider_headers(builder, &config.provider, &session);
                 if !key.is_empty() {
-                    builder = builder.bearer_auth(&key);
+                    builder = builder.bearer_auth(key);
                 }
                 if streaming {
                     builder = builder.header("Accept", "text/event-stream");
@@ -485,4 +482,48 @@ pub(crate) fn chat_messages(
             }
             bail!("AI 服务不支持聊天接口")
         })
+}
+
+/// Explicit target routing used by dual-model comparison. An API target never
+/// follows the global ChatGPT switch, and a ChatGPT target pins its account and
+/// model instead of reading the active one.
+pub(crate) fn chat_messages_with_target(
+    lib: &Library,
+    target: &ai::ModelTarget,
+    messages: Vec<Value>,
+    cancel: &Cancel,
+    progress: impl FnMut(ChatReply),
+) -> Result<ChatReply> {
+    ensure!(!cancel.load(Ordering::SeqCst), "已取消");
+    match &target.kind {
+        ai::ModelTargetKind::Api { config } => {
+            let key = ai::credential_for_chat(lib, config)?;
+            openai_compatible_chat(config, &key, messages, cancel, progress)
+        }
+        ai::ModelTargetKind::ChatGpt {
+            profile_id,
+            model,
+            reasoning_effort,
+        } => crate::chatgpt::Client::for_target(
+            lib,
+            profile_id.clone(),
+            model.clone(),
+            reasoning_effort.clone(),
+        )
+        .stream(messages, cancel, progress),
+    }
+}
+
+pub(crate) fn chat_messages(
+    lib: &Library,
+    messages: Vec<Value>,
+    cancel: &Cancel,
+    progress: impl FnMut(ChatReply),
+) -> Result<ChatReply> {
+    ensure!(!cancel.load(Ordering::SeqCst), "已取消");
+    if crate::chatgpt::enabled(lib)? {
+        return crate::chatgpt::Client::new(lib).stream(messages, cancel, progress);
+    }
+    let (config, key) = ai::load_chat(lib)?;
+    openai_compatible_chat(&config, &key, messages, cancel, progress)
 }

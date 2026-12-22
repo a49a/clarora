@@ -4,6 +4,7 @@ use super::*;
 #[derive(Clone, Copy, Debug)]
 enum Kind {
     Assistant,
+    AssistantCompare,
     AudioRemove,
     AudioRepeat,
     AudioSenseGroups,
@@ -38,6 +39,11 @@ const ENTRIES: &[Entry] = &[
         flag: "--task-lifecycle-check",
         name: "task-lifecycle",
         kind: Kind::Tasks,
+    },
+    Entry {
+        flag: "--assistant-compare-check",
+        name: "assistant-compare",
+        kind: Kind::AssistantCompare,
     },
     Entry {
         flag: "--assistant-latency-check",
@@ -264,6 +270,7 @@ mod running {
                 .context("诊断目录已被使用，请换一个证据目录")?;
             match self.entry.kind {
                 Kind::Assistant => assistant_latency_probe::prepare(&self.out),
+                Kind::AssistantCompare => assistant_compare_probe::prepare(&self.out),
                 Kind::AudioRemove => audio_remove_probe::prepare(&self.out),
                 Kind::AudioRepeat => audio_repeat_probe::prepare(&self.out),
                 Kind::AudioSenseGroups => audio_sense_groups_probe::prepare(&self.out),
@@ -286,6 +293,7 @@ mod running {
         pub(crate) fn start(&self) -> Active {
             let probe: Box<dyn Probe> = match self.entry.kind {
                 Kind::Assistant => Box::new(assistant_latency_probe::Probe::new(&self.out)),
+                Kind::AssistantCompare => Box::new(assistant_compare_probe::Probe::new(&self.out)),
                 Kind::AudioRemove => Box::new(audio_remove_probe::Probe::new(&self.out)),
                 Kind::AudioRepeat => Box::new(audio_repeat_probe::Probe::new(&self.out)),
                 Kind::AudioSenseGroups => Box::new(audio_sense_groups_probe::Probe::new(&self.out)),

@@ -10,6 +10,8 @@ mod asr_models;
 mod asr_pauses;
 #[path = "support/assistant.rs"]
 mod assistant;
+#[path = "support/assistant_compare_native.rs"]
+mod assistant_compare_native;
 #[path = "support/assistant_latency_native.rs"]
 mod assistant_latency_native;
 #[path = "support/audio_batch.rs"]
@@ -459,6 +461,7 @@ fn run_with_mode(output: &Path, results: &mut Vec<Value>, full: bool) -> Result<
     if full {
         task_runtime::run(&root, results)?;
         task_lifecycle_native::run(&root, results)?;
+        assistant_compare_native::run(&root, results)?;
         diagnostic_entry::run(&root, results)?;
         diagnostic_entry::native(&root, results)?;
         asr_models::run(&Library::open(root.join("asr-model-fixtures"))?, results)?;
@@ -545,6 +548,7 @@ fn run_with_mode(output: &Path, results: &mut Vec<Value>, full: bool) -> Result<
             ],
         )?;
         flashcard_resume::run(&root, results)?;
+        assistant_compare_native::run(&root, results)?;
         ui_smoke::run(&root, results)?;
         ui_controller::run(&root, results)?;
     }

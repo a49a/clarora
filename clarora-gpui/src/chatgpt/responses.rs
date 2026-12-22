@@ -603,8 +603,16 @@ pub(super) async fn stream(
     progress: impl FnMut(ChatReply),
 ) -> Result<ChatReply> {
     let (profile, access) = client.access(cancel).await?;
+    let model = client
+        .target
+        .as_ref()
+        .map_or(profile.model.as_str(), |target| target.model(&profile));
+    let reasoning_effort = client
+        .target
+        .as_ref()
+        .map_or(profile.reasoning_effort.as_str(), Target::reasoning_effort);
     ensure!(
-        !profile.model.is_empty(),
+        !model.is_empty(),
         "请在设置中读取 ChatGPT 模型并选择一个模型"
     );
     let mut instructions = String::new();
@@ -624,9 +632,9 @@ pub(super) async fn stream(
         }
     }
     ensure!(!input.is_empty(), "请先输入问题");
-    let mut body = json!({"model":profile.model,"instructions":instructions,"input":input,"store":false,"stream":true});
-    if !profile.reasoning_effort.is_empty() {
-        body["reasoning"] = json!({"effort": profile.reasoning_effort});
+    let mut body = json!({"model":model,"instructions":instructions,"input":input,"store":false,"stream":true});
+    if !reasoning_effort.is_empty() {
+        body["reasoning"] = json!({"effort": reasoning_effort});
     }
     let response = crate::ai_chat::request(
         cancel,

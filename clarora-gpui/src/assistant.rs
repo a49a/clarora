@@ -352,3 +352,248 @@ pub fn ask(
         progress,
     )
 }
+
+pub const COMPARE_SETTING_KEY: &str = "assistant_model_compare_v1";
+
+/// Persisted comparison mode and the two selected model targets. It is a
+/// preference only: enabling comparison never changes the active single model.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ComparePreference {
+    pub enabled: bool,
+    pub a: String,
+    pub b: String,
+}
+
+pub fn load_compare_preference(lib: &Library) -> ComparePreference {
+    lib.setting(COMPARE_SETTING_KEY)
+        .ok()
+        .filter(|raw| !raw.trim().is_empty())
+        .and_then(|raw| serde_json::from_str(&raw).ok())
+        .unwrap_or_default()
+}
+
+pub fn save_compare_preference(lib: &Library, preference: &ComparePreference) -> Result<()> {
+    lib.set_setting(COMPARE_SETTING_KEY, &serde_json::to_string(preference)?)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ComparisonSide {
+    A,
+    B,
+}
+
+impl ComparisonSide {
+    pub const ALL: [Self; 2] = [Self::A, Self::B];
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::A => "a",
+            Self::B => "b",
+        }
+    }
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::A => "A",
+            Self::B => "B",
+        }
+    }
+    pub fn index(self) -> u8 {
+        match self {
+            Self::A => 0,
+            Self::B => 1,
+        }
+    }
+    pub fn other(self) -> Self {
+        match self {
+            Self::A => Self::B,
+            Self::B => Self::A,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ComparisonModel {
+    pub id: String,
+    pub name: String,
+    pub model: String,
+}
+
+impl ComparisonModel {
+    pub fn from_target(target: &crate::ai::ModelTarget) -> Self {
+        Self {
+            id: target.id.clone(),
+            name: target.name.clone(),
+            model: target.model.clone(),
+        }
+    }
+    pub fn title(&self) -> String {
+        if !self.model.trim().is_empty() {
+            self.model.clone()
+        } else if !self.name.trim().is_empty() {
+            self.name.clone()
+        } else {
+            "模型".into()
+        }
+    }
+}
+
+/// One finished side of a comparison turn. `content`/`reasoning` hold partial
+/// streamed text even when `error` is non-empty.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ComparisonEntry {
+    pub model: ComparisonModel,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub content: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub reasoning: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub error: String,
+}
+
+impl ComparisonEntry {
+    pub fn succeeded(&self) -> bool {
+        self.error.is_empty() && !self.content.trim().is_empty()
+    }
+    pub fn failed(&self) -> bool {
+        !self.error.is_empty()
+    }
+}
+
+/// Stored under an assistant message's optional `comparison` field. The message
+/// itself keeps `content`/`reasoning_content` mirrored to the selected primary
+/// side so older clients and outbound history continue to work unchanged.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Comparison {
+    #[serde(default = "default_comparison_primary")]
+    pub primary: ComparisonSide,
+    #[serde(default)]
+    pub a: ComparisonEntry,
+    #[serde(default)]
+    pub b: ComparisonEntry,
+}
+
+fn default_comparison_primary() -> ComparisonSide {
+    ComparisonSide::A
+}
+
+impl Default for Comparison {
+    fn default() -> Self {
+        Self {
+            primary: ComparisonSide::A,
+            a: ComparisonEntry::default(),
+            b: ComparisonEntry::default(),
+        }
+    }
+}
+
+impl Comparison {
+    pub fn entry(&self, side: ComparisonSide) -> &ComparisonEntry {
+        match side {
+            ComparisonSide::A => &self.a,
+            ComparisonSide::B => &self.b,
+        }
+    }
+    pub fn entry_mut(&mut self, side: ComparisonSide) -> &mut ComparisonEntry {
+        match side {
+            ComparisonSide::A => &mut self.a,
+            ComparisonSide::B => &mut self.b,
+        }
+    }
+    pub fn from_message(message: &Value) -> Option<Self> {
+        if message["role"].as_str() != Some("assistant") {
+            return None;
+        }
+        let value = message.get("comparison")?;
+        if value.is_null() {
+            return None;
+        }
+        let comparison: Self = serde_json::from_value(value.clone()).ok()?;
+        (comparison.a.failed()
+            || comparison.b.failed()
+            || !comparison.a.content.is_empty()
+            || !comparison.b.content.is_empty())
+        .then_some(comparison)
+    }
+}
+
+/// Live side state rendered while the shared comparison task is running.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ComparisonRunSide {
+    pub model: ComparisonModel,
+    pub content: String,
+    pub reasoning: String,
+    pub error: String,
+    pub finished: bool,
+}
+
+impl ComparisonRunSide {
+    pub fn failed(&self) -> bool {
+        !self.error.is_empty()
+    }
+    pub fn succeeded(&self) -> bool {
+        self.finished && self.error.is_empty() && !self.content.trim().is_empty()
+    }
+    pub fn entry(&self) -> ComparisonEntry {
+        ComparisonEntry {
+            model: self.model.clone(),
+            content: self.content.clone(),
+            reasoning: self.reasoning.clone(),
+            error: self.error.clone(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ComparisonRun {
+    pub a: ComparisonRunSide,
+    pub b: ComparisonRunSide,
+}
+
+impl ComparisonRun {
+    pub fn new(a: ComparisonModel, b: ComparisonModel) -> Self {
+        Self {
+            a: ComparisonRunSide {
+                model: a,
+                ..Default::default()
+            },
+            b: ComparisonRunSide {
+                model: b,
+                ..Default::default()
+            },
+        }
+    }
+    pub fn side(&self, side: ComparisonSide) -> &ComparisonRunSide {
+        match side {
+            ComparisonSide::A => &self.a,
+            ComparisonSide::B => &self.b,
+        }
+    }
+    pub fn side_mut(&mut self, side: ComparisonSide) -> &mut ComparisonRunSide {
+        match side {
+            ComparisonSide::A => &mut self.a,
+            ComparisonSide::B => &mut self.b,
+        }
+    }
+    pub fn preferred_primary(&self) -> ComparisonSide {
+        if self.a.failed() && !self.b.failed() {
+            ComparisonSide::B
+        } else {
+            ComparisonSide::A
+        }
+    }
+    pub fn into_comparison(self) -> Comparison {
+        let primary = if self.a.failed() && !self.b.failed() {
+            ComparisonSide::B
+        } else {
+            ComparisonSide::A
+        };
+        Comparison {
+            primary,
+            a: self.a.entry(),
+            b: self.b.entry(),
+        }
+    }
+}

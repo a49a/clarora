@@ -110,11 +110,30 @@ struct Session {
     scopes: Vec<String>,
     expires_at: i64,
 }
+#[derive(Clone, Default)]
+struct Target {
+    profile_id: String,
+    model: String,
+    reasoning_effort: String,
+}
 #[derive(Clone)]
 pub struct Client {
     lib: Library,
     auth: String,
     api: String,
+    target: Option<Target>,
+}
+impl Target {
+    fn model<'a>(&'a self, profile: &'a Profile) -> &'a str {
+        if self.model.is_empty() {
+            &profile.model
+        } else {
+            &self.model
+        }
+    }
+    fn reasoning_effort(&self) -> &str {
+        &self.reasoning_effort
+    }
 }
 pub fn current_unix_secs() -> i64 {
     chrono::Utc::now().timestamp()
@@ -167,9 +186,25 @@ impl Client {
             lib: lib.clone(),
             auth: ISSUER.into(),
             api: RESOURCE.into(),
+            target: None,
         };
         #[cfg(debug_assertions)]
         diagnostic::apply(&mut client);
+        client
+    }
+    /// Build a request bound to one account and model captured at send time.
+    pub(crate) fn for_target(
+        lib: &Library,
+        profile_id: String,
+        model: String,
+        reasoning_effort: String,
+    ) -> Self {
+        let mut client = Self::new(lib);
+        client.target = Some(Target {
+            profile_id,
+            model,
+            reasoning_effort,
+        });
         client
     }
     pub fn sign_in(
@@ -277,10 +312,18 @@ impl Client {
     async fn access(&self, cancel: &Cancel) -> Result<(Profile, String)> {
         let _lock = storage::lock(&self.lib, cancel).await?;
         let mut state = snapshot(&self.lib)?;
-        let mut p = state
-            .current()
-            .cloned()
-            .context("请先在设置中登录 ChatGPT")?;
+        let mut p = match &self.target {
+            Some(target) => state
+                .profiles
+                .iter()
+                .find(|p| p.id == target.profile_id)
+                .cloned()
+                .context("ChatGPT 账户不存在，请在设置中重新选择")?,
+            None => state
+                .current()
+                .cloned()
+                .context("请先在设置中登录 ChatGPT")?,
+        };
         ensure!(
             p.connected,
             if state.needs_legacy_import {
