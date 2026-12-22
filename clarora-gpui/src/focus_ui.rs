@@ -770,6 +770,14 @@ impl AppView {
                     cx.notify();
                 }),
             )
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(|this, _, window, cx| {
+                    this.copy_focus_note_preview(window, cx);
+                    cx.stop_propagation();
+                    cx.notify();
+                }),
+            )
             .child(
                 img(preview.image.clone())
                     .max_w(relative(0.92))
@@ -803,7 +811,7 @@ impl AppView {
                         div()
                             .text_sm()
                             .text_color(rgb(0xe8efec))
-                            .child("点击背景或按 Esc 关闭"),
+                            .child("右键复制图片 · 点击背景或按 Esc 关闭"),
                     ),
             )
             .into_any_element()

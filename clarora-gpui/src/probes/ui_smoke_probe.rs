@@ -167,6 +167,72 @@ fn probe_mouse_click(window: &mut Window, cx: &mut App, position: Point<Pixels>)
     );
 }
 
+#[cfg(target_os = "macos")]
+fn probe_mouse_right_click(window: &mut Window, cx: &mut App, position: Point<Pixels>) {
+    window.dispatch_event(
+        PlatformInput::MouseDown(MouseDownEvent {
+            button: MouseButton::Right,
+            position,
+            modifiers: Modifiers::default(),
+            click_count: 1,
+            first_mouse: false,
+        }),
+        cx,
+    );
+    window.dispatch_event(
+        PlatformInput::MouseUp(MouseUpEvent {
+            button: MouseButton::Right,
+            position,
+            modifiers: Modifiers::default(),
+            click_count: 1,
+        }),
+        cx,
+    );
+}
+
+#[cfg(target_os = "macos")]
+mod preview_pasteboard {
+    use objc2_app_kit::{NSPasteboard, NSPasteboardTypePNG};
+    use objc2_foundation::{NSData, NSString};
+
+    pub(super) type Snapshot = Vec<(String, Vec<u8>)>;
+
+    pub(super) fn snapshot() -> Snapshot {
+        let board = NSPasteboard::generalPasteboard();
+        let Some(types) = board.types() else {
+            return Vec::new();
+        };
+        (0..types.count())
+            .filter_map(|index| {
+                let kind = types.objectAtIndex(index);
+                let data = board.dataForType(&kind)?;
+                Some((kind.to_string(), data.to_vec()))
+            })
+            .collect()
+    }
+
+    pub(super) fn png() -> Option<Vec<u8>> {
+        let board = NSPasteboard::generalPasteboard();
+        board
+            .dataForType(unsafe { NSPasteboardTypePNG })
+            .map(|data| data.to_vec())
+    }
+
+    pub(super) struct Restore(pub(super) Snapshot);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            let board = NSPasteboard::generalPasteboard();
+            board.clearContents();
+            for (kind, bytes) in &self.0 {
+                let data =
+                    unsafe { NSData::dataWithBytes_length(bytes.as_ptr().cast(), bytes.len()) };
+                let kind = NSString::from_str(kind);
+                board.setData_forType(Some(&data), &kind);
+            }
+        }
+    }
+}
+
 fn probe_mouse_scroll(
     window: &mut Window,
     cx: &mut App,
@@ -364,6 +430,9 @@ pub(crate) struct Probe {
     calendar_page_anchor_offset: Option<f32>,
     calendar_page_scrolled: bool,
     dst_mode: Option<String>,
+    preview_opened_at: Option<Instant>,
+    #[cfg(target_os = "macos")]
+    preview_clipboard: Option<preview_pasteboard::Restore>,
     finished: bool,
 }
 impl Probe {
@@ -391,6 +460,9 @@ impl Probe {
             calendar_page_anchor_offset: None,
             calendar_page_scrolled: false,
             dst_mode,
+            preview_opened_at: None,
+            #[cfg(target_os = "macos")]
+            preview_clipboard: None,
             finished: false,
         }
     }
@@ -4153,6 +4225,87 @@ impl Probe {
                     "reading link import panel stays visible without scrolling the article to the top",
                     app,
                 )?;
+                let stored = app
+                    .focus_notes
+                    .iter()
+                    .find_map(|note| note.images.first().cloned())
+                    .context("UI smoke fixture is missing a focus-note image for preview copy")?;
+                app.handle(Action::FocusNotePreview(stored), window, cx);
+                ensure!(
+                    app.focus_note_preview.is_some(),
+                    "focus note preview did not open for right-click copy check"
+                );
+                self.preview_opened_at = Some(Instant::now());
+                self.advance();
+                Self::draw(window, cx);
+                return Ok(false);
+            }
+            74 => {
+                let opened = self
+                    .preview_opened_at
+                    .context("focus note preview start time missing")?;
+                if opened.elapsed() < Duration::from_millis(200) {
+                    Self::draw(window, cx);
+                    return Ok(false);
+                }
+                #[cfg(target_os = "macos")]
+                {
+                    let viewport = window.viewport_size();
+                    let at = point(viewport.width * 0.5, viewport.height * 0.5);
+                    self.preview_clipboard =
+                        Some(preview_pasteboard::Restore(preview_pasteboard::snapshot()));
+                    let handle = window.window_handle();
+                    cx.defer(move |cx| {
+                        let _ = handle.update(cx, move |_, window, cx| {
+                            probe_mouse_right_click(window, cx, at);
+                        });
+                    });
+                    self.preview_opened_at = Some(Instant::now());
+                }
+                self.advance();
+                Self::draw(window, cx);
+                return Ok(false);
+            }
+            75 => {
+                #[cfg(target_os = "macos")]
+                {
+                    let clicked = self
+                        .preview_opened_at
+                        .context("focus note preview click time missing")?;
+                    if clicked.elapsed() < Duration::from_millis(100) {
+                        Self::draw(window, cx);
+                        return Ok(false);
+                    }
+                    let stored = app
+                        .focus_note_preview
+                        .as_ref()
+                        .context("focus note preview missing before right-click copy")?
+                        .stored
+                        .clone();
+                    ensure!(
+                        app.focus_note_preview.is_some(),
+                        "right-click on focus note preview closed the overlay"
+                    );
+                    ensure!(
+                        app.status.contains("已复制图片到剪贴板"),
+                        "right-click on focus note preview did not copy image: status={:?}",
+                        app.status
+                    );
+                    let expected = fs::read(focus_notes::image_path(&app.lib, &stored)?)?;
+                    let actual = preview_pasteboard::png()
+                        .context("right-click on focus note preview did not write PNG clipboard")?;
+                    ensure!(
+                        actual == expected,
+                        "right-click on focus note preview wrote wrong PNG bytes"
+                    );
+                    self.preview_clipboard.take();
+                    self.note("focus note preview right-click copies image", app)?;
+                }
+                app.handle(Action::FocusNotePreviewClose, window, cx);
+                ensure!(
+                    app.focus_note_preview.is_none(),
+                    "focus note preview did not close after right-click copy check"
+                );
                 self.report(Some(true), None)?;
                 self.finished = true;
                 return Ok(true);
