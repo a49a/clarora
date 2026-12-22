@@ -63,6 +63,10 @@ pub fn run(root: &Path, results: &mut Vec<Value>) -> Result<()> {
         "audio copy full follows the newly selected audio",
         "stale audio full copy action cannot copy old material",
         "blind listening hides and blocks full audio copy",
+        "audio subtitle right-click selection sets clip A-B from the selected words",
+        "audio selection clip seeks to the selected start and preserves pause",
+        "audio current card right-click selection updates an active clip range",
+        "audio bottom clip button still exits the right-click clip range",
     ];
     let assistant_cases = [
         "mouse selection and backspace edit assistant question",
@@ -85,7 +89,7 @@ pub fn run(root: &Path, results: &mut Vec<Value>) -> Result<()> {
         "right-click copy menu keeps selected-text copy disabled without selection",
         "table drag selection copies two rows across cells",
     ];
-    let minimum_cases = if assistant { 70 } else { 57 };
+    let minimum_cases = if assistant { 74 } else { 61 };
     ensure!(
         status.success()
             && report["passed"] == true

@@ -13,6 +13,7 @@ pub(super) enum Command {
     AudioBlindSentence(i8),
     AudioBlindRow(String, Cue, Option<usize>),
     AudioClipMode,
+    AudioClipSelection,
     AudioReview,
     AudioReviewStep(i8),
     AudioReviewStop,
@@ -85,6 +86,7 @@ impl Command {
                         | Command::AudioBlind(..)
                         | Command::AudioBlindRow(..)
                         | Command::AudioClipMode
+                        | Command::AudioClipSelection
                 ),
             leave_video_sentence: matches!(self, Command::Transcribe | Command::TranscribeStronger),
             ..Effects::default()
@@ -559,6 +561,48 @@ impl Command {
                         app.media.session.mode = PlaybackMode::Normal;
                     }
                 }
+            }
+
+            Command::AudioClipSelection => {
+                ensure!(app.page == "listening", "请先进入音频学习");
+                ensure!(!app.audio.blind.enabled, "请先切回字幕模式");
+                ensure!(
+                    app.media.session.is_audio(&app.audio.current_id),
+                    "当前播放器不是所选音频"
+                );
+                let (a, b) = app
+                    .subtitle_text
+                    .borrow()
+                    .selection_clip_range(&app.audio.cues)
+                    .context("请先拖选英文字幕")?;
+                ensure!(b > a, "所选字幕没有有效的片段范围");
+                if app.sense_active() {
+                    app.exit_audio_sense_groups(true)?;
+                }
+                app.stop_audio_review(true);
+                if app.audio.repeat_mode.is_sentence() {
+                    app.set_audio_repeat_mode(0)?;
+                }
+                app.audio.clip_mode = true;
+                let paused = app.media.snapshot.paused;
+                app.media.session.loop_a = Some(a);
+                app.media.session.loop_b = Some(b);
+                app.media.session.mode = PlaybackMode::Ab;
+                let (front, back) = subtitles::excerpt(&app.audio.cues, a, b);
+                app.set(crate::InputKey::Front, front, window, cx);
+                app.set(crate::InputKey::Back, back, window, cx);
+                app.media
+                    .player
+                    .command(["seek".into(), a.to_string(), "absolute+exact".into()]);
+                if paused {
+                    app.media.player.set("pause", "yes");
+                }
+                app.subtitle_text.borrow_mut().clear();
+                app.assistant.offer = None;
+                app.report_status(
+                    FeedbackKind::Info,
+                    "已按所选字幕设置 A–B，可拖动波形边界调整".into(),
+                );
             }
 
             Command::AudioReview => {

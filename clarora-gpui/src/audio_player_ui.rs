@@ -1438,7 +1438,6 @@ impl AppView {
                     let annotation_id = annotation.map(|annotation| annotation.id.clone());
                     let saved = this.saved_at(true, word.start, word.end);
                     let is_saved = !saved.is_empty();
-                    let skill_matched = skill_flags.get(j).copied().unwrap_or(false);
                     let tip = if let Some(annotation) = annotation {
                         Some(format!(
                             "{}：{}",
@@ -1457,84 +1456,93 @@ impl AppView {
                             .loop_a
                             .zip(this.media.session.loop_b)
                             .is_some_and(|(a, b)| word.start < b && word.end > a);
-                    line = line.child(
-                        div()
-                            .id(("audio-word", i * 100000 + j))
-                            .relative()
-                            .when(this.audio.clip_mode, |v| v.py(px(14.)))
-                            .text_size(px(this.audio.font_size as f32))
-                            .px_0p5()
-                            .rounded_sm()
-                            .cursor_pointer()
-                            .text_color(if current {
-                                cx.theme().primary
-                            } else {
-                                cx.theme().foreground
-                            })
-                            .when(current || selected, |v| v.bg(cx.theme().accent))
-                            .when(is_saved, |v| v.underline().text_color(cx.theme().primary))
-                            .when(skill_matched, |v| {
-                                v.underline()
-                                    .text_decoration_2()
-                                    .text_decoration_color(skill_accent)
-                            })
-                            .border_b_2()
-                            .border_color(gpui::transparent_black())
-                            .when(marked.is_some(), |v| v.border_color(rgb(0xd8a947)))
-                            .when(annotation_id.is_some(), |v| {
-                                v.border_color(design::annotation_accent(cx))
-                            })
-                            .when_some(tip, |v, tip| {
-                                v.tooltip(move |window, cx| {
-                                    Tooltip::new(tip.clone()).build(window, cx)
-                                })
-                            })
-                            .hover(|v| v.bg(cx.theme().accent))
-                            .child(this.subtitle_fragment(
-                                subtitle_text_ui::Surface::Audio,
-                                i,
-                                Some(j),
-                                cx,
-                            ))
-                            .when_some(
-                                edges.filter(|e| e.start.cue == i && e.start.word == j),
-                                |v, e| v.child(clip_selection_ui::text_edge(e.start, true, cx)),
-                            )
-                            .when_some(
-                                edges.filter(|e| e.end.cue == i && e.end.word == j),
-                                |v, e| v.child(clip_selection_ui::text_edge(e.end, false, cx)),
-                            )
-                            .when(is_saved, |v| {
-                                v.on_mouse_down(
-                                    MouseButton::Right,
-                                    cx.listener(move |this, _, window, cx| {
-                                        cx.stop_propagation();
-                                        this.handle(Action::SavedClips(saved.clone()), window, cx);
-                                    }),
-                                )
-                            })
-                            .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
-                                if this.subtitle_dragged() {
+                    let selection_overlap = this
+                        .subtitle_text
+                        .borrow()
+                        .selection_overlaps_word(subtitle_text_ui::Surface::Audio, i, j);
+                    let skill_matched = skill_flags.get(j).copied().unwrap_or(false);
+                    let menu_saved = saved.clone();
+                    let word_el = div()
+                        .id(("audio-word", i * 100000 + j))
+                        .relative()
+                        .when(this.audio.clip_mode, |v| v.py(px(14.)))
+                        .text_size(px(this.audio.font_size as f32))
+                        .px_0p5()
+                        .rounded_sm()
+                        .cursor_pointer()
+                        .text_color(if current {
+                            cx.theme().primary
+                        } else {
+                            cx.theme().foreground
+                        })
+                        .when(current || selected, |v| v.bg(cx.theme().accent))
+                        .when(is_saved, |v| v.underline().text_color(cx.theme().primary))
+                        .when(skill_matched, |v| {
+                            v.underline()
+                                .text_decoration_2()
+                                .text_decoration_color(skill_accent)
+                        })
+                        .border_b_2()
+                        .border_color(gpui::transparent_black())
+                        .when(marked.is_some(), |v| v.border_color(rgb(0xd8a947)))
+                        .when(annotation_id.is_some(), |v| {
+                            v.border_color(design::annotation_accent(cx))
+                        })
+                        .when_some(tip, |v, tip| {
+                            v.tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+                        })
+                        .hover(|v| v.bg(cx.theme().accent))
+                        .child(this.subtitle_fragment(
+                            subtitle_text_ui::Surface::Audio,
+                            i,
+                            Some(j),
+                            cx,
+                        ))
+                        .when_some(
+                            edges.filter(|e| e.start.cue == i && e.start.word == j),
+                            |v, e| v.child(clip_selection_ui::text_edge(e.start, true, cx)),
+                        )
+                        .when_some(
+                            edges.filter(|e| e.end.cue == i && e.end.word == j),
+                            |v, e| v.child(clip_selection_ui::text_edge(e.end, false, cx)),
+                        )
+                        .when(is_saved && !selection_overlap, |v| {
+                            v.on_mouse_down(
+                                MouseButton::Right,
+                                cx.listener(move |this, _, window, cx| {
                                     cx.stop_propagation();
-                                    return;
-                                }
-                                let action = annotation_id
-                                    .clone()
-                                    .filter(|_| {
-                                        !this.audio.clip_mode && !event.modifiers().shift
-                                    })
-                                    .map(|id| Action::AudioAnnotationView(id, event.position()))
-                                    .unwrap_or_else(|| {
-                                        Action::Word(
-                                            word.start,
-                                            word.end,
-                                            word.text.clone(),
-                                            event.modifiers().shift,
-                                        )
-                                    });
-                                this.handle(action, window, cx);
-                            })),
-                    );
+                                    this.handle(Action::SavedClips(saved.clone()), window, cx);
+                                }),
+                            )
+                        })
+                        .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
+                            if this.subtitle_dragged() {
+                                cx.stop_propagation();
+                                return;
+                            }
+                            let action = annotation_id
+                                .clone()
+                                .filter(|_| !this.audio.clip_mode && !event.modifiers().shift)
+                                .map(|id| Action::AudioAnnotationView(id, event.position()))
+                                .unwrap_or_else(|| {
+                                    Action::Word(
+                                        word.start,
+                                        word.end,
+                                        word.text.clone(),
+                                        event.modifiers().shift,
+                                    )
+                                });
+                            this.handle(action, window, cx);
+                        }));
+                    line = line.child(if selection_overlap {
+                        word_el
+                            .context_menu(subtitle_text_ui::selection_context_menu(
+                                ui, menu_saved, cx,
+                            ))
+                            .into_any_element()
+                    } else {
+                        word_el.into_any_element()
+                    });
                 }
                 div()
                     .id(("audio-cue", i))

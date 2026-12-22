@@ -179,99 +179,113 @@ impl AppView {
             let saved = self.saved_at(audio, word.start, word.end);
             let marked = !saved.is_empty();
             let skill_matched = skill_flags.get(j).copied().unwrap_or(false);
-            line = line.child(
-                div()
-                    .id((
-                        if audio {
-                            "focus-saved-word"
-                        } else {
-                            "video-saved-word"
+            let selection_overlap = audio
+                && self.subtitle_text.borrow().selection_overlaps_word(
+                    subtitle_text_ui::Surface::Focus,
+                    index,
+                    j,
+                );
+            let menu_saved = saved.clone();
+            let cell = div()
+                .id((
+                    if audio {
+                        "focus-saved-word"
+                    } else {
+                        "video-saved-word"
+                    },
+                    index * 100000 + j,
+                ))
+                .relative()
+                .when(selecting, |v| v.py(px(14.)))
+                .when(
+                    selecting
+                        && self
+                            .media
+                            .session
+                            .loop_a
+                            .zip(self.media.session.loop_b)
+                            .is_some_and(|(a, b)| word.start < b && word.end > a),
+                    |v| v.bg(cx.theme().accent).rounded_sm(),
+                )
+                .when_some(
+                    edges.filter(|e| e.start.cue == index && e.start.word == j),
+                    |v, e| v.child(clip_selection_ui::text_edge(e.start, true, cx)),
+                )
+                .when_some(
+                    edges.filter(|e| e.end.cue == index && e.end.word == j),
+                    |v, e| v.child(clip_selection_ui::text_edge(e.end, false, cx)),
+                )
+                .text_size(px(font))
+                .when(marked, |v| v.underline().text_color(cx.theme().primary))
+                .when(skill_matched, |v| {
+                    v.underline()
+                        .text_decoration_2()
+                        .text_decoration_color(skill_accent)
+                })
+                .when(!audio, |v| {
+                    v.border_b_2().border_color(gpui::transparent_black())
+                })
+                .child(self.subtitle_fragment(
+                    if audio {
+                        subtitle_text_ui::Surface::Focus
+                    } else {
+                        subtitle_text_ui::Surface::Video
+                    },
+                    index,
+                    Some(j),
+                    cx,
+                ))
+                .when_some(
+                    edges.filter(|e| e.start.cue == index && e.start.word == j),
+                    |v, e| v.child(clip_selection_ui::text_edge(e.start, true, cx)),
+                )
+                .when_some(
+                    edges.filter(|e| e.end.cue == index && e.end.word == j),
+                    |v, e| v.child(clip_selection_ui::text_edge(e.end, false, cx)),
+                )
+                .when(audio, |v| {
+                    v.cursor_pointer().on_click(cx.listener(
+                        move |this, event: &ClickEvent, window, cx| {
+                            cx.stop_propagation();
+                            if this.subtitle_dragged() {
+                                return;
+                            }
+                            this.handle(
+                                Action::Word(
+                                    word.start,
+                                    word.end,
+                                    word.text.clone(),
+                                    event.modifiers().shift,
+                                ),
+                                window,
+                                cx,
+                            );
                         },
-                        index * 100000 + j,
                     ))
-                    .relative()
-                    .when(selecting, |v| v.py(px(14.)))
-                    .when(
-                        selecting
-                            && self
-                                .media
-                                .session
-                                .loop_a
-                                .zip(self.media.session.loop_b)
-                                .is_some_and(|(a, b)| word.start < b && word.end > a),
-                        |v| v.bg(cx.theme().accent).rounded_sm(),
-                    )
-                    .when_some(
-                        edges.filter(|e| e.start.cue == index && e.start.word == j),
-                        |v, e| v.child(clip_selection_ui::text_edge(e.start, true, cx)),
-                    )
-                    .when_some(
-                        edges.filter(|e| e.end.cue == index && e.end.word == j),
-                        |v, e| v.child(clip_selection_ui::text_edge(e.end, false, cx)),
-                    )
-                    .text_size(px(font))
-                    .when(!audio, |v| {
-                        v.border_b_2().border_color(gpui::transparent_black())
-                    })
-                    .child(self.subtitle_fragment(
-                        if audio {
-                            subtitle_text_ui::Surface::Focus
-                        } else {
-                            subtitle_text_ui::Surface::Video
-                        },
-                        index,
-                        Some(j),
-                        cx,
-                    ))
-                    .when_some(
-                        edges.filter(|e| e.start.cue == index && e.start.word == j),
-                        |v, e| v.child(clip_selection_ui::text_edge(e.start, true, cx)),
-                    )
-                    .when_some(
-                        edges.filter(|e| e.end.cue == index && e.end.word == j),
-                        |v, e| v.child(clip_selection_ui::text_edge(e.end, false, cx)),
-                    )
-                    .when(audio, |v| {
-                        v.cursor_pointer().on_click(cx.listener(
-                            move |this, event: &ClickEvent, window, cx| {
+                })
+                .when(marked && !selection_overlap, |v| {
+                    v.cursor_pointer()
+                        .tooltip(|window, cx| {
+                            Tooltip::new("已加入闪卡 · 右键管理收藏复习").build(window, cx)
+                        })
+                        .on_mouse_down(
+                            MouseButton::Right,
+                            cx.listener(move |this, _, window, cx| {
                                 cx.stop_propagation();
-                                if this.subtitle_dragged() {
-                                    return;
-                                }
-                                this.handle(
-                                    Action::Word(
-                                        word.start,
-                                        word.end,
-                                        word.text.clone(),
-                                        event.modifiers().shift,
-                                    ),
-                                    window,
-                                    cx,
-                                );
-                            },
-                        ))
-                    })
-                    .when(skill_matched, |v| {
-                        v.underline()
-                            .text_decoration_2()
-                            .text_decoration_color(skill_accent)
-                    })
-                    .when(marked, |v| {
-                        v.underline()
-                            .cursor_pointer()
-                            .text_color(cx.theme().primary)
-                            .tooltip(|window, cx| {
-                                Tooltip::new("已加入闪卡 · 右键管理收藏复习").build(window, cx)
-                            })
-                            .on_mouse_down(
-                                MouseButton::Right,
-                                cx.listener(move |this, _, window, cx| {
-                                    cx.stop_propagation();
-                                    this.handle(Action::SavedClips(saved.clone()), window, cx);
-                                }),
-                            )
-                    }),
-            );
+                                this.handle(Action::SavedClips(saved.clone()), window, cx);
+                            }),
+                        )
+                });
+            line = line.child(if selection_overlap {
+                cell.context_menu(subtitle_text_ui::selection_context_menu(
+                    self.ui_lang,
+                    menu_saved,
+                    cx,
+                ))
+                .into_any_element()
+            } else {
+                cell.into_any_element()
+            });
         }
         line.into_any_element()
     }

@@ -40,6 +40,7 @@ pub(super) enum Action {
     AudioBlindSentence(i8),
     AudioBlindRow(String, Cue, Option<usize>),
     AudioClipMode,
+    AudioClipSelection,
     AudioReview,
     AudioReviewStep(i8),
     AudioReviewStop,
@@ -400,6 +401,7 @@ impl From<Action> for Command {
                 Routed::Audio(audio::Command::AudioBlindRow(v0, v1, v2))
             }
             Action::AudioClipMode => Routed::Audio(audio::Command::AudioClipMode),
+            Action::AudioClipSelection => Routed::Audio(audio::Command::AudioClipSelection),
             Action::AudioReview => Routed::Audio(audio::Command::AudioReview),
             Action::AudioReviewStep(v0) => Routed::Audio(audio::Command::AudioReviewStep(v0)),
             Action::AudioReviewStop => Routed::Audio(audio::Command::AudioReviewStop),

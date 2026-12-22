@@ -105,6 +105,75 @@ impl State {
     pub fn selection_from_press(&self, press: Option<Point<Pixels>>) -> bool {
         self.selection.has_selection() && press.is_some_and(|p| p == self.press)
     }
+    /// Whether a displayed word belongs to the active subtitle selection on
+    /// this surface, so its right-click menu can clip the selected original.
+    pub(super) fn selection_overlaps_word(
+        &self,
+        surface: Surface,
+        cue: usize,
+        word: usize,
+    ) -> bool {
+        if self.surface != surface || !self.selection.has_selection() {
+            return false;
+        }
+        let range = self.selection.range();
+        let document = self.doc(surface);
+        let Some(word) = document.cues.get(cue).and_then(|cue| cue.words.get(word)) else {
+            return false;
+        };
+        word.start < range.end && word.end > range.start
+    }
+    /// Snap the selected original-language words to an A–B range using the
+    /// same character-time interpolation as word seeking. Translation-only
+    /// selections have no clip range.
+    pub(super) fn selection_clip_range(&self, cues: &[Cue]) -> Option<(f64, f64)> {
+        if !matches!(self.surface, Surface::Audio | Surface::Focus)
+            || !self.selection.has_selection()
+        {
+            return None;
+        }
+        let document = self.doc(self.surface);
+        let range = self.selection.range();
+        let mut bounds: Option<(f64, f64)> = None;
+        for (index, cue_text) in document.cues.iter().enumerate() {
+            let Some(cue) = cues.get(index) else {
+                break;
+            };
+            let Some(original) = document.text.get(cue_text.original.clone()) else {
+                continue;
+            };
+            let total = original.chars().count();
+            let duration = cue.end - cue.start;
+            if total == 0 || !duration.is_finite() || duration <= 0. {
+                continue;
+            }
+            for word in &cue_text.words {
+                if word.end <= range.start || word.start >= range.end {
+                    continue;
+                }
+                let char_offset = |at: usize| {
+                    at.checked_sub(cue_text.original.start)
+                        .and_then(|offset| original.get(..offset))
+                        .map(|text| text.chars().count())
+                };
+                let (Some(local_start), Some(local_end)) =
+                    (char_offset(word.start), char_offset(word.end))
+                else {
+                    continue;
+                };
+                let start = cue.start + duration * local_start as f64 / total as f64;
+                let end = cue.start + duration * local_end as f64 / total as f64;
+                if end <= start {
+                    continue;
+                }
+                match &mut bounds {
+                    Some((_, last)) => *last = end,
+                    None => bounds = Some((start, end)),
+                }
+            }
+        }
+        bounds
+    }
     /// Audio selection across one or more cues, for creating a timeline annotation.
     /// Returns `(first_cue, last_cue, quoted_phrase, combined_cue_text)` using only
     /// original-language segments (interleaved translations are excluded).
@@ -635,5 +704,61 @@ impl AppView {
     }
     pub(super) fn has_subtitle_selection(&self) -> bool {
         self.subtitle_text.borrow().has_selection()
+    }
+}
+
+fn selection_menu_action(
+    view: WeakEntity<AppView>,
+    action: Action,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let handle = window.window_handle();
+    cx.defer(move |cx| {
+        let _ = handle.update(cx, move |_, window, cx| {
+            let _ = view.update(cx, |this, cx| this.handle(action, window, cx));
+        });
+    });
+}
+
+/// Right-click menu for words inside an active audio subtitle selection.
+/// Saved words keep their management action alongside clipping.
+pub(super) fn selection_context_menu(
+    ui: UiLang,
+    saved: Vec<clip_marks::Saved>,
+    cx: &Context<AppView>,
+) -> impl Fn(PopupMenu, &mut Window, &mut Context<PopupMenu>) -> PopupMenu + 'static {
+    let view = cx.entity().downgrade();
+    move |menu, _, _| {
+        let mut menu = menu;
+        let clip_view = view.clone();
+        menu = menu.item(
+            PopupMenuItem::new(ui.text("截取片段", "Seleccionar fragmento")).on_click(
+                move |_, window, cx| {
+                    selection_menu_action(
+                        clip_view.clone(),
+                        Action::AudioClipSelection,
+                        window,
+                        cx,
+                    );
+                },
+            ),
+        );
+        if !saved.is_empty() {
+            let saved_view = view.clone();
+            let saved = saved.clone();
+            menu = menu.item(
+                PopupMenuItem::new(ui.text("管理收藏复习", "Gestionar fragmento guardado"))
+                    .on_click(move |_, window, cx| {
+                        selection_menu_action(
+                            saved_view.clone(),
+                            Action::SavedClips(saved.clone()),
+                            window,
+                            cx,
+                        );
+                    }),
+            );
+        }
+        menu
     }
 }

@@ -93,7 +93,7 @@ use gpui_component::{
     button::*,
     dialog::DialogButtonProps,
     input::{Input, InputEvent, InputState, Textarea, TextareaState},
-    menu::{ContextMenuExt, DropdownMenu, PopupMenuItem},
+    menu::{ContextMenuExt, DropdownMenu, PopupMenu, PopupMenuItem},
     popover::Popover,
     progress::Progress,
     scroll::Scrollbar,

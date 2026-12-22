@@ -479,6 +479,69 @@ impl Probe {
                 self.cases.push(json!({"case":"audio clip saves the default active-sentence range without dragging A/B","passed":true}));
             }
             9 => {
+                if app.audio.clip_mode {
+                    app.handle(Action::AudioClipMode, window, cx);
+                }
+                ensure!(
+                    !app.audio.clip_mode && !app.has_subtitle_selection(),
+                    "preparing saved word right-click left clip mode or selection active: clip={} selected={}",
+                    app.audio.clip_mode,
+                    app.has_subtitle_selection()
+                );
+                ensure!(
+                    !app.audio_saved.is_empty(),
+                    "saved clip markers missing before right-click handling check"
+                );
+                let doc = Self::document(app);
+                let target = doc
+                    .text
+                    .find("epsilon")
+                    .context("missing saved word fixture")?;
+                if Self::point(app, Surface::Audio, target + 2).is_err() {
+                    ensure!(
+                        self.stage_started.elapsed() < Duration::from_secs(5),
+                        "saved word was not painted for right-click handling: {:?}",
+                        app.subtitle_text.borrow().probe_fragments(Surface::Audio)
+                    );
+                    Self::draw(window, cx);
+                    return Ok(false);
+                }
+                Self::draw(window, cx);
+            }
+            10 => {
+                let doc = Self::document(app);
+                let target = doc
+                    .text
+                    .find("epsilon")
+                    .context("missing saved word fixture")?;
+                let point = Self::point(app, Surface::Audio, target + 2)?;
+                self.observations.push(json!({
+                    "event": "right-click saved audio subtitle word without selection",
+                    "target": target,
+                    "click": [f32::from(point.x), f32::from(point.y)],
+                }));
+                native_probe_input::send(
+                    window,
+                    cx,
+                    vec![
+                        native_probe_input::MouseEvent::RightDown(point),
+                        native_probe_input::MouseEvent::RightUp(point),
+                    ],
+                )?;
+            }
+            11 => {
+                if !window.has_active_dialog(cx) {
+                    ensure!(
+                        self.stage_started.elapsed() < Duration::from_secs(3),
+                        "right-clicking a saved audio word without selection did not open the management dialog"
+                    );
+                    Self::draw(window, cx);
+                    return Ok(false);
+                }
+                window.close_dialog(cx);
+                self.cases.push(json!({"case":"audio saved-clip word right-click still opens management dialog","passed":true}));
+            }
+            12 => {
                 if app.assistant_open {
                     app.handle(Action::Assistant, window, cx);
                 }

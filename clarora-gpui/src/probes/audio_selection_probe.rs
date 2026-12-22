@@ -152,6 +152,37 @@ impl Flow {
             });
         });
     }
+    fn dispatch_keys(window: &Window, cx: &mut Context<AppView>, keys: Vec<&'static str>) {
+        let handle = window.window_handle();
+        cx.defer(move |cx| {
+            let _ = handle.update(cx, |_, window, cx| {
+                for key in keys {
+                    window.dispatch_keystroke(Keystroke::parse(key).unwrap(), cx);
+                }
+                window.draw(cx).clear(cx);
+            });
+        });
+    }
+    fn word_times(app: &AppView, cue: usize, first: &str, last: &str) -> Result<(f64, f64)> {
+        let words = clarora_gpui::subtitles::words(
+            app.audio
+                .cues
+                .get(cue)
+                .context("missing clip cue fixture")?,
+        );
+        let start = words
+            .iter()
+            .find(|word| word.text == first)
+            .with_context(|| format!("missing first clip word {first:?}"))?
+            .start;
+        let end = words
+            .iter()
+            .rev()
+            .find(|word| word.text == last)
+            .with_context(|| format!("missing last clip word {last:?}"))?
+            .end;
+        Ok((start, end))
+    }
     fn click_offer(
         app: &AppView,
         ai: bool,
@@ -795,6 +826,338 @@ impl Flow {
                 {
                     return Ok(false);
                 }
+            }
+            32 => {
+                app.handle(Action::Audio("selection-audio".into()), window, cx);
+            }
+            33 => {
+                if app.audio.current_id != "selection-audio"
+                    || app.loads.restore_pending
+                    || app.audio.cues.len() != 2
+                    || !app.audio.cues[0].text.starts_with("When is")
+                    || !app.media.session.is_audio(&app.audio.current_id)
+                {
+                    ensure!(
+                        self.started.elapsed() < Duration::from_secs(5),
+                        "selection audio did not load for right-click clip test: id={} cues={} pending={} status={}",
+                        app.audio.current_id,
+                        app.audio.cues.len(),
+                        app.loads.restore_pending,
+                        app.status
+                    );
+                    return Ok(false);
+                }
+                app.media.player.set("pause", "yes");
+                app.media.player.command(["seek", "1.9", "absolute+exact"]);
+                Self::draw(window, cx);
+            }
+            34 => {
+                if !app.media.snapshot.paused || (app.media.snapshot.position - 1.9).abs() > 0.15 {
+                    ensure!(
+                        self.started.elapsed() < Duration::from_secs(5),
+                        "selection audio did not settle paused before right-click clip: paused={} position={}",
+                        app.media.snapshot.paused,
+                        app.media.snapshot.position
+                    );
+                    return Ok(false);
+                }
+                let doc = Self::document(app);
+                let start = doc
+                    .text
+                    .find("is the train")
+                    .context("missing clip selection fixture")?;
+                let range = start..start + "is the train".len();
+                if Self::points(app, Surface::Audio, range.clone()).is_err() {
+                    ensure!(
+                        self.started.elapsed() < Duration::from_secs(5),
+                        "transcript clip selection was not painted: {:?}",
+                        app.subtitle_text.borrow().probe_fragments(Surface::Audio)
+                    );
+                    Self::draw(window, cx);
+                    return Ok(false);
+                }
+                self.position = app.media.snapshot.position;
+                self.drag(app, Surface::Audio, range, window, cx)?;
+                self.started = Instant::now();
+            }
+            35 => {
+                let selected = app.subtitle_text.borrow().selection_text();
+                if selected.is_empty() && self.started.elapsed() < Duration::from_secs(2) {
+                    Self::draw(window, cx);
+                    return Ok(false);
+                }
+                ensure!(
+                    selected == "is the train",
+                    "native transcript drag lost the clip selection: {selected:?}"
+                );
+                Self::draw(window, cx);
+                self.started = Instant::now();
+            }
+            36 => {
+                let doc = Self::document(app);
+                let start = doc
+                    .text
+                    .find("is the train")
+                    .context("missing clip selection fixture")?;
+                let offset = start + 3;
+                let visible = app.audio.scroll.viewport_bounds();
+                let click = app
+                    .subtitle_text
+                    .borrow()
+                    .probe_point(Surface::Audio, offset, visible)
+                    .context("selected subtitle word was not painted for right click")?;
+                observations.push(json!({
+                    "event": "audio transcript right-click on selected words",
+                    "selected": app.subtitle_text.borrow().selection_text(),
+                    "click": [f32::from(click.x), f32::from(click.y)],
+                    "clip_mode": app.audio.clip_mode,
+                }));
+                native_probe_input::send(
+                    window,
+                    cx,
+                    vec![
+                        native_probe_input::MouseEvent::RightDown(click),
+                        native_probe_input::MouseEvent::RightUp(click),
+                    ],
+                )?;
+                self.started = Instant::now();
+            }
+            37 => {
+                let menu_open = window
+                    .context_stack()
+                    .iter()
+                    .any(|context| context.contains("PopupMenu"));
+                if !menu_open && self.started.elapsed() < Duration::from_secs(2) {
+                    Self::draw(window, cx);
+                    return Ok(false);
+                }
+                ensure!(
+                    menu_open,
+                    "right-click on selected audio subtitles did not open the clip menu: {:?}",
+                    window.context_stack()
+                );
+                Self::dispatch_keys(window, cx, vec!["down", "enter"]);
+                self.started = Instant::now();
+            }
+            38 => {
+                if !app.audio.clip_mode && self.started.elapsed() < Duration::from_secs(2) {
+                    Self::draw(window, cx);
+                    return Ok(false);
+                }
+                ensure!(
+                    app.audio.clip_mode,
+                    "right-click clip menu did not enter clip mode: status={}",
+                    app.status
+                );
+                let (a, b) = Self::word_times(app, 0, "is", "train")?;
+                ensure!(
+                    app.media
+                        .session
+                        .loop_a
+                        .is_some_and(|v| (v - a).abs() < 0.001)
+                        && app
+                            .media
+                            .session
+                            .loop_b
+                            .is_some_and(|v| (v - b).abs() < 0.001),
+                    "right-click clip selected wrong A-B range: expected {a}..{b}, got {:?}..{:?}",
+                    app.media.session.loop_a,
+                    app.media.session.loop_b
+                );
+                ensure!(
+                    app.media.session.mode == PlaybackMode::Ab
+                        && app.audio.repeat_mode == PlaybackMode::Ab,
+                    "right-click clip did not activate A-B mode: session={:?} repeat={:?}",
+                    app.media.session.mode,
+                    app.audio.repeat_mode
+                );
+                ensure!(
+                    app.value(InputKey::Front, cx) == "is the train"
+                        && app.value(InputKey::Back, cx) == "火车🌱什么时候出发？",
+                    "right-click clip filled wrong clip text: front={:?} back={:?}",
+                    app.value(InputKey::Front, cx),
+                    app.value(InputKey::Back, cx)
+                );
+                ensure!(
+                    !app.has_subtitle_selection() && app.assistant.offer.is_none(),
+                    "right-click clip left the subtitle selection or selection bar active"
+                );
+                ensure!(
+                    app.status.contains("已按所选字幕设置 A–B"),
+                    "right-click clip did not report the selected range: {:?}",
+                    app.status
+                );
+                observations.push(json!({
+                    "event": "audio transcript right-click clip result",
+                    "a": app.media.session.loop_a,
+                    "b": app.media.session.loop_b,
+                    "front": app.value(InputKey::Front, cx),
+                    "back": app.value(InputKey::Back, cx),
+                    "paused": app.media.snapshot.paused,
+                    "clip_mode": app.audio.clip_mode,
+                }));
+                cases.push(json!({"case":"audio subtitle right-click selection sets clip A-B from the selected words","passed":true}));
+            }
+            39 => {
+                let (a, _) = Self::word_times(app, 0, "is", "train")?;
+                if (app.media.snapshot.position - a).abs() > 0.08 {
+                    ensure!(
+                        self.started.elapsed() < Duration::from_secs(3),
+                        "right-click clip did not seek to selected A: position={} expected={a}",
+                        app.media.snapshot.position
+                    );
+                    Self::draw(window, cx);
+                    return Ok(false);
+                }
+                ensure!(
+                    app.media.snapshot.paused && app.audio.clip_mode,
+                    "right-click clip changed pause or left clip mode: paused={} clip={}",
+                    app.media.snapshot.paused,
+                    app.audio.clip_mode
+                );
+                cases.push(json!({"case":"audio selection clip seeks to the selected start and preserves pause","passed":true}));
+            }
+            40 => {
+                if !app.audio.show_current {
+                    app.handle(Action::AudioCurrent, window, cx);
+                }
+                Self::draw(window, cx);
+            }
+            41 => {
+                let range = 0.."When is the".len();
+                if Self::points(app, Surface::Focus, range.clone()).is_err() {
+                    ensure!(
+                        self.started.elapsed() < Duration::from_secs(5),
+                        "current card clip selection was not painted: {:?}",
+                        app.subtitle_text.borrow().probe_fragments(Surface::Focus)
+                    );
+                    Self::draw(window, cx);
+                    return Ok(false);
+                }
+                self.drag(app, Surface::Focus, range, window, cx)?;
+                self.started = Instant::now();
+            }
+            42 => {
+                let selected = app.subtitle_text.borrow().selection_text();
+                if selected.is_empty() && self.started.elapsed() < Duration::from_secs(2) {
+                    Self::draw(window, cx);
+                    return Ok(false);
+                }
+                ensure!(
+                    selected == "When is the" && app.audio.clip_mode,
+                    "current card selection failed while clip mode stayed active: selected={selected:?} clip={}",
+                    app.audio.clip_mode
+                );
+                Self::draw(window, cx);
+                self.started = Instant::now();
+            }
+            43 => {
+                let doc = Self::document(app);
+                let offset = doc
+                    .text
+                    .find("the train")
+                    .context("missing current card clip word")?;
+                let visible = app.audio.current_scroll.bounds();
+                let click = app
+                    .subtitle_text
+                    .borrow()
+                    .probe_point(Surface::Focus, offset, visible)
+                    .context("selected current card word was not painted for right click")?;
+                observations.push(json!({
+                    "event": "audio current card right-click on selected words",
+                    "selected": app.subtitle_text.borrow().selection_text(),
+                    "click": [f32::from(click.x), f32::from(click.y)],
+                    "clip_mode": app.audio.clip_mode,
+                }));
+                native_probe_input::send(
+                    window,
+                    cx,
+                    vec![
+                        native_probe_input::MouseEvent::RightDown(click),
+                        native_probe_input::MouseEvent::RightUp(click),
+                    ],
+                )?;
+                self.started = Instant::now();
+            }
+            44 => {
+                let menu_open = window
+                    .context_stack()
+                    .iter()
+                    .any(|context| context.contains("PopupMenu"));
+                if !menu_open && self.started.elapsed() < Duration::from_secs(2) {
+                    Self::draw(window, cx);
+                    return Ok(false);
+                }
+                ensure!(
+                    menu_open,
+                    "right-click on selected current card words did not open the clip menu: {:?}",
+                    window.context_stack()
+                );
+                Self::dispatch_keys(window, cx, vec!["down", "enter"]);
+                self.started = Instant::now();
+            }
+            45 => {
+                let (a, b) = Self::word_times(app, 0, "When", "the")?;
+                if !app
+                    .media
+                    .session
+                    .loop_a
+                    .is_some_and(|v| (v - a).abs() < 0.001)
+                    && self.started.elapsed() < Duration::from_secs(2)
+                {
+                    Self::draw(window, cx);
+                    return Ok(false);
+                }
+                ensure!(
+                    app.audio.clip_mode
+                        && app
+                            .media
+                            .session
+                            .loop_a
+                            .is_some_and(|v| (v - a).abs() < 0.001)
+                        && app
+                            .media
+                            .session
+                            .loop_b
+                            .is_some_and(|v| (v - b).abs() < 0.001)
+                        && app.media.session.mode == PlaybackMode::Ab
+                        && app.audio.repeat_mode == PlaybackMode::Ab,
+                    "current card right-click clip updated wrong range or left clip mode: mode={:?} clip={} a={:?} b={:?} expected {a}..{b}",
+                    app.media.session.mode,
+                    app.audio.clip_mode,
+                    app.media.session.loop_a,
+                    app.media.session.loop_b
+                );
+                ensure!(
+                    app.value(InputKey::Front, cx) == "When is the"
+                        && app.value(InputKey::Back, cx) == "火车🌱什么时候出发？",
+                    "current card right-click clip filled wrong text: front={:?} back={:?}",
+                    app.value(InputKey::Front, cx),
+                    app.value(InputKey::Back, cx)
+                );
+                ensure!(
+                    !app.has_subtitle_selection() && app.assistant.offer.is_none(),
+                    "current card right-click clip left the selection active"
+                );
+                observations.push(json!({
+                    "event": "audio current card right-click clip result",
+                    "a": app.media.session.loop_a,
+                    "b": app.media.session.loop_b,
+                    "front": app.value(InputKey::Front, cx),
+                    "clip_mode": app.audio.clip_mode,
+                }));
+                cases.push(json!({"case":"audio current card right-click selection updates an active clip range","passed":true}));
+                app.handle(Action::AudioClipMode, window, cx);
+                ensure!(
+                    !app.audio.clip_mode
+                        && app.media.session.loop_a.is_none()
+                        && app.media.session.loop_b.is_none(),
+                    "bottom clip toggle did not clear the right-click clip range: clip={} a={:?} b={:?}",
+                    app.audio.clip_mode,
+                    app.media.session.loop_a,
+                    app.media.session.loop_b
+                );
+                cases.push(json!({"case":"audio bottom clip button still exits the right-click clip range","passed":true}));
                 return Ok(true);
             }
             _ => unreachable!(),
