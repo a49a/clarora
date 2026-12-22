@@ -60,6 +60,12 @@ objc2 = "0.6"
 objc2-app-kit = { version = "0.3", default-features = false, features = ["NSPasteboard"] }
 objc2-foundation = { version = "0.3", default-features = false, features = ["NSData", "NSURL", "NSString"] }
 
+[patch.crates-io]
+# gpui-base 1.0.0 confines table-cell drags to the anchor cell. Keep the
+# local selection patch in-tree so Markdown table rows can be selected and
+# copied across cells; see vendor/gpui-base/src/text_selection.rs.
+gpui-base = { path = "vendor/gpui-base" }
+
 [profile.dev]
 debug = 0
 incremental = false

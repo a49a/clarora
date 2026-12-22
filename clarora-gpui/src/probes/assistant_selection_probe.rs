@@ -56,6 +56,13 @@ const REPLY: &str =
 const REPLY_SECOND: &str =
     "A second selectable assistant response keeps the full-answer menu available.";
 const DOUBLE_CLICK_QUESTION: &str = "Double click 这里\nselect 全部 🌱";
+const TABLE_REPLY: &str = "| 英文搭配 | 中文释义 |\n| --- | --- |\n| **produce energy** | 产生能量 |\n| **produce electricity** | 发电；产生电力 |\n";
+const TABLE_COPY_PARTS: [&str; 4] = [
+    "produce energy",
+    "产生能量",
+    "produce electricity",
+    "发电；产生电力",
+];
 
 pub(crate) struct Probe {
     stage: u8,
@@ -111,7 +118,7 @@ impl Probe {
             "assistant reply text bounds too small: {bounds:?}"
         );
         let y = bounds.top() + px(10.);
-        let start = point(bounds.left() + px(8.), y);
+        let start = point(bounds.left() + px(15.), y);
         let end = point((bounds.left() + px(140.)).min(bounds.right() - px(8.)), y);
         Ok((start, end))
     }
@@ -1418,9 +1425,149 @@ impl Probe {
                 }));
                 self.restore_clipboard(cx);
                 TextSelection::clear(window, cx);
+                app.set(crate::InputKey::Question, "", window, cx);
+                app.chat.id = "assistant-table-copy-probe".into();
+                app.chat.history = vec![
+                    json!({"role":"user","content":"列出两个搭配"}),
+                    json!({"role":"assistant","content":TABLE_REPLY}),
+                ];
+                app.assistant.offer = None;
+                app.assistant.expanded_turn = None;
+                app.sync_assistant_history(cx);
+                cx.notify();
+                Self::draw(window, cx);
+                self.started = Instant::now();
+            }
+            58 => {
+                if self.started.elapsed() < Duration::from_millis(250) {
+                    Self::draw(window, cx);
+                    return Ok(false);
+                }
+                let bounds = app
+                    .assistant
+                    .history_view
+                    .as_ref()
+                    .context("assistant history view missing for table copy probe")?
+                    .read(cx)
+                    .answer_bounds();
+                let Some(bounds) = bounds.filter(|bounds| bounds.size.height > px(60.)) else {
+                    if self.started.elapsed() < Duration::from_secs(3) {
+                        Self::draw(window, cx);
+                        return Ok(false);
+                    }
+                    anyhow::bail!(
+                        "table answer bounds unavailable for cell selection: {:?}",
+                        bounds
+                    );
+                };
+                let start = point(
+                    bounds.left() + px(15.),
+                    bounds.top() + bounds.size.height * 0.50,
+                );
+                let end = point(
+                    bounds.right() - px(24.),
+                    bounds.top() + bounds.size.height * 0.85,
+                );
+                self.reply_end = end;
+                native_probe_input::send(
+                    window,
+                    cx,
+                    vec![native_probe_input::MouseEvent::Down(start)],
+                )?;
+                self.started = Instant::now();
+            }
+            59 => {
+                if self.started.elapsed() < Duration::from_millis(200) {
+                    return Ok(false);
+                }
+                Self::draw(window, cx);
+            }
+            60 => {
+                let end = self.reply_end;
+                native_probe_input::send(
+                    window,
+                    cx,
+                    vec![
+                        native_probe_input::MouseEvent::Drag(end),
+                        native_probe_input::MouseEvent::Up(end),
+                    ],
+                )?;
+                self.started = Instant::now();
+            }
+            61 => {
+                let selected = TextSelection::selected_text(window, cx).trim().to_string();
+                if selected.is_empty() && self.started.elapsed() < Duration::from_secs(2) {
+                    Self::draw(window, cx);
+                    return Ok(false);
+                }
+                ensure!(
+                    !selected.is_empty()
+                        && TABLE_COPY_PARTS.iter().all(|part| selected.contains(part)),
+                    "table drag did not select two rows across cells: selected={selected:?}"
+                );
+                ensure!(
+                    !selected.contains("英文搭配") && !selected.contains("中文释义"),
+                    "table drag unexpectedly included the header row: selected={selected:?}"
+                );
+                observations.push(json!({
+                    "assistant_table_selection": selected,
+                }));
+                self.context_menu_selected = selected;
+                let position = self.reply_end;
+                native_probe_input::send(
+                    window,
+                    cx,
+                    vec![
+                        native_probe_input::MouseEvent::RightDown(position),
+                        native_probe_input::MouseEvent::RightUp(position),
+                    ],
+                )?;
+                self.started = Instant::now();
+            }
+            62 => {
+                let menu_open = window
+                    .context_stack()
+                    .iter()
+                    .any(|context| context.contains("PopupMenu"));
+                if !menu_open && self.started.elapsed() < Duration::from_secs(2) {
+                    Self::draw(window, cx);
+                    return Ok(false);
+                }
+                ensure!(
+                    menu_open,
+                    "right-click after cross-cell table selection did not open copy menu: {:?}",
+                    window.context_stack()
+                );
+                self.clipboard_touched = true;
+                Self::dispatch_keys(window, cx, vec!["down", "enter"]);
+                self.started = Instant::now();
+            }
+            63 => {
+                let copied = cx
+                    .read_from_clipboard()
+                    .and_then(|item| item.text())
+                    .unwrap_or_default();
+                if copied.trim() != self.context_menu_selected
+                    && self.started.elapsed() < Duration::from_secs(2)
+                {
+                    Self::draw(window, cx);
+                    return Ok(false);
+                }
+                ensure!(
+                    copied.trim() == self.context_menu_selected
+                        && TABLE_COPY_PARTS.iter().all(|part| copied.contains(part)),
+                    "cross-cell table copy wrote wrong text: copied={copied:?}, expected={:?}",
+                    self.context_menu_selected
+                );
+                cases.push(json!({
+                    "case": "table drag selection copies two rows across cells",
+                    "passed": true,
+                    "characters": copied.trim().chars().count()
+                }));
+                self.restore_clipboard(cx);
+                TextSelection::clear(window, cx);
                 app.chat.history.clear();
                 app.assistant.offer = None;
-                app.set(crate::InputKey::Question, "", window, cx);
                 if app.assistant_open {
                     app.handle(Action::Assistant, window, cx);
                     app.assistant.settle_slide(false);

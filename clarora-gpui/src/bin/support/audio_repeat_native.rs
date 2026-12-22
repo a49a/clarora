@@ -83,8 +83,9 @@ pub fn run(root: &Path, results: &mut Vec<Value>) -> Result<()> {
         "right-click copies selected assistant reply text in conversation mode",
         "right-click copies the full assistant reply in conversation mode",
         "right-click copy menu keeps selected-text copy disabled without selection",
+        "table drag selection copies two rows across cells",
     ];
-    let minimum_cases = if assistant { 69 } else { 57 };
+    let minimum_cases = if assistant { 70 } else { 57 };
     ensure!(
         status.success()
             && report["passed"] == true
