@@ -1387,7 +1387,7 @@ impl AppView {
                         div()
                             .text_sm()
                             .font_weight(FontWeight::SEMIBOLD)
-                            .child(ui.text("选区提问模板", "Plantillas de pregunta")),
+                            .child(ui.text("提示词模板", "Plantillas de instrucciones")),
                     )
                     .child(
                         self.assistant_button(
@@ -1518,6 +1518,16 @@ impl AppView {
                                     .items_center()
                                     .gap_1()
                                     .flex_wrap()
+                                    .child(
+                                        self.assistant_button(
+                                            format!("assistant-template-use-{}", template.id),
+                                            ui.text("使用模板", "Usar plantilla"),
+                                            Action::AssistantTemplateApply(template.id.clone()),
+                                            cx,
+                                        )
+                                        .px_2()
+                                        .xsmall(),
+                                    )
                                     .child(
                                         self.assistant_button(
                                             format!("assistant-template-default-{}", template.id),

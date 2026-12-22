@@ -283,7 +283,7 @@ impl AppView {
         let templates_card = panel(cx).child(settings_row(
             cx,
             compact,
-            ui.text("选区提问模板", "Plantillas de pregunta"),
+            ui.text("提示词模板", "Plantillas de instrucciones"),
             &default_summary,
             self.button(
                 "settings-manage-templates",

@@ -285,8 +285,13 @@ impl Command {
                     app.settings.target_lang,
                 )
                 .ok_or_else(|| template_empty_error(ui))?;
+                if !app.assistant_open {
+                    app.open_assistant(window, cx);
+                }
                 app.assistant.auto_applied_template = None;
                 app.assistant.pending_auto_template = None;
+                app.assistant.templates_open = false;
+                app.assistant.template_form_error.clear();
                 app.set(crate::InputKey::Question, rendered.text, window, cx);
                 app.inputs
                     .textarea(crate::InputKey::Question)

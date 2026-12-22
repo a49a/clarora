@@ -3072,6 +3072,47 @@ impl Probe {
                         && !spanish_error.contains("模板不存在"),
                     "Spanish template error was not localized: {spanish_error:?}"
                 );
+                app.handle(Action::AssistantClearReferences, window, cx);
+                ensure!(
+                    app.assistant.references.is_empty(),
+                    "stored template selection fixture still has references"
+                );
+                app.handle(Action::AssistantTemplatesOpen, window, cx);
+                ensure!(
+                    app.assistant_open && app.assistant.templates_open,
+                    "templates drawer did not open before selecting a stored template"
+                );
+                app.set(crate::InputKey::Question, "旧草稿", window, cx);
+                app.handle(
+                    Action::AssistantTemplateApply(
+                        clarora_gpui::prompt_templates::BUILTIN_EXPLAIN_ID.into(),
+                    ),
+                    window,
+                    cx,
+                );
+                let expected_template = app.ui_lang.text(
+                    "请解释选中的文字，说明重点词语和用法。",
+                    "Explica el texto seleccionado, sus palabras clave y su uso.",
+                );
+                ensure!(
+                    app.value(crate::InputKey::Question, cx) == expected_template
+                        && !app.assistant.templates_open
+                        && app.assistant.references.is_empty()
+                        && app.assistant.auto_applied_template.is_none()
+                        && app.assistant.pending_auto_template.is_none()
+                        && !app.chat.running
+                        && !app.tasks.foreground.is_running(),
+                    "selecting a stored template without references did not fill the question or close the drawer: q={:?}, open={}, refs={}, running={}, foreground={}",
+                    app.value(crate::InputKey::Question, cx),
+                    app.assistant.templates_open,
+                    app.assistant.references.len(),
+                    app.chat.running,
+                    app.tasks.foreground.is_running()
+                );
+                self.note(
+                    "stored prompt template selected without references fills the question and closes the drawer",
+                    app,
+                )?;
                 self.note(
                     "template open-from-settings, capacity restore, delimiter and deferred invalidation guards work",
                     app,
