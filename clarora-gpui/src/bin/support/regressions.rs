@@ -11,6 +11,7 @@ use clarora_gpui::{
     data::{self, Card, Library},
     flashcard_play_mode::FlashcardPlayMode,
     language::TargetLang,
+    learning_skill_extract,
     learning_skills::{Skill, SkillBook},
     study_plan,
     subtitles::{self, Cue},
@@ -250,6 +251,81 @@ pub fn run(output: &Path, results: &mut Vec<Value>) -> Result<()> {
             non_boundary.is_empty(),
             "word boundary violated for learning skill match: {non_boundary:?}"
         );
+
+        let target = Skill {
+            id: saved.id.clone(),
+            title: "desk terms".into(),
+            summary: "图".repeat(84),
+            examples: vec!["Existing one.".into(), "Existing two.".into()],
+            patterns: vec!["desk".into(), "front desk".into()],
+            sources: vec![],
+            enabled: true,
+        };
+        let draft = Skill {
+            id: String::new(),
+            title: "desk terms".into(),
+            summary: "补充。再加一句更长的补充说明。".into(),
+            examples: vec!["New one.".into(), "New two.".into(), "New three.".into()],
+            patterns: vec!["desk".into(), "new desk".into(), "other desk".into()],
+            sources: vec!["new source".into()],
+            enabled: true,
+        };
+        let merged = learning_skill_extract::append(&target, &draft);
+        ensure!(
+            merged.summary.chars().count() <= learning_skill_extract::MAX_SUMMARY_CHARS
+                && merged.summary.contains("补充。")
+                && !merged.summary.contains("再加一句")
+                && merged.examples.len() == learning_skill_extract::MAX_EXAMPLES
+                && merged.examples[..2] == target.examples
+                && merged.examples[2] == "New one."
+                && merged.patterns.len() == learning_skill_extract::MAX_PATTERNS
+                && merged.patterns[..2] == target.patterns
+                && merged.patterns[2] == "new desk"
+                && learning_skill_extract::skill_content_chars(&merged)
+                    <= learning_skill_extract::MAX_SKILL_CHARS,
+            "append exceeded concise limits: summary={:?} examples={:?} patterns={:?}",
+            merged.summary,
+            merged.examples,
+            merged.patterns
+        );
+        cases.push(json!({
+            "case": "generated Skill append keeps summary, examples and patterns within concise caps",
+            "passed": true,
+            "summary_chars": merged.summary.chars().count(),
+            "examples": merged.examples.len(),
+            "patterns": merged.patterns.len(),
+        }));
+
+        // 4b. Editable Skill constraints persist, reject overlong text and reset.
+        {
+            let custom = "优先记录固定搭配与易混点。";
+            learning_skill_extract::save_constraints(&lib, custom)?;
+            let reopened = Library::open(lib.root.clone())?;
+            ensure!(
+                learning_skill_extract::load_constraints(&lib) == custom
+                    && learning_skill_extract::load_constraints(&reopened) == custom,
+                "custom Skill constraints did not persist across reopen"
+            );
+            ensure!(
+                learning_skill_extract::save_constraints(
+                    &lib,
+                    &"长".repeat(learning_skill_extract::MAX_CONSTRAINTS_CHARS + 1)
+                )
+                .is_err()
+                    && learning_skill_extract::load_constraints(&lib) == custom,
+                "overlong Skill constraints were accepted or replaced the saved text"
+            );
+            learning_skill_extract::save_constraints(&lib, "")?;
+            ensure!(
+                learning_skill_extract::load_constraints(&lib)
+                    == learning_skill_extract::DEFAULT_CONSTRAINTS,
+                "empty Skill constraints did not fall back to defaults"
+            );
+            cases.push(json!({
+                "case": "learning Skill generation constraints persist, reject overflow and reset",
+                "passed": true
+            }));
+        }
 
         let mut disabled = saved.clone();
         disabled.enabled = false;

@@ -9,6 +9,8 @@ pub(super) enum Command {
     ToggleSaveAiProfile(bool),
     SaveTranscription,
     SaveDailyLimit,
+    SaveSkillPromptConstraints,
+    ResetSkillPromptConstraints,
     TranslationLang(String),
     UiLanguage(String),
     SelectAiProfile(String),
@@ -395,6 +397,49 @@ impl Command {
                 }
                 tx.commit()?;
                 app.report_status(FeedbackKind::Info, format!("每日新卡上限已保存为 {limit}"));
+            }
+
+            Command::SaveSkillPromptConstraints => {
+                let text = app.value(crate::InputKey::SkillPromptConstraints, cx);
+                clarora_gpui::learning_skill_extract::save_constraints(&app.lib, &text)?;
+                let stored = clarora_gpui::learning_skill_extract::load_constraints(&app.lib);
+                app.set(crate::InputKey::SkillPromptConstraints, stored, window, cx);
+                let ui = app.ui_lang;
+                app.report_status(
+                    FeedbackKind::Info,
+                    if text.trim().is_empty() {
+                        ui.text(
+                            "已恢复默认 Skill 生成约束",
+                            "Restricciones de Skill restauradas",
+                        )
+                        .into()
+                    } else {
+                        ui.text("Skill 生成约束已保存", "Restricciones de Skill guardadas")
+                            .into()
+                    },
+                );
+            }
+
+            Command::ResetSkillPromptConstraints => {
+                app.lib.set_setting(
+                    clarora_gpui::learning_skill_extract::CONSTRAINTS_SETTING_KEY,
+                    "",
+                )?;
+                app.set(
+                    crate::InputKey::SkillPromptConstraints,
+                    clarora_gpui::learning_skill_extract::DEFAULT_CONSTRAINTS,
+                    window,
+                    cx,
+                );
+                let ui = app.ui_lang;
+                app.report_status(
+                    FeedbackKind::Info,
+                    ui.text(
+                        "已恢复默认 Skill 生成约束",
+                        "Restricciones de Skill restauradas",
+                    )
+                    .into(),
+                );
             }
 
             Command::ToggleSaveAiProfile(open) => {

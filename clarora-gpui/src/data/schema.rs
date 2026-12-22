@@ -273,6 +273,7 @@ pub(crate) const PREFERENCES: &[&str] = &[
     "pdf_current",
     "video_progress_v1",
     "assistant_prompt_templates_v1",
+    "learning_skill_constraints_v1",
 ];
 
 /// Portable-backup settings that stay device-local for revision sync: playback

@@ -616,8 +616,8 @@ impl AppView {
                                     .text_sm()
                                     .text_color(cx.theme().muted_foreground)
                                     .child(ui.text(
-                                        "整理可复用的规则、例句与匹配写法。",
-                                        "Organiza reglas, ejemplos y formas de coincidencia.",
+                                        "精简记录单词、短语和意群的用法，每个 Skill 只配 3 个简短例句。",
+                                        "Resume el uso de palabras, frases y bloques de sentido, con solo 3 ejemplos breves por Skill.",
                                     )),
                             ),
                     )
@@ -923,7 +923,7 @@ impl AppView {
                             .text_xs()
                             .font_semibold()
                             .text_color(cx.theme().muted_foreground)
-                            .child(ui.text("要点和易错点", "Puntos y errores")),
+                            .child(ui.text("用法", "Uso")),
                     )
                     .child(if skill.summary.is_empty() {
                         div()
@@ -990,11 +990,11 @@ impl AppView {
             .child(self.field(InputKey::SkillTitle, ui.text("标题", "Título")))
             .child(self.field(
                 InputKey::SkillBody,
-                ui.text("要点和易错点", "Puntos y errores"),
+                ui.text("用法", "Uso"),
             ))
             .child(self.field(
                 InputKey::SkillExamples,
-                ui.text("例句，每行一条", "Ejemplos, uno por línea"),
+                ui.text("例句（3 条，每行一条）", "Ejemplos (3, uno por línea)"),
             ))
             .child(self.field(
                 InputKey::SkillPatterns,

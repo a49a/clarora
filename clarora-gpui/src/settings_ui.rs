@@ -295,6 +295,59 @@ impl AppView {
             .small()
             .into_any_element(),
         ));
+        let constraints_card = panel(cx)
+            .child(settings_card_header(
+                cx,
+                ui.text("Skill 生成提示词约束", "Restricciones para generar Skills"),
+                ui.text(
+                    "修改提炼 Skill 时发给 AI 的精简与内容要求；JSON 字段及固定上限仍由程序校验。",
+                    "Ajusta las instrucciones de brevedad y contenido al extraer Skills; el formato JSON y los límites fijos siguen validándose.",
+                ),
+                None,
+            ))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .child(self.inputs.render(crate::InputKey::SkillPromptConstraints))
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(cx.theme().muted_foreground)
+                            .child(ui.text(
+                                "可自定义风格、重点和措辞；程序仍会压缩到固定上限（标题 32 / 用法 96 / 3 条例句 / 3 个写法 / 合计 300 字符）。最多 2000 字符。",
+                                "Puedes ajustar estilo, enfoque y redacción; la aplicación seguirá limitando la salida (título 32 / uso 96 / 3 ejemplos / 3 patrones / 300 caracteres en total). Máximo 2000 caracteres.",
+                            )),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .flex_wrap()
+                            .child(
+                                self.button(
+                                    "save-skill-prompt-constraints",
+                                    ui.text("保存约束", "Guardar restricciones"),
+                                    Action::SaveSkillPromptConstraints,
+                                    cx,
+                                )
+                                .primary()
+                                .small(),
+                            )
+                            .child(
+                                self.button(
+                                    "reset-skill-prompt-constraints",
+                                    ui.text("恢复默认", "Restaurar predeterminadas"),
+                                    Action::ResetSkillPromptConstraints,
+                                    cx,
+                                )
+                                .outline()
+                                .small(),
+                            ),
+                    ),
+            );
         let guide = div()
             .flex()
             .items_center()
@@ -333,6 +386,7 @@ impl AppView {
             .min_w_0()
             .child(self.chatgpt_settings(cx))
             .child(templates_card)
+            .child(constraints_card)
             .child(guide)
             .into_any_element()
     }

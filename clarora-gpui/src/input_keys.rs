@@ -68,12 +68,13 @@ pub(crate) enum InputKey {
     SkillBody,
     SkillExamples,
     SkillPatterns,
+    SkillPromptConstraints,
     TemplateName,
     TemplateBody,
 }
 
 impl InputKey {
-    const ALL: [Self; 59] = [
+    const ALL: [Self; 60] = [
         Self::Search,
         Self::LibrarySearch,
         Self::LibraryGroups,
@@ -131,6 +132,7 @@ impl InputKey {
         Self::SkillBody,
         Self::SkillExamples,
         Self::SkillPatterns,
+        Self::SkillPromptConstraints,
         Self::TemplateName,
         Self::TemplateBody,
     ];
@@ -372,8 +374,8 @@ impl InputKey {
             ),
             Self::SkillSearch => (
                 ui.text(
-                    "搜索标题、要点或匹配写法",
-                    "Buscar título, reglas o formas de coincidencia",
+                    "搜索标题、用法或匹配写法",
+                    "Buscar título, uso o formas de coincidencia",
                 ),
                 false,
                 false,
@@ -387,12 +389,18 @@ impl InputKey {
                 false,
             ),
             Self::SkillBody => (
-                ui.text("用法和易错点", "Uso y errores frecuentes"),
+                ui.text(
+                    "用法（1 句精简说明含义、结构或搭配）",
+                    "Uso (una frase breve: significado, estructura o combinación)",
+                ),
                 true,
                 false,
             ),
             Self::SkillExamples => (
-                ui.text("例句，每行一条", "Ejemplos, uno por línea"),
+                ui.text(
+                    "例句（3 条，每条简短，每行一条）",
+                    "Ejemplos (3, breves, uno por línea)",
+                ),
                 true,
                 false,
             ),
@@ -400,6 +408,14 @@ impl InputKey {
                 ui.text(
                     "匹配写法，每行一条（仅这些参与标记）",
                     "Formas de coincidencia, una por línea (solo estas se marcan)",
+                ),
+                true,
+                false,
+            ),
+            Self::SkillPromptConstraints => (
+                ui.text(
+                    "Skill 生成提示词约束（最多 2000 字符）",
+                    "Restricciones para generar Skills (máx. 2000 caracteres)",
                 ),
                 true,
                 false,
@@ -450,7 +466,12 @@ impl AppInputs {
                             input.rows(3).soft_wrap(true)
                         } else if key == InputKey::AudioNote {
                             input.rows(5)
-                        } else if matches!(key, InputKey::CardNote | InputKey::TemplateBody) {
+                        } else if matches!(
+                            key,
+                            InputKey::CardNote
+                                | InputKey::TemplateBody
+                                | InputKey::SkillPromptConstraints
+                        ) {
                             input.rows(4).soft_wrap(true)
                         } else {
                             input.rows(3)

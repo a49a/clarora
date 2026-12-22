@@ -21,10 +21,25 @@ struct SkillFixture {
     release: Arc<AtomicBool>,
     stop: Arc<AtomicBool>,
     error: Arc<Mutex<Option<String>>>,
+    request: Arc<Mutex<String>>,
     worker: Option<thread::JoinHandle<()>>,
 }
 impl SkillFixture {
     fn start() -> Result<Self> {
+        Self::start_with(json!([{
+            "title": "reference desk",
+            "summary": "图书馆或机构的问询台、服务台。",
+            "examples": [
+                "Ask at the reference desk.",
+                "The reference desk can help you find the book.",
+                "Please return this form to the reference desk.",
+            ],
+            "patterns": ["reference desk"],
+            "sources": [1]
+        }]))
+    }
+    fn start_with(draft: Value) -> Result<Self> {
+        let content = serde_json::to_string(&draft)?;
         let listener = TcpListener::bind("127.0.0.1:0")?;
         listener.set_nonblocking(true)?;
         let address = listener.local_addr()?.to_string();
@@ -33,8 +48,10 @@ impl SkillFixture {
         let release = Arc::new(AtomicBool::new(false));
         let stop = Arc::new(AtomicBool::new(false));
         let error = Arc::new(Mutex::new(None));
+        let request = Arc::new(Mutex::new(String::new()));
         let (seen, go, end) = (arrived.clone(), release.clone(), stop.clone());
         let error_out = error.clone();
+        let request_out = request.clone();
         let worker = thread::spawn(move || {
             let result = (|| -> Result<()> {
                 while !end.load(Ordering::SeqCst) {
@@ -78,6 +95,8 @@ impl SkillFixture {
                         ensure!(n > 0, "skill fixture body closed");
                         input.extend_from_slice(&block[..n]);
                     }
+                    *request_out.lock().unwrap() =
+                        String::from_utf8_lossy(&input[split..]).into_owned();
                     seen.store(true, Ordering::SeqCst);
                     while !go.load(Ordering::SeqCst) && !end.load(Ordering::SeqCst) {
                         thread::sleep(Duration::from_millis(5));
@@ -85,16 +104,9 @@ impl SkillFixture {
                     if end.load(Ordering::SeqCst) {
                         break;
                     }
-                    let draft = json!([{
-                        "title": "reference desk",
-                        "summary": "图书馆或机构的问询台、服务台。",
-                        "examples": ["Ask at the reference desk."],
-                        "patterns": ["reference desk"],
-                        "sources": [1]
-                    }]);
                     let body = json!({
                         "choices": [{
-                            "message": {"content": serde_json::to_string(&draft)?},
+                            "message": {"content": content.clone()},
                             "finish_reason": "stop"
                         }]
                     })
@@ -121,11 +133,18 @@ impl SkillFixture {
             release,
             stop,
             error,
+            request,
             worker: Some(worker),
         })
     }
     fn arrived(&self) -> bool {
         self.arrived.load(Ordering::SeqCst)
+    }
+    fn request_contains(&self, needle: &str) -> bool {
+        self.request
+            .lock()
+            .map(|body| body.contains(needle))
+            .unwrap_or(false)
     }
     fn release(&self) {
         self.release.store(true, Ordering::SeqCst);
@@ -924,12 +943,12 @@ impl Probe {
                 ensure!(
                     !app.learning_skill_generation.is_open()
                         && app.tasks.skill_notice.is_none()
-                        && app
-                            .learning_skills
-                            .book
-                            .skills()
-                            .iter()
-                            .any(|skill| skill.title == "reference desk"),
+                        && app.learning_skills.book.skills().iter().any(|skill| {
+                            skill.title == "reference desk"
+                                && skill.summary == "图书馆或机构的问询台、服务台。"
+                                && skill.examples.len() == 3
+                                && skill.patterns == ["reference desk"]
+                        }),
                     "background Skill drafts could not be confirmed and saved: notice={:?}, open={}, status={:?}",
                     app.tasks.skill_notice.as_ref().map(|n| n.detail.clone()),
                     app.learning_skill_generation.is_open(),
@@ -1260,6 +1279,188 @@ impl Probe {
                 );
                 self.record(
                     "DismissBackground clears hidden cancelled Skill sources and notice",
+                    app,
+                )?;
+            }
+            19 => {
+                if let Some(mut fixture) = self.skill_fixture.take() {
+                    fixture.stop();
+                }
+                let custom_constraints = "CUSTOM-SKILL-CONSTRAINT-MARKER：优先记录常用固定搭配。";
+                ensure!(
+                    app.value(crate::InputKey::SkillPromptConstraints, cx)
+                        == clarora_gpui::learning_skill_extract::DEFAULT_CONSTRAINTS,
+                    "Skill constraints input did not initialize with defaults: {:?}",
+                    app.value(crate::InputKey::SkillPromptConstraints, cx)
+                );
+                app.set(
+                    crate::InputKey::SkillPromptConstraints,
+                    custom_constraints.to_string(),
+                    window,
+                    cx,
+                );
+                app.handle(Action::SaveSkillPromptConstraints, window, cx);
+                ensure!(
+                    app.value(crate::InputKey::SkillPromptConstraints, cx) == custom_constraints
+                        && clarora_gpui::learning_skill_extract::load_constraints(&app.lib)
+                            == custom_constraints
+                        && clarora_gpui::learning_skill_extract::load_constraints(&Library::open(
+                            app.lib.root.clone()
+                        )?) == custom_constraints,
+                    "custom Skill constraints were not saved or did not persist: input={:?} stored={:?}",
+                    app.value(crate::InputKey::SkillPromptConstraints, cx),
+                    clarora_gpui::learning_skill_extract::load_constraints(&app.lib)
+                );
+                let long_summary =
+                    "reference desk 是图书馆或机构里供读者咨询、查找资料和办理借还手续的服务台，通常有工作人员值守。"
+                        .repeat(3);
+                let verbose = json!([{
+                    "title": "reference desk",
+                    "summary": long_summary,
+                    "examples": [
+                        "This overly long example sentence is intentionally skipped by the concise limit check.",
+                        "The reference desk can help you find books and answer questions.",
+                        "Please return this library form to the reference desk today.",
+                        "The reference desk staff can help you locate the right book.",
+                        "Extra example four should be trimmed.",
+                        "Extra example five should be trimmed.",
+                    ],
+                    "patterns": [
+                        "reference desk",
+                        "at the reference desk",
+                        "the reference desk",
+                        "contact the reference desk",
+                        "service desk",
+                    ],
+                    "sources": [1]
+                }]);
+                let fixture = SkillFixture::start_with(verbose)?;
+                let host = fixture.host.clone();
+                self.skill_fixture = Some(fixture);
+                app.lib.set_setting(
+                    "ai_config",
+                    &json!({
+                        "engine": "compatible",
+                        "base_url": host,
+                        "model": "skill-fixture"
+                    })
+                    .to_string(),
+                )?;
+                app.chat.history = vec![
+                    json!({"role": "user", "content": "reference desk 是什么？"}),
+                    json!({"role": "assistant", "content": "reference desk 指图书馆或机构的问询台、服务台。"}),
+                ];
+                app.learning_skill_generation_start_chat(1, cx)?;
+                ensure!(
+                    app.tasks.learning_skill.is_running()
+                        && !app.tasks.foreground.is_running()
+                        && !app.learning_skill_generation.is_open()
+                        && app
+                            .tasks
+                            .skill_notice
+                            .as_ref()
+                            .is_some_and(|n| n.state == TaskState::Running),
+                    "verbose Skill fixture did not start a hidden background extraction"
+                );
+            }
+            20 => {
+                let Some(fixture) = self.skill_fixture.as_ref() else {
+                    anyhow::bail!("verbose skill fixture missing");
+                };
+                if !fixture.arrived() {
+                    return Ok(false);
+                }
+                fixture.release();
+            }
+            21 => {
+                app.poll_tasks(window, cx);
+                if app.tasks.learning_skill.is_running() {
+                    return Ok(false);
+                }
+                ensure!(
+                    !app.learning_skill_generation.is_open()
+                        && app.learning_skill_generation.has_pending_drafts()
+                        && app
+                            .tasks
+                            .skill_notice
+                            .as_ref()
+                            .is_some_and(|n| n.state == TaskState::Succeeded && !n.active()),
+                    "verbose Skill extraction did not finish with drafts: status={:?}, notice={:?}",
+                    app.status,
+                    app.tasks.skill_notice.as_ref().map(|n| n.detail.clone())
+                );
+                app.handle(
+                    Action::Skill(crate::domains::skills::Command::OpenDraftPreview),
+                    window,
+                    cx,
+                );
+                ensure!(
+                    app.learning_skill_generation.is_open()
+                        && app.learning_skill_generation.has_pending_drafts(),
+                    "opening verbose Skill drafts did not show preview: status={:?}",
+                    app.status
+                );
+                app.handle(
+                    Action::Skill(crate::domains::skills::Command::ConfirmAllGeneration),
+                    window,
+                    cx,
+                );
+                let skill = app
+                    .learning_skills
+                    .book
+                    .skills()
+                    .iter()
+                    .find(|skill| skill.title == "reference desk")
+                    .context("compact generated Skill was not saved")?;
+                let limits = (
+                    clarora_gpui::learning_skill_extract::MAX_SUMMARY_CHARS,
+                    clarora_gpui::learning_skill_extract::MAX_EXAMPLES,
+                    clarora_gpui::learning_skill_extract::MAX_PATTERNS,
+                    clarora_gpui::learning_skill_extract::MAX_SKILL_CHARS,
+                );
+                let compact_chars =
+                    clarora_gpui::learning_skill_extract::skill_content_chars(skill);
+                ensure!(
+                    skill.summary.chars().count() <= limits.0
+                        && skill.examples.len() == limits.1
+                        && skill.examples.iter().all(|example| {
+                            example.chars().count()
+                                <= clarora_gpui::learning_skill_extract::MAX_EXAMPLE_CHARS
+                        })
+                        && skill.patterns.len() <= limits.2
+                        && skill.patterns.iter().all(|pattern| {
+                            pattern.chars().count()
+                                <= clarora_gpui::learning_skill_extract::MAX_PATTERN_CHARS
+                        })
+                        && compact_chars <= limits.3,
+                    "verbose Skill was not compacted within limits {:?}: summary_chars={}, examples={:?}, patterns={:?}, content_chars={compact_chars}",
+                    limits,
+                    skill.summary.chars().count(),
+                    skill.examples,
+                    skill.patterns,
+                );
+                self.record(
+                    "verbose Skill extraction compacts summary, examples and patterns within concise limits",
+                    app,
+                )?;
+                ensure!(
+                    self.skill_fixture.as_ref().is_some_and(
+                        |fixture| fixture.request_contains("CUSTOM-SKILL-CONSTRAINT-MARKER")
+                    ),
+                    "custom Skill constraints did not reach the model request"
+                );
+                app.handle(Action::ResetSkillPromptConstraints, window, cx);
+                ensure!(
+                    clarora_gpui::learning_skill_extract::load_constraints(&app.lib)
+                        == clarora_gpui::learning_skill_extract::DEFAULT_CONSTRAINTS
+                        && app.value(crate::InputKey::SkillPromptConstraints, cx)
+                            == clarora_gpui::learning_skill_extract::DEFAULT_CONSTRAINTS,
+                    "reset did not restore default Skill constraints: input={:?} stored={:?}",
+                    app.value(crate::InputKey::SkillPromptConstraints, cx),
+                    clarora_gpui::learning_skill_extract::load_constraints(&app.lib)
+                );
+                self.record(
+                    "custom Skill generation constraints persist, reach the model request and reset to defaults",
                     app,
                 )?;
                 if let Some(mut fixture) = self.skill_fixture.take() {

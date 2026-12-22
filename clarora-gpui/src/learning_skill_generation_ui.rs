@@ -1409,8 +1409,8 @@ impl AppView {
             Ok(drafts) if drafts.is_empty() => {
                 let message = ui
                     .text(
-                        "没有找到可复用的学习要点，可以换材料重试。",
-                        "No se encontraron puntos de aprendizaje reutilizables. Prueba con otros materiales.",
+                        "没有找到可提炼的用法和例句，可以换材料重试。",
+                        "No se encontraron usos y ejemplos que extraer. Prueba con otros materiales.",
                     )
                     .to_string();
                 self.learning_skill_generation.visible = was_visible;
@@ -2042,12 +2042,9 @@ impl AppView {
                 };
                 body = body
                     .child(field(ui.text("标题", "Título"), draft.title.clone()))
+                    .child(field(ui.text("用法", "Uso"), draft.summary.clone()))
                     .child(field(
-                        ui.text("要点和易错点", "Puntos y errores"),
-                        draft.summary.clone(),
-                    ))
-                    .child(field(
-                        ui.text("例句", "Ejemplos"),
+                        ui.text("例句（3 条）", "Ejemplos (3)"),
                         list_text(&draft.examples),
                     ))
                     .child(field(
@@ -2119,8 +2116,8 @@ impl AppView {
                                 .text_color(muted)
                                 .child(if target_id.is_some() {
                                     ui.text(
-                                        "确认后会把新的要点、例句、写法和来源追加到所选 Skill，保留原有内容。",
-                                        "Al confirmar se añadirán los nuevos puntos, ejemplos, formas y fuentes a la Skill elegida, conservando lo existente.",
+                                        "确认后会把新的用法、例句、写法和来源追加到所选 Skill，保留原有内容。",
+                                        "Al confirmar se añadirá el nuevo uso, los ejemplos, las formas de coincidencia y las fuentes a la Skill elegida, conservando lo existente.",
                                     )
                                 } else {
                                     ui.text(

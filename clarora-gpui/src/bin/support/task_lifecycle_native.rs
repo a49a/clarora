@@ -47,6 +47,8 @@ pub fn run(root: &Path, results: &mut Vec<Value>) -> Result<()> {
         "DismissBackground clears hidden completed Skill drafts and notice",
         "CancelBackground preserves sources and foreground work with source retrieval notice",
         "DismissBackground clears hidden cancelled Skill sources and notice",
+        "verbose Skill extraction compacts summary, examples and patterns within concise limits",
+        "custom Skill generation constraints persist, reach the model request and reset to defaults",
     ];
     ensure!(
         status.success()

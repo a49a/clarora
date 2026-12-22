@@ -288,6 +288,8 @@ pub(super) enum Action {
     ToggleSaveAiProfile(bool),
     SaveTranscription,
     SaveDailyLimit,
+    SaveSkillPromptConstraints,
+    ResetSkillPromptConstraints,
     TranslationLang(String),
     UiLanguage(String),
     SelectAiProfile(String),
@@ -725,6 +727,12 @@ impl From<Action> for Command {
             Action::SaveAi => Routed::Settings(settings::Command::SaveAi),
             Action::SaveTranscription => Routed::Settings(settings::Command::SaveTranscription),
             Action::SaveDailyLimit => Routed::Settings(settings::Command::SaveDailyLimit),
+            Action::SaveSkillPromptConstraints => {
+                Routed::Settings(settings::Command::SaveSkillPromptConstraints)
+            }
+            Action::ResetSkillPromptConstraints => {
+                Routed::Settings(settings::Command::ResetSkillPromptConstraints)
+            }
             Action::TranslationLang(v0) => Routed::Settings(settings::Command::TranslationLang(v0)),
             Action::UiLanguage(v0) => Routed::Settings(settings::Command::UiLanguage(v0)),
             Action::SaveAiProfile => Routed::Settings(settings::Command::SaveAiProfile),

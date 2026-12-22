@@ -946,6 +946,13 @@ impl AppView {
             this.assistant.settle_slide(true);
             this.sync_chat(window, cx);
         }
+        let skill_constraints = clarora_gpui::learning_skill_extract::load_constraints(&this.lib);
+        this.set(
+            InputKey::SkillPromptConstraints,
+            skill_constraints,
+            window,
+            cx,
+        );
         let ai_result = ai::load_config(&this.lib);
         match ai_result {
             Ok(c) => this.apply_ai_config(&c, window, cx),
