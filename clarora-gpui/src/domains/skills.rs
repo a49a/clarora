@@ -15,6 +15,9 @@ pub(crate) enum Command {
     DeleteConfirm,
     OpenMarkdown,
     Open(String),
+    Filter(String),
+    SelectAnnotation(String),
+    SelectNote(String),
     StartMaterials,
     StartChat(usize),
     SourceKindFilter(Option<String>),
@@ -59,6 +62,9 @@ impl Command {
                 navigate(app, "skills".into(), true, window, cx)?;
                 app.learning_skill_select(&id, window, cx);
             }
+            Command::Filter(tag) => app.knowledge_set_filter(&tag, window, cx),
+            Command::SelectAnnotation(id) => app.knowledge_select_annotation(&id, cx),
+            Command::SelectNote(id) => app.knowledge_select_note(&id, cx),
             Command::StartMaterials => app.learning_skill_generation_start_materials(cx),
             Command::StartChat(index) => app.learning_skill_generation_start_chat(index, cx)?,
             Command::SourceKindFilter(tag) => {

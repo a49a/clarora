@@ -36,6 +36,7 @@ mod floating_ui;
 mod focus_mode_ui;
 mod focus_ui;
 mod input_keys;
+mod knowledge_ui;
 mod learning_skill_generation_ui;
 mod learning_skill_ui;
 mod library_ui;
@@ -178,7 +179,7 @@ const PAGES: &[(&str, &str, &str)] = &[
     ("settings", "设置", "AI 与存储"),
     ("sentences", "句型搜索", "搜遍音视频，逐句对照听"),
     ("plan", "学习路线", "每日一站，按真实资料推进"),
-    ("skills", "学习 Skill", "可复用的规则与例句"),
+    ("skills", "知识库", "Skill、批注与笔记"),
 ];
 /// Display order only; Cmd/Ctrl+number keeps the PAGES order above.
 const NAV_ORDER: &[&str] = &[
@@ -302,6 +303,7 @@ struct AppView {
     ocr: app_state::OcrState,
     study_plan: app_state::StudyPlanState,
     learning_skills: learning_skill_ui::State,
+    knowledge: knowledge_ui::State,
     learning_skill_generation: learning_skill_generation_ui::State,
     dark: bool,
     focus: FocusHandle,
@@ -383,6 +385,7 @@ impl AppView {
                 ),
             };
         let learning_skills = learning_skill_ui::State::new(&lib);
+        let knowledge = knowledge_ui::State::new(&lib);
         let video_progress = video_progress::Progress::load(&lib);
         let card_filter = lib
             .setting("flashcard_filter")
@@ -511,6 +514,7 @@ impl AppView {
             ocr: app_state::OcrState::default(),
             study_plan: app_state::StudyPlanState::default(),
             learning_skills,
+            knowledge,
             learning_skill_generation: learning_skill_generation_ui::State::new(),
             dark: cx.theme().is_dark(),
             focus: cx.focus_handle(),
@@ -526,6 +530,7 @@ impl AppView {
         };
         this.assistant.templates = assistant_templates;
         this.assistant.compare = clarora_gpui::assistant::load_compare_preference(&this.lib);
+        this.reload_learning_skills();
         if assistant_templates_warning {
             this.report_status(
                 FeedbackKind::Info,

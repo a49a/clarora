@@ -120,11 +120,8 @@ impl UiLang {
                 ("Ruta de estudio", "Una estación al día con tus materiales"),
             ),
             "skills" => self.pair(
-                ("学习 Skill", "规则、例句与匹配写法"),
-                (
-                    "Skills de estudio",
-                    "Reglas, ejemplos y formas de coincidencia",
-                ),
+                ("知识库", "Skill、批注与笔记"),
+                ("Base de conocimiento", "Skills, anotaciones y notas"),
             ),
             "stats" => self.pair(
                 ("学习统计", "记录每一点进步"),

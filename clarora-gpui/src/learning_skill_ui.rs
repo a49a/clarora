@@ -90,10 +90,62 @@ impl State {
 impl AppView {
     pub(super) fn reload_learning_skills(&mut self) {
         self.learning_skills.reload(&self.lib);
+        self.knowledge.reload(&self.lib);
+        let stale_skill_selection = matches!(
+            &self.knowledge.selected,
+            Some(knowledge_ui::Selection::Skill(id))
+                if !self
+                    .learning_skills
+                    .book
+                    .skills()
+                    .iter()
+                    .any(|skill| skill.id == *id)
+        );
+        if stale_skill_selection
+            || (self.learning_skills.selected.is_none()
+                && matches!(
+                    self.knowledge.selected,
+                    Some(knowledge_ui::Selection::Skill(_))
+                ))
+        {
+            self.knowledge.selected = None;
+        }
+        if !self.learning_skills.editing && self.knowledge.selected.is_none() {
+            let wants_skill = matches!(
+                self.knowledge.filter,
+                knowledge_ui::Filter::All | knowledge_ui::Filter::Skill
+            );
+            if wants_skill && let Some(id) = self.learning_skills.selected.clone() {
+                self.knowledge.selected = Some(knowledge_ui::Selection::Skill(id));
+            }
+            if self.knowledge.selected.is_none() {
+                match self.knowledge.filter {
+                    knowledge_ui::Filter::All | knowledge_ui::Filter::Annotation => {
+                        if let Some(entry) = self.knowledge.annotations.first() {
+                            self.knowledge.selected =
+                                Some(knowledge_ui::Selection::Annotation(entry.id.clone()));
+                        } else if self.knowledge.filter == knowledge_ui::Filter::All
+                            && let Some(entry) = self.knowledge.notes.first()
+                        {
+                            self.knowledge.selected =
+                                Some(knowledge_ui::Selection::Note(entry.id.clone()));
+                        }
+                    }
+                    knowledge_ui::Filter::Note => {
+                        if let Some(entry) = self.knowledge.notes.first() {
+                            self.knowledge.selected =
+                                Some(knowledge_ui::Selection::Note(entry.id.clone()));
+                        }
+                    }
+                    knowledge_ui::Filter::Skill => {}
+                }
+            }
+        }
     }
 
     pub(super) fn learning_skill_new(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.learning_skills.selected = None;
+        self.knowledge.selected = None;
         self.learning_skills.draft_id.clear();
         self.learning_skills.draft_sources = None;
         self.learning_skills.editing = true;
@@ -117,6 +169,13 @@ impl AppView {
         self.learning_skills.draft_sources = None;
         self.learning_skills.confirm_delete = false;
         self.learning_skills.notice.clear();
+        if matches!(
+            self.knowledge.filter,
+            knowledge_ui::Filter::Annotation | knowledge_ui::Filter::Note
+        ) {
+            self.knowledge.filter = knowledge_ui::Filter::Skill;
+        }
+        self.knowledge.selected = Some(knowledge_ui::Selection::Skill(id.to_string()));
         if let Some(skill) = self
             .learning_skills
             .book
@@ -149,6 +208,9 @@ impl AppView {
         self.learning_skills.editing = true;
         self.learning_skills.confirm_delete = false;
         self.learning_skills.notice.clear();
+        self.knowledge.selected = Some(knowledge_ui::Selection::Skill(
+            self.learning_skills.selected.clone().unwrap(),
+        ));
         self.load_learning_skill_fields(&skill, window, cx);
         cx.notify();
     }
@@ -234,12 +296,19 @@ impl AppView {
             Some(skill.id.clone())
         };
         self.learning_skills.set_book(saved);
-        self.learning_skills.selected = selected;
+        self.learning_skills.selected = selected.clone();
         self.learning_skills.draft_id.clear();
         self.learning_skills.draft_sources = None;
         self.learning_skills.editing = false;
         self.learning_skills.confirm_delete = false;
         self.learning_skills.notice = self.ui_lang.text("已保存", "Guardado").into();
+        if matches!(
+            self.knowledge.filter,
+            knowledge_ui::Filter::Annotation | knowledge_ui::Filter::Note
+        ) {
+            self.knowledge.filter = knowledge_ui::Filter::Skill;
+        }
+        self.knowledge.selected = selected.map(knowledge_ui::Selection::Skill);
         if let Some(id) = self.learning_skills.selected.clone()
             && let Some(saved) = self
                 .learning_skills
@@ -306,6 +375,8 @@ impl AppView {
         self.learning_skills.editing = false;
         self.learning_skills.confirm_delete = false;
         self.learning_skills.notice = self.ui_lang.text("已删除", "Eliminado").into();
+        self.knowledge.selected = None;
+        self.knowledge_ensure_selection_after_skill_change(cx);
         cx.notify();
         Ok(())
     }
@@ -597,253 +668,7 @@ impl AppView {
         )
     }
 
-    pub(super) fn learning_skill_page(
-        &mut self,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let ui = self.ui_lang;
-        let query = self.value(InputKey::SkillSearch, cx).to_lowercase();
-        let selected_id = self.learning_skills.selected.clone();
-        let editing = self.learning_skills.editing;
-        let confirm_delete = self.learning_skills.confirm_delete;
-        let error = self.learning_skills.error.clone();
-        let notice = self.learning_skills.notice.clone();
-        let skills = self
-            .learning_skills
-            .book
-            .skills()
-            .iter()
-            .filter(|skill| {
-                query.is_empty()
-                    || skill.title.to_lowercase().contains(&query)
-                    || skill.summary.to_lowercase().contains(&query)
-                    || skill
-                        .patterns
-                        .iter()
-                        .any(|pattern| pattern.to_lowercase().contains(&query))
-            })
-            .cloned()
-            .collect::<Vec<_>>();
-
-        let header = panel(cx)
-            .gap_3()
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap_3()
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap_1()
-                            .child(
-                                div()
-                                    .text_2xl()
-                                    .font_semibold()
-                                    .child(ui.text("学习 Skill", "Skills de estudio")),
-                            )
-                            .child(
-                                div()
-                                    .text_sm()
-                                    .text_color(cx.theme().muted_foreground)
-                                    .child(ui.text(
-                                        "精简记录单词、短语和意群的用法，每个 Skill 只配 3 个简短例句。",
-                                        "Resume el uso de palabras, frases y bloques de sentido, con solo 3 ejemplos breves por Skill.",
-                                    )),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap_2()
-                            .child(
-                                self.button(
-                                    "skill-extract",
-                                    ui.text("从资料提炼", "Extraer de materiales"),
-                                    Action::Skill(crate::domains::skills::Command::StartMaterials),
-                                    cx,
-                                )
-                                .primary(),
-                            )
-                            .child(self.button(
-                                "skill-new",
-                                ui.text("新建", "Nueva"),
-                                Action::Skill(crate::domains::skills::Command::New),
-                                cx,
-                            ))
-                            .child(self.button(
-                                "skill-open-markdown",
-                                ui.text("打开 Markdown", "Abrir Markdown"),
-                                Action::Skill(crate::domains::skills::Command::OpenMarkdown),
-                                cx,
-                            )),
-                    ),
-            )
-            .child(
-                div()
-                    .w_full()
-                    .max_w(px(520.))
-                    .child(Input::new(&self.inputs[InputKey::SkillSearch])),
-            );
-
-        let mut list = div().flex().flex_col().gap_1().w_full();
-        if skills.is_empty() {
-            list = list.child(
-                div()
-                    .p_4()
-                    .text_sm()
-                    .text_color(cx.theme().muted_foreground)
-                    .child(if query.is_empty() {
-                        ui.text(
-                            "还没有 Skill。点击「新建」开始。",
-                            "Aún no hay Skills. Pulsa «Nueva».",
-                        )
-                    } else {
-                        ui.text("没有匹配的 Skill。", "No hay Skills que coincidan.")
-                    }),
-            );
-        }
-        for skill in &skills {
-            let id = skill.id.clone();
-            let selected = selected_id.as_deref() == Some(skill.id.as_str());
-            list = list.child(
-                div()
-                    .id(SharedString::from(format!("skill-row-{id}")))
-                    .flex()
-                    .flex_col()
-                    .gap_1()
-                    .px_3()
-                    .py_2()
-                    .rounded_md()
-                    .cursor_pointer()
-                    .when(selected, |row| row.bg(cx.theme().muted))
-                    .hover(|row| row.bg(cx.theme().accent))
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .gap_2()
-                            .child(div().min_w_0().truncate().text_sm().font_semibold().child(
-                                if skill.title.is_empty() {
-                                    ui.text("未命名", "Sin título").to_string()
-                                } else {
-                                    skill.title.clone()
-                                },
-                            ))
-                            .when(!skill.enabled, |row| {
-                                row.child(
-                                    div()
-                                        .flex_none()
-                                        .text_xs()
-                                        .text_color(cx.theme().muted_foreground)
-                                        .child(ui.text("已暂停", "Pausada")),
-                                )
-                            }),
-                    )
-                    .when(!skill.patterns.is_empty(), |row| {
-                        row.child(
-                            div()
-                                .truncate()
-                                .text_xs()
-                                .text_color(cx.theme().muted_foreground)
-                                .child(skill.patterns.join(" · ")),
-                        )
-                    })
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        this.handle(
-                            Action::Skill(crate::domains::skills::Command::Select(id.clone())),
-                            window,
-                            cx,
-                        );
-                    })),
-            );
-        }
-
-        let left = panel(cx)
-            .w(px(280.))
-            .flex_none()
-            .gap_2()
-            .child(
-                div()
-                    .text_xs()
-                    .font_semibold()
-                    .text_color(cx.theme().muted_foreground)
-                    .child(format!(
-                        "{} · {}",
-                        ui.text("Skill", "Skills"),
-                        self.learning_skills.book.skills().len()
-                    )),
-            )
-            .child(
-                div()
-                    .id("skill-list")
-                    .max_h(px(560.))
-                    .overflow_y_scroll()
-                    .child(list),
-            );
-
-        let detail = if editing {
-            self.learning_skill_editor(window, cx)
-        } else if let Some(id) = &selected_id {
-            if let Some(skill) = self
-                .learning_skills
-                .book
-                .skills()
-                .iter()
-                .find(|skill| &skill.id == id)
-                .cloned()
-            {
-                self.learning_skill_detail(&skill, confirm_delete, cx)
-            } else {
-                panel(cx)
-                    .child(ui.text("Skill 不存在。", "La Skill no existe."))
-                    .into_any_element()
-            }
-        } else {
-            panel(cx)
-                .items_center()
-                .p_8()
-                .text_sm()
-                .text_color(cx.theme().muted_foreground)
-                .child(ui.text(
-                    "从左侧选择一个 Skill，或新建一条。",
-                    "Elige una Skill a la izquierda o crea una nueva.",
-                ))
-                .into_any_element()
-        };
-
-        let mut page = div().flex().flex_col().gap_4().child(header).child(
-            div()
-                .flex()
-                .items_start()
-                .gap_4()
-                .child(left)
-                .child(div().flex_1().min_w_0().child(detail)),
-        );
-        if !error.is_empty() {
-            page = page.child(
-                panel(cx)
-                    .text_color(cx.theme().danger)
-                    .child(format!("Markdown 读取失败：{error}")),
-            );
-        }
-        if !notice.is_empty() {
-            page = page.child(
-                div()
-                    .text_sm()
-                    .text_color(cx.theme().muted_foreground)
-                    .child(notice),
-            );
-        }
-        page.into_any_element()
-    }
-
-    fn learning_skill_detail(
+    pub(super) fn learning_skill_detail(
         &self,
         skill: &Skill,
         confirm_delete: bool,
@@ -1009,7 +834,11 @@ impl AppView {
             .into_any_element()
     }
 
-    fn learning_skill_editor(&self, _window: &mut Window, cx: &Context<Self>) -> AnyElement {
+    pub(super) fn learning_skill_editor(
+        &self,
+        _window: &mut Window,
+        cx: &Context<Self>,
+    ) -> AnyElement {
         let ui = self.ui_lang;
         let patterns_empty = self.value(InputKey::SkillPatterns, cx).trim().is_empty();
         panel(cx)

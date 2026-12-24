@@ -140,7 +140,7 @@ impl AppView {
                     cx,
                 ))
             }
-            "skills" => content = content.child(self.learning_skill_page(window, cx)),
+            "skills" => content = content.child(self.knowledge_page(window, cx)),
             "meditation" => {
                 content = content
                     .child(

@@ -276,6 +276,39 @@ pub(crate) fn prepare(out: &Path) -> Result<Library> {
             "notes": ""
         }),
     )?;
+    clarora_gpui::annotations::save(
+        &lib,
+        &clarora_gpui::annotations::Annotation {
+            id: "ui-smoke-annotation".into(),
+            target_kind: clarora_gpui::annotations::AUDIO.into(),
+            target_id: "ui-smoke-audio".into(),
+            start: 1.,
+            end: 2.,
+            quote: "skillhubannotation".into(),
+            cue_text: "UI smoke annotation cue.".into(),
+            note: "UI smoke annotation note.".into(),
+            created_at: "2026-12-01 00:00:00".into(),
+            updated_at: "2026-12-01 00:00:00".into(),
+        },
+    )?;
+    clarora_gpui::annotations::save_card_note(
+        &lib,
+        "sentence",
+        "ui-smoke-card",
+        "UI smoke card note skillhubcardnote",
+    )?;
+    clarora_gpui::learning_skills::SkillBook::default().upsert(
+        &lib.root,
+        &clarora_gpui::learning_skills::Skill {
+            id: String::new(),
+            title: "UI smoke skill".into(),
+            summary: "UI smoke skill summary smokeskillonly".into(),
+            examples: vec!["A smoke phrase example.".into()],
+            patterns: vec!["smoke phrase".into()],
+            sources: vec!["UI smoke source".into()],
+            enabled: true,
+        },
+    )?;
     let video_clip_path = lib.root.join("media").join("ui-smoke-clip.mp4");
     fs::create_dir_all(lib.root.join("media"))?;
     fs::write(&video_clip_path, b"video-clip-smoke-fixture")?;
@@ -4381,6 +4414,125 @@ impl Probe {
                     app.focus_note_preview.is_none(),
                     "focus note preview did not close after right-click copy check"
                 );
+                self.advance();
+                Self::draw(window, cx);
+                return Ok(false);
+            }
+            76 => {
+                app.handle(Action::Page("skills".into()), window, cx);
+                ensure!(
+                    app.page == "skills",
+                    "knowledge base navigation failed: page={}",
+                    app.page
+                );
+                ensure!(
+                    !app.learning_skills.book.skills().is_empty()
+                        && !app.knowledge.annotations.is_empty()
+                        && app.knowledge.notes.len() >= 2,
+                    "knowledge base did not load all three types: skills={}, annotations={}, notes={}",
+                    app.learning_skills.book.skills().len(),
+                    app.knowledge.annotations.len(),
+                    app.knowledge.notes.len()
+                );
+                let counts = app.knowledge_probe_counts(cx);
+                ensure!(
+                    counts.0 >= 1 && counts.1 >= 1 && counts.2 >= 2,
+                    "knowledge base initial fixture counts wrong: {counts:?}"
+                );
+                app.handle(
+                    Action::Skill(crate::domains::skills::Command::Filter("annotation".into())),
+                    window,
+                    cx,
+                );
+                ensure!(
+                    app.knowledge.filter == knowledge_ui::Filter::Annotation
+                        && matches!(
+                            app.knowledge.selected,
+                            Some(knowledge_ui::Selection::Annotation(_))
+                        ),
+                    "knowledge base annotation filter/selection failed: filter={:?}, selected={:?}",
+                    app.knowledge.filter,
+                    app.knowledge.selected
+                );
+                self.note("knowledge base loads Skills, annotations and notes and shows annotation detail", app)?;
+                self.advance();
+                Self::draw(window, cx);
+                return Ok(false);
+            }
+            77 => {
+                app.handle(
+                    Action::Skill(crate::domains::skills::Command::Filter("note".into())),
+                    window,
+                    cx,
+                );
+                ensure!(
+                    app.knowledge.filter == knowledge_ui::Filter::Note
+                        && matches!(
+                            app.knowledge.selected,
+                            Some(knowledge_ui::Selection::Note(_))
+                        ),
+                    "knowledge base note filter/selection failed: filter={:?}, selected={:?}",
+                    app.knowledge.filter,
+                    app.knowledge.selected
+                );
+                self.note("knowledge base note tab selects and renders a note", app)?;
+                self.advance();
+                Self::draw(window, cx);
+                return Ok(false);
+            }
+            78 => {
+                app.handle(
+                    Action::Skill(crate::domains::skills::Command::Filter("skill".into())),
+                    window,
+                    cx,
+                );
+                ensure!(
+                    app.knowledge.filter == knowledge_ui::Filter::Skill
+                        && matches!(
+                            app.knowledge.selected,
+                            Some(knowledge_ui::Selection::Skill(_))
+                        ),
+                    "knowledge base skill filter/selection failed: filter={:?}, selected={:?}",
+                    app.knowledge.filter,
+                    app.knowledge.selected
+                );
+                self.note(
+                    "knowledge base Skill tab selects and renders the Skill detail",
+                    app,
+                )?;
+                self.advance();
+                Self::draw(window, cx);
+                return Ok(false);
+            }
+            79 => {
+                app.set(
+                    crate::InputKey::SkillSearch,
+                    "skillhubannotation",
+                    window,
+                    cx,
+                );
+                ensure!(
+                    app.knowledge_probe_counts(cx) == (0, 1, 0),
+                    "knowledge search did not isolate annotation: {:?}",
+                    app.knowledge_probe_counts(cx)
+                );
+                app.set(crate::InputKey::SkillSearch, "smokeskillonly", window, cx);
+                ensure!(
+                    app.knowledge_probe_counts(cx) == (1, 0, 0),
+                    "knowledge search did not isolate Skill: {:?}",
+                    app.knowledge_probe_counts(cx)
+                );
+                app.set(crate::InputKey::SkillSearch, "skillhubcardnote", window, cx);
+                ensure!(
+                    app.knowledge_probe_counts(cx) == (0, 0, 1),
+                    "knowledge search did not isolate card note: {:?}",
+                    app.knowledge_probe_counts(cx)
+                );
+                app.set(crate::InputKey::SkillSearch, "", window, cx);
+                self.note(
+                    "knowledge base unified search covers Skills, annotations and notes",
+                    app,
+                )?;
                 self.report(Some(true), None)?;
                 self.finished = true;
                 return Ok(true);

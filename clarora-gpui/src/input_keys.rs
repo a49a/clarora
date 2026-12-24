@@ -374,8 +374,8 @@ impl InputKey {
             ),
             Self::SkillSearch => (
                 ui.text(
-                    "搜索标题、用法或匹配写法",
-                    "Buscar título, uso o formas de coincidencia",
+                    "搜索 Skill、批注或笔记",
+                    "Buscar Skills, anotaciones o notas",
                 ),
                 false,
                 false,

@@ -813,6 +813,17 @@ impl AppView {
         self.learning_skill_generation.visible = false;
         self.clear_skill_notice_if_idle();
         self.learning_skills.selected = (!editor_id.is_empty()).then(|| editor_id.clone());
+        self.knowledge.selected = if editor_id.is_empty() {
+            None
+        } else {
+            Some(knowledge_ui::Selection::Skill(editor_id.clone()))
+        };
+        if matches!(
+            self.knowledge.filter,
+            knowledge_ui::Filter::Annotation | knowledge_ui::Filter::Note
+        ) {
+            self.knowledge.filter = knowledge_ui::Filter::All;
+        }
         self.learning_skills.draft_id = editor_id;
         self.learning_skills.editing = true;
         self.learning_skills.confirm_delete = false;
