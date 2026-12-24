@@ -61,14 +61,18 @@ pub fn flashcard(root: &Path, results: &mut Vec<Value>) -> Result<()> {
     if !fixtures::require_macos_gui(workflow, results) {
         return Ok(());
     }
+    let dictionary_fixture = root.join(format!("dictionary-fixture-{}", clarora_gpui::data::id()));
+    crate::dictionary::write_fixture_directory(&dictionary_fixture)?;
+    let dictionary_fixture = dictionary_fixture.to_string_lossy().into_owned();
     let run = fixtures::run_native_probe(
         root,
         "native-flashcard-keys",
         "--ui-controller-check",
         "flashcard-shortcut-report.json",
-        Duration::from_secs(45),
-        |command, _, _| {
+        Duration::from_secs(60),
+        move |command, _, _| {
             command.env("CLARORA_FLASHCARD_KEYS_CHECK", "1");
+            command.env("CLARORA_DICTIONARY_FIXTURE_DIR", &dictionary_fixture);
             Ok(())
         },
     )?;
@@ -127,6 +131,9 @@ pub fn run(root: &Path, results: &mut Vec<Value>) -> Result<()> {
         return Ok(());
     }
     let executable = fixtures::clarora_binary()?;
+    let dictionary_fixture = root.join(format!("dictionary-fixture-{}", clarora_gpui::data::id()));
+    crate::dictionary::write_fixture_directory(&dictionary_fixture)?;
+    let dictionary_fixture = dictionary_fixture.to_string_lossy().into_owned();
     let mut checks = vec![];
     for (name, flag) in [
         ("window-close", "--ui-controller-check"),
@@ -145,7 +152,8 @@ pub fn run(root: &Path, results: &mut Vec<Value>) -> Result<()> {
             .arg(flag)
             .arg(&out)
             .arg("--data-dir")
-            .arg(out.join("library"));
+            .arg(out.join("library"))
+            .env("CLARORA_DICTIONARY_FIXTURE_DIR", &dictionary_fixture);
         let started = Instant::now();
         let status = super::native_diagnostic::run(command, &out, Duration::from_secs(150))?;
         let report: Value = serde_json::from_slice(

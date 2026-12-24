@@ -1460,12 +1460,7 @@ impl AppView {
                             .loop_a
                             .zip(this.media.session.loop_b)
                             .is_some_and(|(a, b)| word.start < b && word.end > a);
-                    let selection_overlap = this
-                        .subtitle_text
-                        .borrow()
-                        .selection_overlaps_word(subtitle_text_ui::Surface::Audio, i, j);
                     let skill_matched = skill_flags.get(j).copied().unwrap_or(false);
-                    let menu_saved = saved.clone();
                     let word_el = div()
                         .id(("audio-word", i * 100000 + j))
                         .relative()
@@ -1510,7 +1505,7 @@ impl AppView {
                             edges.filter(|e| e.end.cue == i && e.end.word == j),
                             |v, e| v.child(clip_selection_ui::text_edge(e.end, false, cx)),
                         )
-                        .when(is_saved && !selection_overlap, |v| {
+                        .when(is_saved, |v| {
                             v.on_mouse_down(
                                 MouseButton::Right,
                                 cx.listener(move |this, _, window, cx| {
@@ -1538,15 +1533,7 @@ impl AppView {
                                 });
                             this.handle(action, window, cx);
                         }));
-                    line = line.child(if selection_overlap {
-                        word_el
-                            .context_menu(subtitle_text_ui::selection_context_menu(
-                                ui, menu_saved, cx,
-                            ))
-                            .into_any_element()
-                    } else {
-                        word_el.into_any_element()
-                    });
+                    line = line.child(word_el);
                 }
                 div()
                     .id(("audio-cue", i))

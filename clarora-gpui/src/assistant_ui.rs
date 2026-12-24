@@ -230,6 +230,11 @@ impl Default for State {
         }
     }
 }
+/// Width of the floating selection action bar for `count` equal-width buttons.
+pub(crate) fn selection_offer_width(count: usize) -> f32 {
+    16. + count as f32 * 104. + count.saturating_sub(1) as f32 * 4.
+}
+
 impl AppView {
     /// Widen the assistant only while comparison mode is explicitly enabled.
     /// Viewing saved comparison history with the toggle off keeps the original
@@ -1140,8 +1145,24 @@ impl AppView {
         } else {
             String::new()
         };
-        if matches!(self.page.as_str(), "video" | "listening" | "flashcard") && !selected.is_empty()
-        {
+        if matches!(self.page.as_str(), "flashcard" | "discover") && !selected.is_empty() {
+            let source = self
+                .current_card()
+                .map(|card| format!("card:{}:{}", card.kind, card.id));
+            self.assistant.offer_transcript = None;
+            self.assistant.offer = Some((
+                Reference {
+                    text: selected,
+                    kind: ReferenceKind::Plain,
+                    source,
+                    revision: None,
+                },
+                position,
+            ));
+            cx.notify();
+            return;
+        }
+        if matches!(self.page.as_str(), "video" | "listening") && !selected.is_empty() {
             self.assistant.offer_transcript = None;
             self.assistant.offer = Some((
                 Reference {
@@ -1221,35 +1242,65 @@ impl AppView {
         let ui = self.ui_lang;
         let (reference, position) = self.assistant.offer.as_ref()?;
         let annotate_action = match self.page.as_str() {
-            "listening" => Some(Action::AudioAnnotate),
+            "listening" => self
+                .selected_annotation_anchor()
+                .is_some()
+                .then_some(Action::AudioAnnotate),
             "video" => self
                 .subtitle_text
                 .borrow()
                 .annotation_selection_video()
                 .map(|(index, ..)| Action::VideoAnnotate(index)),
-            "flashcard" => self
-                .current_card()
-                .is_some_and(|card| !self.card_blind_active_for(&card))
-                .then(|| Action::CardAnnotationFromSelection(reference.text.clone())),
+            "flashcard" | "discover" => (self.revealed
+                && self.current_card().is_some_and(|card| {
+                    !self.card_blind_active_for(&card)
+                        && clarora_gpui::annotations::quote_byte_range(
+                            &card.front,
+                            reference.text.trim(),
+                        )
+                        .is_some()
+                }))
+            .then(|| Action::CardAnnotationFromSelection(reference.text.clone())),
             _ => None,
         };
-        let width = if annotate_action.is_some() {
-            340.
-        } else {
-            232.
+        let dictionary_action = ((reference.kind == ReferenceKind::SelectedSubtitle
+            || matches!(self.page.as_str(), "flashcard" | "discover"))
+            && reference.text.chars().any(|ch| ch.is_ascii_alphabetic()))
+        .then(|| Action::DictionaryLookup(reference.text.clone()));
+        let clip_action = (self.page == "listening"
+            && !self.audio.blind.enabled
+            && self
+                .subtitle_text
+                .borrow()
+                .selection_clip_range(&self.audio.cues)
+                .is_some())
+        .then_some(Action::AudioClipSelection);
+        let count = 2
+            + usize::from(annotate_action.is_some())
+            + usize::from(dictionary_action.is_some())
+            + usize::from(clip_action.is_some());
+        let width = selection_offer_width(count)
+            .min(f32::from(window.viewport_size().width) - 16.)
+            .max(200.);
+        let viewport = window.viewport_size();
+        let button = |key: &'static str, label: &'static str, action: Action, primary: bool| {
+            let mut button = self
+                .assistant_button(key, label, action, cx)
+                .px_2()
+                .flex_1();
+            if primary {
+                button = button.primary();
+            }
+            button
         };
         Some(
             div()
+                .id("selection-offer")
                 .absolute()
-                .left(
-                    position
-                        .x
-                        .min(window.viewport_size().width - px(width + 8.))
-                        .max(px(8.)),
-                )
+                .left(position.x.min(viewport.width - px(width + 8.)).max(px(8.)))
                 .top(
                     (position.y + px(12.))
-                        .min(window.viewport_size().height - px(52.))
+                        .min(viewport.height - px(52.))
                         .max(px(8.)),
                 )
                 .p_1()
@@ -1264,34 +1315,55 @@ impl AppView {
                 .bg(cx.theme().background)
                 .border_1()
                 .border_color(cx.theme().border)
+                .when_some(dictionary_action, |bar, action| {
+                    bar.child(
+                        button(
+                            "selection-dictionary",
+                            ui.text("查词典", "Diccionario"),
+                            action,
+                            false,
+                        )
+                        .into_any_element(),
+                    )
+                })
                 .child(
-                    self.assistant_button(
+                    button(
                         "selection-copy",
                         ui.text("复制", "Copiar"),
                         Action::CopySelection(reference.text.clone()),
-                        cx,
+                        false,
                     )
-                    .flex_1(),
+                    .into_any_element(),
                 )
                 .child(
-                    self.assistant_button(
+                    button(
                         "selection-ask-ai",
-                        ui.text("问 AI", "Preguntar a la IA"),
+                        ui.text("问 AI", "Preguntar IA"),
                         Action::AssistantQuote(reference.clone()),
-                        cx,
+                        true,
                     )
-                    .primary()
-                    .flex_1(),
+                    .into_any_element(),
                 )
-                .when_some(annotate_action, |v, action| {
-                    v.child(
-                        self.assistant_button(
+                .when_some(annotate_action, |bar, action| {
+                    bar.child(
+                        button(
                             "selection-annotate",
                             ui.text("批注", "Anotar"),
                             action,
-                            cx,
+                            false,
                         )
-                        .flex_1(),
+                        .into_any_element(),
+                    )
+                })
+                .when_some(clip_action, |bar, action| {
+                    bar.child(
+                        button(
+                            "selection-clip",
+                            ui.text("截取片段", "Fragmento"),
+                            action,
+                            false,
+                        )
+                        .into_any_element(),
                     )
                 })
                 .into_any_element(),

@@ -179,13 +179,6 @@ impl AppView {
             let saved = self.saved_at(audio, word.start, word.end);
             let marked = !saved.is_empty();
             let skill_matched = skill_flags.get(j).copied().unwrap_or(false);
-            let selection_overlap = audio
-                && self.subtitle_text.borrow().selection_overlaps_word(
-                    subtitle_text_ui::Surface::Focus,
-                    index,
-                    j,
-                );
-            let menu_saved = saved.clone();
             let cell = div()
                 .id((
                     if audio {
@@ -263,7 +256,7 @@ impl AppView {
                         },
                     ))
                 })
-                .when(marked && !selection_overlap, |v| {
+                .when(marked, |v| {
                     v.cursor_pointer()
                         .tooltip(|window, cx| {
                             Tooltip::new("已加入闪卡 · 右键管理收藏复习").build(window, cx)
@@ -276,16 +269,7 @@ impl AppView {
                             }),
                         )
                 });
-            line = line.child(if selection_overlap {
-                cell.context_menu(subtitle_text_ui::selection_context_menu(
-                    self.ui_lang,
-                    menu_saved,
-                    cx,
-                ))
-                .into_any_element()
-            } else {
-                cell.into_any_element()
-            });
+            line = line.child(cell);
         }
         line.into_any_element()
     }

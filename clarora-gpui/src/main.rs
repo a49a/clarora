@@ -25,6 +25,7 @@ mod cloud_ui;
 mod data_controller;
 mod design;
 mod diagnostics;
+mod dictionary_ui;
 #[cfg(debug_assertions)]
 mod probes;
 #[cfg(debug_assertions)]
@@ -93,7 +94,7 @@ use gpui_component::{
     button::*,
     dialog::DialogButtonProps,
     input::{Input, InputEvent, InputState, Textarea, TextareaState},
-    menu::{ContextMenuExt, DropdownMenu, PopupMenu, PopupMenuItem},
+    menu::{ContextMenuExt, DropdownMenu, PopupMenuItem},
     popover::Popover,
     progress::Progress,
     scroll::Scrollbar,
@@ -219,6 +220,7 @@ struct AppView {
     cloud: cloud_ui::State,
     chat: clarora_gpui::chat_controller::Controller,
     assistant: assistant_ui::State,
+    dictionary: dictionary_ui::State,
     chat_requested_context: String,
     chat_closing: Option<chat_controller_ui::Closing>,
     tasks: app_state::TasksState,
@@ -423,6 +425,7 @@ impl AppView {
             cloud: cloud_ui::State::new(&lib),
             chat: clarora_gpui::chat_controller::Controller::new(lib.clone()),
             assistant: Default::default(),
+            dictionary: dictionary_ui::State::new(&lib),
             chat_requested_context: String::new(),
             chat_closing: None,
             tasks: app_state::TasksState::new(),
@@ -1357,7 +1360,7 @@ impl AppView {
     }
     fn pick(&self, kind: &str, window: &mut Window, cx: &mut Context<Self>) {
         let kind = kind.to_string();
-        let directory = kind == "directory" || kind == "audio-directory";
+        let directory = kind == "directory" || kind == "audio-directory" || kind == "dictionary";
         let audio_group = self.audio.practice_id.clone();
         let audio_id = self.audio.current_id.clone();
         let video_path = self.media.session.path.clone();
@@ -1402,6 +1405,10 @@ impl AppView {
                                 FeedbackKind::Error,
                                 format!("无法打开文件夹导入确认：{error:#}"),
                             );
+                        }
+                    } else if kind == "dictionary" {
+                        if let Some(path) = paths.into_iter().next() {
+                            this.dictionary_import_picked(path, cx);
                         }
                     } else {
                         this.picked(&kind, paths);

@@ -1414,20 +1414,24 @@ impl AppView {
                                         self.card_notes.annotations.len()
                                     )),
                             )
-                            .child(
-                                self.button(
-                                    "card-annotation-add",
-                                    ui.text("+ 添加批注", "+ Añadir nota"),
-                                    Action::CardAnnotationAdd,
-                                    cx,
-                                )
-                                .outline()
-                                .xsmall()
-                                .selected(
-                                    self.card_notes.adding_annotation
-                                        && self.card_notes.editing_annotation.is_none(),
-                                ),
-                            ),
+                            .child({
+                                let button = self
+                                    .button(
+                                        "card-annotation-add",
+                                        ui.text("+ 添加批注", "+ Añadir nota"),
+                                        Action::CardAnnotationAdd,
+                                        cx,
+                                    )
+                                    .outline()
+                                    .xsmall()
+                                    .selected(
+                                        self.card_notes.adding_annotation
+                                            && self.card_notes.editing_annotation.is_none(),
+                                    );
+                                #[cfg(debug_assertions)]
+                                let button = note_probe_wrap("annotation-add", button);
+                                button
+                            }),
                     )
                     .child(phrases)
                     .when(form_open, |section| {

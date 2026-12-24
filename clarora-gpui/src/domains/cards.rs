@@ -930,6 +930,10 @@ impl Command {
 
             Command::CardAnnotationFromSelection(raw) => {
                 let card = app.current_card().context("当前没有闪卡")?;
+                ensure!(
+                    app.revealed && !app.card_blind_active_for(&card),
+                    "请先翻面再添加批注"
+                );
                 let target = clarora_gpui::annotations::card_target_id(&card.kind, &card.id);
                 if app.card_notes.loaded_target.as_deref() != Some(target.as_str()) {
                     app.sync_card_notes(window, cx);

@@ -3154,10 +3154,10 @@ impl Probe {
                 self.advance();
             }
             44 => {
-                const STEPS: usize = 10;
+                const STEPS: usize = 12;
                 if self.settings_draw_wait {
                     let step = self.settings_draw_step;
-                    let compact = step >= 5;
+                    let compact = step >= 6;
                     let available = f32::from(window.viewport_size().width)
                         - if app.navigation_open { 224. } else { 0. }
                         - if app.assistant_embedded {
@@ -3211,8 +3211,8 @@ impl Probe {
                     app.assistant.settle_slide(false);
                 }
                 let step = self.settings_draw_step;
-                let compact = step >= 5;
-                let tab = crate::app_state::SettingsTab::ALL[step % 5];
+                let compact = step >= 6;
+                let tab = crate::app_state::SettingsTab::ALL[step % 6];
                 if compact {
                     app.navigation_open = true;
                     app.open_assistant(window, cx);

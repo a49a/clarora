@@ -9,16 +9,20 @@ pub fn run(root: &Path, results: &mut Vec<Value>) -> Result<()> {
         return Ok(());
     }
     let assistant = std::env::var("CLARORA_ASSISTANT_SELECTION_CHECK").as_deref() == Ok("1");
+    let fixture_dir = root.join(format!("dictionary-fixture-{}", clarora_gpui::data::id()));
+    crate::dictionary::write_fixture_directory(&fixture_dir)?;
+    let fixture_dir = fixture_dir.to_string_lossy().into_owned();
     let run = fixtures::run_native_probe(
         root,
         "native-audio-repeat",
         "--audio-repeat-check",
         "audio-repeat-report.json",
         Duration::from_secs(180),
-        |command, _, _| {
+        move |command, _, _| {
             if assistant {
                 command.env("CLARORA_ASSISTANT_SELECTION_CHECK", "1");
             }
+            command.env("CLARORA_DICTIONARY_FIXTURE_DIR", &fixture_dir);
             Ok(())
         },
     )?;
@@ -63,10 +67,15 @@ pub fn run(root: &Path, results: &mut Vec<Value>) -> Result<()> {
         "audio copy full follows the newly selected audio",
         "stale audio full copy action cannot copy old material",
         "blind listening hides and blocks full audio copy",
-        "audio subtitle right-click selection sets clip A-B from the selected words",
+        "audio selection floating bar dictionary opens local dictionary lookup",
+        "audio selection dictionary remove and settings import restore local dictionary",
+        "audio selection floating bar copies selected text",
+        "audio selection floating bar asks AI with selected words and full context",
+        "audio selection floating bar opens annotation editor for selected words",
+        "audio subtitle floating bar clip sets A-B from the selected words",
         "audio selection clip seeks to the selected start and preserves pause",
-        "audio current card right-click selection updates an active clip range",
-        "audio bottom clip button still exits the right-click clip range",
+        "audio current card floating bar clip updates an active clip range",
+        "audio bottom clip toggle still exits the floating bar clip range",
         "variable-height audio subtitles stay centered during normal playback and gaps",
         "manual audio subtitle scroll recenters on next active cue",
         "audio transcript selection play clears selection and restores centering",

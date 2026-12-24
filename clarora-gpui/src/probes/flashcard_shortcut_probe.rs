@@ -79,6 +79,50 @@ fn click_center(
         ],
     )
 }
+fn click_selection_offer(
+    app: &AppView,
+    index: usize,
+    count: usize,
+    window: &Window,
+    cx: &mut Context<AppView>,
+) -> Result<()> {
+    let (_, position) = app
+        .assistant
+        .offer
+        .as_ref()
+        .context("flashcard selection has no floating action bar")?;
+    let viewport = window.viewport_size();
+    let width = crate::assistant_ui::selection_offer_width(count)
+        .min(f32::from(viewport.width) - 16.)
+        .max(200.);
+    let left = position.x.min(viewport.width - px(width + 8.)).max(px(8.));
+    let top = (position.y + px(12.))
+        .min(viewport.height - px(52.))
+        .max(px(8.));
+    let inner = width - 8.;
+    let button_width = (inner - (count as f32 - 1.) * 4.) / count as f32;
+    let point = point(
+        left + px(4. + index as f32 * (button_width + 4.) + button_width / 2.),
+        top + px(22.),
+    );
+    ensure!(
+        f32::from(point.x) >= 0.
+            && f32::from(point.x) <= f32::from(viewport.width)
+            && f32::from(point.y) >= 0.
+            && f32::from(point.y) <= f32::from(viewport.height),
+        "floating action button is outside viewport: point={point:?}, viewport={viewport:?}"
+    );
+    Flow::draw(window, cx);
+    native_probe_input::send(
+        window,
+        cx,
+        vec![
+            native_probe_input::MouseEvent::Down(point),
+            native_probe_input::MouseEvent::Up(point),
+        ],
+    )
+}
+
 static FRONT: OnceLock<Mutex<Option<Bounds<Pixels>>>> = OnceLock::new();
 pub(crate) fn front_probe() -> Option<AnyElement> {
     if !std::env::args()
@@ -133,6 +177,7 @@ pub(crate) struct Flow {
     word_click_second_expected: f64,
     word_click_revision: u64,
     word_loop_request: u64,
+    discover_card: String,
 }
 impl Flow {
     pub(crate) fn new(out: &Path) -> Self {
@@ -168,6 +213,7 @@ impl Flow {
             word_click_second_expected: 0.,
             word_click_revision: 0,
             word_loop_request: 0,
+            discover_card: String::new(),
         }
     }
     pub(crate) fn cases(&self) -> Vec<Value> {
@@ -404,7 +450,7 @@ impl Flow {
     ) -> Result<bool> {
         let observed = app.media.player.snapshot();
         ensure!(
-            self.started.elapsed() < Duration::from_secs(30),
+            self.started.elapsed() < Duration::from_secs(60),
             "flashcard key timeout stage {}, position={}, paused={}, eof={}, revision={}, path={}",
             self.stage,
             observed.position,
@@ -2226,13 +2272,800 @@ impl Flow {
                 self.note(
                     "clicking delete inside the annotation editor removes the saved annotation",
                 );
+                app.assistant.offer = None;
+                app.subtitle_text.borrow_mut().clear();
+                if app.card_notes.open {
+                    app.handle(Action::CardNoteToggle, window, cx);
+                }
+                app.revealed = false;
+                app.page_scroll.set_offset(point(px(0.), px(0.)));
+                Self::draw(window, cx);
+                self.started = Instant::now();
+            }
+            66 => {
+                if !self.settled() {
+                    Self::draw(window, cx);
+                    return Ok(false);
+                }
+                let card = app
+                    .current_card()
+                    .context("flashcard selection fixture lost card")?;
+                ensure!(
+                    !app.revealed && !app.card_notes.open && card.front == "A first sentence.",
+                    "flashcard selection fixture state wrong: revealed={}, notes_open={}, front={:?}",
+                    app.revealed,
+                    app.card_notes.open,
+                    card.front
+                );
+                let fragments = app
+                    .subtitle_text
+                    .borrow()
+                    .probe_fragments(subtitle_text_ui::Surface::Card);
+                let Some((_, bounds)) = fragments
+                    .iter()
+                    .find(|(range, _)| range.start == 2 && range.end == 7)
+                else {
+                    if self.started.elapsed() < Duration::from_secs(2) {
+                        Self::draw(window, cx);
+                        return Ok(false);
+                    }
+                    anyhow::bail!("flashcard word was not painted for selection: {fragments:?}");
+                };
+                let y = bounds.top() + bounds.size.height / 2.;
+                let start = point(bounds.left() + px(1.), y);
+                let end = point(bounds.right() + px(2.), y);
+                native_probe_input::send(
+                    window,
+                    cx,
+                    vec![
+                        native_probe_input::MouseEvent::Down(start),
+                        native_probe_input::MouseEvent::Drag(end),
+                        native_probe_input::MouseEvent::Up(end),
+                    ],
+                )?;
+                Self::draw(window, cx);
+                self.started = Instant::now();
+            }
+            67 => {
+                if self.started.elapsed() < Duration::from_millis(250) {
+                    Self::draw(window, cx);
+                    return Ok(false);
+                }
+                let selected = app.subtitle_text.borrow().selection_text();
+                ensure!(
+                    selected.trim() == "first",
+                    "flashcard drag did not select the exact word: {selected:?}"
+                );
+                let (reference, _) = app
+                    .assistant
+                    .offer
+                    .as_ref()
+                    .context("flashcard selection did not produce the floating action bar")?;
+                ensure!(
+                    reference.text.trim() == "first"
+                        && reference.kind == clarora_gpui::assistant::ReferenceKind::Plain,
+                    "flashcard selection did not produce a plain card reference: {reference:?}"
+                );
+                ensure!(
+                    app.selection_offer(window, cx).is_some(),
+                    "flashcard selection floating action bar was not rendered"
+                );
+                ensure!(
+                    app.dictionary.info.is_some(),
+                    "dictionary fixture was not imported for flashcard selection test"
+                );
+                self.note("unrevealed flashcard selection opens the floating bar with dictionary and AI actions");
+                click_selection_offer(app, 0, 3, window, cx)?;
+                self.started = Instant::now();
+            }
+            68 => {
+                if app.dictionary.lookup.is_none()
+                    && self.started.elapsed() < Duration::from_secs(2)
+                {
+                    Self::draw(window, cx);
+                    return Ok(false);
+                }
+                let lookup = app
+                    .dictionary
+                    .lookup
+                    .as_ref()
+                    .context("flashcard floating bar dictionary button did not open lookup")?;
+                ensure!(
+                    lookup.found
+                        && lookup.query == "first"
+                        && lookup.html.contains("coming before all others"),
+                    "flashcard dictionary lookup returned wrong entry: query={:?} found={} html={}",
+                    lookup.query,
+                    lookup.found,
+                    lookup.html
+                );
+                ensure!(
+                    app.dictionary_lookup_view(window, cx).is_some(),
+                    "flashcard dictionary overlay was not rendered"
+                );
+                self.note("flashcard floating bar dictionary button looks up the selected word");
+                app.handle(Action::DictionaryClose, window, cx);
+                ensure!(
+                    app.dictionary.lookup.is_none()
+                        && app.subtitle_text.borrow().selection_text().trim() == "first"
+                        && app.assistant.offer.is_some(),
+                    "dictionary close cleared the flashcard selection or its action bar"
+                );
+                app.handle(
+                    Action::CardAnnotationFromSelection("first".into()),
+                    window,
+                    cx,
+                );
+                ensure!(
+                    !app.card_notes.open && app.status.contains("请先翻面再添加批注"),
+                    "unrevealed flashcard selection accepted annotation: open={}, adding={}, status={:?}",
+                    app.card_notes.open,
+                    app.card_notes.adding_annotation,
+                    app.status
+                );
+                app.handle(Action::CardAnnotationAdd, window, cx);
+                ensure!(
+                    !app.card_notes.open && app.status.contains("请先翻面再添加批注"),
+                    "unrevealed flashcard accepted manual annotation: open={}, adding={}, status={:?}",
+                    app.card_notes.open,
+                    app.card_notes.adding_annotation,
+                    app.status
+                );
+                self.note("unrevealed flashcard rejects annotation until the answer is revealed");
+                app.handle(Action::Flip, window, cx);
+                ensure!(app.revealed, "flipping the flashcard for annotation failed");
+                app.assistant.offer = None;
+                app.subtitle_text.borrow_mut().clear();
+                Self::draw(window, cx);
+                self.started = Instant::now();
+            }
+            69 => {
+                if self.started.elapsed() < Duration::from_millis(300) {
+                    Self::draw(window, cx);
+                    return Ok(false);
+                }
+                let card = app
+                    .current_card()
+                    .context("revealed flashcard selection lost card")?;
+                ensure!(
+                    app.revealed && !app.card_notes.open && card.front == "A first sentence.",
+                    "revealed flashcard selection fixture state wrong: revealed={}, notes_open={}",
+                    app.revealed,
+                    app.card_notes.open
+                );
+                let fragments = app
+                    .subtitle_text
+                    .borrow()
+                    .probe_fragments(subtitle_text_ui::Surface::Card);
+                let Some((_, bounds)) = fragments
+                    .iter()
+                    .find(|(range, _)| range.start == 2 && range.end == 7)
+                else {
+                    if self.started.elapsed() < Duration::from_secs(2) {
+                        Self::draw(window, cx);
+                        return Ok(false);
+                    }
+                    anyhow::bail!("revealed flashcard word was not painted: {fragments:?}");
+                };
+                let y = bounds.top() + bounds.size.height / 2.;
+                let start = point(bounds.left() + px(1.), y);
+                let end = point(bounds.right() + px(2.), y);
+                native_probe_input::send(
+                    window,
+                    cx,
+                    vec![
+                        native_probe_input::MouseEvent::Down(start),
+                        native_probe_input::MouseEvent::Drag(end),
+                        native_probe_input::MouseEvent::Up(end),
+                    ],
+                )?;
+                Self::draw(window, cx);
+                self.started = Instant::now();
+            }
+            70 => {
+                if self.started.elapsed() < Duration::from_millis(250) {
+                    Self::draw(window, cx);
+                    return Ok(false);
+                }
+                let selected = app.subtitle_text.borrow().selection_text();
+                ensure!(
+                    selected.trim() == "first",
+                    "revealed flashcard drag did not select the exact word: {selected:?}"
+                );
+                ensure!(
+                    app.selection_offer(window, cx).is_some(),
+                    "revealed flashcard selection floating action bar was not rendered"
+                );
+                click_selection_offer(app, 3, 4, window, cx)?;
+                self.started = Instant::now();
+            }
+            71 => {
+                if self.started.elapsed() < Duration::from_millis(250) {
+                    Self::draw(window, cx);
+                    return Ok(false);
+                }
+                ensure!(
+                    app.card_notes.open
+                        && app.card_notes.adding_annotation
+                        && app.card_notes.editing_annotation.is_none(),
+                    "flashcard floating bar annotation button did not open the add form: open={}, adding={}, editing={:?}, status={:?}",
+                    app.card_notes.open,
+                    app.card_notes.adding_annotation,
+                    app.card_notes.editing_annotation,
+                    app.status
+                );
+                ensure!(
+                    app.value(crate::InputKey::CardAnnotationQuote, cx).trim() == "first",
+                    "flashcard annotation form did not prefill the selected word: {:?}",
+                    app.value(crate::InputKey::CardAnnotationQuote, cx)
+                );
+                app.set(
+                    crate::InputKey::CardAnnotationNote,
+                    "flashcard phrase note",
+                    window,
+                    cx,
+                );
+                Self::draw(window, cx);
+                self.started = Instant::now();
+            }
+            72 => {
+                if self.started.elapsed() < Duration::from_millis(350) {
+                    Self::draw(window, cx);
+                    return Ok(false);
+                }
+                ensure!(
+                    note_probe_bounds("annotation-save").is_some(),
+                    "flashcard annotation save button was not painted"
+                );
+                click_center(
+                    window,
+                    cx,
+                    note_bounds("annotation-save")?,
+                    "flashcard annotation save button",
+                )?;
+                self.started = Instant::now();
+            }
+            73 => {
+                if !self.settled() {
+                    return Ok(false);
+                }
+                let card = app
+                    .current_card()
+                    .context("flashcard annotation save lost card")?;
+                let stored =
+                    clarora_gpui::annotations::list_for_card(&app.lib, &card.kind, &card.id)?;
+                ensure!(
+                    app.card_notes
+                        .annotations
+                        .iter()
+                        .any(|annotation| annotation.quote == "first"
+                            && annotation.note == "flashcard phrase note")
+                        && stored.1.iter().any(|annotation| {
+                            annotation.quote == "first"
+                                && annotation.note == "flashcard phrase note"
+                        }),
+                    "flashcard floating bar annotation was not saved: cache={:?}, stored={:?}, status={:?}",
+                    app.card_notes.annotations,
+                    stored.1,
+                    app.status
+                );
+                self.note("flashcard selection floating bar annotation saves a phrase note from the selected word");
+                if app.card_notes.open {
+                    app.handle(Action::CardNoteToggle, window, cx);
+                }
+                app.assistant.offer = None;
+                app.subtitle_text.borrow_mut().clear();
+                Self::draw(window, cx);
+                self.started = Instant::now();
+            }
+            74 => {
+                if self.started.elapsed() < Duration::from_millis(300) {
+                    Self::draw(window, cx);
+                    return Ok(false);
+                }
+                let fragments = app
+                    .subtitle_text
+                    .borrow()
+                    .probe_fragments(subtitle_text_ui::Surface::Card);
+                let Some((_, bounds)) = fragments
+                    .iter()
+                    .find(|(range, _)| range.start == 2 && range.end == 7)
+                else {
+                    if self.started.elapsed() < Duration::from_secs(2) {
+                        Self::draw(window, cx);
+                        return Ok(false);
+                    }
+                    anyhow::bail!("flashcard word was not painted for AI quote: {fragments:?}");
+                };
+                let y = bounds.top() + bounds.size.height / 2.;
+                let start = point(bounds.left() + px(1.), y);
+                let end = point(bounds.right() + px(2.), y);
+                native_probe_input::send(
+                    window,
+                    cx,
+                    vec![
+                        native_probe_input::MouseEvent::Down(start),
+                        native_probe_input::MouseEvent::Drag(end),
+                        native_probe_input::MouseEvent::Up(end),
+                    ],
+                )?;
+                Self::draw(window, cx);
+                self.started = Instant::now();
+            }
+            75 => {
+                if self.started.elapsed() < Duration::from_millis(250) {
+                    Self::draw(window, cx);
+                    return Ok(false);
+                }
+                ensure!(
+                    app.selection_offer(window, cx).is_some(),
+                    "flashcard selection bar missing before AI quote"
+                );
+                click_selection_offer(app, 2, 4, window, cx)?;
+                self.started = Instant::now();
+            }
+            76 => {
+                if !self.settled() {
+                    return Ok(false);
+                }
+                ensure!(
+                    app.assistant_open
+                        && app
+                            .assistant
+                            .references
+                            .iter()
+                            .any(|reference| reference.text.trim() == "first")
+                        && !app.tasks.foreground.is_running()
+                        && !app.chat.running,
+                    "flashcard floating bar Ask AI did not quote the selected word without sending: open={}, refs={:?}, status={:?}",
+                    app.assistant_open,
+                    app.assistant.references,
+                    app.status
+                );
+                self.note(
+                    "flashcard floating bar Ask AI quotes the selected card word without sending",
+                );
+                while !app.assistant.references.is_empty() {
+                    app.handle(Action::AssistantRemove(0), window, cx);
+                }
+                if app.assistant_open {
+                    app.handle(Action::Assistant, window, cx);
+                }
+                app.handle(Action::CardNoteToggle, window, cx);
+                ensure!(
+                    app.card_notes.open,
+                    "flashcard notes toggle did not reopen panel"
+                );
+                app.assistant.offer = None;
+                app.subtitle_text.borrow_mut().clear();
+                Self::draw(window, cx);
+                self.started = Instant::now();
+            }
+            77 => {
+                if self.started.elapsed() < Duration::from_millis(350) {
+                    Self::draw(window, cx);
+                    return Ok(false);
+                }
+                ensure!(
+                    note_probe_bounds("annotation-add").is_some(),
+                    "flashcard add annotation button was not painted"
+                );
+                click_center(
+                    window,
+                    cx,
+                    note_bounds("annotation-add")?,
+                    "flashcard add annotation button",
+                )?;
+                self.started = Instant::now();
+            }
+            78 => {
+                if self.started.elapsed() < Duration::from_millis(250) {
+                    Self::draw(window, cx);
+                    return Ok(false);
+                }
+                ensure!(
+                    app.card_notes.open
+                        && app.card_notes.adding_annotation
+                        && app.card_notes.editing_annotation.is_none(),
+                    "flashcard add annotation button did not open the add form: open={}, adding={}, editing={:?}, status={:?}",
+                    app.card_notes.open,
+                    app.card_notes.adding_annotation,
+                    app.card_notes.editing_annotation,
+                    app.status
+                );
+                app.set(crate::InputKey::CardAnnotationQuote, "sentence", window, cx);
+                app.set(
+                    crate::InputKey::CardAnnotationNote,
+                    "manual note",
+                    window,
+                    cx,
+                );
+                Self::draw(window, cx);
+                self.started = Instant::now();
+            }
+            79 => {
+                if self.started.elapsed() < Duration::from_millis(350) {
+                    Self::draw(window, cx);
+                    return Ok(false);
+                }
+                ensure!(
+                    note_probe_bounds("annotation-save").is_some(),
+                    "flashcard annotation save button was not painted for manual add"
+                );
+                click_center(
+                    window,
+                    cx,
+                    note_bounds("annotation-save")?,
+                    "flashcard manual annotation save button",
+                )?;
+                self.started = Instant::now();
+            }
+            80 => {
+                if !self.settled() {
+                    return Ok(false);
+                }
+                let card = app
+                    .current_card()
+                    .context("flashcard manual annotation save lost card")?;
+                let stored =
+                    clarora_gpui::annotations::list_for_card(&app.lib, &card.kind, &card.id)?;
+                ensure!(
+                    app.card_notes
+                        .annotations
+                        .iter()
+                        .any(|annotation| annotation.quote == "sentence"
+                            && annotation.note == "manual note")
+                        && stored.1.iter().any(|annotation| {
+                            annotation.quote == "sentence" && annotation.note == "manual note"
+                        }),
+                    "flashcard add annotation button did not save: cache={:?}, stored={:?}, status={:?}",
+                    app.card_notes.annotations,
+                    stored.1,
+                    app.status
+                );
+                self.note(
+                    "flashcard + add annotation button opens the form and saves a phrase note",
+                );
+                for annotation in &app.card_notes.annotations {
+                    clarora_gpui::annotations::delete(&app.lib, &annotation.id)?;
+                }
+                app.assistant.offer = None;
+                app.subtitle_text.borrow_mut().clear();
                 app.lib.delete("clip_cards", &self.word_click_card)?;
                 app.lib.delete(
                     "ai_records",
                     &format!("clip-origin:clip:{}", self.word_click_card),
                 )?;
+                if app.card_notes.open {
+                    app.handle(Action::CardNoteToggle, window, cx);
+                }
+                app.handle(Action::Page("discover".into()), window, cx);
+                self.started = Instant::now();
+            }
+            81 => {
+                if app.page != "discover" || !app.cards_ready() || app.current_card().is_none() {
+                    Self::draw(window, cx);
+                    return Ok(false);
+                }
+                if self.started.elapsed() < Duration::from_millis(250) {
+                    Self::draw(window, cx);
+                    return Ok(false);
+                }
+                let index = app
+                    .cards
+                    .iter()
+                    .position(|card| {
+                        card.kind == "clip" && card.front.starts_with("A first sentence.")
+                    })
+                    .context(
+                        "discover fixture has no segmented clip card with 'A first sentence.'",
+                    )?;
+                let card = app.cards[index].clone();
+                self.discover_card = card.id.clone();
+                app.index = index;
+                app.revealed = false;
+                app.card_notes.open = false;
+                app.media.player.set("pause", "yes");
+                app.assistant.offer = None;
+                app.subtitle_text.borrow_mut().clear();
+                app.page_scroll.set_offset(point(px(0.), px(0.)));
+                window.focus(&app.focus, cx);
+                cx.notify();
+                Self::draw(window, cx);
+                self.started = Instant::now();
+            }
+            82 => {
+                let card = app
+                    .current_card()
+                    .context("discover selection fixture lost card")?;
+                ensure!(
+                    app.page == "discover"
+                        && card.id == self.discover_card
+                        && !app.revealed
+                        && !app.card_notes.open
+                        && card.front.starts_with("A first sentence."),
+                    "discover selection fixture state wrong: page={}, card={}, revealed={}, notes_open={}, front={:?}",
+                    app.page,
+                    card.id,
+                    app.revealed,
+                    app.card_notes.open,
+                    card.front
+                );
+                let fragments = app
+                    .subtitle_text
+                    .borrow()
+                    .probe_fragments(subtitle_text_ui::Surface::Card);
+                let Some((_, bounds)) = fragments
+                    .iter()
+                    .find(|(range, _)| range.start == 2 && range.end == 7)
+                else {
+                    if self.started.elapsed() < Duration::from_secs(2) {
+                        Self::draw(window, cx);
+                        return Ok(false);
+                    }
+                    anyhow::bail!(
+                        "discover card word was not painted for selection: {fragments:?}"
+                    );
+                };
+                let y = bounds.top() + bounds.size.height / 2.;
+                let start = point(bounds.left() + px(1.), y);
+                let end = point(bounds.right() + px(2.), y);
+                native_probe_input::send(
+                    window,
+                    cx,
+                    vec![
+                        native_probe_input::MouseEvent::Down(start),
+                        native_probe_input::MouseEvent::Drag(end),
+                        native_probe_input::MouseEvent::Up(end),
+                    ],
+                )?;
+                Self::draw(window, cx);
+                self.started = Instant::now();
+            }
+            83 => {
+                if self.started.elapsed() < Duration::from_millis(250) {
+                    Self::draw(window, cx);
+                    return Ok(false);
+                }
+                let selected = app.subtitle_text.borrow().selection_text();
+                ensure!(
+                    selected.trim() == "first",
+                    "discover drag did not select the exact word: {selected:?}"
+                );
+                let (reference, _) = app
+                    .assistant
+                    .offer
+                    .as_ref()
+                    .context("discover selection did not produce the floating action bar")?;
+                ensure!(
+                    reference.text.trim() == "first"
+                        && reference.kind == clarora_gpui::assistant::ReferenceKind::Plain
+                        && reference.source.as_deref()
+                            == Some(format!("card:clip:{}", self.discover_card).as_str()),
+                    "discover selection did not produce a card reference: {reference:?}"
+                );
+                ensure!(
+                    app.selection_offer(window, cx).is_some(),
+                    "discover selection floating action bar was not rendered"
+                );
+                ensure!(
+                    app.dictionary.info.is_some(),
+                    "dictionary fixture was not imported for discover selection test"
+                );
+                self.note(
+                    "discover card selection opens the floating bar with dictionary and AI actions",
+                );
+                click_selection_offer(app, 0, 3, window, cx)?;
+                self.started = Instant::now();
+            }
+            84 => {
+                if app.dictionary.lookup.is_none()
+                    && self.started.elapsed() < Duration::from_secs(2)
+                {
+                    Self::draw(window, cx);
+                    return Ok(false);
+                }
+                let lookup = app
+                    .dictionary
+                    .lookup
+                    .as_ref()
+                    .context("discover floating bar dictionary button did not open lookup")?;
+                ensure!(
+                    lookup.found
+                        && lookup.query == "first"
+                        && lookup.html.contains("coming before all others"),
+                    "discover dictionary lookup returned wrong entry: query={:?} found={} html={}",
+                    lookup.query,
+                    lookup.found,
+                    lookup.html
+                );
+                ensure!(
+                    app.dictionary_lookup_view(window, cx).is_some(),
+                    "discover dictionary overlay was not rendered"
+                );
+                self.note("discover floating bar dictionary button looks up the selected word");
+                app.handle(Action::DictionaryClose, window, cx);
+                ensure!(
+                    app.dictionary.lookup.is_none()
+                        && app.subtitle_text.borrow().selection_text().trim() == "first"
+                        && app.assistant.offer.is_some(),
+                    "dictionary close cleared the discover selection or its action bar"
+                );
+                click_selection_offer(app, 1, 3, window, cx)?;
+                self.started = Instant::now();
+            }
+            85 => {
+                if self.started.elapsed() < Duration::from_millis(250) {
+                    Self::draw(window, cx);
+                    return Ok(false);
+                }
+                let copied = cx
+                    .read_from_clipboard()
+                    .and_then(|item| item.text())
+                    .unwrap_or_default();
+                ensure!(
+                    copied.trim() == "first",
+                    "discover floating bar copy did not write the selected word: {copied:?}"
+                );
+                self.note("discover floating bar copy writes the selected word to the clipboard");
+                app.handle(Action::Flip, window, cx);
+                ensure!(
+                    app.revealed,
+                    "flipping the discover card for annotation failed"
+                );
+                app.assistant.offer = None;
+                app.subtitle_text.borrow_mut().clear();
+                Self::draw(window, cx);
+                self.started = Instant::now();
+            }
+            86 => {
+                if self.started.elapsed() < Duration::from_millis(300) {
+                    Self::draw(window, cx);
+                    return Ok(false);
+                }
+                let card = app
+                    .current_card()
+                    .context("revealed discover selection lost card")?;
+                ensure!(
+                    app.page == "discover"
+                        && card.id == self.discover_card
+                        && app.revealed
+                        && !app.card_notes.open
+                        && card.front.starts_with("A first sentence."),
+                    "revealed discover selection fixture state wrong: page={}, card={}, revealed={}, notes_open={}",
+                    app.page,
+                    card.id,
+                    app.revealed,
+                    app.card_notes.open
+                );
+                let fragments = app
+                    .subtitle_text
+                    .borrow()
+                    .probe_fragments(subtitle_text_ui::Surface::Card);
+                let Some((_, bounds)) = fragments
+                    .iter()
+                    .find(|(range, _)| range.start == 2 && range.end == 7)
+                else {
+                    if self.started.elapsed() < Duration::from_secs(2) {
+                        Self::draw(window, cx);
+                        return Ok(false);
+                    }
+                    anyhow::bail!("revealed discover word was not painted: {fragments:?}");
+                };
+                let y = bounds.top() + bounds.size.height / 2.;
+                let start = point(bounds.left() + px(1.), y);
+                let end = point(bounds.right() + px(2.), y);
+                native_probe_input::send(
+                    window,
+                    cx,
+                    vec![
+                        native_probe_input::MouseEvent::Down(start),
+                        native_probe_input::MouseEvent::Drag(end),
+                        native_probe_input::MouseEvent::Up(end),
+                    ],
+                )?;
+                Self::draw(window, cx);
+                self.started = Instant::now();
+            }
+            87 => {
+                if self.started.elapsed() < Duration::from_millis(250) {
+                    Self::draw(window, cx);
+                    return Ok(false);
+                }
+                let selected = app.subtitle_text.borrow().selection_text();
+                ensure!(
+                    selected.trim() == "first",
+                    "revealed discover drag did not select the exact word: {selected:?}"
+                );
+                ensure!(
+                    app.selection_offer(window, cx).is_some(),
+                    "revealed discover selection floating action bar was not rendered"
+                );
+                click_selection_offer(app, 3, 4, window, cx)?;
+                self.started = Instant::now();
+            }
+            88 => {
+                if self.started.elapsed() < Duration::from_millis(250) {
+                    Self::draw(window, cx);
+                    return Ok(false);
+                }
+                ensure!(
+                    app.card_notes.open
+                        && app.card_notes.adding_annotation
+                        && app.card_notes.editing_annotation.is_none(),
+                    "discover floating bar annotation button did not open the add form: open={}, adding={}, editing={:?}, status={:?}",
+                    app.card_notes.open,
+                    app.card_notes.adding_annotation,
+                    app.card_notes.editing_annotation,
+                    app.status
+                );
+                ensure!(
+                    app.value(crate::InputKey::CardAnnotationQuote, cx).trim() == "first",
+                    "discover annotation form did not prefill the selected word: {:?}",
+                    app.value(crate::InputKey::CardAnnotationQuote, cx)
+                );
+                app.set(
+                    crate::InputKey::CardAnnotationNote,
+                    "discover phrase note",
+                    window,
+                    cx,
+                );
+                Self::draw(window, cx);
+                self.started = Instant::now();
+            }
+            89 => {
+                if self.started.elapsed() < Duration::from_millis(350) {
+                    Self::draw(window, cx);
+                    return Ok(false);
+                }
+                ensure!(
+                    note_probe_bounds("annotation-save").is_some(),
+                    "discover annotation save button was not painted"
+                );
+                click_center(
+                    window,
+                    cx,
+                    note_bounds("annotation-save")?,
+                    "discover annotation save button",
+                )?;
+                self.started = Instant::now();
+            }
+            90 => {
+                if !self.settled() {
+                    return Ok(false);
+                }
+                let card = app
+                    .current_card()
+                    .context("discover annotation save lost card")?;
+                let stored =
+                    clarora_gpui::annotations::list_for_card(&app.lib, &card.kind, &card.id)?;
+                ensure!(
+                    app.card_notes
+                        .annotations
+                        .iter()
+                        .any(|annotation| annotation.quote == "first"
+                            && annotation.note == "discover phrase note")
+                        && stored.1.iter().any(|annotation| {
+                            annotation.quote == "first" && annotation.note == "discover phrase note"
+                        }),
+                    "discover selection annotation was not saved: cache={:?}, stored={:?}, status={:?}",
+                    app.card_notes.annotations,
+                    stored.1,
+                    app.status
+                );
+                self.note(
+                    "discover selection floating bar annotation saves a phrase note from the selected word",
+                );
+                for annotation in &app.card_notes.annotations {
+                    clarora_gpui::annotations::delete(&app.lib, &annotation.id)?;
+                }
+                app.assistant.offer = None;
+                app.subtitle_text.borrow_mut().clear();
+                if app.card_notes.open {
+                    app.handle(Action::CardNoteToggle, window, cx);
+                }
                 self.report(true, None)?;
-                self.stage = 66;
+                self.stage = 91;
                 return Ok(true);
             }
             _ => return Ok(true),

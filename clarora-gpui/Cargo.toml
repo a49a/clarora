@@ -43,6 +43,7 @@ html5ever = "0.27"
 markup5ever_rcdom = "0.3"
 tar = "0.4"
 bzip2 = "0.6"
+flate2 = "=1.1.10"
 
 [target.'cfg(windows)'.build-dependencies]
 embed-resource = "3"

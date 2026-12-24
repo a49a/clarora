@@ -971,6 +971,7 @@ dependencies = [
  "cpal",
  "dirs 6.0.0",
  "embed-resource",
+ "flate2",
  "fs2",
  "futures-core",
  "gpui-kit",

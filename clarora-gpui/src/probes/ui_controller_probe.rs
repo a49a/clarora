@@ -157,6 +157,10 @@ pub(crate) fn prepare(out: &Path) -> Result<Library> {
     )?;
     lib.set_setting("library_group", GROUP_A)?;
     lib.set_setting("last_page", "flashcard")?;
+    if let Some(directory) = std::env::var_os("CLARORA_DICTIONARY_FIXTURE_DIR") {
+        let info = clarora_gpui::dictionary::import_directory(Path::new(&directory))?;
+        clarora_gpui::dictionary::save_info(&lib, &info)?;
+    }
     // No network service is part of this probe; the send-during-load guard must prevent a task.
     lib.set_setting("ai_config",&json!({"engine":"compatible","base_url":"http://127.0.0.1:9/v1","model":"native-probe","local_model":"base.en"}).to_string())?;
     Ok(lib)

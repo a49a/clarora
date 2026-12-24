@@ -315,6 +315,7 @@ impl Render for AppView {
                 view.child(self.focus_note_preview_overlay(cx))
             })
             .children(self.selection_offer(window, cx))
+            .children(self.dictionary_lookup_view(window, cx))
             .when(self.page == "listening", |view| {
                 view.children(self.annotation_editor_view(window, cx))
                     .children(self.annotation_bubble_view(window, cx))
@@ -399,7 +400,10 @@ impl AppView {
             if event.keystroke.key != "escape" {
                 return;
             }
-            if this.focus_note_preview.is_some() {
+            if this.dictionary.lookup.is_some() {
+                this.handle(Action::DictionaryClose, window, cx);
+                cx.stop_propagation();
+            } else if this.focus_note_preview.is_some() {
                 this.handle(Action::FocusNotePreviewClose, window, cx);
                 cx.stop_propagation();
             } else if this.focus_note_open && this.focus_note_editing.is_some() {
@@ -421,6 +425,7 @@ impl AppView {
             view.child(self.focus_note_preview_overlay(cx))
         })
         .children(selection)
+        .children(self.dictionary_lookup_view(window, cx))
         .children(self.feedback_view(window, cx))
         .children(self.video_part_confirmation_view(window, cx))
         .when(self.learning_skill_generation.is_open(), |view| {
@@ -593,8 +598,11 @@ impl AppView {
             MouseButton::Left,
             cx.listener(|this, _, _, _| {
                 this.subtitle_text.borrow_mut().block_click = false;
-                // Any background click dismisses the lightweight annotation
-                // bubble; the editor keeps focus until saved or cancelled.
+                // Any background click dismisses transient overlays; the
+                // annotation editor keeps focus until saved or cancelled.
+                if this.dictionary.lookup.is_some() {
+                    this.dictionary.close_lookup();
+                }
                 if this.audio.annotation_bubble.is_some() {
                     this.audio.annotation_bubble = None;
                 }

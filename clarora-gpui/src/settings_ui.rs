@@ -66,6 +66,7 @@ impl AppView {
         let body = match active_tab {
             SettingsTab::General => self.settings_general_tab(cx, compact),
             SettingsTab::Ai => self.settings_ai_tab(cx, compact),
+            SettingsTab::Dictionary => self.settings_dictionary_tab(cx, compact),
             SettingsTab::Transcription => self.settings_transcription_tab(cx, compact),
             SettingsTab::Backup => self.settings_backup_tab(cx, compact),
             SettingsTab::System => self.settings_system_tab(cx, compact),
@@ -255,6 +256,132 @@ impl AppView {
             .child(language_card)
             .child(study_card)
             .into_any_element()
+    }
+
+    fn settings_dictionary_tab(&self, cx: &mut Context<Self>, compact: bool) -> AnyElement {
+        let ui = self.ui_lang;
+        let mut card = panel(cx).child(settings_card_header(
+            cx,
+            ui.text("本地词典", "Diccionario local"),
+            ui.text(
+                "从本机 MDict 词典文件夹查词",
+                "Consulta palabras desde una carpeta MDict local",
+            ),
+            None,
+        ));
+        match &self.dictionary.info {
+            Some(info) => {
+                let available = info.available();
+                let resource = if info.mdd_path.as_ref().is_some_and(|path| path.is_file()) {
+                    ui.text("含 MDD 插图", "con ilustraciones MDD")
+                } else {
+                    ui.text("仅文字词条", "solo texto")
+                };
+                let description = match ui {
+                    UiLang::Zh => format!(
+                        "《{}》 · {} 条词目 · {} · {}",
+                        info.name,
+                        info.entry_count,
+                        resource,
+                        info.mdx_path.display()
+                    ),
+                    UiLang::Es => format!(
+                        "«{}» · {} entradas · {} · {}",
+                        info.name,
+                        info.entry_count,
+                        resource,
+                        info.mdx_path.display()
+                    ),
+                };
+                let controls = div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .flex_wrap()
+                    .child(
+                        self.button(
+                            "dictionary-import",
+                            ui.text("更换词典…", "Cambiar diccionario…"),
+                            Action::Pick("dictionary".into()),
+                            cx,
+                        )
+                        .outline(),
+                    )
+                    .child(
+                        self.button(
+                            "dictionary-remove",
+                            ui.text("移除词典", "Quitar diccionario"),
+                            Action::DictionaryRemove,
+                            cx,
+                        )
+                        .outline(),
+                    )
+                    .into_any_element();
+                card = card.child(settings_row(
+                    cx,
+                    compact,
+                    ui.text("已导入词典", "Diccionario importado"),
+                    &description,
+                    controls,
+                ));
+                if !available {
+                    card = card.child(
+                        div()
+                            .pt_2()
+                            .text_sm()
+                            .text_color(cx.theme().danger)
+                            .whitespace_normal()
+                            .child(ui.text(
+                                "找不到词典文件。请确认原文件夹仍在原位置，或点击「更换词典…」重新导入。",
+                                "No se encuentra el archivo del diccionario. Comprueba la carpeta original o vuelve a importarlo.",
+                            )),
+                    );
+                }
+            }
+            None => {
+                let control = self
+                    .button(
+                        "dictionary-import",
+                        ui.text("导入词典文件夹…", "Importar carpeta de diccionario…"),
+                        Action::Pick("dictionary".into()),
+                        cx,
+                    )
+                    .primary()
+                    .into_any_element();
+                card = card.child(settings_row(
+                    cx,
+                    compact,
+                    ui.text("未导入词典", "Sin diccionario"),
+                    ui.text(
+                        "选择一个包含单个 .mdx 文件的词典文件夹，例如 MDict 词典目录；同目录的 .mdd 会用来自动显示词条插图。支持未加密的 MDict 2.x 词典。",
+                        "Elige una carpeta con un archivo .mdx (por ejemplo, un diccionario MDict). Un .mdd junto a él aporta las ilustraciones. Se admite MDict 2.x sin cifrar.",
+                    ),
+                    control,
+                ));
+            }
+        }
+        if let Some(error) = &self.dictionary.error {
+            card = card.child(
+                div()
+                    .pt_2()
+                    .text_sm()
+                    .text_color(cx.theme().danger)
+                    .whitespace_normal()
+                    .child(error.clone()),
+            );
+        }
+        card.child(
+            div()
+                .pt_3()
+                .text_xs()
+                .text_color(cx.theme().muted_foreground)
+                .whitespace_normal()
+                .child(ui.text(
+                    "使用方式：在音频、视频字幕或闪卡中划选英文单词或短语，点击浮动操作条上的「查词典」。词典只在本机按需读取，不复制文件、不上传，也不随资料备份或云同步；换电脑后需重新导入。",
+                    "Uso: selecciona una palabra o frase en audio, vídeo o tarjetas y pulsa «Diccionario» en la barra flotante. El diccionario se lee localmente; no se copia, no se sube y no se incluye en copias ni sincronización. En otro equipo tendrás que importarlo de nuevo.",
+                )),
+        )
+        .into_any_element()
     }
 
     fn settings_ai_tab(&self, cx: &mut Context<Self>, compact: bool) -> AnyElement {
@@ -1715,6 +1842,7 @@ fn settings_tab_label(ui: UiLang, tab: SettingsTab) -> &'static str {
     match tab {
         SettingsTab::General => ui.text("通用与学习", "General y estudio"),
         SettingsTab::Ai => ui.text("AI 服务", "Servicio de IA"),
+        SettingsTab::Dictionary => ui.text("词典", "Diccionario"),
         SettingsTab::Transcription => ui.text("语音转写", "Transcripción"),
         SettingsTab::Backup => ui.text("同步与备份", "Sincronización y copias"),
         SettingsTab::System => ui.text("本机与安全", "Equipo y seguridad"),
@@ -1730,6 +1858,10 @@ fn settings_tab_subtitle(ui: UiLang, tab: SettingsTab) -> &'static str {
         SettingsTab::Ai => ui.text(
             "配置驱动学习助手、字幕翻译与学习路线的 ChatGPT 会员或自定义 API。",
             "Configura tu suscripción de ChatGPT o una API compatible para el asistente y las traducciones.",
+        ),
+        SettingsTab::Dictionary => ui.text(
+            "导入本机 MDict 词典；在字幕或闪卡中划选单词后点击浮动操作条即可查词。",
+            "Importa un diccionario MDict local y consulta palabras desde la barra flotante al seleccionar texto en subtítulos o tarjetas.",
         ),
         SettingsTab::Transcription => ui.text(
             "选择本地离线模型或远端 API 进行音视频字幕与跟读转写。",

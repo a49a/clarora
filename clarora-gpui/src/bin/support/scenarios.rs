@@ -82,6 +82,9 @@ Library::open(output.join("subtitle-workbench-source")).and_then(|lib| {
 Library::open(output.join("chat-controller-source"))
             .and_then(|lib| chat_controller::run(&lib, results))
     },
+    "--dictionary-only",0,0 => {
+dictionary::run(output, results)
+    },
     "--data-loader-only",0,0 => {
 data_loader::run(output, results)
     },

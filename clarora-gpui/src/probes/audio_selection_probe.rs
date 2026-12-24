@@ -12,6 +12,7 @@ pub(crate) struct Flow {
     expected: String,
     last_observation: Value,
     focus_drawn: bool,
+    dictionary_drawn: bool,
     word_request: u64,
 }
 impl Flow {
@@ -25,6 +26,7 @@ impl Flow {
             expected: String::new(),
             last_observation: Value::Null,
             focus_drawn: false,
+            dictionary_drawn: false,
             word_request: 0,
         }
     }
@@ -152,16 +154,41 @@ impl Flow {
             });
         });
     }
-    fn dispatch_keys(window: &Window, cx: &mut Context<AppView>, keys: Vec<&'static str>) {
-        let handle = window.window_handle();
-        cx.defer(move |cx| {
-            let _ = handle.update(cx, |_, window, cx| {
-                for key in keys {
-                    window.dispatch_keystroke(Keystroke::parse(key).unwrap(), cx);
-                }
-                window.draw(cx).clear(cx);
-            });
-        });
+    fn click_offer_button(
+        app: &AppView,
+        index: usize,
+        count: usize,
+        window: &Window,
+        cx: &mut Context<AppView>,
+    ) -> Result<()> {
+        let (_, position) = app
+            .assistant
+            .offer
+            .as_ref()
+            .context("no selection action bar")?;
+        let viewport = window.viewport_size();
+        let width = crate::assistant_ui::selection_offer_width(count)
+            .min(f32::from(viewport.width) - 16.)
+            .max(200.);
+        let left = position.x.min(viewport.width - px(width + 8.)).max(px(8.));
+        let top = (position.y + px(12.))
+            .min(viewport.height - px(52.))
+            .max(px(8.));
+        let inner = width - 8.;
+        let button_width = (inner - (count as f32 - 1.) * 4.) / count as f32;
+        let point = point(
+            left + px(4. + index as f32 * (button_width + 4.) + button_width / 2.),
+            top + px(22.),
+        );
+        Self::draw(window, cx);
+        native_probe_input::send(
+            window,
+            cx,
+            vec![
+                native_probe_input::MouseEvent::Down(point),
+                native_probe_input::MouseEvent::Up(point),
+            ],
+        )
     }
     fn word_times(app: &AppView, cue: usize, first: &str, last: &str) -> Result<(f64, f64)> {
         let words = clarora_gpui::subtitles::words(
@@ -183,37 +210,7 @@ impl Flow {
             .end;
         Ok((start, end))
     }
-    fn click_offer(
-        app: &AppView,
-        ai: bool,
-        window: &Window,
-        cx: &mut Context<AppView>,
-    ) -> Result<()> {
-        let (_, position) = app
-            .assistant
-            .offer
-            .as_ref()
-            .context("no selection action bar")?;
-        // Public selection toolbar contract: two equal buttons in a 232 × 44 card.
-        let left = position
-            .x
-            .min(window.viewport_size().width - px(240.))
-            .max(px(8.));
-        let top = (position.y + px(12.))
-            .min(window.viewport_size().height - px(52.))
-            .max(px(8.));
-        let p = point(left + px(if ai { 174. } else { 58. }), top + px(22.));
-        Self::draw(window, cx);
-        native_probe_input::send(
-            window,
-            cx,
-            vec![
-                native_probe_input::MouseEvent::Down(p),
-                native_probe_input::MouseEvent::Up(p),
-            ],
-        )
-    }
-    fn selected(&self, app: &AppView) -> Result<()> {
+    fn selected(&self, app: &AppView, window: &Window, cx: &Context<AppView>) -> Result<()> {
         ensure!(
             app.subtitle_text.borrow().selection_text() == self.expected,
             "audio drag did not select exact text: expected {:?}, got {:?}",
@@ -226,6 +223,10 @@ impl Flow {
                 .as_ref()
                 .is_some_and(|(r, _)| r.text == self.expected),
             "audio selection did not offer the same text to AI"
+        );
+        ensure!(
+            app.selection_offer(window, cx).is_some(),
+            "audio subtitle selection did not render the unified floating action bar"
         );
         ensure!(
             app.audio.repeat_mode == PlaybackMode::SentenceThree
@@ -356,22 +357,22 @@ impl Flow {
             }
             3 => {
                 observations.push(json!({"audio_selection_surface":"current-card","expected":self.expected,"selected":app.subtitle_text.borrow().selection_text(),"offer":app.assistant.offer.as_ref().map(|(r,_)|r.text.clone())}));
-                self.selected(app)?;
+                self.selected(app, window, cx)?;
                 cases.push(json!({"case":"audio current card drag selects words without seeking or leaving triple repeat","passed":true}));
-                Self::click_offer(app, false, window, cx)?;
+                Self::click_offer_button(app, 1, 5, window, cx)?;
             }
             4 => {
                 ensure!(
                     cx.read_from_clipboard().and_then(|v| v.text()).as_deref()
                         == Some(self.expected.as_str()),
-                    "audio selection popup did not copy selected text"
+                    "audio selection floating copy button did not copy selected text"
                 );
                 cases.push(json!({"case":"audio selection floating copy button writes exact OS clipboard text","passed":true}));
                 self.drag(app, Surface::Focus, 5..17, window, cx)?;
             }
             5 => {
-                self.selected(app)?;
-                Self::click_offer(app, true, window, cx)?;
+                self.selected(app, window, cx)?;
+                Self::click_offer_button(app, 2, 5, window, cx)?;
             }
             6 => {
                 self.assert_quote(app)?;
@@ -395,7 +396,7 @@ impl Flow {
                 )?;
             }
             8 => {
-                self.selected(app)?;
+                self.selected(app, window, cx)?;
                 observations
                     .push(json!({"audio_selection_surface":"transcript","selected":self.expected}));
                 cases.push(json!({"case":"audio transcript selects across cues Chinese and emoji exactly","passed":true}));
@@ -408,7 +409,7 @@ impl Flow {
                     "audio transcript shortcut copied wrong text"
                 );
                 cases.push(json!({"case":"audio subtitle native keyboard copy preserves bilingual cross-cue selection","passed":true}));
-                Self::click_offer(app, true, window, cx)?;
+                Self::click_offer_button(app, 2, 5, window, cx)?;
             }
             10 => {
                 self.assert_quote(app)?;
@@ -725,10 +726,10 @@ impl Flow {
                     "position": app.media.snapshot.position, "paused": app.media.snapshot.paused,
                     "mode": app.audio.repeat_mode.index(),
                 }));
-                self.selected(app)?;
+                self.selected(app, window, cx)?;
                 if self.stage == 25 {
                     cases.push(json!({"case":"audio current card native double click selects a word without punctuation","passed":true}));
-                    Self::click_offer(app, false, window, cx)?;
+                    Self::click_offer_button(app, 1, 5, window, cx)?;
                 } else {
                     cases.push(json!({"case":"audio transcript native double click selects a word without punctuation","passed":true}));
                     Self::copy_shortcut(window, cx);
@@ -887,66 +888,229 @@ impl Flow {
                     return Ok(false);
                 }
                 ensure!(
-                    selected == "is the train",
-                    "native transcript drag lost the clip selection: {selected:?}"
+                    selected == "is the train"
+                        && app
+                            .assistant
+                            .offer
+                            .as_ref()
+                            .is_some_and(|(r, _)| r.text == selected)
+                        && app.selection_offer(window, cx).is_some(),
+                    "native transcript drag lost the selection or its floating action bar: {selected:?}"
                 );
                 Self::draw(window, cx);
                 self.started = Instant::now();
             }
             36 => {
+                Self::click_offer_button(app, 0, 5, window, cx)?;
+                self.started = Instant::now();
+            }
+            37 => {
+                if app.dictionary.lookup.is_none()
+                    && self.started.elapsed() < Duration::from_secs(2)
+                {
+                    Self::draw(window, cx);
+                    return Ok(false);
+                }
+                let lookup = app
+                    .dictionary
+                    .lookup
+                    .as_ref()
+                    .context("floating bar dictionary button did not open local lookup")?;
+                ensure!(
+                    lookup.found
+                        && lookup.query == "is the train"
+                        && lookup.html.contains("fixture phrase entry"),
+                    "floating dictionary button opened wrong or empty entry: query={:?} found={} html={}",
+                    lookup.query,
+                    lookup.found,
+                    lookup.html
+                );
+                ensure!(
+                    app.dictionary_lookup_view(window, cx).is_some(),
+                    "dictionary lookup overlay was not rendered"
+                );
+                if !self.dictionary_drawn {
+                    Self::draw(window, cx);
+                    self.dictionary_drawn = true;
+                    self.started = Instant::now();
+                    return Ok(false);
+                }
+                ensure!(
+                    app.dictionary.lookup.is_some(),
+                    "dictionary lookup overlay disappeared before close"
+                );
+                cases.push(json!({"case":"audio selection floating bar dictionary opens local dictionary lookup","passed":true}));
+                app.handle(Action::DictionaryClose, window, cx);
+                ensure!(
+                    app.dictionary.lookup.is_none()
+                        && app.has_subtitle_selection()
+                        && app.subtitle_text.borrow().selection_text() == self.expected,
+                    "dictionary close left overlay active or cleared subtitle selection"
+                );
+                let fixture_directory = app
+                    .dictionary
+                    .info
+                    .as_ref()
+                    .context("dictionary info missing before remove")?
+                    .directory
+                    .clone();
+                app.handle(Action::DictionaryRemove, window, cx);
+                ensure!(
+                    app.dictionary.info.is_none()
+                        && app.dictionary.book.is_none()
+                        && clarora_gpui::dictionary::load_info(&app.lib).is_none(),
+                    "dictionary remove did not clear state and setting"
+                );
+                app.dictionary_import_picked(fixture_directory, cx);
+                ensure!(
+                    app.dictionary
+                        .info
+                        .as_ref()
+                        .is_some_and(|info| info.entry_count == 9)
+                        && app.dictionary.book.is_some()
+                        && clarora_gpui::dictionary::load_info(&app.lib).is_some()
+                        && app.settings.active_tab == crate::app_state::SettingsTab::Dictionary,
+                    "dictionary settings import did not restore local dictionary"
+                );
+                cases.push(json!({"case":"audio selection dictionary remove and settings import restore local dictionary","passed":true}));
+                Self::draw(window, cx);
+                self.started = Instant::now();
+            }
+            38 => {
+                Self::click_offer_button(app, 1, 5, window, cx)?;
+                self.started = Instant::now();
+            }
+            39 => {
+                ensure!(
+                    cx.read_from_clipboard().and_then(|v| v.text()).as_deref()
+                        == Some(self.expected.as_str()),
+                    "floating selection bar did not copy selected text"
+                );
+                ensure!(
+                    app.has_subtitle_selection()
+                        && app.subtitle_text.borrow().selection_text() == self.expected,
+                    "floating bar copy cleared the subtitle selection"
+                );
+                cases.push(json!({"case":"audio selection floating bar copies selected text","passed":true}));
+                Self::click_offer_button(app, 2, 5, window, cx)?;
+                self.started = Instant::now();
+            }
+            40 => {
+                self.assert_quote(app)?;
+                cases.push(json!({"case":"audio selection floating bar asks AI with selected words and full context","passed":true}));
+                app.handle(Action::AssistantRemove(1), window, cx);
+                app.handle(Action::AssistantRemove(0), window, cx);
+                app.handle(Action::Assistant, window, cx);
+                ensure!(
+                    app.has_subtitle_selection()
+                        && app.subtitle_text.borrow().selection_text() == self.expected
+                        && app.assistant.offer.is_none(),
+                    "ask AI did not keep selection while dismissing its action bar"
+                );
+                Self::draw(window, cx);
+                self.started = Instant::now();
+            }
+            41 => {
+                let doc = Self::document(app);
+                let start = doc
+                    .text
+                    .find("is the train")
+                    .context("missing annotation selection fixture")?;
+                let range = start..start + "is the train".len();
+                self.drag(app, Surface::Audio, range, window, cx)?;
+                Self::draw(window, cx);
+                self.started = Instant::now();
+            }
+            42 => {
+                let selected = app.subtitle_text.borrow().selection_text();
+                if selected.is_empty() && self.started.elapsed() < Duration::from_secs(2) {
+                    Self::draw(window, cx);
+                    return Ok(false);
+                }
+                ensure!(
+                    selected == self.expected
+                        && app
+                            .assistant
+                            .offer
+                            .as_ref()
+                            .is_some_and(|(r, _)| r.text == self.expected)
+                        && app.selection_offer(window, cx).is_some(),
+                    "selection was not restored with its floating action bar: {selected:?}"
+                );
+                Self::draw(window, cx);
+                self.started = Instant::now();
+            }
+            43 => {
+                Self::click_offer_button(app, 3, 5, window, cx)?;
+                self.started = Instant::now();
+            }
+            44 => {
+                let anchor = app
+                    .audio
+                    .annotation_editor
+                    .as_ref()
+                    .map(|editor| editor.anchor.quote.clone())
+                    .context("floating bar annotation button did not open the editor")?;
+                ensure!(
+                    anchor == self.expected,
+                    "floating annotation editor used wrong quote: {anchor:?}"
+                );
+                cases.push(json!({"case":"audio selection floating bar opens annotation editor for selected words","passed":true}));
+                app.handle(Action::AudioAnnotationCancel, window, cx);
+                Self::draw(window, cx);
+                self.started = Instant::now();
+            }
+            45 => {
                 let doc = Self::document(app);
                 let start = doc
                     .text
                     .find("is the train")
                     .context("missing clip selection fixture")?;
-                let offset = start + 3;
-                let visible = app.audio.scroll.viewport_bounds();
-                let click = app
-                    .subtitle_text
-                    .borrow()
-                    .probe_point(Surface::Audio, offset, visible)
-                    .context("selected subtitle word was not painted for right click")?;
-                observations.push(json!({
-                    "event": "audio transcript right-click on selected words",
-                    "selected": app.subtitle_text.borrow().selection_text(),
-                    "click": [f32::from(click.x), f32::from(click.y)],
-                    "clip_mode": app.audio.clip_mode,
-                }));
-                native_probe_input::send(
-                    window,
-                    cx,
-                    vec![
-                        native_probe_input::MouseEvent::RightDown(click),
-                        native_probe_input::MouseEvent::RightUp(click),
-                    ],
-                )?;
+                let range = start..start + "is the train".len();
+                if Self::points(app, Surface::Audio, range.clone()).is_err() {
+                    ensure!(
+                        self.started.elapsed() < Duration::from_secs(5),
+                        "audio clip selection was not repainted after annotation cancel: {:?}",
+                        app.subtitle_text.borrow().probe_fragments(Surface::Audio)
+                    );
+                    Self::draw(window, cx);
+                    return Ok(false);
+                }
+                self.drag(app, Surface::Audio, range, window, cx)?;
+                Self::draw(window, cx);
                 self.started = Instant::now();
             }
-            37 => {
-                let menu_open = window
-                    .context_stack()
-                    .iter()
-                    .any(|context| context.contains("PopupMenu"));
-                if !menu_open && self.started.elapsed() < Duration::from_secs(2) {
+            46 => {
+                let selected = app.subtitle_text.borrow().selection_text();
+                if selected.is_empty() && self.started.elapsed() < Duration::from_secs(2) {
                     Self::draw(window, cx);
                     return Ok(false);
                 }
                 ensure!(
-                    menu_open,
-                    "right-click on selected audio subtitles did not open the clip menu: {:?}",
-                    window.context_stack()
+                    selected == self.expected
+                        && app
+                            .assistant
+                            .offer
+                            .as_ref()
+                            .is_some_and(|(r, _)| r.text == self.expected)
+                        && app.selection_offer(window, cx).is_some(),
+                    "audio clip selection was not restored with its floating bar: {selected:?}"
                 );
-                Self::dispatch_keys(window, cx, vec!["down", "enter"]);
+                Self::draw(window, cx);
                 self.started = Instant::now();
             }
-            38 => {
+            47 => {
+                Self::click_offer_button(app, 4, 5, window, cx)?;
+                self.started = Instant::now();
+            }
+            48 => {
                 if !app.audio.clip_mode && self.started.elapsed() < Duration::from_secs(2) {
                     Self::draw(window, cx);
                     return Ok(false);
                 }
                 ensure!(
                     app.audio.clip_mode,
-                    "right-click clip menu did not enter clip mode: status={}",
+                    "floating bar clip button did not enter clip mode: status={}",
                     app.status
                 );
                 let (a, b) = Self::word_times(app, 0, "is", "train")?;
@@ -960,50 +1124,41 @@ impl Flow {
                             .session
                             .loop_b
                             .is_some_and(|v| (v - b).abs() < 0.001),
-                    "right-click clip selected wrong A-B range: expected {a}..{b}, got {:?}..{:?}",
+                    "floating bar clip selected wrong A-B range: expected {a}..{b}, got {:?}..{:?}",
                     app.media.session.loop_a,
                     app.media.session.loop_b
                 );
                 ensure!(
                     app.media.session.mode == PlaybackMode::Ab
                         && app.audio.repeat_mode == PlaybackMode::Ab,
-                    "right-click clip did not activate A-B mode: session={:?} repeat={:?}",
+                    "floating bar clip did not activate A-B mode: session={:?} repeat={:?}",
                     app.media.session.mode,
                     app.audio.repeat_mode
                 );
                 ensure!(
                     app.value(InputKey::Front, cx) == "is the train"
                         && app.value(InputKey::Back, cx) == "火车🌱什么时候出发？",
-                    "right-click clip filled wrong clip text: front={:?} back={:?}",
+                    "floating bar clip filled wrong clip text: front={:?} back={:?}",
                     app.value(InputKey::Front, cx),
                     app.value(InputKey::Back, cx)
                 );
                 ensure!(
                     !app.has_subtitle_selection() && app.assistant.offer.is_none(),
-                    "right-click clip left the subtitle selection or selection bar active"
+                    "floating bar clip left the subtitle selection or action bar active"
                 );
                 ensure!(
                     app.status.contains("已按所选字幕设置 A–B"),
-                    "right-click clip did not report the selected range: {:?}",
+                    "floating bar clip did not report the selected range: {:?}",
                     app.status
                 );
-                observations.push(json!({
-                    "event": "audio transcript right-click clip result",
-                    "a": app.media.session.loop_a,
-                    "b": app.media.session.loop_b,
-                    "front": app.value(InputKey::Front, cx),
-                    "back": app.value(InputKey::Back, cx),
-                    "paused": app.media.snapshot.paused,
-                    "clip_mode": app.audio.clip_mode,
-                }));
-                cases.push(json!({"case":"audio subtitle right-click selection sets clip A-B from the selected words","passed":true}));
+                cases.push(json!({"case":"audio subtitle floating bar clip sets A-B from the selected words","passed":true}));
             }
-            39 => {
+            49 => {
                 let (a, _) = Self::word_times(app, 0, "is", "train")?;
                 if (app.media.snapshot.position - a).abs() > 0.08 {
                     ensure!(
                         self.started.elapsed() < Duration::from_secs(3),
-                        "right-click clip did not seek to selected A: position={} expected={a}",
+                        "floating clip did not seek to selected A: position={} expected={a}",
                         app.media.snapshot.position
                     );
                     Self::draw(window, cx);
@@ -1011,19 +1166,19 @@ impl Flow {
                 }
                 ensure!(
                     app.media.snapshot.paused && app.audio.clip_mode,
-                    "right-click clip changed pause or left clip mode: paused={} clip={}",
+                    "floating clip changed pause or left clip mode: paused={} clip={}",
                     app.media.snapshot.paused,
                     app.audio.clip_mode
                 );
                 cases.push(json!({"case":"audio selection clip seeks to the selected start and preserves pause","passed":true}));
             }
-            40 => {
+            50 => {
                 if !app.audio.show_current {
                     app.handle(Action::AudioCurrent, window, cx);
                 }
                 Self::draw(window, cx);
             }
-            41 => {
+            51 => {
                 let range = 0.."When is the".len();
                 if Self::points(app, Surface::Focus, range.clone()).is_err() {
                     ensure!(
@@ -1037,7 +1192,7 @@ impl Flow {
                 self.drag(app, Surface::Focus, range, window, cx)?;
                 self.started = Instant::now();
             }
-            42 => {
+            52 => {
                 let selected = app.subtitle_text.borrow().selection_text();
                 if selected.is_empty() && self.started.elapsed() < Duration::from_secs(2) {
                     Self::draw(window, cx);
@@ -1048,55 +1203,22 @@ impl Flow {
                     "current card selection failed while clip mode stayed active: selected={selected:?} clip={}",
                     app.audio.clip_mode
                 );
+                ensure!(
+                    app.assistant
+                        .offer
+                        .as_ref()
+                        .is_some_and(|(r, _)| r.text == "When is the")
+                        && app.selection_offer(window, cx).is_some(),
+                    "current card selection did not render its floating action bar"
+                );
                 Self::draw(window, cx);
                 self.started = Instant::now();
             }
-            43 => {
-                let doc = Self::document(app);
-                let offset = doc
-                    .text
-                    .find("the train")
-                    .context("missing current card clip word")?;
-                let visible = app.audio.current_scroll.bounds();
-                let click = app
-                    .subtitle_text
-                    .borrow()
-                    .probe_point(Surface::Focus, offset, visible)
-                    .context("selected current card word was not painted for right click")?;
-                observations.push(json!({
-                    "event": "audio current card right-click on selected words",
-                    "selected": app.subtitle_text.borrow().selection_text(),
-                    "click": [f32::from(click.x), f32::from(click.y)],
-                    "clip_mode": app.audio.clip_mode,
-                }));
-                native_probe_input::send(
-                    window,
-                    cx,
-                    vec![
-                        native_probe_input::MouseEvent::RightDown(click),
-                        native_probe_input::MouseEvent::RightUp(click),
-                    ],
-                )?;
+            53 => {
+                Self::click_offer_button(app, 4, 5, window, cx)?;
                 self.started = Instant::now();
             }
-            44 => {
-                let menu_open = window
-                    .context_stack()
-                    .iter()
-                    .any(|context| context.contains("PopupMenu"));
-                if !menu_open && self.started.elapsed() < Duration::from_secs(2) {
-                    Self::draw(window, cx);
-                    return Ok(false);
-                }
-                ensure!(
-                    menu_open,
-                    "right-click on selected current card words did not open the clip menu: {:?}",
-                    window.context_stack()
-                );
-                Self::dispatch_keys(window, cx, vec!["down", "enter"]);
-                self.started = Instant::now();
-            }
-            45 => {
+            54 => {
                 let (a, b) = Self::word_times(app, 0, "When", "the")?;
                 if !app
                     .media
@@ -1122,7 +1244,7 @@ impl Flow {
                             .is_some_and(|v| (v - b).abs() < 0.001)
                         && app.media.session.mode == PlaybackMode::Ab
                         && app.audio.repeat_mode == PlaybackMode::Ab,
-                    "current card right-click clip updated wrong range or left clip mode: mode={:?} clip={} a={:?} b={:?} expected {a}..{b}",
+                    "current card floating clip updated wrong range or left clip mode: mode={:?} clip={} a={:?} b={:?} expected {a}..{b}",
                     app.media.session.mode,
                     app.audio.clip_mode,
                     app.media.session.loop_a,
@@ -1131,33 +1253,26 @@ impl Flow {
                 ensure!(
                     app.value(InputKey::Front, cx) == "When is the"
                         && app.value(InputKey::Back, cx) == "火车🌱什么时候出发？",
-                    "current card right-click clip filled wrong text: front={:?} back={:?}",
+                    "current card floating clip filled wrong text: front={:?} back={:?}",
                     app.value(InputKey::Front, cx),
                     app.value(InputKey::Back, cx)
                 );
                 ensure!(
                     !app.has_subtitle_selection() && app.assistant.offer.is_none(),
-                    "current card right-click clip left the selection active"
+                    "current card floating clip left the selection active"
                 );
-                observations.push(json!({
-                    "event": "audio current card right-click clip result",
-                    "a": app.media.session.loop_a,
-                    "b": app.media.session.loop_b,
-                    "front": app.value(InputKey::Front, cx),
-                    "clip_mode": app.audio.clip_mode,
-                }));
-                cases.push(json!({"case":"audio current card right-click selection updates an active clip range","passed":true}));
+                cases.push(json!({"case":"audio current card floating bar clip updates an active clip range","passed":true}));
                 app.handle(Action::AudioClipMode, window, cx);
                 ensure!(
                     !app.audio.clip_mode
                         && app.media.session.loop_a.is_none()
                         && app.media.session.loop_b.is_none(),
-                    "bottom clip toggle did not clear the right-click clip range: clip={} a={:?} b={:?}",
+                    "bottom clip toggle did not clear the floating clip range: clip={} a={:?} b={:?}",
                     app.audio.clip_mode,
                     app.media.session.loop_a,
                     app.media.session.loop_b
                 );
-                cases.push(json!({"case":"audio bottom clip button still exits the right-click clip range","passed":true}));
+                cases.push(json!({"case":"audio bottom clip toggle still exits the floating bar clip range","passed":true}));
                 return Ok(true);
             }
             _ => unreachable!(),

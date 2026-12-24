@@ -59,6 +59,8 @@ mod cloud_v3;
 mod credential_mode;
 #[path = "support/data_loader.rs"]
 mod data_loader;
+#[path = "support/dictionary.rs"]
+mod dictionary;
 #[path = "support/ebook.rs"]
 mod ebook;
 #[path = "support/fixtures.rs"]

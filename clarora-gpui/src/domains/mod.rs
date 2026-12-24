@@ -4,6 +4,7 @@ mod assistant;
 mod audio;
 mod cards;
 mod cloud;
+mod dictionary;
 mod focus;
 mod library;
 mod media;
@@ -68,6 +69,9 @@ pub(super) enum Action {
     CopySelection(String),
     AudioCopySubtitle(String, Option<Cue>),
     SavedClips(Vec<clip_marks::Saved>),
+    DictionaryLookup(String),
+    DictionaryClose,
+    DictionaryRemove,
     AudioRepeat(usize),
     AudioSentence(i8),
     LibrarySelect {
@@ -364,6 +368,7 @@ enum Routed {
     Audio(audio::Command),
     Cards(cards::Command),
     Cloud(cloud::Command),
+    Dictionary(dictionary::Command),
     Focus(focus::Command),
     Library(library::Command),
     Media(media::Command),
@@ -446,6 +451,9 @@ impl From<Action> for Command {
                 Routed::Audio(audio::Command::AudioCopySubtitle(v0, v1))
             }
             Action::SavedClips(v0) => Routed::Media(media::Command::SavedClips(v0)),
+            Action::DictionaryLookup(v0) => Routed::Dictionary(dictionary::Command::Lookup(v0)),
+            Action::DictionaryClose => Routed::Dictionary(dictionary::Command::Close),
+            Action::DictionaryRemove => Routed::Dictionary(dictionary::Command::Remove),
             Action::AudioRepeat(v0) => Routed::Audio(audio::Command::AudioRepeat(v0)),
             Action::AudioSentence(v0) => Routed::Audio(audio::Command::AudioSentence(v0)),
             Action::LibrarySelect { id, reveal } => {
@@ -864,6 +872,7 @@ impl Command {
             Routed::Audio(command) => command.effects(app),
             Routed::Cards(command) => command.effects(app),
             Routed::Cloud(command) => command.effects(app),
+            Routed::Dictionary(command) => command.effects(app),
             Routed::Focus(command) => command.effects(app),
             Routed::Library(command) => command.effects(app),
             Routed::Media(command) => command.effects(app),
@@ -889,6 +898,7 @@ impl Command {
             Routed::Audio(command) => command.execute(app, window, cx),
             Routed::Cards(command) => command.execute(app, window, cx),
             Routed::Cloud(command) => command.execute(app, window, cx),
+            Routed::Dictionary(command) => command.execute(app, window, cx),
             Routed::Focus(command) => command.execute(app, window, cx),
             Routed::Library(command) => command.execute(app, window, cx),
             Routed::Media(command) => command.execute(app, window, cx),

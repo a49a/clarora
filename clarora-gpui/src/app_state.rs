@@ -1002,15 +1002,17 @@ impl TasksState {
 pub(super) enum SettingsTab {
     General,
     Ai,
+    Dictionary,
     Transcription,
     Backup,
     System,
 }
 
 impl SettingsTab {
-    pub(super) const ALL: [Self; 5] = [
+    pub(super) const ALL: [Self; 6] = [
         Self::General,
         Self::Ai,
+        Self::Dictionary,
         Self::Transcription,
         Self::Backup,
         Self::System,
@@ -1020,6 +1022,7 @@ impl SettingsTab {
         match self {
             Self::General => "general",
             Self::Ai => "ai",
+            Self::Dictionary => "dictionary",
             Self::Transcription => "transcription",
             Self::Backup => "backup",
             Self::System => "system",

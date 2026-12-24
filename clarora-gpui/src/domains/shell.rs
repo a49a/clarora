@@ -210,6 +210,7 @@ pub(super) fn navigate(
     }
     sentences::leave(app, &page);
     app.subtitle_text.borrow_mut().clear();
+    app.dictionary.close_lookup();
     if app.page == "writing" {
         app.flush_writing(cx)?;
     }

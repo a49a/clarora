@@ -118,6 +118,10 @@ pub(crate) fn prepare(out: &Path) -> Result<Library> {
             "subtitle_uri": centering_srt,
         }),
     )?;
+    if let Some(directory) = std::env::var_os("CLARORA_DICTIONARY_FIXTURE_DIR") {
+        let info = clarora_gpui::dictionary::import_directory(Path::new(&directory))?;
+        clarora_gpui::dictionary::save_info(&lib, &info)?;
+    }
     Ok(lib)
 }
 
