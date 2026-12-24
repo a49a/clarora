@@ -73,9 +73,11 @@ pub fn run(root: &Path, results: &mut Vec<Value>) -> Result<()> {
             .context("diagnostic catalogue missing")?;
         let flags = [
             "--task-lifecycle-check",
+            "--assistant-compare-check",
             "--assistant-latency-check",
             "--audio-remove-check",
             "--audio-repeat-check",
+            "--audio-sense-groups-check",
             "--audio-boundary-check",
             "--playback-session-check",
             "--model-navigation-check",
