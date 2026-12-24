@@ -231,6 +231,12 @@ impl Default for State {
     }
 }
 impl AppView {
+    /// Widen the assistant only while comparison mode is explicitly enabled.
+    /// Viewing saved comparison history with the toggle off keeps the original
+    /// single-model panel width, even though the messages still render A/B.
+    pub(super) fn assistant_compare_layout_active(&self) -> bool {
+        self.assistant.enabled && !self.assistant.legacy && self.assistant.compare.enabled
+    }
     /// Available comparison targets: saved API profiles plus every connected,
     /// membership-authorized ChatGPT account/model. Constructing targets never
     /// reads a secret and never changes the active single-model service.

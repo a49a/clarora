@@ -91,8 +91,6 @@ fn build_turns(model: &Model) -> Vec<TurnEntry> {
 }
 
 const STREAM_PAINT_INTERVAL: Duration = Duration::from_millis(120);
-/// Below this answer-area width the two comparison cards stack vertically.
-const COMPARISON_SIDE_BY_SIDE_MIN: f32 = 520.;
 const TOC_WIDE_MIN: f32 = 650.;
 const TOC_RAIL_MIN: f32 = 460.;
 
@@ -1304,7 +1302,7 @@ impl HistoryView {
         let visible_answer = turn.answer.filter(|s| !s.is_empty());
         let mut actions: Option<AnyElement> = None;
         if let Some(comparison) = &turn.comparison {
-            let side_by_side = self.available_width >= COMPARISON_SIDE_BY_SIDE_MIN;
+            let side_by_side = self.available_width >= assistant::COMPARISON_MIN_WIDTH;
             let mut columns = div()
                 .w_full()
                 .min_w_0()

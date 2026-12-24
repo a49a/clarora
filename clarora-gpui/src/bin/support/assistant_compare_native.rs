@@ -30,6 +30,7 @@ pub fn run(root: &Path, results: &mut Vec<Value>) -> Result<()> {
         "successful comparison persists primary content/reasoning plus comparison JSON without schema changes",
         "wide answer area renders comparison A/B side by side",
         "narrow answer area stacks comparison A above B",
+        "turning comparison off restores the original single-model panel width even with comparison history",
         "choosing B as the next-turn primary persists content/reasoning, and each column saves its own Q&A card",
         "round two sends identical history and new references to both models, with selected primary B as prior context",
         "one failed column is retained with its error while the successful column is saved and usable, defaulting primary to B",

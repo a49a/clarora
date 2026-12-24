@@ -331,6 +331,14 @@ pub fn run(parent: &Library, results: &mut Vec<Value>) -> Result<()> {
         assistant::column_width(600., 620., ColumnWidth::Default) == assistant::MIN_COLUMN,
         "过窄窗口的助手列低于最低宽度"
     );
+    ensure!(
+        assistant::comparison_panel_width(assistant::DEFAULT_COLUMN) == 1148.
+            && assistant::comparison_panel_width(assistant::WIDE_COLUMN) == 1468.
+            && assistant::COMPARISON_MIN_WIDTH == 812.
+            && assistant::side_by_side(1664., 620., 1148., ColumnWidth::Default)
+            && !assistant::side_by_side(984., 620., 1148., ColumnWidth::Default),
+        "双模型对比面板没有按单一模型宽度加倍或布局阈值错误"
+    );
     let same_a = Reference {
         text: "same sentence".into(),
         kind: ReferenceKind::SelectedSubtitle,

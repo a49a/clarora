@@ -78,11 +78,16 @@ impl Render for AppView {
         };
         // The slide animates the container around a fixed-width panel, so the
         // panel's own layout never changes between frames.
-        let assistant_target_width = clarora_gpui::assistant::column_width(
+        let single_width = clarora_gpui::assistant::column_width(
             available,
             minimum_content,
             self.assistant.width_mode,
         );
+        let assistant_target_width = if self.assistant_compare_layout_active() {
+            clarora_gpui::assistant::comparison_panel_width(single_width)
+        } else {
+            single_width
+        };
         let assistant_embedded_target = clarora_gpui::assistant::side_by_side(
             available,
             minimum_content,

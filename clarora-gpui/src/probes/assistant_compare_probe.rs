@@ -835,18 +835,19 @@ impl Probe {
                     return Ok(false);
                 };
                 ensure!(
-                    a_bounds.left() < b_bounds.left()
+                    app.assistant_width >= 1000.
+                        && a_bounds.left() < b_bounds.left()
                         && a_bounds.right() <= b_bounds.left() + px(2.)
                         && a_bounds.top() < b_bounds.bottom()
                         && b_bounds.top() < a_bounds.bottom()
-                        && a_bounds.size.width > px(140.)
-                        && b_bounds.size.width > px(140.),
-                    "wide comparison did not lay out side by side: A={a_bounds:?}, B={b_bounds:?}"
+                        && a_bounds.size.width >= px(450.)
+                        && b_bounds.size.width >= px(450.),
+                    "wide comparison did not lay out side by side at single-model width: A={a_bounds:?}, B={b_bounds:?}"
                 );
                 self.note(
                     "wide answer area renders comparison A/B side by side",
                     app,
-                    json!({"viewport":{"width":f32::from(viewport.width)},"a":bounds_json(a_bounds),"b":bounds_json(b_bounds)}),
+                    json!({"viewport":{"width":f32::from(viewport.width)},"assistant_width":app.assistant_width,"a":bounds_json(a_bounds),"b":bounds_json(b_bounds)}),
                 )?;
                 self.clipboard = Some(cx.read_from_clipboard());
                 cx.write_to_clipboard(ClipboardItem::new_string("before-copy".into()));
@@ -919,6 +920,94 @@ impl Probe {
                 self.advance();
             }
             8 => {
+                let viewport = window.viewport_size();
+                if viewport.width < px(1100.) {
+                    Self::request_draw(window, cx);
+                    return Ok(false);
+                }
+                ensure!(
+                    app.assistant.compare.enabled,
+                    "comparison layout width check expected comparison mode enabled first"
+                );
+                app.handle(Action::AssistantCompareToggle, window, cx);
+                ensure!(
+                    !app.assistant.compare.enabled
+                        && !assistant::load_compare_preference(&app.lib).enabled,
+                    "turning comparison off did not update state/preference"
+                );
+                app.sync_assistant_history(cx);
+                Self::request_draw(window, cx);
+                self.draw_requests = 0;
+                self.advance();
+            }
+            9 => {
+                let viewport = window.viewport_size();
+                if viewport.width < px(1100.) {
+                    Self::request_draw(window, cx);
+                    return Ok(false);
+                }
+                let nav_width = if app.navigation_open { 224. } else { 0. };
+                let available = (f32::from(viewport.width) - nav_width - 32.).max(0.);
+                let expected_single =
+                    assistant::column_width(available, 620., app.assistant.width_mode);
+                if (app.assistant_width - expected_single).abs() > 1. {
+                    self.draw_requests += 1;
+                    ensure!(
+                        self.draw_requests < 40,
+                        "comparison off did not restore single-model panel width: width={} expected={expected_single}",
+                        app.assistant_width
+                    );
+                    app.sync_assistant_history(cx);
+                    Self::request_draw(window, cx);
+                    return Ok(false);
+                }
+                ensure!(
+                    !app.assistant_compare_layout_active() && app.assistant_embedded,
+                    "comparison off kept widened/overlay layout: width={} embedded={}",
+                    app.assistant_width,
+                    app.assistant_embedded
+                );
+                self.note(
+                    "turning comparison off restores the original single-model panel width even with comparison history",
+                    app,
+                    json!({
+                        "viewport":{"width":f32::from(viewport.width)},
+                        "assistant_width":app.assistant_width,
+                        "expected_single_width":expected_single,
+                        "embedded":app.assistant_embedded
+                    }),
+                )?;
+                app.handle(Action::AssistantCompareToggle, window, cx);
+                ensure!(
+                    app.assistant.compare.enabled,
+                    "re-enabling comparison did not restore comparison mode"
+                );
+                app.sync_assistant_history(cx);
+                Self::request_draw(window, cx);
+                self.draw_requests = 0;
+                self.advance();
+            }
+            10 => {
+                let viewport = window.viewport_size();
+                let nav_width = if app.navigation_open { 224. } else { 0. };
+                let available = (f32::from(viewport.width) - nav_width - 32.).max(0.);
+                let expected_single =
+                    assistant::column_width(available, 620., app.assistant.width_mode);
+                let expected_compare = assistant::comparison_panel_width(expected_single);
+                if (app.assistant_width - expected_compare).abs() > 1. {
+                    self.draw_requests += 1;
+                    ensure!(
+                        self.draw_requests < 40,
+                        "re-enabling comparison did not widen panel: width={} expected={expected_compare}",
+                        app.assistant_width
+                    );
+                    app.sync_assistant_history(cx);
+                    Self::request_draw(window, cx);
+                    return Ok(false);
+                }
+                self.advance();
+            }
+            11 => {
                 let active_before = ai::profiles(&app.lib)?.1;
                 ensure!(
                     active_before == self.profile_a,
@@ -988,7 +1077,7 @@ impl Probe {
                 )?;
                 self.advance();
             }
-            9 => {
+            12 => {
                 self.set_question_and_references(
                     app,
                     window,
@@ -1025,7 +1114,7 @@ impl Probe {
                 );
                 self.advance();
             }
-            10 => {
+            13 => {
                 let ready = !app.tasks.foreground.is_running()
                     && !app.chat.running
                     && app.assistant.pending.is_none()
@@ -1077,7 +1166,7 @@ impl Probe {
                 )?;
                 self.advance();
             }
-            11 => {
+            14 => {
                 self.set_question_and_references(
                     app,
                     window,
@@ -1108,7 +1197,7 @@ impl Probe {
                 );
                 self.advance();
             }
-            12 => {
+            15 => {
                 let ready = !app.tasks.foreground.is_running()
                     && !app.chat.running
                     && app.assistant.pending.is_none()
@@ -1168,7 +1257,7 @@ impl Probe {
                 )?;
                 self.advance();
             }
-            13 => {
+            16 => {
                 self.set_question_and_references(
                     app,
                     window,
@@ -1197,7 +1286,7 @@ impl Probe {
                 );
                 self.advance();
             }
-            14 => {
+            17 => {
                 let ready = !app.tasks.foreground.is_running()
                     && !app.chat.running
                     && app.assistant.pending.is_some()
@@ -1244,7 +1333,7 @@ impl Probe {
                 self.draw_requests = 0;
                 self.advance();
             }
-            15 => {
+            18 => {
                 if app
                     .assistant
                     .history_view
@@ -1297,7 +1386,7 @@ impl Probe {
                 );
                 self.advance();
             }
-            16 => {
+            19 => {
                 let ready = app.chat.comparison.as_ref().is_some_and(|comparison| {
                     comparison.a.content == "取消A首段" && comparison.b.content == "取消B首段"
                 });
@@ -1313,7 +1402,7 @@ impl Probe {
                 }
                 self.advance();
             }
-            17 => {
+            20 => {
                 let ready = !app.tasks.foreground.is_running()
                     && !app.chat.running
                     && app.assistant.pending.is_some()
@@ -1354,7 +1443,7 @@ impl Probe {
                 )?;
                 self.advance();
             }
-            18 => {
+            21 => {
                 let reopened = Library::open(app.lib.root.clone())?;
                 let mut state = clarora_gpui::chat_store::State::default();
                 ensure!(

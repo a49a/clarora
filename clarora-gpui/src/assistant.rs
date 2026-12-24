@@ -23,6 +23,12 @@ pub fn subtitle_revision(cues: &[crate::subtitles::Cue]) -> String {
 pub const MIN_COLUMN: f32 = 360.;
 pub const DEFAULT_COLUMN: f32 = 560.;
 pub const WIDE_COLUMN: f32 = 720.;
+/// Extra horizontal room for the comparison gap and per-column card padding so
+/// each answer keeps the same content width as a single-model answer.
+pub const COMPARISON_EXTRA_WIDTH: f32 = 28.;
+/// Minimum answer-area width where two comparison cards stay side by side.
+/// Below this width each card would fall under the single-column minimum.
+pub const COMPARISON_MIN_WIDTH: f32 = 812.;
 pub const CONTEXT: &str = "global-learning-assistant-v1";
 
 /// Assistant width is user-selected: 560 px by default, 720 px after clicking
@@ -65,6 +71,13 @@ pub fn column_width(available: f32, minimum_content: f32, width: ColumnWidth) ->
     width
         .preferred()
         .min((available - width.content_floor(minimum_content) - 16.).max(MIN_COLUMN))
+}
+
+/// Width of one comparison column, which is the single-model assistant width.
+/// The comparison panel doubles that width while keeping a single copy of the
+/// history padding, plus the card gap/padding allowance.
+pub fn comparison_panel_width(single_width: f32) -> f32 {
+    single_width * 2. + COMPARISON_EXTRA_WIDTH
 }
 
 pub fn side_by_side(available: f32, minimum_content: f32, width: f32, mode: ColumnWidth) -> bool {
