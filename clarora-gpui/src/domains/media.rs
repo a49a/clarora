@@ -19,6 +19,27 @@ pub(super) enum Command {
     Clip,
     VideoSaveCue(usize),
 }
+impl AppView {
+    /// Starting playback makes the transcript follow the active cue again;
+    /// a stale text selection would otherwise keep centering disabled.
+    fn clear_subtitle_selection_for_playback(&mut self) {
+        if !matches!(self.page.as_str(), "listening" | "video") {
+            return;
+        }
+        self.subtitle_text.borrow_mut().clear();
+        self.assistant.offer = None;
+        if self.page == "listening" && self.audio.follow {
+            if let Some(i) = self.audio.active {
+                self.audio.center.request(i);
+            }
+        } else if self.page == "video" && self.video.follow {
+            if let Some(i) = self.video.active {
+                self.video.center.request(i);
+            }
+        }
+    }
+}
+
 impl Command {
     pub(super) fn effects(&self, app: &AppView) -> Effects {
         Effects {
@@ -103,12 +124,18 @@ impl Command {
                 }
                 ensure!(app.media.session.owner().is_some(), "请先选择要播放的材料");
                 if app.restart_finished_audio_sentence()? {
+                    app.clear_subtitle_selection_for_playback();
                     return Ok(());
                 }
                 if app.restart_finished_audio_track()? {
+                    app.clear_subtitle_selection_for_playback();
                     return Ok(());
                 }
+                let video_was_paused = app.page == "video" && app.video_playback_paused();
                 if app.toggle_pending_video_start() {
+                    if video_was_paused {
+                        app.clear_subtitle_selection_for_playback();
+                    }
                     return Ok(());
                 }
                 let paused = app.media.player.snapshot().paused;
@@ -116,12 +143,16 @@ impl Command {
                 if app.page == "listening" {
                     app.invalidate_blind();
                 }
+                if paused {
+                    app.clear_subtitle_selection_for_playback();
+                }
                 app.media
                     .player
                     .set("pause", if paused { "no" } else { "yes" });
             }
 
             Command::Seek(delta) => {
+                app.clear_subtitle_selection_for_playback();
                 if app.handle_audio_sense_seek_relative(delta)? {
                     return Ok(());
                 }
@@ -153,6 +184,7 @@ impl Command {
                     "请先切回字幕模式"
                 );
                 if !app.audio.clip_mode {
+                    app.clear_subtitle_selection_for_playback();
                     if app.seek_audio_repeat(start, true)? {
                         return Ok(());
                     }
@@ -226,6 +258,7 @@ impl Command {
             }
 
             Command::SeekTo(time) => {
+                app.clear_subtitle_selection_for_playback();
                 if app.handle_audio_sense_seek_to(time)? {
                     return Ok(());
                 }

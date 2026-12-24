@@ -47,11 +47,13 @@ impl AppView {
                 self.save_media_position();
             }
         }
+        let mut audio_active_changed = false;
         if self.page == "listening" {
             let active = video_subtitles::active(&self.audio.cues, self.media.snapshot.position);
             if active != self.audio.active {
                 self.audio.active = active;
                 self.audio.current_scroll.set_offset(Point::default());
+                audio_active_changed = true;
                 if self.audio.follow
                     && !self.has_subtitle_selection()
                     && let Some(i) = active
@@ -77,7 +79,7 @@ impl AppView {
         let full_playback_change = matches!(poll_delta, app_state::PollDelta::Full);
         let mut panel_changed = video_active_changed || full_playback_change;
         let playback_changed = match poll_delta {
-            app_state::PollDelta::Unchanged => video_active_changed,
+            app_state::PollDelta::Unchanged => video_active_changed || audio_active_changed,
             app_state::PollDelta::Full => {
                 self.video.last_ui_position = self.media.snapshot.position;
                 true

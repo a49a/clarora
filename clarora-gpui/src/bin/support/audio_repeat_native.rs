@@ -14,7 +14,7 @@ pub fn run(root: &Path, results: &mut Vec<Value>) -> Result<()> {
         "native-audio-repeat",
         "--audio-repeat-check",
         "audio-repeat-report.json",
-        Duration::from_secs(120),
+        Duration::from_secs(180),
         |command, _, _| {
             if assistant {
                 command.env("CLARORA_ASSISTANT_SELECTION_CHECK", "1");
@@ -67,6 +67,12 @@ pub fn run(root: &Path, results: &mut Vec<Value>) -> Result<()> {
         "audio selection clip seeks to the selected start and preserves pause",
         "audio current card right-click selection updates an active clip range",
         "audio bottom clip button still exits the right-click clip range",
+        "variable-height audio subtitles stay centered during normal playback and gaps",
+        "manual audio subtitle scroll recenters on next active cue",
+        "audio transcript selection play clears selection and restores centering",
+        "audio current sentence selection play clears card lock and keeps centering",
+        "toggling audio follow off scroll and on recenters and clears selection",
+        "escape clearing audio subtitle selection recenters current cue",
     ];
     let assistant_cases = [
         "mouse selection and backspace edit assistant question",
@@ -89,7 +95,7 @@ pub fn run(root: &Path, results: &mut Vec<Value>) -> Result<()> {
         "right-click copy menu keeps selected-text copy disabled without selection",
         "table drag selection copies two rows across cells",
     ];
-    let minimum_cases = if assistant { 74 } else { 61 };
+    let minimum_cases = if assistant { 80 } else { 67 };
     ensure!(
         status.success()
             && report["passed"] == true

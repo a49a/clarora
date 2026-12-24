@@ -695,6 +695,16 @@ impl AppView {
                     return;
                 }
                 this.subtitle_text.borrow_mut().clear();
+                this.assistant.offer = None;
+                if this.page == "listening" && this.audio.follow {
+                    if let Some(i) = this.audio.active {
+                        this.audio.center.request(i);
+                    }
+                } else if this.page == "video" && this.video.follow {
+                    if let Some(i) = this.video.active {
+                        this.video.center.request(i);
+                    }
+                }
                 window.focus(&this.focus, cx);
                 cx.notify();
             }))

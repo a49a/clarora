@@ -694,7 +694,11 @@ impl AppView {
         let header = self.audio_study_header(ui, &audios, available, cx);
         let active = video_subtitles::active(&self.audio.cues, self.media.snapshot.position);
         let practice = self.sense_active();
-        let transcript = self.audio_study_transcript(ui, cx);
+        let transcript = if !practice && !self.audio.cues.is_empty() {
+            Some(self.audio_study_transcript(ui, cx))
+        } else {
+            None
+        };
         let reading = {
             div()
                 .flex_1()
@@ -731,7 +735,7 @@ impl AppView {
                             }),
                     )
                 })
-                .when(!practice && !self.audio.cues.is_empty(), |v| v.child(transcript))
+                .when_some(transcript, |v, transcript| v.child(transcript))
                 .when(!practice && self.audio.blind.enabled, |v| v.child(self.blind_panel(cx)))
                 .into_any_element()
         };

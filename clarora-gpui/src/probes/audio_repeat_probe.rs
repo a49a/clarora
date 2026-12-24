@@ -1,5 +1,28 @@
 //! Hidden-window E2E of actual audio actions and libmpv sentence requests.
 use crate::*;
+use subtitle_text_ui::Surface;
+
+const CENTERING_AUDIO: &str = "centering-audio";
+const CENTERING_GROUP: &str = "probe-group-centering";
+const CENTERING_CUES: usize = 26;
+const CENTERING_START_MS: u64 = 300;
+const CENTERING_DURATION_MS: u64 = 1400;
+const CENTERING_GAP_MS: u64 = 400;
+const CENTERING_PERIOD_MS: u64 = CENTERING_DURATION_MS + CENTERING_GAP_MS;
+
+fn centering_timestamp(ms: u64) -> String {
+    format!(
+        "{:02}:{:02}:{:02},{:03}",
+        ms / 3_600_000,
+        (ms / 60_000) % 60,
+        (ms / 1000) % 60,
+        ms % 1000
+    )
+}
+
+fn centering_cue_start_ms(index: usize) -> u64 {
+    CENTERING_START_MS + index as u64 * CENTERING_PERIOD_MS
+}
 
 pub(crate) fn prepare(out: &Path) -> Result<Library> {
     let lib = ui_controller_probe::prepare(out)?;
@@ -31,7 +54,881 @@ pub(crate) fn prepare(out: &Path) -> Result<Library> {
         "1\n00:00:00,300 --> 00:00:00,800\nWhen is the train leaving?\n火车🌱什么时候出发？\n\n2\n00:00:01,200 --> 00:00:01,700\nWhy did you leave?\n你为什么离开？\n",
     )?;
     lib.put("listening_audios",json!({"id":"selection-audio","practice_id":"probe-group-a","name":"Bilingual selection fixture","audio_uri":wav,"subtitle_uri":selection}))?;
+    let centering_wav = lib.root.join("media/centering.wav");
+    let mut writer = hound::WavWriter::create(
+        &centering_wav,
+        hound::WavSpec {
+            channels: 1,
+            sample_rate: 16000,
+            bits_per_sample: 16,
+            sample_format: hound::SampleFormat::Int,
+        },
+    )?;
+    for i in 0..(16000 * 48) {
+        writer.write_sample(((i as f32 / 11.).sin() * 1100.) as i16)?;
+    }
+    writer.finalize()?;
+    let centering_srt = lib.root.join("media/centering.srt");
+    let mut srt = String::new();
+    for i in 0..CENTERING_CUES {
+        let (original, translation) = match i % 3 {
+            0 => (format!("Short cue {}.", i + 1), "短句。".to_string()),
+            1 => (
+                format!(
+                    "This deliberately long subtitle sentence number {} keeps wrapping across several lines so its measured row height differs clearly from short cues while the player follows it.",
+                    i + 1
+                ),
+                format!(
+                    "第 {} 句特意写得很长，用来验证多行字幕在真实播放中保持居中，即使每句高度不同也不会偏离视口中心。",
+                    i + 1
+                ),
+            ),
+            _ => (
+                format!("Pure English sentence {} without translation.", i + 1),
+                String::new(),
+            ),
+        };
+        let start = centering_cue_start_ms(i);
+        let end = start + CENTERING_DURATION_MS;
+        srt.push_str(&format!(
+            "{}\n{} --> {}\n{}\n",
+            i + 1,
+            centering_timestamp(start),
+            centering_timestamp(end),
+            original
+        ));
+        if !translation.is_empty() {
+            srt.push_str(&translation);
+            srt.push('\n');
+        }
+        srt.push('\n');
+    }
+    fs::write(&centering_srt, srt)?;
+    lib.put(
+        "listening_practices",
+        json!({"id": CENTERING_GROUP, "name": "字幕居中探针"}),
+    )?;
+    lib.put(
+        "listening_audios",
+        json!({
+            "id": CENTERING_AUDIO,
+            "practice_id": CENTERING_GROUP,
+            "name": "Variable-height subtitle centering fixture",
+            "audio_uri": centering_wav,
+            "subtitle_uri": centering_srt,
+        }),
+    )?;
     Ok(lib)
+}
+
+struct CenteringFlow {
+    entered: bool,
+    stage: u8,
+    started: Instant,
+    stage_started: Instant,
+    heights: [Option<f32>; 3],
+    expected_selection: String,
+}
+
+impl CenteringFlow {
+    fn new() -> Self {
+        Self {
+            entered: false,
+            stage: 0,
+            started: Instant::now(),
+            stage_started: Instant::now(),
+            heights: [None; 3],
+            expected_selection: String::new(),
+        }
+    }
+    fn next(&mut self) {
+        self.stage += 1;
+        self.stage_started = Instant::now();
+    }
+    fn draw(window: &Window, cx: &mut Context<AppView>) {
+        let handle = window.window_handle();
+        cx.defer(move |cx| {
+            let _ = handle.update(cx, |_, window, cx| window.draw(cx).clear(cx));
+        });
+    }
+    fn document(app: &AppView) -> clarora_gpui::subtitle_selection::Document {
+        clarora_gpui::subtitle_selection::Document::new(
+            app.audio.current_id.clone(),
+            &app.audio.cues,
+        )
+    }
+    fn selection_range(app: &AppView, cue: usize) -> Result<std::ops::Range<usize>> {
+        let doc = Self::document(app);
+        let original = doc
+            .cues
+            .get(cue)
+            .context("missing centering cue")?
+            .original
+            .clone();
+        let text = doc
+            .text
+            .get(original.clone())
+            .context("centering cue text range is invalid")?;
+        let prefix = "Short cue";
+        ensure!(
+            text.starts_with(prefix),
+            "centering cue {cue} text {text:?} does not start with {prefix:?}"
+        );
+        Ok(original.start..original.start + prefix.len())
+    }
+    fn points(
+        app: &AppView,
+        surface: Surface,
+        range: std::ops::Range<usize>,
+    ) -> Result<(Point<Pixels>, Point<Pixels>)> {
+        let visible = if surface == Surface::Focus {
+            app.audio.current_scroll.bounds()
+        } else {
+            app.audio.scroll.viewport_bounds()
+        };
+        let state = app.subtitle_text.borrow();
+        Ok((
+            state
+                .probe_point(surface, range.start, visible)
+                .with_context(|| {
+                    format!(
+                        "centering selection start {} not painted on {surface:?}; visible {visible:?}; fragments {:?}",
+                        range.start,
+                        state.probe_fragments(surface)
+                    )
+                })?,
+            state
+                .probe_point(surface, range.end, visible)
+                .with_context(|| {
+                    format!(
+                        "centering selection end {} not painted on {surface:?}; visible {visible:?}",
+                        range.end
+                    )
+                })?,
+        ))
+    }
+    fn drag(
+        app: &AppView,
+        surface: Surface,
+        cue: usize,
+        window: &Window,
+        cx: &mut Context<AppView>,
+    ) -> Result<String> {
+        let range = Self::selection_range(app, cue)?;
+        let expected = Self::document(app)
+            .text
+            .get(range.clone())
+            .context("centering selection range is invalid")?
+            .to_string();
+        let (start, end) = Self::points(app, surface, range)?;
+        native_probe_input::send(
+            window,
+            cx,
+            vec![
+                native_probe_input::MouseEvent::Down(start),
+                native_probe_input::MouseEvent::Drag(end),
+                native_probe_input::MouseEvent::Up(end),
+            ],
+        )?;
+        Ok(expected)
+    }
+    fn center_error(app: &AppView, active: usize) -> Option<f32> {
+        let viewport = app.audio.scroll.viewport_bounds();
+        let item = app.audio.scroll.bounds_for_item(active)?;
+        Some((f32::from(item.center().y) - f32::from(viewport.center().y)).abs())
+    }
+    fn off_center(app: &AppView, active: usize) -> bool {
+        Self::center_error(app, active).is_none_or(|error| error > 20.0)
+    }
+    fn wait_centered(
+        &self,
+        app: &AppView,
+        active: usize,
+        window: &Window,
+        cx: &mut Context<AppView>,
+        label: &str,
+    ) -> Result<bool> {
+        if Self::center_error(app, active).is_some_and(|error| error <= 2.0) {
+            return Ok(true);
+        }
+        ensure!(
+            self.stage_started.elapsed() < Duration::from_secs(5),
+            "{label}: active {:?} is not centered: error={:?} viewport={:?} item={:?} selection={}",
+            app.audio.active,
+            Self::center_error(app, active),
+            app.audio.scroll.viewport_bounds(),
+            app.audio.scroll.bounds_for_item(active),
+            app.has_subtitle_selection()
+        );
+        Self::draw(window, cx);
+        Ok(false)
+    }
+    fn wait_selection(
+        &self,
+        app: &AppView,
+        surface: Surface,
+        cue: usize,
+        window: &Window,
+        cx: &mut Context<AppView>,
+        label: &str,
+    ) -> Result<bool> {
+        let selected = app.has_subtitle_selection();
+        let text = app.subtitle_text.borrow().selection_text();
+        let paused = app.media.snapshot.paused;
+        let offer = app.assistant.offer.is_some();
+        let focus_cue = app.selected_focus_cue();
+        let surface_ok = if surface == Surface::Focus {
+            focus_cue == Some(cue)
+        } else {
+            focus_cue.is_none()
+        };
+        if selected && text == self.expected_selection && paused && offer && surface_ok {
+            return Ok(true);
+        }
+        ensure!(
+            self.stage_started.elapsed() < Duration::from_secs(3),
+            "{label}: selection not ready: selected={selected} text={text:?} expected={:?} paused={paused} offer={offer} focus_cue={focus_cue:?}",
+            self.expected_selection
+        );
+        Self::draw(window, cx);
+        Ok(false)
+    }
+    fn drag_if_painted(
+        &mut self,
+        app: &AppView,
+        surface: Surface,
+        cue: usize,
+        window: &Window,
+        cx: &mut Context<AppView>,
+        label: &str,
+    ) -> Result<bool> {
+        let range = Self::selection_range(app, cue)?;
+        if Self::points(app, surface, range.clone()).is_err() {
+            ensure!(
+                self.stage_started.elapsed() < Duration::from_secs(4),
+                "{label}: cue {cue} text was not painted on {surface:?}: fragments={:?}",
+                app.subtitle_text.borrow().probe_fragments(surface)
+            );
+            Self::draw(window, cx);
+            return Ok(false);
+        }
+        self.expected_selection = Self::drag(app, surface, cue, window, cx)?;
+        Ok(true)
+    }
+    fn seek_paused(
+        &self,
+        app: &mut AppView,
+        cue: usize,
+        window: &Window,
+        cx: &mut Context<AppView>,
+    ) {
+        app.media.player.set("pause", "yes");
+        app.media.player.command([
+            "seek".into(),
+            Self::cue_seek_time(cue).to_string(),
+            "absolute+exact".into(),
+        ]);
+        Self::draw(window, cx);
+    }
+    fn cue_seek_time(cue: usize) -> f64 {
+        centering_cue_start_ms(cue) as f64 / 1000. + 0.1
+    }
+    fn step(
+        &mut self,
+        app: &mut AppView,
+        window: &mut Window,
+        cx: &mut Context<AppView>,
+        cases: &mut Vec<Value>,
+        observations: &mut Vec<Value>,
+    ) -> Result<bool> {
+        if !self.entered {
+            self.entered = true;
+            self.started = Instant::now();
+            self.stage_started = Instant::now();
+        }
+        ensure!(
+            self.started.elapsed() < Duration::from_secs(60),
+            "audio centering flow timeout at stage {}: active={:?} position={} paused={} selection={} status={}",
+            self.stage,
+            app.audio.active,
+            app.media.snapshot.position,
+            app.media.snapshot.paused,
+            app.has_subtitle_selection(),
+            app.status
+        );
+        ensure!(
+            self.stage_started.elapsed() < Duration::from_secs(8),
+            "audio centering stage {} timed out: active={:?} position={} paused={} follow={} selection={} status={}",
+            self.stage,
+            app.audio.active,
+            app.media.snapshot.position,
+            app.media.snapshot.paused,
+            app.audio.follow,
+            app.has_subtitle_selection(),
+            app.status
+        );
+        let state = app.media.snapshot.clone();
+        match self.stage {
+            0 => {
+                if app.page != "listening" {
+                    app.handle(Action::Page("listening".into()), window, cx);
+                }
+                if app.audio.blind.enabled {
+                    app.handle(Action::AudioBlind(false), window, cx);
+                }
+                if app.audio.clip_mode {
+                    app.handle(Action::AudioClipMode, window, cx);
+                }
+                if app.assistant_open {
+                    app.handle(Action::Assistant, window, cx);
+                }
+                app.handle(Action::Audio(CENTERING_AUDIO.into()), window, cx);
+            }
+            1 => {
+                if app.audio.current_id != CENTERING_AUDIO
+                    || app.loads.restore_pending
+                    || app.audio.cues.len() != CENTERING_CUES
+                    || !app.media.session.is_audio(CENTERING_AUDIO)
+                    || app.media.snapshot.duration <= 0.
+                {
+                    return Ok(false);
+                }
+                if app.audio.repeat_mode != PlaybackMode::Normal {
+                    app.handle(Action::AudioRepeat(0), window, cx);
+                }
+                if !app.audio.show_current {
+                    app.handle(Action::AudioCurrent, window, cx);
+                }
+                if !app.audio.follow {
+                    app.handle(Action::AudioFollow, window, cx);
+                }
+                app.subtitle_text.borrow_mut().clear();
+                app.assistant.offer = None;
+                app.media.player.set("pause", "yes");
+                app.media.player.command([
+                    "seek".into(),
+                    Self::cue_seek_time(3).to_string(),
+                    "absolute+exact".into(),
+                ]);
+                Self::draw(window, cx);
+            }
+            2 => {
+                if !state.paused
+                    || (state.position - Self::cue_seek_time(3)).abs() > 0.12
+                    || app.audio.active != Some(3)
+                {
+                    Self::draw(window, cx);
+                    return Ok(false);
+                }
+                if !self.wait_centered(app, 3, window, cx, "normal playback start")? {
+                    return Ok(false);
+                }
+                observations.push(json!({
+                    "event": "audio centering normal playback start",
+                    "position": state.position, "active": app.audio.active,
+                    "viewport": format!("{:?}", app.audio.scroll.viewport_bounds()),
+                    "item": format!("{:?}", app.audio.scroll.bounds_for_item(3)),
+                }));
+                app.handle(Action::Play, window, cx);
+            }
+            3 => {
+                if state.paused || app.audio.active != Some(3) {
+                    Self::draw(window, cx);
+                    return Ok(false);
+                }
+                if !self.wait_centered(app, 3, window, cx, "short cue during playback")? {
+                    return Ok(false);
+                }
+                self.heights[0] = app
+                    .audio
+                    .scroll
+                    .bounds_for_item(3)
+                    .map(|bounds| f32::from(bounds.size.height));
+                observations.push(json!({
+                    "event": "audio centering cue 3",
+                    "active": app.audio.active, "position": state.position,
+                    "height": self.heights[0], "error": Self::center_error(app, 3),
+                }));
+            }
+            4 => {
+                if state.paused || app.audio.active != Some(4) {
+                    Self::draw(window, cx);
+                    return Ok(false);
+                }
+                if !self.wait_centered(
+                    app,
+                    4,
+                    window,
+                    cx,
+                    "long wrapped cue after inter-cue gap",
+                )? {
+                    return Ok(false);
+                }
+                self.heights[1] = app
+                    .audio
+                    .scroll
+                    .bounds_for_item(4)
+                    .map(|bounds| f32::from(bounds.size.height));
+                observations.push(json!({
+                    "event": "audio centering cue 4",
+                    "active": app.audio.active, "position": state.position,
+                    "height": self.heights[1], "error": Self::center_error(app, 4),
+                }));
+            }
+            5 => {
+                if state.paused || app.audio.active != Some(5) {
+                    Self::draw(window, cx);
+                    return Ok(false);
+                }
+                if !self.wait_centered(
+                    app,
+                    5,
+                    window,
+                    cx,
+                    "pure English cue after inter-cue gap",
+                )? {
+                    return Ok(false);
+                }
+                self.heights[2] = app
+                    .audio
+                    .scroll
+                    .bounds_for_item(5)
+                    .map(|bounds| f32::from(bounds.size.height));
+                let [Some(short), Some(long), Some(pure)] = self.heights else {
+                    anyhow::bail!(
+                        "centering fixture heights were not painted: {:?}",
+                        self.heights
+                    );
+                };
+                ensure!(
+                    long > short && short > pure,
+                    "centering fixture did not produce distinct row heights: short={short} long={long} pure={pure}"
+                );
+                observations.push(json!({
+                    "event": "audio centering cue 5",
+                    "active": app.audio.active, "position": state.position,
+                    "height": self.heights[2], "error": Self::center_error(app, 5),
+                    "heights": self.heights,
+                }));
+                cases.push(json!({
+                    "case": "variable-height audio subtitles stay centered during normal playback and gaps",
+                    "passed": true,
+                }));
+            }
+            6 => {
+                ensure!(
+                    app.audio.active == Some(5) && !state.paused,
+                    "manual scroll fixture missed active cue 5: active={:?} paused={}",
+                    app.audio.active,
+                    state.paused
+                );
+                app.audio.scroll.scroll_to(ListOffset {
+                    item_ix: 14,
+                    offset_in_item: px(0.),
+                });
+                Self::draw(window, cx);
+            }
+            7 => {
+                ensure!(
+                    app.audio.active == Some(5) && !state.paused,
+                    "playback advanced before manual scroll offset was observed: active={:?} paused={}",
+                    app.audio.active,
+                    state.paused
+                );
+                if !Self::off_center(app, 5) {
+                    Self::draw(window, cx);
+                    return Ok(false);
+                }
+                observations.push(json!({
+                    "event": "audio centering manual scroll",
+                    "active": app.audio.active, "position": state.position,
+                    "error": Self::center_error(app, 5),
+                }));
+            }
+            8 => {
+                if state.paused || app.audio.active != Some(6) {
+                    Self::draw(window, cx);
+                    return Ok(false);
+                }
+                if !self.wait_centered(app, 6, window, cx, "next cue after manual scroll")? {
+                    return Ok(false);
+                }
+                observations.push(json!({
+                    "event": "audio centering after manual scroll",
+                    "active": app.audio.active, "position": state.position,
+                    "error": Self::center_error(app, 6),
+                }));
+                cases.push(json!({
+                    "case": "manual audio subtitle scroll recenters on next active cue",
+                    "passed": true,
+                }));
+            }
+            9 => {
+                self.seek_paused(app, 6, window, cx);
+            }
+            10 => {
+                if !state.paused
+                    || (state.position - Self::cue_seek_time(6)).abs() > 0.12
+                    || app.audio.active != Some(6)
+                {
+                    Self::draw(window, cx);
+                    return Ok(false);
+                }
+                if !self.drag_if_painted(
+                    app,
+                    Surface::Audio,
+                    6,
+                    window,
+                    cx,
+                    "audio transcript selection",
+                )? {
+                    return Ok(false);
+                }
+            }
+            11 => {
+                if !self.wait_selection(
+                    app,
+                    Surface::Audio,
+                    6,
+                    window,
+                    cx,
+                    "audio transcript selection",
+                )? {
+                    return Ok(false);
+                }
+                app.audio.scroll.scroll_to(ListOffset {
+                    item_ix: 14,
+                    offset_in_item: px(0.),
+                });
+                Self::draw(window, cx);
+            }
+            12 => {
+                if !app.has_subtitle_selection() || !Self::off_center(app, 6) {
+                    Self::draw(window, cx);
+                    return Ok(false);
+                }
+                observations.push(json!({
+                    "event": "audio transcript selection before play",
+                    "selected": app.subtitle_text.borrow().selection_text(),
+                    "offer": app.assistant.offer.is_some(),
+                    "paused": state.paused, "position": state.position,
+                    "error": Self::center_error(app, 6),
+                }));
+                app.handle(Action::Play, window, cx);
+                ensure!(
+                    !app.has_subtitle_selection() && app.assistant.offer.is_none(),
+                    "Action::Play did not clear the audio transcript selection and offer"
+                );
+            }
+            13 => {
+                if state.paused || app.audio.active != Some(6) {
+                    Self::draw(window, cx);
+                    return Ok(false);
+                }
+                if !self.wait_centered(app, 6, window, cx, "selection play current cue")? {
+                    return Ok(false);
+                }
+                observations.push(json!({
+                    "event": "audio transcript selection after play",
+                    "active": app.audio.active, "position": state.position,
+                    "error": Self::center_error(app, 6),
+                    "selection": app.has_subtitle_selection(),
+                    "offer": app.assistant.offer.is_some(),
+                }));
+            }
+            14 => {
+                if state.paused || app.audio.active != Some(7) {
+                    Self::draw(window, cx);
+                    return Ok(false);
+                }
+                if !self.wait_centered(app, 7, window, cx, "selection play next cue")? {
+                    return Ok(false);
+                }
+                ensure!(
+                    !app.has_subtitle_selection()
+                        && app.assistant.offer.is_none()
+                        && app.selected_focus_cue().is_none(),
+                    "audio transcript selection play left selection or focus lock"
+                );
+                observations.push(json!({
+                    "event": "audio transcript selection play advanced",
+                    "active": app.audio.active, "position": state.position,
+                    "error": Self::center_error(app, 7),
+                }));
+                cases.push(json!({
+                    "case": "audio transcript selection play clears selection and restores centering",
+                    "passed": true,
+                }));
+            }
+            15 => {
+                if !app.audio.show_current {
+                    app.handle(Action::AudioCurrent, window, cx);
+                }
+                self.seek_paused(app, 9, window, cx);
+            }
+            16 => {
+                if !state.paused
+                    || (state.position - Self::cue_seek_time(9)).abs() > 0.12
+                    || app.audio.active != Some(9)
+                {
+                    Self::draw(window, cx);
+                    return Ok(false);
+                }
+                if !self.drag_if_painted(
+                    app,
+                    Surface::Focus,
+                    9,
+                    window,
+                    cx,
+                    "current sentence card selection",
+                )? {
+                    return Ok(false);
+                }
+            }
+            17 => {
+                if !self.wait_selection(
+                    app,
+                    Surface::Focus,
+                    9,
+                    window,
+                    cx,
+                    "current sentence card selection",
+                )? {
+                    return Ok(false);
+                }
+                app.audio.scroll.scroll_to(ListOffset {
+                    item_ix: 16,
+                    offset_in_item: px(0.),
+                });
+                Self::draw(window, cx);
+            }
+            18 => {
+                if !app.has_subtitle_selection()
+                    || app.selected_focus_cue() != Some(9)
+                    || !Self::off_center(app, 9)
+                {
+                    Self::draw(window, cx);
+                    return Ok(false);
+                }
+                observations.push(json!({
+                    "event": "current sentence card selection before play",
+                    "selected": app.subtitle_text.borrow().selection_text(),
+                    "offer": app.assistant.offer.is_some(),
+                    "focus_cue": app.selected_focus_cue(),
+                    "paused": state.paused, "position": state.position,
+                    "error": Self::center_error(app, 9),
+                }));
+                app.handle(Action::Play, window, cx);
+                ensure!(
+                    !app.has_subtitle_selection()
+                        && app.assistant.offer.is_none()
+                        && app.selected_focus_cue().is_none(),
+                    "Action::Play did not clear the current card selection lock"
+                );
+            }
+            19 => {
+                if state.paused || app.audio.active != Some(9) {
+                    Self::draw(window, cx);
+                    return Ok(false);
+                }
+                if !self.wait_centered(app, 9, window, cx, "focus selection play current cue")? {
+                    return Ok(false);
+                }
+                observations.push(json!({
+                    "event": "current sentence card selection after play",
+                    "active": app.audio.active, "position": state.position,
+                    "error": Self::center_error(app, 9),
+                    "focus_cue": app.selected_focus_cue(),
+                    "selection": app.has_subtitle_selection(),
+                }));
+            }
+            20 => {
+                if state.paused || app.audio.active != Some(10) {
+                    Self::draw(window, cx);
+                    return Ok(false);
+                }
+                if !self.wait_centered(app, 10, window, cx, "focus selection play next cue")? {
+                    return Ok(false);
+                }
+                ensure!(
+                    !app.has_subtitle_selection()
+                        && app.assistant.offer.is_none()
+                        && app.selected_focus_cue().is_none(),
+                    "current sentence card selection play kept the card locked"
+                );
+                observations.push(json!({
+                    "event": "current sentence card selection play advanced",
+                    "active": app.audio.active, "position": state.position,
+                    "error": Self::center_error(app, 10),
+                }));
+                cases.push(json!({
+                    "case": "audio current sentence selection play clears card lock and keeps centering",
+                    "passed": true,
+                }));
+            }
+            21 => {
+                self.seek_paused(app, 12, window, cx);
+            }
+            22 => {
+                if !state.paused
+                    || (state.position - Self::cue_seek_time(12)).abs() > 0.12
+                    || app.audio.active != Some(12)
+                {
+                    Self::draw(window, cx);
+                    return Ok(false);
+                }
+                if !self.wait_centered(app, 12, window, cx, "follow toggle baseline")? {
+                    return Ok(false);
+                }
+                if app.audio.follow {
+                    app.handle(Action::AudioFollow, window, cx);
+                }
+                ensure!(!app.audio.follow, "audio follow did not turn off");
+                Self::draw(window, cx);
+            }
+            23 => {
+                if !self.drag_if_painted(
+                    app,
+                    Surface::Audio,
+                    12,
+                    window,
+                    cx,
+                    "follow toggle selection",
+                )? {
+                    return Ok(false);
+                }
+            }
+            24 => {
+                if !self.wait_selection(
+                    app,
+                    Surface::Audio,
+                    12,
+                    window,
+                    cx,
+                    "follow toggle selection",
+                )? {
+                    return Ok(false);
+                }
+                ensure!(
+                    !app.audio.follow,
+                    "follow unexpectedly turned on during selection"
+                );
+                app.audio.scroll.scroll_to(ListOffset {
+                    item_ix: 20,
+                    offset_in_item: px(0.),
+                });
+                Self::draw(window, cx);
+            }
+            25 => {
+                if !app.has_subtitle_selection() || app.audio.follow || !Self::off_center(app, 12) {
+                    Self::draw(window, cx);
+                    return Ok(false);
+                }
+                observations.push(json!({
+                    "event": "audio follow off with scroll and selection",
+                    "selected": app.subtitle_text.borrow().selection_text(),
+                    "offer": app.assistant.offer.is_some(),
+                    "follow": app.audio.follow,
+                    "error": Self::center_error(app, 12),
+                }));
+                app.handle(Action::AudioFollow, window, cx);
+                ensure!(
+                    app.audio.follow
+                        && !app.has_subtitle_selection()
+                        && app.assistant.offer.is_none(),
+                    "turning audio follow on did not clear blocking selection or offer"
+                );
+            }
+            26 => {
+                if app.audio.active != Some(12) {
+                    Self::draw(window, cx);
+                    return Ok(false);
+                }
+                if !self.wait_centered(app, 12, window, cx, "follow toggle recenter")? {
+                    return Ok(false);
+                }
+                observations.push(json!({
+                    "event": "audio follow toggle recentered",
+                    "active": app.audio.active, "position": state.position,
+                    "error": Self::center_error(app, 12),
+                    "follow": app.audio.follow,
+                }));
+                cases.push(json!({
+                    "case": "toggling audio follow off scroll and on recenters and clears selection",
+                    "passed": true,
+                }));
+            }
+            27 => {
+                if !self.drag_if_painted(
+                    app,
+                    Surface::Audio,
+                    12,
+                    window,
+                    cx,
+                    "escape clear selection",
+                )? {
+                    return Ok(false);
+                }
+            }
+            28 => {
+                if !self.wait_selection(
+                    app,
+                    Surface::Audio,
+                    12,
+                    window,
+                    cx,
+                    "escape clear selection",
+                )? {
+                    return Ok(false);
+                }
+                app.audio.scroll.scroll_to(ListOffset {
+                    item_ix: 20,
+                    offset_in_item: px(0.),
+                });
+                Self::draw(window, cx);
+            }
+            29 => {
+                if !app.has_subtitle_selection() || !Self::off_center(app, 12) {
+                    Self::draw(window, cx);
+                    return Ok(false);
+                }
+                observations.push(json!({
+                    "event": "escape clear selection before key",
+                    "selected": app.subtitle_text.borrow().selection_text(),
+                    "paused": state.paused, "error": Self::center_error(app, 12),
+                }));
+                let handle = window.window_handle();
+                cx.defer(move |cx| {
+                    let _ = handle.update(cx, |_, window, cx| {
+                        window.dispatch_keystroke(Keystroke::parse("escape").unwrap(), cx);
+                    });
+                });
+            }
+            30 => {
+                if app.has_subtitle_selection() {
+                    Self::draw(window, cx);
+                    return Ok(false);
+                }
+                if !self.wait_centered(app, 12, window, cx, "escape clear recenter")? {
+                    return Ok(false);
+                }
+                observations.push(json!({
+                    "event": "escape clear selection recentered",
+                    "active": app.audio.active, "position": state.position,
+                    "error": Self::center_error(app, 12),
+                    "selection": app.has_subtitle_selection(),
+                }));
+                cases.push(json!({
+                    "case": "escape clearing audio subtitle selection recenters current cue",
+                    "passed": true,
+                }));
+                return Ok(true);
+            }
+            _ => return Ok(true),
+        }
+        self.next();
+        Ok(false)
+    }
 }
 
 pub(crate) struct Probe {
@@ -60,6 +957,7 @@ pub(crate) struct Probe {
     audio_selection: audio_selection_probe::Flow,
     normal_seek_stage: u8,
     normal_seek_before: f64,
+    centering: CenteringFlow,
 }
 impl Probe {
     pub(crate) fn new(out: &Path) -> Self {
@@ -89,6 +987,7 @@ impl Probe {
             audio_selection: audio_selection_probe::Flow::new(),
             normal_seek_stage: 0,
             normal_seek_before: 0.,
+            centering: CenteringFlow::new(),
         }
     }
     fn note(&mut self, name: &str, app: &AppView) {
@@ -751,11 +1650,12 @@ impl Probe {
         cx: &mut Context<AppView>,
     ) -> Result<bool> {
         ensure!(
-            self.started.elapsed() < Duration::from_secs(90),
-            "audio repeat timeout stage {}, current card stage {}, EOF stage {}",
+            self.started.elapsed() < Duration::from_secs(150),
+            "audio repeat timeout stage {}, current card stage {}, EOF stage {}, centering stage {}",
             self.stage,
             self.current_card_stage,
-            self.eof_stage
+            self.eof_stage,
+            self.centering.stage
         );
         app.poll_data(window, cx);
         app.media.poll();
@@ -1306,6 +2206,14 @@ impl Probe {
                     &mut self.cases,
                     &mut self.observations,
                 )? {
+                    return Ok(false);
+                }
+            }
+            12 => {
+                if !self
+                    .centering
+                    .step(app, window, cx, &mut self.cases, &mut self.observations)?
+                {
                     return Ok(false);
                 }
                 self.report(true, None)?;

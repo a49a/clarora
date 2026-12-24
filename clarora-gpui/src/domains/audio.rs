@@ -845,10 +845,12 @@ impl Command {
 
             Command::AudioFollow => {
                 app.audio.follow = !app.audio.follow;
-                if app.audio.follow
-                    && let Some(i) = app.audio.active
-                {
-                    app.audio.center.request(i);
+                if app.audio.follow {
+                    app.subtitle_text.borrow_mut().clear();
+                    app.assistant.offer = None;
+                    if let Some(i) = app.audio.active {
+                        app.audio.center.request(i);
+                    }
                 }
             }
 
