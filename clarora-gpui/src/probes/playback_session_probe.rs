@@ -762,6 +762,87 @@ impl Probe {
                     "returning video did not restore its track-loop preference"
                 );
                 self.record("returning video restores track-loop preference without an old sentence request", app)?;
+                app.handle(
+                    Action::SleepTimer(sleep_timer_ui::Command::Start(10)),
+                    window,
+                    cx,
+                );
+                app.handle(Action::Play, window, cx);
+            }
+            28 => {
+                if app.media.player.snapshot().paused {
+                    return Ok(false);
+                }
+                ensure!(app.media.sleep.active(), "video sleep timer did not arm");
+                app.media
+                    .sleep
+                    .start(focus_timer::now_ms().saturating_sub(60_000), 1);
+            }
+            29 => {
+                if self.entered.elapsed() < Duration::from_millis(350) {
+                    return Ok(false);
+                }
+                ensure!(
+                    !app.media.sleep.active()
+                        && app.media.sleep.hold
+                        && app.media.player.snapshot().paused
+                        && app.media.session.mode == PlaybackMode::Track
+                        && app.media.applied_sleep_volume == Some(app.media.volume),
+                    "video sleep timer did not pause, preserve looping preference and restore volume"
+                );
+                self.record(
+                    "sleep timer stops native video and preserves track policy",
+                    app,
+                )?;
+                app.handle(Action::Play, window, cx);
+            }
+            30 => {
+                if app.media.player.snapshot().paused {
+                    return Ok(false);
+                }
+                ensure!(!app.media.sleep.hold, "explicit video play did not resume");
+                app.handle(
+                    Action::SleepTimer(sleep_timer_ui::Command::Start(10)),
+                    window,
+                    cx,
+                );
+                app.handle(Action::Page("listening".into()), window, cx);
+            }
+            31 => {
+                if !Self::loaded(app, &path) || !app.media.session.is_audio(AUDIO) {
+                    return Ok(false);
+                }
+                ensure!(
+                    app.media.sleep.active(),
+                    "switching media dropped the sleep timer"
+                );
+                if app.media.player.snapshot().paused {
+                    app.handle(Action::Play, window, cx);
+                }
+            }
+            32 => {
+                if app.media.player.snapshot().paused {
+                    return Ok(false);
+                }
+                app.media
+                    .sleep
+                    .start(focus_timer::now_ms().saturating_sub(60_000), 1);
+            }
+            33 => {
+                if self.entered.elapsed() < Duration::from_millis(350) {
+                    return Ok(false);
+                }
+                ensure!(
+                    !app.media.sleep.active()
+                        && app.media.sleep.hold
+                        && app.media.player.snapshot().paused
+                        && app.audio.repeat_mode == PlaybackMode::SentenceThree,
+                    "shared timer did not pause audio or changed its repeat preference"
+                );
+                self.record(
+                    "shared sleep timer survives a video to audio switch and stops native audio",
+                    app,
+                )?;
                 self.report(Some(true), None)?;
                 return Ok(true);
             }

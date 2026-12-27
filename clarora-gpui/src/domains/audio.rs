@@ -538,8 +538,7 @@ impl Command {
                             app.media.session.loop_b = Some(b);
                             app.media.session.mode = PlaybackMode::Ab;
                             let (front, back) = subtitles::excerpt(&app.audio.cues, a, b);
-                            app.set(crate::InputKey::Front, front, window, cx);
-                            app.set(crate::InputKey::Back, back, window, cx);
+                            app.set_audio_clip_draft(a, b, front, back, window, cx);
                             app.media.player.command([
                                 "seek".into(),
                                 a.to_string(),
@@ -560,6 +559,7 @@ impl Command {
                     if app.media.session.mode == PlaybackMode::Ab {
                         app.media.session.mode = PlaybackMode::Normal;
                     }
+                    app.clear_audio_clip_draft(window, cx);
                 }
             }
 
@@ -589,8 +589,7 @@ impl Command {
                 app.media.session.loop_b = Some(b);
                 app.media.session.mode = PlaybackMode::Ab;
                 let (front, back) = subtitles::excerpt(&app.audio.cues, a, b);
-                app.set(crate::InputKey::Front, front, window, cx);
-                app.set(crate::InputKey::Back, back, window, cx);
+                app.set_audio_clip_draft(a, b, front, back, window, cx);
                 app.media
                     .player
                     .command(["seek".into(), a.to_string(), "absolute+exact".into()]);
@@ -1122,6 +1121,7 @@ impl Completed {
                 if app.media.session.mode == PlaybackMode::Ab {
                     app.media.session.mode = PlaybackMode::Normal;
                 }
+                app.clear_audio_clip_draft(window, cx);
                 if let Some(start) = start {
                     app.media.player.command([
                         "seek".into(),

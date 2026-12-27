@@ -17,7 +17,9 @@ pub(crate) enum Command {
     Open(String),
     Filter(String),
     SelectAnnotation(String),
+    LocateAnnotation(String),
     SelectNote(String),
+    LocateNote(String),
     StartMaterials,
     StartChat(usize),
     SourceKindFilter(Option<String>),
@@ -35,6 +37,24 @@ pub(crate) enum Command {
     DismissBackground,
     OpenDraftPreview,
     ToggleEnabledById(String),
+    OccurrencesToggleExpand,
+    OccurrenceFilter(String),
+    DraftPreviewToggle,
+    OccurrenceAudition(usize),
+    OccurrenceLocate(usize),
+    ToggleExemplar,
+    RemoveExemplar(String),
+    ToggleKnowledgeRules,
+    OptimizeSelected,
+    OptimizeSelectedWithFeedback,
+    PromoteOptimizeFeedbackToRule,
+    AcceptOptimization,
+    EditOptimization,
+    DiscardOptimization,
+    ToggleGenerationRules,
+    RegenerateDrafts,
+    RewriteDraft,
+    PromoteFeedbackToRule,
 }
 
 impl Command {
@@ -64,7 +84,9 @@ impl Command {
             }
             Command::Filter(tag) => app.knowledge_set_filter(&tag, window, cx),
             Command::SelectAnnotation(id) => app.knowledge_select_annotation(&id, cx),
+            Command::LocateAnnotation(id) => app.knowledge_locate_annotation(&id, window, cx)?,
             Command::SelectNote(id) => app.knowledge_select_note(&id, cx),
+            Command::LocateNote(id) => app.knowledge_locate_note(&id, window, cx)?,
             Command::StartMaterials => app.learning_skill_generation_start_materials(cx),
             Command::StartChat(index) => app.learning_skill_generation_start_chat(index, cx)?,
             Command::SourceKindFilter(tag) => {
@@ -90,6 +112,34 @@ impl Command {
             Command::DismissBackground => app.learning_skill_generation_dismiss_background(cx),
             Command::OpenDraftPreview => app.learning_skill_generation_open_pending(cx),
             Command::ToggleEnabledById(id) => app.learning_skill_toggle_enabled_by_id(&id, cx)?,
+            Command::OccurrencesToggleExpand => app.learning_skill_toggle_occurrences_expand(cx),
+            Command::OccurrenceFilter(tag) => app.learning_skill_set_occurrence_filter(&tag, cx),
+            Command::DraftPreviewToggle => app.learning_skill_toggle_draft_preview(cx),
+            Command::OccurrenceAudition(index) => {
+                app.learning_skill_toggle_occurrence_audition(index, cx)?
+            }
+            Command::OccurrenceLocate(index) => {
+                app.learning_skill_locate_occurrence(index, window, cx)?
+            }
+            Command::ToggleExemplar => app.learning_skill_toggle_exemplar(cx)?,
+            Command::RemoveExemplar(id) => app.learning_skill_remove_exemplar(&id, cx)?,
+            Command::ToggleKnowledgeRules => app.learning_skill_toggle_knowledge_rules(window, cx),
+            Command::OptimizeSelected => app.learning_skill_optimize_selected(cx)?,
+            Command::OptimizeSelectedWithFeedback => {
+                app.learning_skill_optimize_selected_with_feedback(cx)?
+            }
+            Command::PromoteOptimizeFeedbackToRule => {
+                app.learning_skill_promote_optimize_feedback(window, cx)?
+            }
+            Command::AcceptOptimization => app.learning_skill_accept_optimization(cx)?,
+            Command::EditOptimization => app.learning_skill_edit_optimization(window, cx)?,
+            Command::DiscardOptimization => app.learning_skill_discard_optimization(cx),
+            Command::ToggleGenerationRules => app.learning_skill_generation_toggle_rules(cx),
+            Command::RegenerateDrafts => app.learning_skill_generation_regenerate(cx)?,
+            Command::RewriteDraft => app.learning_skill_generation_rewrite_draft(cx)?,
+            Command::PromoteFeedbackToRule => {
+                app.learning_skill_generation_promote_feedback(window, cx)?
+            }
         }
         Ok(())
     }

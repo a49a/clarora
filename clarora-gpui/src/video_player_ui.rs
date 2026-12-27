@@ -383,49 +383,103 @@ impl AppView {
                 }
             })
         };
-        let caption_skill_ranges = if active_caption.is_empty() {
-            Vec::new()
+        let caption_skill_context = if active_caption.is_empty() {
+            None
         } else {
-            self.video_current_original_cue(active)
-                .map(|cue| {
-                    let original = clarora_gpui::annotations::cue_original(cue);
-                    let Some(offset) = active_caption.find(&original) else {
-                        return Vec::new();
-                    };
-                    self.skill_match_ranges(&original)
-                        .into_iter()
-                        .filter_map(|range| {
-                            let start = offset.checked_add(range.start)?;
-                            let end = offset.checked_add(range.end)?;
-                            (start < end
-                                && end <= active_caption.len()
-                                && active_caption.is_char_boundary(start)
-                                && active_caption.is_char_boundary(end))
-                            .then_some(start..end)
-                        })
-                        .collect::<Vec<_>>()
-                })
-                .unwrap_or_default()
+            self.video_current_original_cue(active).and_then(|cue| {
+                let original = clarora_gpui::annotations::cue_original(cue);
+                let offset = active_caption.find(&original)?;
+                let ranges = self
+                    .skill_match_ranges(&original)
+                    .into_iter()
+                    .filter(|range| {
+                        let start = offset.checked_add(range.start);
+                        let end = offset.checked_add(range.end);
+                        match (start, end) {
+                            (Some(start), Some(end)) => {
+                                start < end
+                                    && end <= active_caption.len()
+                                    && active_caption.is_char_boundary(start)
+                                    && active_caption.is_char_boundary(end)
+                            }
+                            _ => false,
+                        }
+                    })
+                    .collect::<Vec<_>>();
+                (!ranges.is_empty()).then_some((cue.start.to_bits(), original, offset, ranges))
+            })
         };
         let caption_skill_color = design::skill_accent(cx);
-        let caption_element = if caption_skill_ranges.is_empty() {
-            active_caption.clone().into_any_element()
+        let caption_element = if let Some((cue_bits, original, offset, orig_ranges)) =
+            caption_skill_context
+        {
+            let mut lines_el = div().flex().flex_col().items_center().gap_0p5().w_full();
+            let mut line_offset = 0usize;
+            for (line_idx, line_str) in active_caption.split('\n').enumerate() {
+                let line_start = line_offset;
+                let line_end = line_start + line_str.len();
+                line_offset = line_end + 1;
+                let line_hits: Vec<(usize, usize, std::ops::Range<usize>)> = orig_ranges
+                    .iter()
+                    .filter_map(|orig_range| {
+                        let abs_start = (offset + orig_range.start).max(line_start);
+                        let abs_end = (offset + orig_range.end).min(line_end);
+                        let rel_start = abs_start.saturating_sub(line_start);
+                        let rel_end = abs_end.saturating_sub(line_start);
+                        if rel_start < rel_end
+                            && line_str.is_char_boundary(rel_start)
+                            && line_str.is_char_boundary(rel_end)
+                        {
+                            Some((rel_start, rel_end, orig_range.clone()))
+                        } else {
+                            None
+                        }
+                    })
+                    .collect();
+                if line_hits.is_empty() {
+                    lines_el = lines_el.child(div().child(line_str.to_string()));
+                    continue;
+                }
+                let mut row = div()
+                    .flex()
+                    .flex_wrap()
+                    .justify_center()
+                    .items_baseline()
+                    .w_full();
+                let mut cursor = 0usize;
+                for (hit_idx, (rel_start, rel_end, orig_range)) in line_hits.into_iter().enumerate()
+                {
+                    if rel_start > cursor {
+                        row = row.child(line_str[cursor..rel_start].to_string());
+                    }
+                    let phrase_trigger = div()
+                        .cursor_pointer()
+                        .underline()
+                        .text_decoration_2()
+                        .text_decoration_color(caption_skill_color)
+                        .hover(move |style| {
+                            style.bg(caption_skill_color.opacity(0.24)).rounded_sm()
+                        })
+                        .child(line_str[rel_start..rel_end].to_string());
+                    let popover_id = format!("video-caption-skill-{cue_bits}-{line_idx}-{hit_idx}");
+                    row = row.child(self.learning_skill_word_popover(
+                        popover_id,
+                        &original,
+                        orig_range,
+                        phrase_trigger,
+                        true,
+                        cx,
+                    ));
+                    cursor = rel_end;
+                }
+                if cursor < line_str.len() {
+                    row = row.child(line_str[cursor..].to_string());
+                }
+                lines_el = lines_el.child(row);
+            }
+            lines_el.into_any_element()
         } else {
-            StyledText::new(active_caption.clone())
-                .with_highlights(caption_skill_ranges.into_iter().map(|range| {
-                    (
-                        range,
-                        HighlightStyle {
-                            underline: Some(UnderlineStyle {
-                                thickness: px(2.),
-                                color: Some(caption_skill_color),
-                                wavy: false,
-                            }),
-                            ..Default::default()
-                        },
-                    )
-                }))
-                .into_any_element()
+            active_caption.clone().into_any_element()
         };
         let has_caption = !active_caption.is_empty();
         div()
@@ -959,6 +1013,7 @@ impl AppView {
                         },
                     )
                     .child(self.study_speed_menu("video-speed", cx))
+                    .child(self.sleep_timer_menu("video-sleep-timer", cx))
                     .child(self.study_volume_control(
                         "video-mute",
                         match ui {

@@ -1700,7 +1700,8 @@ impl AppView {
                                         "00:00 / 00:00".into()
                                     }),
                             )
-                            .child(self.study_speed_menu("audio-speed", cx)),
+                            .child(self.study_speed_menu("audio-speed", cx))
+                            .child(self.sleep_timer_menu("audio-sleep-timer", cx)),
                     )
                     .child(
                         div()

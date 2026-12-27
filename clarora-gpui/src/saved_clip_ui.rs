@@ -157,6 +157,11 @@ impl AppView {
         } else {
             self.skill_word_matches(&original)
         };
+        let skill_word_spans = if !audio && !skill_flags.is_empty() {
+            clarora_gpui::annotations::word_byte_spans(&original)
+        } else {
+            Vec::new()
+        };
         let skill_accent = design::skill_accent(cx);
         let edges = selecting
             .then(|| {
@@ -269,7 +274,25 @@ impl AppView {
                             }),
                         )
                 });
-            line = line.child(cell);
+            let cell = cell.when(!audio && skill_matched, |v| {
+                v.cursor_pointer()
+                    .hover(move |style| style.bg(skill_accent.opacity(0.18)).rounded_sm())
+            });
+            if !audio
+                && skill_matched
+                && let Some(word_range) = skill_word_spans.get(j).cloned()
+            {
+                line = line.child(self.learning_skill_word_popover(
+                    format!("video-cue-skill-word-{index}-{j}"),
+                    &original,
+                    word_range,
+                    cell,
+                    true,
+                    cx,
+                ));
+            } else {
+                line = line.child(cell);
+            }
         }
         line.into_any_element()
     }

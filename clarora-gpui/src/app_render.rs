@@ -47,6 +47,11 @@ impl Render for AppView {
         let ui = self.ui_lang;
         let (title, subtitle) = if self.page == "assistant" {
             ("Clarora", "")
+        } else if matches!(self.page.as_str(), "plan" | "stats") {
+            (
+                ui.text("计划与统计", "Plan y estadísticas"),
+                ui.page(&self.page).1,
+            )
         } else {
             ui.page(&self.page)
         };
@@ -330,6 +335,21 @@ impl Render for AppView {
 }
 
 impl AppView {
+    /// Page targeted by a sidebar click. The merged plan/stats entry is a
+    /// no-op while already inside either sub-page and otherwise restores the
+    /// last visited sub-tab.
+    pub(super) fn sidebar_click_target(&self, key: &str) -> Option<String> {
+        if key == "plan" {
+            if matches!(self.page.as_str(), "plan" | "stats") {
+                None
+            } else {
+                Some(self.plan_stats_tab.clone())
+            }
+        } else {
+            Some(key.to_string())
+        }
+    }
+
     fn render_fullscreen_video(
         &mut self,
         window: &mut Window,
@@ -456,9 +476,17 @@ impl AppView {
                         .child(section),
                 );
             }
-            let selected = self.page == key;
+            let selected = if key == "plan" {
+                matches!(self.page.as_str(), "plan" | "stats")
+            } else {
+                self.page == key
+            };
             let beta = matches!(key, "ocr" | "saved");
-            let label = ui.page(key).0;
+            let label = if key == "plan" {
+                ui.text("计划与统计", "Plan y estadísticas")
+            } else {
+                ui.page(key).0
+            };
             let key = key.to_string();
             links = links.child(
                 div()
@@ -520,7 +548,9 @@ impl AppView {
                         v.child(div().size(px(5.)).rounded_full().bg(cx.theme().primary))
                     })
                     .on_click(cx.listener(move |this, _, window, cx| {
-                        this.handle(Action::Page(key.clone()), window, cx)
+                        if let Some(target) = this.sidebar_click_target(&key) {
+                            this.handle(Action::Page(target), window, cx);
+                        }
                     })),
             );
         }

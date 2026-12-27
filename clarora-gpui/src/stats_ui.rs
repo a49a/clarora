@@ -236,15 +236,8 @@ pub(super) fn content(
     let ui = app.ui_lang;
     let compact = viewport_width < 940.;
     let mut content = div().flex().flex_col().gap_5().w_full();
-    let heading = div().flex().flex_col().gap_1().child(
-        div()
-            .text_xl()
-            .font_weight(FontWeight::BOLD)
-            .child(ui.text("学习统计", "Estadísticas de estudio")),
-    );
     if app.stats_loading() && !app.stats_loaded() {
         return content
-            .child(heading)
             .child(Skeleton::new().h(px(26.)).w(px(300.)).rounded_md())
             .child(
                 div()
@@ -257,7 +250,7 @@ pub(super) fn content(
     }
     let error = app.stats_error().to_string();
     if !error.is_empty() && !app.stats_loaded() {
-        return content.child(heading).child(
+        return content.child(
             panel(cx)
                 .text_color(cx.theme().danger)
                 .child(format!(
@@ -389,16 +382,14 @@ pub(super) fn content(
             .when(compact, |v| v.items_start())
             .when(!compact, |v| v)
             .child(
-                heading.child(
-                    div()
-                        .text_xs()
-                        .text_color(cx.theme().muted_foreground)
-                        .child(format!(
-                            "{} · {}",
-                            ui.text("学习概览", "Resumen"),
-                            range_span(ui, range, today)
-                        )),
-                ),
+                div()
+                    .text_xs()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(format!(
+                        "{} · {}",
+                        ui.text("学习概览", "Resumen"),
+                        range_span(ui, range, today)
+                    )),
             )
             .child(range_buttons),
     );

@@ -60,6 +60,8 @@ pub fn run(root: &Path, results: &mut Vec<Value>) -> Result<()> {
         "background import owns a separate session and preserves learning preferences",
         "background playback does not overwrite audio or video bookmarks",
         "leaving background releases owner loop preloader and native playback",
+        "sleep timer stops native video and preserves track policy",
+        "shared sleep timer survives a video to audio switch and stops native audio",
     ];
     ensure!(
         status.success()

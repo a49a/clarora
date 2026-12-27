@@ -13,6 +13,7 @@ mod sentences;
 mod settings;
 pub(super) use settings::{cache_in_use, media_idle};
 mod shell;
+pub(crate) use shell::navigate;
 pub(super) mod skills;
 mod speech;
 mod study_plan;
@@ -20,6 +21,7 @@ mod tasks;
 mod video;
 #[derive(Clone)]
 pub(super) enum Action {
+    SleepTimer(sleep_timer_ui::Command),
     ChatGpt(chatgpt_ui::Command),
     Sentence(sentence_search_ui::Command),
     StudyPlan(study_plan_ui::Command),
@@ -534,6 +536,7 @@ impl From<Action> for Command {
             Action::Assistant => Routed::Assistant(assistant::Command::Assistant),
             Action::Navigation => Routed::Shell(shell::Command::Navigation),
             Action::Rate(v0) => Routed::Media(media::Command::Rate(v0)),
+            Action::SleepTimer(command) => Routed::Media(media::Command::SleepTimer(command)),
             Action::Volume(v0) => Routed::Media(media::Command::Volume(v0)),
             Action::Mark(v0) => Routed::Media(media::Command::Mark(v0)),
             Action::Repeat => Routed::Media(media::Command::Repeat),
@@ -1051,11 +1054,13 @@ pub(super) fn complete(
         }
         .apply(app, context, window, cx),
         Outcome::VideoBatch {
+            pending,
             videos,
             failed,
             group,
             origin,
         } => video::Completed::VideoBatch {
+            pending,
             videos,
             failed,
             group,

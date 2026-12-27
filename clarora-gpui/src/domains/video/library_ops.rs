@@ -280,6 +280,7 @@ impl AppView {
                     }
                 }
                 Ok(Outcome::VideoBatch {
+                    pending: raw.into_iter().skip(videos.len() + failed.len()).collect(),
                     videos,
                     failed,
                     group,

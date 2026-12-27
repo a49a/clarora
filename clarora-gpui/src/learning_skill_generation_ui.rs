@@ -49,7 +49,19 @@ enum Mode {
         target_id: Option<String>,
         status: String,
         status_error: bool,
+        origin: Origin,
+        sources: Vec<Source>,
+        source_selected: Vec<bool>,
+        only_unextracted: bool,
+        active_kind: Option<SourceKind>,
     },
+}
+
+struct RewriteJob {
+    root: PathBuf,
+    draft_index: usize,
+    cancel: Cancel,
+    rx: mpsc::Receiver<std::result::Result<Skill, String>>,
 }
 
 pub(super) struct State {
@@ -58,6 +70,8 @@ pub(super) struct State {
     /// extraction keeps its `Extracting` mode but hides the modal.
     visible: bool,
     next_request_id: u64,
+    rules_open: bool,
+    rewrite: Option<RewriteJob>,
 }
 
 impl State {
@@ -66,7 +80,17 @@ impl State {
             mode: Mode::Closed,
             visible: false,
             next_request_id: 1,
+            rules_open: false,
+            rewrite: None,
         }
+    }
+
+    pub(super) fn rules_open(&self) -> bool {
+        self.rules_open
+    }
+
+    pub(super) fn rewrite_running(&self) -> bool {
+        self.rewrite.is_some()
     }
 
     fn request_id(&mut self) -> u64 {
@@ -648,6 +672,413 @@ impl AppView {
         }
     }
 
+    fn cancel_skill_rewrite(&mut self) -> bool {
+        if let Some(job) = self.learning_skill_generation.rewrite.take() {
+            job.cancel.store(true, Ordering::SeqCst);
+            true
+        } else {
+            false
+        }
+    }
+
+    pub(super) fn learning_skill_generation_toggle_rules(&mut self, cx: &mut Context<Self>) {
+        self.learning_skill_generation.rules_open = !self.learning_skill_generation.rules_open;
+        cx.notify();
+    }
+
+    pub(super) fn learning_skill_generation_promote_feedback(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<()> {
+        let feedback = self.value(InputKey::SkillRewriteFeedback, cx);
+        let feedback = feedback.trim().to_string();
+        if feedback.is_empty() {
+            let message = self
+                .ui_lang
+                .text("请先填写要沉淀的修改意见", "Escribe primero una sugerencia")
+                .to_string();
+            self.set_preview_status(message.clone(), true);
+            self.report_status(FeedbackKind::Error, message);
+            cx.notify();
+            return Ok(());
+        }
+        let stored = learning_skill_extract::append_feedback_to_constraints(&self.lib, &feedback)?;
+        self.set(InputKey::SkillPromptConstraints, stored, window, cx);
+        let message = self
+            .ui_lang
+            .text("已加入默认规则", "Añadido a las reglas predeterminadas")
+            .to_string();
+        self.set_preview_status(message.clone(), false);
+        self.report_status(FeedbackKind::Info, message);
+        cx.notify();
+        Ok(())
+    }
+
+    pub(super) fn learning_skill_generation_rewrite_draft(
+        &mut self,
+        cx: &mut Context<Self>,
+    ) -> Result<()> {
+        if self.cancel_skill_rewrite() {
+            let message = self
+                .ui_lang
+                .text("已取消重写", "Reescritura cancelada")
+                .to_string();
+            self.set_preview_status(message, false);
+            cx.notify();
+            return Ok(());
+        }
+        let (root, draft_index, draft, target_id, sources, source_selected) =
+            match &self.learning_skill_generation.mode {
+                Mode::Preview {
+                    root,
+                    drafts,
+                    selected,
+                    target_id,
+                    sources,
+                    source_selected,
+                    ..
+                } => {
+                    let Some(draft) = drafts.get(*selected).cloned() else {
+                        return Ok(());
+                    };
+                    (
+                        root.clone(),
+                        *selected,
+                        draft,
+                        target_id.clone(),
+                        sources.clone(),
+                        source_selected.clone(),
+                    )
+                }
+                _ => return Ok(()),
+            };
+        let ui = self.ui_lang;
+        if self.lib.root != root {
+            let message = ui
+                .text(
+                    "资料库已切换，请重新提炼",
+                    "La biblioteca cambió; vuelve a extraer.",
+                )
+                .to_string();
+            self.set_preview_status(message.clone(), true);
+            cx.notify();
+            return Err(anyhow::anyhow!(message));
+        }
+        let target_existing = if let Some(id) = target_id {
+            let Some(target) = self
+                .learning_skills
+                .book
+                .skills()
+                .iter()
+                .find(|skill| skill.id == id)
+                .cloned()
+            else {
+                let message = ui
+                    .text(
+                        "目标 Skill 已删除，请选择其他目标或新建",
+                        "La Skill de destino se eliminó; elige otra o crea una nueva.",
+                    )
+                    .to_string();
+                self.set_preview_status(message.clone(), true);
+                cx.notify();
+                return Err(anyhow::anyhow!(message));
+            };
+            Some(target)
+        } else {
+            None
+        };
+        let feedback = self.value(InputKey::SkillRewriteFeedback, cx);
+        let feedback = feedback.trim().to_string();
+        if feedback.is_empty() {
+            let message = ui
+                .text(
+                    "请先输入修改意见",
+                    "Escribe primero una sugerencia de cambio",
+                )
+                .to_string();
+            self.set_preview_status(message.clone(), true);
+            cx.notify();
+            return Err(anyhow::anyhow!(message));
+        }
+        let chosen = sources
+            .iter()
+            .zip(source_selected.iter())
+            .filter(|(_, checked)| **checked)
+            .map(|(source, _)| source.clone())
+            .collect::<Vec<_>>();
+        if chosen.is_empty() {
+            let message = ui
+                .text("请至少选择一条来源", "Selecciona al menos una fuente")
+                .to_string();
+            self.set_preview_status(message.clone(), true);
+            cx.notify();
+            return Err(anyhow::anyhow!(message));
+        }
+        if self.tasks.learning_skill.is_running() {
+            let message = ui
+                .text(
+                    "后台提炼仍在进行，请稍候",
+                    "La extracción en segundo plano sigue en curso",
+                )
+                .to_string();
+            self.set_preview_status(message.clone(), true);
+            cx.notify();
+            return Err(anyhow::anyhow!(message));
+        }
+        let exemplars = self.learning_skills.exemplars();
+        let cancel = process::cancel_token();
+        let (tx, rx) = mpsc::channel::<std::result::Result<Skill, String>>();
+        let lib = self.lib.clone();
+        let job_root = root.clone();
+        let job_cancel = cancel.clone();
+        let spawned = std::thread::Builder::new()
+            .name("clarora-skill-rewrite".into())
+            .spawn(move || {
+                let result = if lib.root != job_root {
+                    Err("资料库已切换".to_string())
+                } else if job_cancel.load(Ordering::SeqCst) {
+                    Err("已取消".to_string())
+                } else {
+                    learning_skill_extract::rewrite_draft(
+                        &lib,
+                        &draft,
+                        target_existing.as_ref(),
+                        &chosen,
+                        &feedback,
+                        &exemplars,
+                        &job_cancel,
+                    )
+                    .map_err(|error| format!("{error:#}"))
+                };
+                let result = if job_cancel.load(Ordering::SeqCst) && result.is_ok() {
+                    Err("已取消".to_string())
+                } else {
+                    result
+                };
+                let _ = tx.send(result);
+            });
+        match spawned {
+            Ok(_) => {
+                self.learning_skill_generation.rewrite = Some(RewriteJob {
+                    root,
+                    draft_index,
+                    cancel,
+                    rx,
+                });
+                let message = ui
+                    .text("正在按意见重写当前草稿…", "Reescribiendo el borrador…")
+                    .to_string();
+                self.set_preview_status(message, false);
+            }
+            Err(error) => {
+                let message = match ui {
+                    UiLang::Zh => format!("无法启动重写任务：{error}"),
+                    UiLang::Es => format!("No se pudo iniciar la reescritura: {error}"),
+                };
+                self.set_preview_status(message.clone(), true);
+                self.report_status(FeedbackKind::Error, message);
+            }
+        }
+        cx.notify();
+        Ok(())
+    }
+
+    pub(super) fn poll_learning_skill_rewrite(&mut self, cx: &mut Context<Self>) -> bool {
+        let received = {
+            let Some(job) = self.learning_skill_generation.rewrite.as_ref() else {
+                return false;
+            };
+            match job.rx.try_recv() {
+                Ok(result) => result,
+                Err(mpsc::TryRecvError::Empty) => return false,
+                Err(mpsc::TryRecvError::Disconnected) => Err("重写任务意外中断".to_string()),
+            }
+        };
+        let Some(job) = self.learning_skill_generation.rewrite.take() else {
+            return false;
+        };
+        let canceled = job.cancel.load(Ordering::SeqCst);
+        if canceled
+            || self.lib.root != job.root
+            || !matches!(self.learning_skill_generation.mode, Mode::Preview { .. })
+        {
+            cx.notify();
+            return true;
+        }
+        let ui = self.ui_lang;
+        match received {
+            Ok(mut rewritten) => {
+                if let Mode::Preview {
+                    drafts,
+                    saved,
+                    status,
+                    status_error,
+                    ..
+                } = &mut self.learning_skill_generation.mode
+                    && let Some(slot) = drafts.get_mut(job.draft_index)
+                {
+                    if rewritten.id.trim().is_empty() {
+                        rewritten.id = slot.id.clone();
+                    }
+                    *slot = rewritten;
+                    if let Some(flag) = saved.get_mut(job.draft_index) {
+                        *flag = false;
+                    }
+                    *status = ui
+                        .text(
+                            "已按意见重写当前草稿",
+                            "Borrador actual reescrito según tu indicación",
+                        )
+                        .to_string();
+                    *status_error = false;
+                    self.report_status(
+                        FeedbackKind::Info,
+                        ui.text(
+                            "已按意见重写当前草稿",
+                            "Borrador actual reescrito según tu indicación",
+                        )
+                        .into(),
+                    );
+                }
+            }
+            Err(error) => {
+                let canceled = error == "已取消";
+                let message = if canceled {
+                    ui.text("已取消重写", "Reescritura cancelada").to_string()
+                } else {
+                    match ui {
+                        UiLang::Zh => format!("重写失败：{error}"),
+                        UiLang::Es => format!("Error al reescribir: {error}"),
+                    }
+                };
+                self.set_preview_status(message.clone(), !canceled);
+                if !canceled {
+                    self.report_status(FeedbackKind::Error, message);
+                }
+            }
+        }
+        cx.notify();
+        true
+    }
+
+    pub(super) fn learning_skill_generation_regenerate(
+        &mut self,
+        cx: &mut Context<Self>,
+    ) -> Result<()> {
+        let (root, origin, sources, source_selected, only_unextracted, active_kind) =
+            match &self.learning_skill_generation.mode {
+                Mode::Preview {
+                    root,
+                    origin,
+                    sources,
+                    source_selected,
+                    only_unextracted,
+                    active_kind,
+                    ..
+                } => (
+                    root.clone(),
+                    *origin,
+                    sources.clone(),
+                    source_selected.clone(),
+                    *only_unextracted,
+                    *active_kind,
+                ),
+                _ => return Ok(()),
+            };
+        let ui = self.ui_lang;
+        if self.lib.root != root {
+            let message = ui
+                .text(
+                    "资料库已切换，请重新提炼",
+                    "La biblioteca cambió; vuelve a extraer.",
+                )
+                .to_string();
+            self.set_preview_status(message.clone(), true);
+            cx.notify();
+            return Err(anyhow::anyhow!(message));
+        }
+        let chosen = sources
+            .iter()
+            .zip(source_selected.iter())
+            .filter(|(_, checked)| **checked)
+            .map(|(source, _)| source.clone())
+            .collect::<Vec<_>>();
+        if chosen.is_empty() {
+            let message = ui
+                .text("请至少选择一条来源", "Selecciona al menos una fuente")
+                .to_string();
+            self.set_preview_status(message.clone(), true);
+            cx.notify();
+            return Err(anyhow::anyhow!(message));
+        }
+        if self.tasks.learning_skill.is_running() {
+            let message = ui
+                .text(
+                    "后台提炼仍在进行，请稍候",
+                    "La extracción en segundo plano sigue en curso",
+                )
+                .to_string();
+            self.set_preview_status(message.clone(), true);
+            cx.notify();
+            return Err(anyhow::anyhow!(message));
+        }
+        self.cancel_skill_rewrite();
+        let request_id = self.learning_skill_generation.request_id();
+        let label = ui.text("正在提炼学习 Skill…", "Extrayendo Skills de estudio…");
+        let task_root = root.clone();
+        let lib = self.lib.clone();
+        let spawn_result =
+            self.tasks
+                .learning_skill
+                .spawn(TaskScope::Application, move |cancel, _| {
+                    let result = if lib.root != task_root {
+                        Err("资料库已切换".to_string())
+                    } else if cancel.load(Ordering::SeqCst) {
+                        Err("已取消".to_string())
+                    } else {
+                        learning_skill_extract::extract(&lib, &chosen, &cancel)
+                            .map_err(|error| format!("{error:#}"))
+                    };
+                    let result = if cancel.load(Ordering::SeqCst) {
+                        Err("已取消".to_string())
+                    } else {
+                        result
+                    };
+                    Ok(Outcome::LearningSkillDrafts {
+                        request_id,
+                        root: task_root,
+                        result,
+                    })
+                });
+        if let Err(error) = spawn_result {
+            let message = match ui {
+                UiLang::Zh => format!("无法启动重新提炼：{error}"),
+                UiLang::Es => format!("No se pudo reiniciar la extracción: {error}"),
+            };
+            self.set_preview_status(message.clone(), true);
+            self.report_status(FeedbackKind::Error, message.clone());
+            cx.notify();
+            return Err(anyhow::anyhow!(message));
+        }
+        self.learning_skill_generation.mode = Mode::Extracting {
+            request_id,
+            root,
+            origin,
+            sources,
+            selected: source_selected,
+            only_unextracted,
+            active_kind,
+        };
+        self.tasks.skill_notice = Some(TaskNotice::new(
+            "提炼学习 Skill",
+            "正在按当前规则重新生成 Skill 草稿，可继续学习其它内容；完成后点击「查看草稿」预览并保存。",
+        ));
+        self.report_status(FeedbackKind::Progress, label.into());
+        cx.notify();
+        Ok(())
+    }
+
     pub(super) fn learning_skill_generation_confirm_sources(
         &mut self,
         cx: &mut Context<Self>,
@@ -685,6 +1116,14 @@ impl AppView {
         index: usize,
         cx: &mut Context<Self>,
     ) {
+        if self.cancel_skill_rewrite() {
+            self.set_preview_status(
+                self.ui_lang
+                    .text("已取消重写", "Reescritura cancelada")
+                    .to_string(),
+                false,
+            );
+        }
         let next_draft = match &self.learning_skill_generation.mode {
             Mode::Preview { drafts, .. } => drafts.get(index).cloned(),
             _ => None,
@@ -756,6 +1195,7 @@ impl AppView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Result<()> {
+        self.cancel_skill_rewrite();
         let (draft, target_id, root) = match &self.learning_skill_generation.mode {
             Mode::Preview {
                 drafts,
@@ -918,6 +1358,7 @@ impl AppView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Result<()> {
+        self.cancel_skill_rewrite();
         let (draft, target_id, root, selected_index) = match &self.learning_skill_generation.mode {
             Mode::Preview {
                 drafts,
@@ -1018,6 +1459,7 @@ impl AppView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Result<()> {
+        self.cancel_skill_rewrite();
         let (drafts, saved_flags, current_target, root, selected) =
             match &self.learning_skill_generation.mode {
                 Mode::Preview {
@@ -1133,6 +1575,7 @@ impl AppView {
     }
 
     pub(super) fn learning_skill_generation_close(&mut self, cx: &mut Context<Self>) {
+        self.cancel_skill_rewrite();
         match self.learning_skill_generation.mode {
             Mode::LoadingSources { .. } => {
                 if self.tasks.foreground.is_running() {
@@ -1284,6 +1727,7 @@ impl AppView {
                 Mode::Preview { .. } | Mode::Sources { .. }
             )
         {
+            self.cancel_skill_rewrite();
             self.learning_skill_generation.mode = Mode::Closed;
             self.learning_skill_generation.visible = false;
         }
@@ -1350,6 +1794,7 @@ impl AppView {
                 }
             }
         }
+        changed |= self.poll_learning_skill_rewrite(cx);
         changed
     }
 
@@ -1455,6 +1900,11 @@ impl AppView {
                     target_id,
                     status: String::new(),
                     status_error: false,
+                    origin,
+                    sources,
+                    source_selected: selected,
+                    only_unextracted,
+                    active_kind,
                 };
                 let detail = match ui {
                     UiLang::Zh => {
@@ -1492,6 +1942,101 @@ impl AppView {
                 self.report_status(FeedbackKind::Error, message);
             }
         }
+    }
+
+    fn learning_skill_generation_rules(
+        &self,
+        show_regenerate: bool,
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        let ui = self.ui_lang;
+        let open = self.learning_skill_generation.rules_open;
+        let mut header = div().flex().items_center().gap_2().flex_wrap().child(
+            self.button(
+                "skill-gen-rules-toggle",
+                if open {
+                    ui.text("收起规则 ▴", "Ocultar ▴")
+                } else {
+                    ui.text("生成规则 ▾", "Reglas ▾")
+                },
+                Action::Skill(crate::domains::skills::Command::ToggleGenerationRules),
+                cx,
+            )
+            .ghost(),
+        );
+        if show_regenerate {
+            header = header.child(
+                self.button(
+                    "skill-gen-regenerate",
+                    ui.text("按当前规则重新生成", "Regenerar con reglas actuales"),
+                    Action::Skill(crate::domains::skills::Command::RegenerateDrafts),
+                    cx,
+                )
+                .outline()
+                .disabled(self.tasks.learning_skill.is_running()),
+            );
+        }
+        let mut section = div().flex().flex_col().gap_2().child(header);
+        if open {
+            let exemplars = self.learning_skills.exemplars();
+            let summary = if exemplars.is_empty() {
+                ui.text("暂未设置风格范例", "Sin ejemplos de estilo")
+                    .to_string()
+            } else {
+                let titles = exemplars
+                    .iter()
+                    .map(|skill| {
+                        let title = skill.title.trim();
+                        if title.is_empty() {
+                            ui.text("未命名", "Sin título").to_string()
+                        } else {
+                            title.to_string()
+                        }
+                    })
+                    .collect::<Vec<_>>()
+                    .join(if ui == UiLang::Zh { "、" } else { ", " });
+                match ui {
+                    UiLang::Zh => format!("已附带 {} 条风格范例：{titles}", exemplars.len()),
+                    UiLang::Es => {
+                        format!("Incluye {} ejemplos de estilo: {titles}", exemplars.len())
+                    }
+                }
+            };
+            section = section
+                .child(self.inputs.render(InputKey::SkillPromptConstraints))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .flex_wrap()
+                        .child(
+                            self.button(
+                                "skill-gen-save-rules",
+                                ui.text("保存规则", "Guardar reglas"),
+                                Action::SaveSkillPromptConstraints,
+                                cx,
+                            )
+                            .outline(),
+                        )
+                        .child(
+                            self.button(
+                                "skill-gen-reset-rules",
+                                ui.text("恢复默认", "Restaurar"),
+                                Action::ResetSkillPromptConstraints,
+                                cx,
+                            )
+                            .ghost(),
+                        ),
+                )
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(cx.theme().muted_foreground)
+                        .child(summary),
+                );
+        }
+        section.into_any_element()
     }
 
     pub(super) fn learning_skill_generation_overlay(
@@ -1578,6 +2123,7 @@ impl AppView {
                                 ui.text("选择要提炼的资料", "Selecciona materiales para extraer")
                             }),
                     )
+                    .child(self.learning_skill_generation_rules(false, cx))
                     .child(
                         div()
                             .text_sm()
@@ -1953,12 +2499,13 @@ impl AppView {
                 status_error,
                 ..
             } => {
-                body = body.child(
-                    div()
-                        .text_xl()
-                        .font_semibold()
-                        .child(ui.text("预览 Skill 草稿", "Vista previa del borrador de Skill")),
-                );
+                body = body
+                    .child(
+                        div().text_xl().font_semibold().child(
+                            ui.text("预览 Skill 草稿", "Vista previa del borrador de Skill"),
+                        ),
+                    )
+                    .child(self.learning_skill_generation_rules(true, cx));
                 if drafts.len() > 1 {
                     let mut draft_row = div().flex().items_center().gap_2().flex_wrap();
                     for (index, draft) in drafts.iter().enumerate() {
@@ -2055,7 +2602,7 @@ impl AppView {
                     .child(field(ui.text("标题", "Título"), draft.title.clone()))
                     .child(field(ui.text("用法", "Uso"), draft.summary.clone()))
                     .child(field(
-                        ui.text("例句（3 条）", "Ejemplos (3)"),
+                        ui.text("例句（0–5 条）", "Ejemplos (0–5)"),
                         list_text(&draft.examples),
                     ))
                     .child(field(
@@ -2063,6 +2610,44 @@ impl AppView {
                         list_text(&draft.patterns),
                     ))
                     .child(field(ui.text("来源", "Fuentes"), list_text(&draft.sources)));
+                let feedback = self.value(InputKey::SkillRewriteFeedback, cx);
+                let rewriting = self.learning_skill_generation.rewrite_running();
+                let mut rewrite_row = div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .flex_wrap()
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(px(220.))
+                            .child(self.inputs.render(InputKey::SkillRewriteFeedback)),
+                    )
+                    .child(
+                        self.button(
+                            "skill-gen-rewrite",
+                            if rewriting {
+                                ui.text("取消重写", "Cancelar reescritura")
+                            } else {
+                                ui.text("按意见重写", "Reescribir")
+                            },
+                            Action::Skill(crate::domains::skills::Command::RewriteDraft),
+                            cx,
+                        )
+                        .outline(),
+                    );
+                if !feedback.trim().is_empty() {
+                    rewrite_row = rewrite_row.child(
+                        self.button(
+                            "skill-gen-promote-feedback",
+                            ui.text("+ 加入默认规则", "+ Añadir a reglas"),
+                            Action::Skill(crate::domains::skills::Command::PromoteFeedbackToRule),
+                            cx,
+                        )
+                        .ghost(),
+                    );
+                }
+                body = body.child(rewrite_row);
                 let target_options = std::iter::once((
                     ui.text("新建 Skill", "Crear nueva Skill").to_string(),
                     Action::Skill(crate::domains::skills::Command::PreviewTarget(String::new())),
@@ -2115,7 +2700,7 @@ impl AppView {
                         .child(
                             self.button_menu(
                                 "skill-gen-target-menu",
-                                target_label,
+                                target_label.clone(),
                                 target_options,
                                 cx,
                             )
@@ -2126,15 +2711,20 @@ impl AppView {
                                 .text_xs()
                                 .text_color(muted)
                                 .child(if target_id.is_some() {
-                                    ui.text(
-                                        "确认后会把新的用法、例句、写法和来源追加到所选 Skill，保留原有内容。",
-                                        "Al confirmar se añadirá el nuevo uso, los ejemplos, las formas de coincidencia y las fuentes a la Skill elegida, conservando lo existente.",
-                                    )
+                                    match ui {
+                                        UiLang::Zh => format!(
+                                            "将增量融合进「{target_label}」：保留原内容并去重补充新用法/例句/写法。"
+                                        ),
+                                        UiLang::Es => format!(
+                                            "Se fusionará de forma incremental en «{target_label}»: conserva el contenido original y añade usos/ejemplos/formas sin duplicar."
+                                        ),
+                                    }
                                 } else {
                                     ui.text(
                                         "确认后保存为新 Skill；模型不会直接写入文件。",
                                         "Al confirmar se guardará como una nueva Skill; el modelo no escribe directamente en el archivo.",
                                     )
+                                    .to_string()
                                 }),
                         ),
                 );

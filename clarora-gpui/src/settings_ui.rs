@@ -443,8 +443,8 @@ impl AppView {
                             .text_xs()
                             .text_color(cx.theme().muted_foreground)
                             .child(ui.text(
-                                "可自定义风格、重点和措辞；程序仍会压缩到固定上限（标题 32 / 用法 96 / 3 条例句 / 3 个写法 / 合计 300 字符）。最多 2000 字符。",
-                                "Puedes ajustar estilo, enfoque y redacción; la aplicación seguirá limitando la salida (título 32 / uso 96 / 3 ejemplos / 3 patrones / 300 caracteres en total). Máximo 2000 caracteres.",
+                                "可自定义风格、重点和措辞；程序只保留宽安全上限（标题 64 / 用法 500 / 最多 5 条例句 / 最多 8 个写法 / 合计 1600 字符）。最多 2000 字符。",
+                                "Puedes ajustar estilo, enfoque y redacción; la aplicación solo aplica límites de seguridad amplios (título 64 / uso 500 / hasta 5 ejemplos / hasta 8 patrones / 1600 caracteres en total). Máximo 2000 caracteres.",
                             )),
                     )
                     .child(

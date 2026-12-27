@@ -1678,7 +1678,7 @@ impl AppView {
                 }
             }
         }
-        changed |= self.poll_sense_practice();
+        changed |= !self.media.sleep.hold && self.poll_sense_practice();
         if changed {
             cx.notify();
         }

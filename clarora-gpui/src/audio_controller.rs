@@ -2,6 +2,64 @@
 use super::*;
 
 impl AppView {
+    pub(super) fn clip_draft_key(owner: &str, a: f64, b: f64) -> (String, u64, u64) {
+        (
+            owner.to_string(),
+            (a.max(0.) * 1000.).round() as u64,
+            (b.max(0.) * 1000.).round() as u64,
+        )
+    }
+
+    pub(super) fn set_audio_clip_draft(
+        &mut self,
+        a: f64,
+        b: f64,
+        front: String,
+        back: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let owner = format!("audio:{}", self.audio.current_id);
+        self.set_media_clip_draft(&owner, a, b, front, back, window, cx);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn set_video_clip_draft(
+        &mut self,
+        path: &Path,
+        a: f64,
+        b: f64,
+        front: String,
+        back: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let owner = format!("video:{}", path.to_string_lossy());
+        self.set_media_clip_draft(&owner, a, b, front, back, window, cx);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn set_media_clip_draft(
+        &mut self,
+        owner: &str,
+        a: f64,
+        b: f64,
+        front: String,
+        back: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.set(crate::InputKey::ClipFront, front, window, cx);
+        self.set(crate::InputKey::ClipBack, back, window, cx);
+        self.audio.clip_draft_source = Some(Self::clip_draft_key(owner, a, b));
+    }
+
+    pub(super) fn clear_audio_clip_draft(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.audio.clip_draft_source = None;
+        self.set(crate::InputKey::ClipFront, String::new(), window, cx);
+        self.set(crate::InputKey::ClipBack, String::new(), window, cx);
+    }
+
     /// Current A–B range, falling back to the active/next subtitle cue or a
     /// ten-second window so clip mode can save without dragging a marker first.
     pub(super) fn clip_range(&self) -> Option<(f64, f64)> {
@@ -97,6 +155,8 @@ impl AppView {
         self.audio.current_scroll.set_offset(Point::default());
         self.refresh_annotation_placements();
         self.audio.clip_mode = false;
+        self.audio.clip_draft_source = None;
+        self.learning_skills.open_word_popover = None;
         self.audio.tools_open = false;
         self.audio.review = None;
         if self.audio.repeat_mode == PlaybackMode::Ab {
@@ -209,6 +269,8 @@ impl AppView {
             started: Instant::now(),
         });
         self.audio.clip_mode = false;
+        self.audio.clip_draft_source = None;
+        self.learning_skills.open_word_popover = None;
         self.audio.tools_open = false;
         self.audio.repeat_mode = PlaybackMode::Normal;
         self.media.session.mode = PlaybackMode::Normal;

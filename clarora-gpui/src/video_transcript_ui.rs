@@ -325,6 +325,7 @@ impl AppView {
         };
         let original = clarora_gpui::annotations::cue_original(cue);
         let word_spans = clarora_gpui::annotations::word_char_spans(&original);
+        let word_byte_spans = clarora_gpui::annotations::word_byte_spans(&original);
         let masked = self.video_repeat_blind()
             && self
                 .media
@@ -355,6 +356,7 @@ impl AppView {
                 })
                 .and_then(|(_, annotation_index)| self.video.annotations.get(*annotation_index));
             let annotation_id = annotation.map(|annotation| annotation.id.clone());
+            let has_annotation = annotation_id.is_some();
             let note = annotation
                 .map(|annotation| annotation.note.trim().to_string())
                 .filter(|note| !note.is_empty());
@@ -407,8 +409,27 @@ impl AppView {
                     cell.underline()
                         .text_decoration_2()
                         .text_decoration_color(skill_accent)
+                        .when(!has_annotation, |cell| {
+                            cell.cursor_pointer().hover(move |style| {
+                                style.bg(skill_accent.opacity(0.18)).rounded_sm()
+                            })
+                        })
                 });
-            line = line.child(cell);
+            if skill_matched
+                && !has_annotation
+                && let Some(word_range) = word_byte_spans.get(j).cloned()
+            {
+                line = line.child(self.learning_skill_word_popover(
+                    format!("video-ann-skill-word-{index}-{j}"),
+                    &original,
+                    word_range,
+                    cell,
+                    true,
+                    cx,
+                ));
+            } else {
+                line = line.child(cell);
+            }
         }
         with_cue_skill_hint(line.into_any_element(), hint)
     }

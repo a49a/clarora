@@ -1516,6 +1516,18 @@ pub fn download(root: &Path, input: &str, cancel: &Cancel) -> Result<PathBuf> {
         result => result,
     }
 }
+fn is_audio_only_source(source: &Path) -> bool {
+    source
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| {
+            matches!(
+                ext.to_ascii_lowercase().as_str(),
+                "mp3" | "m4a" | "wav" | "flac" | "ogg" | "opus" | "aac" | "wma"
+            )
+        })
+}
+
 pub fn clip(
     source: &Path,
     destination: &Path,
@@ -1527,25 +1539,47 @@ pub fn clip(
         start.is_finite() && end.is_finite() && start >= 0. && end > start,
         "请先设置有效 A/B 范围"
     );
-    let args = [
-        "-nostdin".into(),
-        "-v".into(),
-        "error".into(),
-        "-y".into(),
-        "-ss".into(),
-        start.to_string(),
-        "-i".into(),
-        source.to_string_lossy().into(),
-        "-t".into(),
-        (end - start).to_string(),
-        "-c:v".into(),
-        "libx264".into(),
-        "-preset".into(),
-        "veryfast".into(),
-        "-c:a".into(),
-        "aac".into(),
-        destination.to_string_lossy().into(),
-    ];
+    // Audio sources (especially VBR MP3 without a Xing seek table) can drift by
+    // several seconds under fast input seeking (`-ss` before `-i`). Decode to
+    // the exact output timestamp for audio-only files.
+    let args: Vec<String> = if is_audio_only_source(source) {
+        vec![
+            "-nostdin".into(),
+            "-v".into(),
+            "error".into(),
+            "-y".into(),
+            "-i".into(),
+            source.to_string_lossy().into(),
+            "-ss".into(),
+            start.to_string(),
+            "-t".into(),
+            (end - start).to_string(),
+            "-vn".into(),
+            "-c:a".into(),
+            "aac".into(),
+            destination.to_string_lossy().into(),
+        ]
+    } else {
+        vec![
+            "-nostdin".into(),
+            "-v".into(),
+            "error".into(),
+            "-y".into(),
+            "-ss".into(),
+            start.to_string(),
+            "-i".into(),
+            source.to_string_lossy().into(),
+            "-t".into(),
+            (end - start).to_string(),
+            "-c:v".into(),
+            "libx264".into(),
+            "-preset".into(),
+            "veryfast".into(),
+            "-c:a".into(),
+            "aac".into(),
+            destination.to_string_lossy().into(),
+        ]
+    };
     if let Err(e) = run(&tool("ffmpeg")?, &args, cancel, Duration::from_secs(600)) {
         let _ = fs::remove_file(destination);
         return Err(e);

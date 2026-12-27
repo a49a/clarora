@@ -217,6 +217,7 @@ impl Command {
             }
 
             Command::Flip => {
+                app.learning_skills.open_word_popover = None;
                 let chinese_first_media = app.card_play_mode.is_chinese_first()
                     && matches!(app.page.as_str(), "flashcard" | "discover")
                     && app
@@ -404,7 +405,7 @@ impl Command {
                     target = target.min((duration - 0.02).max(0.));
                 }
                 app.media.preloaded_index = None;
-                app.media.player.set("volume", app.media.volume);
+                app.media.apply_playback_volume();
                 app.media.player.set("speed", app.media.rate);
                 let mode = app.card_play_mode;
                 let active_repeat = snapshot.sentence_repeat.as_ref().filter(|repeat| {
@@ -673,6 +674,7 @@ impl Command {
             Command::EditCard => {
                 let card = app.current_card().context("没有可编辑的卡片")?;
                 app.composer_open = false;
+                app.audio.clip_draft_source = None;
                 app.set(crate::InputKey::Front, card.front.clone(), window, cx);
                 app.set(crate::InputKey::Back, card.back.clone(), window, cx);
                 app.editing = Some(card);
@@ -693,6 +695,9 @@ impl Command {
                     &app.value(crate::InputKey::Front, cx),
                     &app.value(crate::InputKey::Back, cx),
                 )?;
+                app.audio.clip_draft_source = None;
+                app.set(crate::InputKey::Front, String::new(), window, cx);
+                app.set(crate::InputKey::Back, String::new(), window, cx);
                 app.editing = None;
                 app.refresh();
                 app.report_status(FeedbackKind::Info, "卡片已更新，复习进度保留".into());

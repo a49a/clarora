@@ -1136,11 +1136,11 @@ impl Flow {
                     app.audio.repeat_mode
                 );
                 ensure!(
-                    app.value(InputKey::Front, cx) == "is the train"
-                        && app.value(InputKey::Back, cx) == "火车🌱什么时候出发？",
+                    app.value(InputKey::ClipFront, cx) == "is the train"
+                        && app.value(InputKey::ClipBack, cx) == "火车🌱什么时候出发？",
                     "floating bar clip filled wrong clip text: front={:?} back={:?}",
-                    app.value(InputKey::Front, cx),
-                    app.value(InputKey::Back, cx)
+                    app.value(InputKey::ClipFront, cx),
+                    app.value(InputKey::ClipBack, cx)
                 );
                 ensure!(
                     !app.has_subtitle_selection() && app.assistant.offer.is_none(),
@@ -1251,11 +1251,11 @@ impl Flow {
                     app.media.session.loop_b
                 );
                 ensure!(
-                    app.value(InputKey::Front, cx) == "When is the"
-                        && app.value(InputKey::Back, cx) == "火车🌱什么时候出发？",
+                    app.value(InputKey::ClipFront, cx) == "When is the"
+                        && app.value(InputKey::ClipBack, cx) == "火车🌱什么时候出发？",
                     "current card floating clip filled wrong text: front={:?} back={:?}",
-                    app.value(InputKey::Front, cx),
-                    app.value(InputKey::Back, cx)
+                    app.value(InputKey::ClipFront, cx),
+                    app.value(InputKey::ClipBack, cx)
                 );
                 ensure!(
                     !app.has_subtitle_selection() && app.assistant.offer.is_none(),

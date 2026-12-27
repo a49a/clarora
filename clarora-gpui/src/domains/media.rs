@@ -1,6 +1,7 @@
 //! Media commands own their action effects and execution.
 use super::*;
 pub(super) enum Command {
+    SleepTimer(sleep_timer_ui::Command),
     CopySelectedSubtitle,
     CopySelection(String),
     SavedClips(Vec<clip_marks::Saved>),
@@ -32,10 +33,11 @@ impl AppView {
             if let Some(i) = self.audio.active {
                 self.audio.center.request(i);
             }
-        } else if self.page == "video" && self.video.follow {
-            if let Some(i) = self.video.active {
-                self.video.center.request(i);
-            }
+        } else if self.page == "video"
+            && self.video.follow
+            && let Some(i) = self.video.active
+        {
+            self.video.center.request(i);
         }
     }
 }
@@ -98,7 +100,10 @@ impl Command {
         cx: &mut Context<AppView>,
     ) -> Result<()> {
         match self {
+            Command::SleepTimer(command) => app.change_sleep_timer(command, window, cx),
             Command::Play => {
+                app.media.sleep.hold = false;
+                app.learning_skills.open_word_popover = None;
                 if app.handle_audio_sense_play()? {
                     return Ok(());
                 }
@@ -209,13 +214,14 @@ impl Command {
                     app.media.session.loop_b = Some(end);
                     app.media.session.mode = PlaybackMode::Ab;
                     let (front, back) = subtitles::excerpt(&app.audio.cues, start, end);
-                    app.set(
-                        crate::InputKey::Front,
+                    app.set_audio_clip_draft(
+                        start,
+                        end,
                         if front.is_empty() { word } else { front },
+                        back,
                         window,
                         cx,
                     );
-                    app.set(crate::InputKey::Back, back, window, cx);
                     app.media.player.command([
                         "seek".into(),
                         start.to_string(),
@@ -251,14 +257,19 @@ impl Command {
                     app.media.session.mode = PlaybackMode::Ab;
                     if app.page == "listening" {
                         let (front, back) = subtitles::excerpt(&app.audio.cues, a, b);
-                        app.set(crate::InputKey::Front, front, window, cx);
-                        app.set(crate::InputKey::Back, back, window, cx);
+                        app.set_audio_clip_draft(a, b, front, back, window, cx);
+                    } else if app.page == "video"
+                        && let Some(path) = app.media.session.path.clone()
+                    {
+                        let (front, back) = subtitles::excerpt(&app.video.cues, a, b);
+                        app.set_video_clip_draft(&path, a, b, front, back, window, cx);
                     }
                 }
             }
 
             Command::SeekTo(time) => {
                 app.clear_subtitle_selection_for_playback();
+                app.learning_skills.open_word_popover = None;
                 if app.handle_audio_sense_seek_to(time)? {
                     return Ok(());
                 }
@@ -286,7 +297,7 @@ impl Command {
 
             Command::Volume(volume) => {
                 app.media.volume = volume.clamp(0., 100.);
-                app.media.player.set("volume", app.media.volume);
+                app.media.apply_playback_volume();
             }
 
             Command::LoopMode(mode) => {
@@ -315,7 +326,7 @@ impl Command {
                 } else {
                     app.media.volume = app.media.volume_before_mute.max(1.);
                 }
-                app.media.player.set("volume", app.media.volume);
+                app.media.apply_playback_volume();
             }
 
             Command::Mark(start) => {
@@ -368,8 +379,12 @@ impl Command {
                     app.media.session.mode = PlaybackMode::Ab;
                     if app.page == "listening" {
                         let (front, back) = subtitles::excerpt(&app.audio.cues, a, b);
-                        app.set(crate::InputKey::Front, front, window, cx);
-                        app.set(crate::InputKey::Back, back, window, cx);
+                        app.set_audio_clip_draft(a, b, front, back, window, cx);
+                    } else if app.page == "video"
+                        && let Some(path) = app.media.session.path.clone()
+                    {
+                        let (front, back) = subtitles::excerpt(&app.video.cues, a, b);
+                        app.set_video_clip_draft(&path, a, b, front, back, window, cx);
                     }
                 }
             }
@@ -455,21 +470,44 @@ impl Command {
                     app.media.session.loop_b = Some(b);
                     app.media.session.mode = PlaybackMode::Ab;
                 }
-                let (mut front, mut back) = if is_audio {
-                    (
-                        app.value(crate::InputKey::Front, cx),
-                        app.value(crate::InputKey::Back, cx),
-                    )
+                let draft_owner = if is_audio {
+                    format!("audio:{}", app.audio.current_id)
                 } else {
-                    subtitles::excerpt(&app.video.cues, a, b)
+                    format!("video:{}", path.to_string_lossy())
                 };
-                if is_audio && front.trim().is_empty() {
-                    let (excerpt, translation) = subtitles::excerpt(&app.audio.cues, a, b);
+                let expected = AppView::clip_draft_key(&draft_owner, a, b);
+                let (mut front, mut back) =
+                    if app.audio.clip_draft_source.as_ref() == Some(&expected) {
+                        (
+                            app.value(crate::InputKey::ClipFront, cx),
+                            app.value(crate::InputKey::ClipBack, cx),
+                        )
+                    } else {
+                        (String::new(), String::new())
+                    };
+                if front.trim().is_empty() {
+                    let cues = if is_audio {
+                        &app.audio.cues
+                    } else {
+                        &app.video.cues
+                    };
+                    let (excerpt, translation) = subtitles::excerpt(cues, a, b);
                     if !excerpt.trim().is_empty() {
                         front = excerpt;
                         back = translation;
-                        app.set(crate::InputKey::Front, front.clone(), window, cx);
-                        app.set(crate::InputKey::Back, back.clone(), window, cx);
+                        if is_audio {
+                            app.set_audio_clip_draft(a, b, front.clone(), back.clone(), window, cx);
+                        } else {
+                            app.set_video_clip_draft(
+                                &path,
+                                a,
+                                b,
+                                front.clone(),
+                                back.clone(),
+                                window,
+                                cx,
+                            );
+                        }
                     }
                 }
                 ensure!(!front.trim().is_empty(), "所选范围没有可保存的字幕原文");

@@ -233,6 +233,10 @@ pub(super) struct AudioState {
     pub(super) blind_pending: Option<(Instant, String, blind_listening::Revealed)>,
     pub(super) blind_settle_until: Option<Instant>,
     pub(super) clip_mode: bool,
+    /// `(audio_id, a_ms, b_ms)` that `InputKey::Front`/`Back` were populated
+    /// for, preventing stale text from another audio or flashcard from leaking
+    /// into a newly saved audio clip.
+    pub(super) clip_draft_source: Option<(String, u64, u64)>,
     pub(super) tools_open: bool,
     pub(super) note_open: bool,
     pub(super) show_current: bool,
@@ -291,6 +295,7 @@ impl AudioState {
             blind_pending: None,
             blind_settle_until: None,
             clip_mode: false,
+            clip_draft_source: None,
             tools_open: false,
             note_open: false,
             show_current: true,
@@ -800,6 +805,8 @@ pub(super) struct PlaybackState {
     pub(super) session: clarora_gpui::playback_session::Session,
     pub(super) rate: f64,
     pub(super) volume: f64,
+    pub(super) sleep: sleep_timer::SleepTimer,
+    pub(super) applied_sleep_volume: Option<f64>,
     pub(super) volume_before_mute: f64,
     pub(super) stats: clarora_gpui::media_stats::MediaStats,
     /// Audio owner for pending [MediaStats] seconds; empty for video/cards.
@@ -866,6 +873,7 @@ impl PlaybackState {
     pub(super) fn activate(&mut self, owner: PlaybackOwner, path: PathBuf, mode: PlaybackMode) {
         self.player.clear_sentence_repeat();
         self.player.set("loop-file", "no");
+        self.sleep.hold = false;
         self.session.claim(owner, path, mode);
         self.load_after = None;
         self.snapshot = Playback::default();
@@ -908,7 +916,8 @@ impl PlaybackState {
         self.load_after = self.preloaded_after.take();
         self.preloader.set_video_target(0, 0, false);
         self.preloader.set("pause", "yes");
-        self.player.set("volume", self.volume);
+        self.applied_sleep_volume = None;
+        self.apply_playback_volume();
         self.player.set("speed", self.rate);
         self.player.set("pause", if paused { "yes" } else { "no" });
     }
@@ -934,6 +943,8 @@ impl PlaybackState {
             session: Default::default(),
             rate: 1.,
             volume: 100.,
+            sleep: Default::default(),
+            applied_sleep_volume: None,
             volume_before_mute: 100.,
             stats: Default::default(),
             stats_owner: String::new(),

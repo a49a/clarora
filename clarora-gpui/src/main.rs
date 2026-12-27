@@ -52,6 +52,8 @@ mod saved_clip_ui;
 mod sentence_search_ui;
 mod settings_ui;
 mod shortcuts_ui;
+mod sleep_timer;
+mod sleep_timer_ui;
 mod speaking_ui;
 mod stats_ui;
 mod study_plan_ui;
@@ -193,7 +195,6 @@ const NAV_ORDER: &[&str] = &[
     "ocr",
     "plan",
     "skills",
-    "stats",
     "meditation",
     "settings",
     "discover",
@@ -244,6 +245,8 @@ struct AppView {
     writing: Option<Entity<writing_ui::WritingView>>,
     tts: app_state::TtsState,
     page: String,
+    /// Last sub-tab shown under the merged plan/stats sidebar entry.
+    plan_stats_tab: String,
     nav_history: Vec<app_state::NavHistoryEntry>,
     nav_forward: Vec<app_state::NavHistoryEntry>,
     navigation_open: bool,
@@ -466,6 +469,7 @@ impl AppView {
             lib,
             writing: None,
             page: "flashcard".into(),
+            plan_stats_tab: "plan".into(),
             nav_history: Vec::new(),
             nav_forward: Vec::new(),
             navigation_open: true,
@@ -763,6 +767,17 @@ impl AppView {
             .unwrap_or(18);
         this.audio.blind_chinese =
             this.lib.setting("blind_chinese_hint").ok().as_deref() == Some("true");
+        this.media.sleep.minutes = this
+            .lib
+            .setting("sleep_timer_minutes")
+            .ok()
+            .and_then(|value| value.parse().ok())
+            .filter(|minutes| (1..=480).contains(minutes))
+            .unwrap_or(30);
+        this.media.sleep.fade =
+            this.lib.setting("sleep_timer_fade").ok().as_deref() != Some("false");
+        this.media.sleep.continuous =
+            this.lib.setting("sleep_timer_continuous").ok().as_deref() != Some("false");
         this.video.auto_next_part =
             this.lib.setting("video_auto_next").ok().as_deref() != Some("false");
         this.video.youtube_browser = this
@@ -818,6 +833,9 @@ impl AppView {
             // flashcard category filter into a cold-start discover load.
             this.card_filter = "all".into();
         }
+        if matches!(this.page.as_str(), "plan" | "stats") {
+            this.plan_stats_tab = this.page.clone();
+        }
         // Cold start on the flashcard page resumes the last studied card after
         // the first matching snapshot arrives instead of playing card zero.
         this.restore_flashcard_position = this.page == "flashcard";
@@ -843,6 +861,18 @@ impl AppView {
             }
         })
         .detach();
+        this.learning_skills.draft_subscription = Some(cx.subscribe(
+            this.inputs.textarea(crate::InputKey::SkillPatterns),
+            |this, input, event, cx| {
+                if matches!(event, InputEvent::Change)
+                    && this.page == "skills"
+                    && this.learning_skills.editing
+                {
+                    let value = input.read(cx).value().to_string();
+                    this.learning_skill_draft_input_changed(&value, cx);
+                }
+            },
+        ));
         for key in [crate::InputKey::FocusNote, crate::InputKey::FocusNoteEdit] {
             let mut last_non_empty = false;
             let mut last_over_limit = false;
@@ -1123,6 +1153,7 @@ impl AppView {
                 }
             }
         }
+        this.learning_skill_page_entered(cx);
         this
     }
     fn flush_writing(&mut self, cx: &mut Context<Self>) -> Result<()> {
@@ -1297,10 +1328,11 @@ impl AppView {
         self.play_card_with_autoplay(true);
     }
     fn play_card_with_autoplay(&mut self, force_play: bool) {
+        self.learning_skills.open_word_popover = None;
         if self.defer_card_play() {
             return;
         }
-        self.media.player.set("volume", self.media.volume);
+        self.media.apply_playback_volume();
         self.media.player.set("speed", self.media.rate);
         self.media.player.set("pause", "yes");
         if let Some(card) = self.current_card().filter(|card| !card.media.is_empty()) {

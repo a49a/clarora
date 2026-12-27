@@ -353,6 +353,7 @@ impl Completed {
                 // The restore just merged per-video progress in SQLite; reload it
                 // so the stale in-memory map cannot write over the merged values.
                 app.video_progress = video_progress::Progress::load(&app.lib);
+                app.reload_learning_skills();
                 app.settings.target_lang =
                     clarora_gpui::language::TargetLang::from_library(&app.lib);
                 app.invalidate_audio_sense_groups_for_library_reload();

@@ -28,6 +28,7 @@ pub(in crate::domains) enum Completed {
         from_start: bool,
     },
     VideoBatch {
+        pending: Vec<String>,
         videos: Vec<video_jobs::DownloadedVideo>,
         failed: Vec<(String, String)>,
         group: String,
@@ -180,101 +181,107 @@ impl Completed {
             }
 
             Completed::VideoBatch {
+                pending,
                 videos,
                 failed,
                 group,
                 origin,
             } => {
-                if context.cancelled {
-                    app.report_status(FeedbackKind::Info, "已取消批量视频导入".into());
-                } else {
-                    let group = app.resolve_import_group(&group);
-                    type BatchResult = (
-                        usize,
-                        Option<(PathBuf, Option<clarora_gpui::video_source::Origin>)>,
-                    );
-                    let result = (|| -> Result<BatchResult> {
-                        if videos.is_empty() {
-                            return Ok((0, None));
+                let group = app.resolve_import_group(&group);
+                type BatchResult = (
+                    usize,
+                    Option<(PathBuf, Option<clarora_gpui::video_source::Origin>)>,
+                );
+                let result = (|| -> Result<BatchResult> {
+                    if videos.is_empty() {
+                        return Ok((0, None));
+                    }
+                    let mut collection = video_library::Collection::load(&app.lib)?;
+                    let mut ids = std::collections::BTreeSet::new();
+                    let mut first = None;
+                    for video in &videos {
+                        let added = collection.add_in_group_with_origin(
+                            std::slice::from_ref(&video.path),
+                            video.series.as_ref(),
+                            &group,
+                            video.origin.as_ref(),
+                        )?;
+                        ids.extend(added);
+                        if first.is_none() {
+                            first = Some((video.path.clone(), video.origin.clone()));
                         }
-                        let mut collection = video_library::Collection::load(&app.lib)?;
-                        let mut ids = std::collections::BTreeSet::new();
-                        let mut first = None;
-                        for video in &videos {
-                            let added = collection.add_in_group_with_origin(
-                                std::slice::from_ref(&video.path),
-                                video.series.as_ref(),
-                                &group,
-                                video.origin.as_ref(),
-                            )?;
-                            ids.extend(added);
-                            if first.is_none() {
-                                first = Some((video.path.clone(), video.origin.clone()));
+                    }
+                    collection.save(&app.lib)?;
+                    app.video.collection = collection;
+                    Ok((ids.len(), first))
+                })();
+                match result {
+                    Ok((count, first)) => {
+                        let activate = !context.cancelled
+                            && app.page == "video"
+                            && app.media.session.revision() == origin
+                            && first.is_some();
+                        if activate {
+                            app.save_media_position();
+                            app.save_video_progress();
+                            if let Some((path, video_origin)) = first {
+                                app.open_downloaded_video_with_origin(path, &group, video_origin);
+                                app.video.tab = 3;
+                                app.video.tools_open = false;
                             }
                         }
-                        collection.save(&app.lib)?;
-                        app.video.collection = collection;
-                        Ok((ids.len(), first))
-                    })();
-                    match result {
-                        Ok((count, first)) => {
-                            let activate = app.page == "video"
-                                && app.media.session.revision() == origin
-                                && first.is_some();
-                            if activate {
-                                app.save_media_position();
-                                app.save_video_progress();
-                                if let Some((path, video_origin)) = first {
-                                    app.open_downloaded_video_with_origin(
-                                        path,
-                                        &group,
-                                        video_origin,
-                                    );
-                                    app.video.tab = 3;
-                                    app.video.tools_open = false;
-                                }
-                            }
-                            if failed.is_empty() {
+                        if failed.is_empty() && pending.is_empty() {
+                            app.video.import_recovery = None;
+                            app.report_status(
+                                FeedbackKind::Info,
+                                if context.cancelled {
+                                    format!("已取消，已导入 {count} 个视频")
+                                } else if activate {
+                                    format!("已导入 {count} 个视频，可在“我的视频”切换")
+                                } else {
+                                    format!("已导入 {count} 个视频，返回视频页可播放")
+                                },
+                            );
+                        } else {
+                            let raw = failed
+                                .iter()
+                                .map(|(link, _)| link.as_str())
+                                .chain(pending.iter().map(String::as_str))
+                                .collect::<Vec<_>>()
+                                .join("\n");
+                            app.video.import_recovery = Some(app_state::VideoImportDraft {
+                                raw,
+                                normalized: None,
+                                part: None,
+                                group,
+                            });
+                            if context.cancelled {
                                 app.report_status(
                                     FeedbackKind::Info,
-                                    if activate {
-                                        format!("已导入 {count} 个视频，可在“我的视频”切换")
-                                    } else {
-                                        format!("已导入 {count} 个视频，返回视频页可播放")
-                                    },
-                                );
-                            } else {
-                                let raw = failed
-                                    .iter()
-                                    .map(|(link, _)| link.as_str())
-                                    .collect::<Vec<_>>()
-                                    .join("\n");
-                                app.video.import_recovery = Some(app_state::VideoImportDraft {
-                                    raw,
-                                    normalized: None,
-                                    part: None,
-                                    group,
-                                });
-                                let detail = failed
-                                    .first()
-                                    .map(|(_, error)| error.as_str())
-                                    .unwrap_or("未知错误");
-                                app.report_status(
-                                    FeedbackKind::Error,
                                     format!(
-                                        "已导入 {count} 个视频，{} 个失败：{detail}",
-                                        failed.len()
+                                        "已取消，已导入 {count} 个视频，{} 个失败，{} 个未完成",
+                                        failed.len(),
+                                        pending.len()
                                     ),
                                 );
+                                return;
                             }
-                        }
-                        Err(error) => {
-                            app.video.import_recovery = app.video.import_draft.clone();
+                            let detail = failed
+                                .first()
+                                .map(|(_, error)| error.as_str())
+                                .unwrap_or("未知错误");
                             app.report_status(
                                 FeedbackKind::Error,
-                                format!("批量视频导入失败：{error:#}"),
+                                format!("已导入 {count} 个视频，{} 个失败：{detail}", failed.len()),
                             );
                         }
+                    }
+                    Err(error) => {
+                        app.video.import_recovery = app.video.import_draft.clone();
+                        app.report_status(
+                            FeedbackKind::Error,
+                            format!("批量视频导入失败：{error:#}"),
+                        );
                     }
                 }
             }
@@ -394,6 +401,7 @@ impl Completed {
                 if app.media.session.mode == PlaybackMode::Ab {
                     app.media.session.mode = PlaybackMode::Normal;
                 }
+                app.clear_audio_clip_draft(window, cx);
                 if let Some(start) = start {
                     app.media.player.command([
                         "seek".into(),

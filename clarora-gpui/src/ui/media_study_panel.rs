@@ -349,12 +349,13 @@ impl AppView {
             .child(self.player_volume(cx))
     }
 
-    /// Shared `Front` / `Back` clip flashcard editor fields for audio and video study panels.
+    /// Dedicated `ClipFront` / `ClipBack` clip flashcard editor fields for
+    /// audio and video study panels (isolated from flashcard `Front` / `Back`).
     pub(crate) fn study_clip_editor_fields(&self, horizontal: bool, front_es: &'static str) -> Div {
         let ui = self.ui_lang;
-        let front = self.field(crate::InputKey::Front, ui.text("片段原文", front_es));
+        let front = self.field(crate::InputKey::ClipFront, ui.text("片段原文", front_es));
         let back = self.field(
-            crate::InputKey::Back,
+            crate::InputKey::ClipBack,
             ui.text("片段翻译", "Traducción del fragmento"),
         );
         if horizontal {

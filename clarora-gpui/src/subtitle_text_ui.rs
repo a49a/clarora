@@ -683,10 +683,11 @@ impl AppView {
                     if let Some(i) = this.audio.active {
                         this.audio.center.request(i);
                     }
-                } else if this.page == "video" && this.video.follow {
-                    if let Some(i) = this.video.active {
-                        this.video.center.request(i);
-                    }
+                } else if this.page == "video"
+                    && this.video.follow
+                    && let Some(i) = this.video.active
+                {
+                    this.video.center.request(i);
                 }
                 window.focus(&this.focus, cx);
                 cx.notify();

@@ -1,7 +1,137 @@
 //! Page router dispatching the active section to its page view module.
 use super::*;
 
+#[cfg(debug_assertions)]
+fn plan_stats_probe_child(key: impl Into<String>) -> Option<AnyElement> {
+    crate::probes::ui_smoke_probe::calendar_probe_marker(&key.into())
+}
+
+#[cfg(not(debug_assertions))]
+fn plan_stats_probe_child(_key: impl Into<String>) -> Option<AnyElement> {
+    None
+}
+
 impl AppView {
+    /// Lightweight today summary shown beside the plan/stats tabs on the plan
+    /// sub-page. Returns `None` when every tracked metric for today is zero.
+    pub(super) fn plan_today_stats_summary(&self) -> Option<String> {
+        let ui = self.ui_lang;
+        let today = clarora_gpui::data::current_study_date()
+            .format("%Y-%m-%d")
+            .to_string();
+        let focus_minutes = self
+            .data
+            .focus_by_day
+            .get(&today)
+            .copied()
+            .unwrap_or(0.)
+            .max(0.)
+            .round() as u64;
+        let mut listen_seconds = 0.;
+        let mut review_count = 0.;
+        for row in &self.data.stats {
+            if text(row, "day") != today {
+                continue;
+            }
+            listen_seconds += row["listen_seconds"].as_f64().unwrap_or(0.).max(0.);
+            review_count += row["review_count"].as_f64().unwrap_or(0.).max(0.);
+        }
+        let listen_minutes = (listen_seconds / 60.).max(0.).round() as u64;
+        let review_cards = review_count.round() as u64;
+        let mut parts = Vec::new();
+        if focus_minutes > 0 {
+            parts.push(match ui {
+                UiLang::Zh => format!("专注 {focus_minutes} 分钟"),
+                UiLang::Es => format!("Enfoque {focus_minutes} min"),
+            });
+        }
+        if listen_minutes > 0 {
+            parts.push(match ui {
+                UiLang::Zh => format!("听力 {listen_minutes} 分钟"),
+                UiLang::Es => format!("Escucha {listen_minutes} min"),
+            });
+        }
+        if review_cards > 0 {
+            parts.push(match ui {
+                UiLang::Zh => format!("复习 {review_cards} 卡"),
+                UiLang::Es => format!("Repaso {review_cards} tarjetas"),
+            });
+        }
+        if parts.is_empty() {
+            return None;
+        }
+        Some(format!(
+            "{}{} ›",
+            ui.text("今日：", "Hoy: "),
+            parts.join(" · ")
+        ))
+    }
+
+    fn plan_stats_header(&self, cx: &mut Context<Self>) -> Div {
+        let ui = self.ui_lang;
+        let tabs = div()
+            .flex()
+            .items_center()
+            .gap_2()
+            .child(
+                div()
+                    .relative()
+                    .children(plan_stats_probe_child("plan-stats-tab-plan"))
+                    .child(
+                        self.button(
+                            "plan-stats-tab-plan",
+                            ui.text("学习路线", "Ruta de estudio"),
+                            Action::Page("plan".into()),
+                            cx,
+                        )
+                        .outline()
+                        .selected(self.page == "plan"),
+                    ),
+            )
+            .child(
+                div()
+                    .relative()
+                    .children(plan_stats_probe_child("plan-stats-tab-stats"))
+                    .child(
+                        self.button(
+                            "plan-stats-tab-stats",
+                            ui.text("学习统计", "Estadísticas"),
+                            Action::Page("stats".into()),
+                            cx,
+                        )
+                        .outline()
+                        .selected(self.page == "stats"),
+                    ),
+            );
+        let chip = (self.page == "plan")
+            .then(|| self.plan_today_stats_summary())
+            .flatten()
+            .map(|summary| {
+                div()
+                    .relative()
+                    .children(plan_stats_probe_child("plan-today-stats-chip"))
+                    .child(
+                        self.button(
+                            "plan-today-stats-chip",
+                            summary,
+                            Action::Page("stats".into()),
+                            cx,
+                        )
+                        .ghost()
+                        .tooltip(ui.text("查看今日学习统计", "Ver estadísticas de hoy")),
+                    )
+            });
+        div()
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap_2()
+            .flex_wrap()
+            .w_full()
+            .child(tabs)
+            .when_some(chip, |row, chip| row.child(chip))
+    }
+
     pub(super) fn content(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let mut content = div()
             .flex()
@@ -9,6 +139,9 @@ impl AppView {
             .gap_5()
             .w_full()
             .when(self.page == "listening", |v| v.h_full().min_h_0());
+        if matches!(self.page.as_str(), "plan" | "stats") {
+            content = content.child(self.plan_stats_header(cx));
+        }
         if matches!(self.page.as_str(), "flashcard" | "discover" | "saved") && !self.cards_ready() {
             return content
                 .child(

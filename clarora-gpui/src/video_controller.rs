@@ -344,6 +344,8 @@ impl AppView {
         self.save_parts_anchor();
         self.video.picture_click = None;
         self.video.seek_dragging = false;
+        self.audio.clip_draft_source = None;
+        self.learning_skills.open_word_popover = None;
         // A restore snapshot belongs to the file being opened; callers that
         // want one install it after this reset.
         self.video.reading_restore = None;

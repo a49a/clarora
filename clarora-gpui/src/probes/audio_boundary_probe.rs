@@ -431,7 +431,7 @@ impl Probe {
                     cue.start,
                     cue.end
                 );
-                let front = app.value(crate::InputKey::Front, cx);
+                let front = app.value(crate::InputKey::ClipFront, cx);
                 self.observations.push(json!({
                     "event": "clip mode default range",
                     "a": app.media.session.loop_a,
@@ -444,8 +444,8 @@ impl Probe {
                 );
                 // Exercise the save-time fallback as well: clearing the editor
                 // must still derive the excerpt from the default range.
-                app.set(crate::InputKey::Front, String::new(), window, cx);
-                app.set(crate::InputKey::Back, String::new(), window, cx);
+                app.set(crate::InputKey::ClipFront, String::new(), window, cx);
+                app.set(crate::InputKey::ClipBack, String::new(), window, cx);
                 app.handle(Action::Clip, window, cx);
             }
             8 => {

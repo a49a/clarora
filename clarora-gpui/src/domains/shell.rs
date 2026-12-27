@@ -196,7 +196,7 @@ pub(super) fn push_nav_entry(
 }
 
 /// Keep fallible saves before releasing the current learning session.
-pub(super) fn navigate(
+pub(crate) fn navigate(
     app: &mut AppView,
     page: String,
     record_history: bool,
@@ -219,6 +219,9 @@ pub(super) fn navigate(
     }
     audio::prepare_leave(app);
     let previous = app.page.clone();
+    if previous == "skills" && page != "skills" {
+        app.learning_skill_leave_page();
+    }
     if record_history && !previous.is_empty() && previous != page {
         let entry = capture_nav_entry(app);
         push_nav_entry(&mut app.nav_history, entry);
@@ -232,12 +235,17 @@ pub(super) fn navigate(
     tasks::leave(app);
     media::leave(app, previous != page);
     app.page = page;
+    if matches!(app.page.as_str(), "plan" | "stats") {
+        app.plan_stats_tab = app.page.clone();
+    }
     if previous != app.page {
         app.grade_undo = None;
         app.review_session.reset();
+        app.learning_skills.open_word_popover = None;
     }
     if app.page == "skills" {
         app.reload_learning_skills();
+        app.learning_skill_page_entered(cx);
     }
     if !matches!(app.page.as_str(), "flashcard" | "discover") {
         app.card_delete_confirm = false;

@@ -50,6 +50,7 @@ pub(super) struct AnnotationEntry {
     pub note: String,
     pub cue_text: String,
     pub source: AnnotationSource,
+    pub target_id: String,
     pub source_detail: String,
     pub card_kind: String,
     pub start: f64,
@@ -61,7 +62,6 @@ pub(super) struct AnnotationEntry {
 pub(super) enum NoteSource {
     Card,
     Audio,
-    Focus,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -70,9 +70,10 @@ pub(super) struct NoteEntry {
     pub title: String,
     pub body: String,
     pub source: NoteSource,
+    pub target_kind: String,
+    pub target_id: String,
     pub source_detail: String,
     pub when: String,
-    pub images: usize,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -93,14 +94,15 @@ impl State {
 
     pub(super) fn reload(&mut self, lib: &Library) {
         let mut errors = Vec::new();
-        match load_annotations(lib) {
+        let card_fronts = load_card_fronts(lib);
+        match load_annotations(lib, &card_fronts) {
             Ok(items) => self.annotations = items,
             Err(error) => {
                 self.annotations.clear();
                 errors.push(format!("批注读取失败：{error:#}"));
             }
         }
-        match load_notes(lib) {
+        match load_notes(lib, &card_fronts) {
             Ok(items) => self.notes = items,
             Err(error) => {
                 self.notes.clear();
@@ -143,36 +145,70 @@ fn card_kind_label(kind: &str, ui: UiLang) -> &'static str {
     }
 }
 
-fn card_front(lib: &Library, kind: &str, id: &str) -> Option<String> {
-    let (table, column) = match kind {
-        "word" => ("words", "word"),
-        "sentence" => ("sentence_cards", "text"),
-        "ai" => ("ai_cards", "question"),
-        "clip" => ("clip_cards", "en_text"),
-        "video" => ("video_clips", "en_text"),
-        _ => return None,
+fn card_exists(lib: &Library, kind: &str, id: &str) -> bool {
+    let table = match kind {
+        "word" => "words",
+        "sentence" => "sentence_cards",
+        "ai" => "ai_cards",
+        "clip" => "clip_cards",
+        "video" => "video_clips",
+        _ => return false,
     };
-    let rows = lib
-        .rows(
-            &format!("SELECT {column} AS text FROM {table} WHERE id=?1 LIMIT 1"),
-            &[id.to_string().into()],
-        )
-        .ok()?;
-    rows.first().map(|row| text(row, "text"))
+    lib.rows(
+        &format!("SELECT 1 FROM {table} WHERE id=?1 LIMIT 1"),
+        &[id.to_string().into()],
+    )
+    .ok()
+    .is_some_and(|rows| !rows.is_empty())
 }
 
-fn card_target_label(lib: &Library, target_id: &str) -> (String, String) {
+type CardFrontMap = std::collections::HashMap<(String, String), String>;
+
+fn load_card_fronts(lib: &Library) -> CardFrontMap {
+    let mut fronts = CardFrontMap::new();
+    let Ok(db) = lib.db() else {
+        return fronts;
+    };
+    for (kind, table, column) in [
+        ("word", "words", "word"),
+        ("sentence", "sentence_cards", "text"),
+        ("ai", "ai_cards", "question"),
+        ("clip", "clip_cards", "en_text"),
+        ("video", "video_clips", "en_text"),
+    ] {
+        let sql = format!("SELECT id, {column} FROM {table}");
+        let Ok(mut stmt) = db.prepare(&sql) else {
+            continue;
+        };
+        let Ok(rows) = stmt.query_map([], |row| {
+            let id: String = row.get::<_, Option<String>>(0)?.unwrap_or_default();
+            let front: String = row.get::<_, Option<String>>(1)?.unwrap_or_default();
+            Ok((id, front))
+        }) else {
+            continue;
+        };
+        for row in rows.flatten() {
+            if !row.0.is_empty() && !row.1.is_empty() {
+                fronts.insert((kind.to_string(), row.0), row.1);
+            }
+        }
+    }
+    fronts
+}
+
+fn card_target_label(fronts: &CardFrontMap, target_id: &str) -> (String, String) {
     let Some((kind, id)) = target_id.split_once(':') else {
         return (String::new(), compact(target_id, 40));
     };
-    let front = card_front(lib, kind, id)
-        .map(|value| compact(&value, 40))
+    let front = fronts
+        .get(&(kind.to_string(), id.to_string()))
+        .map(|value| compact(value, 40))
         .filter(|value| !value.is_empty())
         .unwrap_or_default();
     (kind.to_string(), front)
 }
 
-pub(super) fn load_annotations(lib: &Library) -> Result<Vec<AnnotationEntry>> {
+fn load_annotations(lib: &Library, card_fronts: &CardFrontMap) -> Result<Vec<AnnotationEntry>> {
     let audio_names = lib
         .rows("SELECT id,name FROM listening_audios", &[])?
         .into_iter()
@@ -206,7 +242,7 @@ pub(super) fn load_annotations(lib: &Library) -> Result<Vec<AnnotationEntry>> {
             }
             annotations::VIDEO => (AnnotationSource::Video, String::new(), String::new()),
             annotations::CARD => {
-                let (kind, front) = card_target_label(lib, &annotation.target_id);
+                let (kind, front) = card_target_label(card_fronts, &annotation.target_id);
                 (AnnotationSource::Card, front, kind)
             }
             other => (AnnotationSource::Video, compact(other, 32), String::new()),
@@ -222,6 +258,7 @@ pub(super) fn load_annotations(lib: &Library) -> Result<Vec<AnnotationEntry>> {
             note,
             cue_text: annotation.cue_text.trim().to_string(),
             source,
+            target_id: annotation.target_id,
             source_detail,
             card_kind,
             start: annotation.start,
@@ -238,13 +275,7 @@ pub(super) fn load_annotations(lib: &Library) -> Result<Vec<AnnotationEntry>> {
     Ok(entries)
 }
 
-fn focus_note_when(created_ms: u64) -> String {
-    chrono::DateTime::<chrono::Utc>::from_timestamp_millis(created_ms as i64)
-        .map(|value| value.format("%Y-%m-%d %H:%M:%S").to_string())
-        .unwrap_or_default()
-}
-
-pub(super) fn load_notes(lib: &Library) -> Result<Vec<NoteEntry>> {
+fn load_notes(lib: &Library, card_fronts: &CardFrontMap) -> Result<Vec<NoteEntry>> {
     let mut notes = Vec::new();
     let card_rows = lib.rows(
         "SELECT id,payload,created_at FROM ai_records WHERE kind=?1 ORDER BY created_at DESC, id DESC LIMIT ?2",
@@ -264,8 +295,9 @@ pub(super) fn load_notes(lib: &Library) -> Result<Vec<NoteEntry>> {
         }
         let target_kind = payload["target_kind"].as_str().unwrap_or_default().trim();
         let target_id = payload["target_id"].as_str().unwrap_or_default().trim();
-        let front = card_front(lib, target_kind, target_id)
-            .map(|value| compact(&value, 40))
+        let front = card_fronts
+            .get(&(target_kind.to_string(), target_id.to_string()))
+            .map(|value| compact(value, 40))
             .filter(|value| !value.is_empty())
             .unwrap_or_default();
         let row_id = text(row, "id");
@@ -279,9 +311,10 @@ pub(super) fn load_notes(lib: &Library) -> Result<Vec<NoteEntry>> {
             title: front,
             body: body.to_string(),
             source: NoteSource::Card,
+            target_kind: target_kind.to_string(),
+            target_id: target_id.to_string(),
             source_detail: String::new(),
             when: text(row, "created_at"),
-            images: 0,
         });
     }
     let audio_rows = lib.rows(
@@ -293,30 +326,17 @@ pub(super) fn load_notes(lib: &Library) -> Result<Vec<NoteEntry>> {
         if body.is_empty() {
             continue;
         }
+        let audio_id = text(row, "id");
         let name = compact(&text(row, "name"), 40);
         notes.push(NoteEntry {
-            id: format!("audio:{}", text(row, "id")),
+            id: format!("audio:{audio_id}"),
             title: name,
             body,
             source: NoteSource::Audio,
+            target_kind: "audio".to_string(),
+            target_id: audio_id,
             source_detail: String::new(),
             when: text(row, "created_at"),
-            images: 0,
-        });
-    }
-    for note in clarora_gpui::focus_notes::list(lib, LIST_LIMIT as u32)? {
-        let body = note.body.trim().to_string();
-        if body.is_empty() {
-            continue;
-        }
-        notes.push(NoteEntry {
-            id: format!("focus:{}", note.id),
-            title: String::new(),
-            body,
-            source: NoteSource::Focus,
-            source_detail: String::new(),
-            when: focus_note_when(note.created_ms),
-            images: note.images.len(),
         });
     }
     notes.sort_by(|left, right| {
@@ -335,7 +355,6 @@ fn note_title(entry: &NoteEntry, ui: UiLang) -> String {
     match entry.source {
         NoteSource::Card => ui.text("卡片笔记", "Nota de tarjeta").to_string(),
         NoteSource::Audio => ui.text("音频笔记", "Nota de audio").to_string(),
-        NoteSource::Focus => ui.text("专注想法", "Idea de concentración").to_string(),
     }
 }
 
@@ -380,7 +399,6 @@ fn note_source_label(entry: &NoteEntry, ui: UiLang) -> String {
     match entry.source {
         NoteSource::Card => ui.text("卡片笔记", "Nota de tarjeta").to_string(),
         NoteSource::Audio => ui.text("音频笔记", "Nota de audio").to_string(),
-        NoteSource::Focus => ui.text("专注笔记", "Nota de concentración").to_string(),
     }
 }
 
@@ -452,8 +470,204 @@ impl AppView {
         self.learning_skills.editing = false;
         self.learning_skills.confirm_delete = false;
         self.learning_skills.notice.clear();
+        self.learning_skills.optimization.cancel();
+        self.learning_skill_clear_occurrences();
         self.knowledge.selected = Some(Selection::Annotation(id.to_string()));
         cx.notify();
+    }
+
+    pub(super) fn knowledge_locate_annotation(
+        &mut self,
+        id: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<()> {
+        let Some(entry) = self
+            .knowledge
+            .annotations
+            .iter()
+            .find(|entry| entry.id == id)
+            .cloned()
+        else {
+            self.report_status(
+                FeedbackKind::Error,
+                self.ui_lang
+                    .text("这条批注已不存在，无法定位", "Esta anotación ya no existe")
+                    .into(),
+            );
+            cx.notify();
+            return Ok(());
+        };
+        if entry.target_id.trim().is_empty() {
+            self.report_status(
+                FeedbackKind::Error,
+                self.ui_lang
+                    .text(
+                        "这条批注缺少来源位置，无法定位",
+                        "Esta anotación no tiene ubicación de origen",
+                    )
+                    .into(),
+            );
+            cx.notify();
+            return Ok(());
+        }
+        match entry.source {
+            AnnotationSource::Audio => {
+                let rows = self.lib.rows(
+                    "SELECT id,practice_id,audio_uri FROM listening_audios WHERE id=?",
+                    &[entry.target_id.clone().into()],
+                )?;
+                let Some(row) = rows.first().cloned() else {
+                    self.report_status(
+                        FeedbackKind::Error,
+                        self.ui_lang
+                            .text(
+                                "原音频已不在音频库中，无法定位",
+                                "El audio original ya no está en la biblioteca",
+                            )
+                            .into(),
+                    );
+                    cx.notify();
+                    return Ok(());
+                };
+                let path = PathBuf::from(text(&row, "audio_uri"));
+                if !path.is_file() {
+                    self.report_status(
+                        FeedbackKind::Error,
+                        self.ui_lang
+                            .text(
+                                "原音频文件已不存在，无法定位",
+                                "El archivo de audio original ya no existe",
+                            )
+                            .into(),
+                    );
+                    cx.notify();
+                    return Ok(());
+                }
+                let practice = text(&row, "practice_id");
+                if !practice.trim().is_empty() {
+                    self.lib.set_setting("library_group", &practice)?;
+                    self.audio.practice_id = practice;
+                }
+                crate::domains::navigate(self, "listening".into(), true, window, cx)?;
+                self.open_audio(&row);
+                let start = entry.start.max(0.);
+                self.audio.pending_repeat_pause = Some(true);
+                self.audio.pending_repeat_position = Some(start);
+                self.media.player.set("pause", "yes");
+                self.media.player.command([
+                    "seek".into(),
+                    start.to_string(),
+                    "absolute+exact".into(),
+                ]);
+                self.report_status(
+                    FeedbackKind::Info,
+                    self.ui_lang
+                        .text("已定位到原音频批注位置", "Ubicado en el audio original")
+                        .into(),
+                );
+            }
+            AnnotationSource::Card => {
+                let Some((kind, card_id)) = entry.target_id.split_once(':') else {
+                    self.report_status(
+                        FeedbackKind::Error,
+                        self.ui_lang
+                            .text("原闪卡引用无效，无法定位", "Referencia de tarjeta inválida")
+                            .into(),
+                    );
+                    cx.notify();
+                    return Ok(());
+                };
+                if !card_exists(&self.lib, kind, card_id) {
+                    self.report_status(
+                        FeedbackKind::Error,
+                        self.ui_lang
+                            .text(
+                                "原闪卡已不存在，无法定位",
+                                "La tarjeta original ya no existe",
+                            )
+                            .into(),
+                    );
+                    cx.notify();
+                    return Ok(());
+                }
+                let filter = match kind {
+                    "word" | "sentence" | "clip" | "video" | "ai" => kind.to_string(),
+                    _ => "all".to_string(),
+                };
+                crate::domains::navigate(self, "flashcard".into(), true, window, cx)?;
+                self.due = false;
+                self.saved_only = false;
+                self.card_filter = filter;
+                self.pending_card_focus = Some(card_id.to_string());
+                self.restore_flashcard_position = false;
+                self.loads.play_pending = true;
+                self.revealed = true;
+                self.card_notes.open = true;
+                self.refresh();
+                self.report_status(
+                    FeedbackKind::Info,
+                    self.ui_lang
+                        .text("已定位到原闪卡批注位置", "Ubicado en la tarjeta original")
+                        .into(),
+                );
+            }
+            AnnotationSource::Video => {
+                let candidate_path = self
+                    .lib
+                    .rows(
+                        "SELECT device_path FROM video_locations WHERE instance_id=?1 \
+                         ORDER BY available DESC, verified DESC, updated_ms DESC LIMIT 1",
+                        &[entry.target_id.clone().into()],
+                    )
+                    .ok()
+                    .and_then(|rows| {
+                        rows.first()
+                            .map(|row| PathBuf::from(text(row, "device_path")))
+                    })
+                    .filter(|path| !path.as_os_str().is_empty())
+                    .unwrap_or_else(|| PathBuf::from(&entry.target_id));
+                let collection = video_library::Collection::load_read_only(&self.lib)?;
+                let resolved = collection
+                    .resolve_media_path(&candidate_path)
+                    .or_else(|| candidate_path.is_file().then_some(candidate_path));
+                let Some(path) = resolved.filter(|path| path.is_file()) else {
+                    self.report_status(
+                        FeedbackKind::Error,
+                        self.ui_lang
+                            .text(
+                                "原视频已不在视频库或文件不存在，无法定位",
+                                "El vídeo original ya no existe en la biblioteca",
+                            )
+                            .into(),
+                    );
+                    cx.notify();
+                    return Ok(());
+                };
+                crate::domains::navigate(self, "video".into(), true, window, cx)?;
+                if self.open_at(path, entry.start.max(0.), true) {
+                    self.video.tools_open = false;
+                    self.report_status(
+                        FeedbackKind::Info,
+                        self.ui_lang
+                            .text("已定位到原视频批注位置", "Ubicado en el vídeo original")
+                            .into(),
+                    );
+                } else {
+                    self.report_status(
+                        FeedbackKind::Error,
+                        self.ui_lang
+                            .text(
+                                "无法打开原视频，请重新选择视频",
+                                "No se pudo abrir el vídeo original",
+                            )
+                            .into(),
+                    );
+                }
+            }
+        }
+        cx.notify();
+        Ok(())
     }
 
     pub(super) fn knowledge_select_note(&mut self, id: &str, cx: &mut Context<Self>) {
@@ -464,8 +678,133 @@ impl AppView {
         self.learning_skills.editing = false;
         self.learning_skills.confirm_delete = false;
         self.learning_skills.notice.clear();
+        self.learning_skills.optimization.cancel();
+        self.learning_skill_clear_occurrences();
         self.knowledge.selected = Some(Selection::Note(id.to_string()));
         cx.notify();
+    }
+
+    pub(super) fn knowledge_locate_note(
+        &mut self,
+        id: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<()> {
+        let Some(entry) = self
+            .knowledge
+            .notes
+            .iter()
+            .find(|entry| entry.id == id)
+            .cloned()
+        else {
+            self.report_status(
+                FeedbackKind::Error,
+                self.ui_lang
+                    .text("这条笔记已不存在，无法定位", "Esta nota ya no existe")
+                    .into(),
+            );
+            cx.notify();
+            return Ok(());
+        };
+        if entry.target_id.trim().is_empty() {
+            self.report_status(
+                FeedbackKind::Error,
+                self.ui_lang
+                    .text(
+                        "这条笔记缺少来源位置，无法定位",
+                        "Esta nota no tiene ubicación de origen",
+                    )
+                    .into(),
+            );
+            cx.notify();
+            return Ok(());
+        }
+        match entry.source {
+            NoteSource::Audio => {
+                let rows = self.lib.rows(
+                    "SELECT id,practice_id,audio_uri,note FROM listening_audios WHERE id=?",
+                    &[entry.target_id.clone().into()],
+                )?;
+                let Some(row) = rows.first().cloned() else {
+                    self.report_status(
+                        FeedbackKind::Error,
+                        self.ui_lang
+                            .text(
+                                "原音频已不在音频库中，无法定位",
+                                "El audio original ya no está en la biblioteca",
+                            )
+                            .into(),
+                    );
+                    cx.notify();
+                    return Ok(());
+                };
+                let path = PathBuf::from(text(&row, "audio_uri"));
+                if !path.is_file() {
+                    self.report_status(
+                        FeedbackKind::Error,
+                        self.ui_lang
+                            .text(
+                                "原音频文件已不存在，无法定位",
+                                "El archivo de audio original ya no existe",
+                            )
+                            .into(),
+                    );
+                    cx.notify();
+                    return Ok(());
+                }
+                let practice = text(&row, "practice_id");
+                if !practice.trim().is_empty() {
+                    self.lib.set_setting("library_group", &practice)?;
+                    self.audio.practice_id = practice;
+                }
+                crate::domains::navigate(self, "listening".into(), true, window, cx)?;
+                self.open_audio(&row);
+                self.set(crate::InputKey::AudioNote, text(&row, "note"), window, cx);
+                self.audio.note_open = true;
+                self.report_status(
+                    FeedbackKind::Info,
+                    self.ui_lang
+                        .text("已定位到对应音频", "Ubicado en el audio correspondiente")
+                        .into(),
+                );
+            }
+            NoteSource::Card => {
+                if !card_exists(&self.lib, &entry.target_kind, &entry.target_id) {
+                    self.report_status(
+                        FeedbackKind::Error,
+                        self.ui_lang
+                            .text(
+                                "原闪卡已不存在，无法定位",
+                                "La tarjeta original ya no existe",
+                            )
+                            .into(),
+                    );
+                    cx.notify();
+                    return Ok(());
+                }
+                let filter = match entry.target_kind.as_str() {
+                    "word" | "sentence" | "clip" | "video" | "ai" => entry.target_kind.clone(),
+                    _ => "all".to_string(),
+                };
+                crate::domains::navigate(self, "flashcard".into(), true, window, cx)?;
+                self.due = false;
+                self.saved_only = false;
+                self.card_filter = filter;
+                self.pending_card_focus = Some(entry.target_id.clone());
+                self.restore_flashcard_position = false;
+                self.loads.play_pending = true;
+                self.card_notes.open = true;
+                self.refresh();
+                self.report_status(
+                    FeedbackKind::Info,
+                    self.ui_lang
+                        .text("已定位到对应闪卡", "Ubicado en la tarjeta correspondiente")
+                        .into(),
+                );
+            }
+        }
+        cx.notify();
+        Ok(())
     }
 
     pub(super) fn knowledge_ensure_selection_after_skill_change(&mut self, cx: &mut Context<Self>) {
@@ -493,16 +832,20 @@ impl AppView {
                 } else if self.knowledge.filter == Filter::All {
                     if let Some(id) = first_annotation {
                         self.knowledge.selected = Some(Selection::Annotation(id));
+                        self.learning_skill_clear_occurrences();
                     } else if let Some(id) = first_note {
                         self.knowledge.selected = Some(Selection::Note(id));
+                        self.learning_skill_clear_occurrences();
                     }
                 }
             }
             Filter::Annotation => {
                 self.knowledge.selected = first_annotation.map(Selection::Annotation);
+                self.learning_skill_clear_occurrences();
             }
             Filter::Note => {
                 self.knowledge.selected = first_note.map(Selection::Note);
+                self.learning_skill_clear_occurrences();
             }
         }
         cx.notify();
@@ -544,12 +887,15 @@ impl AppView {
                 } else if let Some(id) = first_annotation {
                     self.knowledge.selected = Some(Selection::Annotation(id));
                     self.learning_skills.selected = None;
+                    self.learning_skill_clear_occurrences();
                 } else if let Some(id) = first_note {
                     self.knowledge.selected = Some(Selection::Note(id));
                     self.learning_skills.selected = None;
+                    self.learning_skill_clear_occurrences();
                 } else {
                     self.knowledge.selected = None;
                     self.learning_skills.selected = None;
+                    self.learning_skill_clear_occurrences();
                 }
             }
             Filter::Skill => {
@@ -558,6 +904,7 @@ impl AppView {
                 } else {
                     self.knowledge.selected = None;
                     self.learning_skills.selected = None;
+                    self.learning_skill_clear_occurrences();
                 }
             }
             Filter::Annotation => {
@@ -567,6 +914,7 @@ impl AppView {
                     self.knowledge.selected = None;
                 }
                 self.learning_skills.selected = None;
+                self.learning_skill_clear_occurrences();
             }
             Filter::Note => {
                 if let Some(id) = first_note {
@@ -575,6 +923,7 @@ impl AppView {
                     self.knowledge.selected = None;
                 }
                 self.learning_skills.selected = None;
+                self.learning_skill_clear_occurrences();
             }
         }
     }
@@ -596,36 +945,58 @@ impl AppView {
         } else {
             None
         };
+        let can_locate = !entry.target_id.trim().is_empty();
         let mut panel = panel(cx)
             .gap_3()
             .child(
                 div()
                     .flex()
                     .items_center()
+                    .justify_between()
                     .gap_2()
                     .flex_wrap()
                     .child(
                         div()
-                            .px_2()
-                            .py_0p5()
-                            .rounded_full()
-                            .bg(accent.opacity(0.14))
-                            .text_xs()
-                            .text_color(accent)
-                            .child(ui.text("批注", "Anotación")),
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .flex_wrap()
+                            .child(
+                                div()
+                                    .px_2()
+                                    .py_0p5()
+                                    .rounded_full()
+                                    .bg(accent.opacity(0.14))
+                                    .text_xs()
+                                    .text_color(accent)
+                                    .child(ui.text("批注", "Anotación")),
+                            )
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(cx.theme().muted_foreground)
+                                    .child(source),
+                            )
+                            .when_some(time, |row, time| {
+                                row.child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(cx.theme().muted_foreground)
+                                        .child(time),
+                                )
+                            }),
                     )
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(cx.theme().muted_foreground)
-                            .child(source),
-                    )
-                    .when_some(time, |row, time| {
+                    .when(can_locate, |row| {
                         row.child(
-                            div()
-                                .text_xs()
-                                .text_color(cx.theme().muted_foreground)
-                                .child(time),
+                            self.button(
+                                "knowledge-locate-annotation",
+                                ui.text("定位到原处", "Ir al origen"),
+                                Action::Skill(crate::domains::skills::Command::LocateAnnotation(
+                                    entry.id.clone(),
+                                )),
+                                cx,
+                            )
+                            .primary(),
                         )
                     }),
             )
@@ -644,13 +1015,12 @@ impl AppView {
                             .text_color(cx.theme().muted_foreground)
                             .child(ui.text("原文", "Original")),
                     )
-                    .child(
-                        div()
-                            .text_sm()
-                            .font_semibold()
-                            .whitespace_normal()
-                            .child(entry.quote.clone()),
-                    ),
+                    .child(div().text_sm().font_semibold().whitespace_normal().child(
+                        learning_skill_ui::selectable_plain_text(
+                            format!("knowledge-ann-{}-quote", entry.id),
+                            &entry.quote,
+                        ),
+                    )),
             );
         if !entry.cue_text.is_empty() && entry.cue_text != entry.quote {
             panel = panel.child(
@@ -658,7 +1028,10 @@ impl AppView {
                     .text_xs()
                     .whitespace_normal()
                     .text_color(cx.theme().muted_foreground)
-                    .child(entry.cue_text.clone()),
+                    .child(learning_skill_ui::selectable_plain_text(
+                        format!("knowledge-ann-{}-cue", entry.id),
+                        &entry.cue_text,
+                    )),
             );
         }
         panel
@@ -674,16 +1047,22 @@ impl AppView {
                             .text_color(cx.theme().muted_foreground)
                             .child(ui.text("批注内容", "Contenido de la anotación")),
                     )
-                    .child(
+                    .child(if entry.note.is_empty() {
+                        div()
+                            .text_sm()
+                            .text_color(cx.theme().muted_foreground)
+                            .child("—")
+                            .into_any_element()
+                    } else {
                         div()
                             .text_sm()
                             .whitespace_normal()
-                            .child(if entry.note.is_empty() {
-                                "—".to_string()
-                            } else {
-                                entry.note.clone()
-                            }),
-                    ),
+                            .child(learning_skill_ui::selectable_plain_text(
+                                format!("knowledge-ann-{}-note", entry.id),
+                                &entry.note,
+                            ))
+                            .into_any_element()
+                    }),
             )
             .child(
                 div()
@@ -701,39 +1080,50 @@ impl AppView {
         let ui = self.ui_lang;
         let primary = cx.theme().primary;
         let source = note_source_label(entry, ui);
+        let can_locate = !entry.target_id.trim().is_empty();
         panel(cx)
             .gap_3()
             .child(
                 div()
                     .flex()
                     .items_center()
+                    .justify_between()
                     .gap_2()
                     .flex_wrap()
                     .child(
                         div()
-                            .px_2()
-                            .py_0p5()
-                            .rounded_full()
-                            .bg(primary.opacity(0.14))
-                            .text_xs()
-                            .text_color(primary)
-                            .child(ui.text("笔记", "Nota")),
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .flex_wrap()
+                            .child(
+                                div()
+                                    .px_2()
+                                    .py_0p5()
+                                    .rounded_full()
+                                    .bg(primary.opacity(0.14))
+                                    .text_xs()
+                                    .text_color(primary)
+                                    .child(ui.text("笔记", "Nota")),
+                            )
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(cx.theme().muted_foreground)
+                                    .child(source),
+                            ),
                     )
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(cx.theme().muted_foreground)
-                            .child(source),
-                    )
-                    .when(entry.images > 0, |row| {
+                    .when(can_locate, |row| {
                         row.child(
-                            div()
-                                .text_xs()
-                                .text_color(cx.theme().muted_foreground)
-                                .child(match ui {
-                                    UiLang::Zh => format!("{} 张图片", entry.images),
-                                    UiLang::Es => format!("{} imágenes", entry.images),
-                                }),
+                            self.button(
+                                "knowledge-locate-note",
+                                ui.text("定位到原处", "Ir al origen"),
+                                Action::Skill(crate::domains::skills::Command::LocateNote(
+                                    entry.id.clone(),
+                                )),
+                                cx,
+                            )
+                            .primary(),
                         )
                     }),
             )
@@ -742,12 +1132,12 @@ impl AppView {
                     .flex()
                     .flex_col()
                     .gap_1()
-                    .child(
-                        div()
-                            .text_xl()
-                            .font_semibold()
-                            .child(note_title(entry, ui)),
-                    )
+                    .child(div().text_xl().font_semibold().child(
+                        learning_skill_ui::selectable_plain_text(
+                            format!("knowledge-note-{}-title", entry.id),
+                            &note_title(entry, ui),
+                        ),
+                    ))
                     .when(!entry.when.is_empty(), |view| {
                         view.child(
                             div()
@@ -769,20 +1159,20 @@ impl AppView {
                             .text_color(cx.theme().muted_foreground)
                             .child(ui.text("内容", "Contenido")),
                     )
-                    .child(
-                        div()
-                            .text_sm()
-                            .whitespace_normal()
-                            .child(entry.body.clone()),
-                    ),
+                    .child(div().text_sm().whitespace_normal().child(
+                        learning_skill_ui::selectable_plain_text(
+                            format!("knowledge-note-{}-body", entry.id),
+                            &entry.body,
+                        ),
+                    )),
             )
             .child(
                 div()
                     .text_xs()
                     .text_color(cx.theme().muted_foreground)
                     .child(ui.text(
-                        "这条笔记保留在对应卡片、音频或专注想法中，可在原处继续编辑。",
-                        "Esta nota permanece en su tarjeta, audio o idea de concentración; edítala allí.",
+                        "这条笔记保留在对应卡片或音频中，可在原处继续编辑。",
+                        "Esta nota permanece en su tarjeta o audio; edítala allí.",
                     )),
             )
             .into_any_element()
@@ -909,6 +1299,21 @@ impl AppView {
                                     Action::Skill(crate::domains::skills::Command::New),
                                     cx,
                                 ))
+                                .child(
+                                    self.button(
+                                        "skill-rules-toggle",
+                                        if self.learning_skills.rules_open {
+                                            ui.text("规则与范例 ▴", "Reglas y ejemplos ▴")
+                                        } else {
+                                            ui.text("规则与范例 ▾", "Reglas y ejemplos ▾")
+                                        },
+                                        Action::Skill(
+                                            crate::domains::skills::Command::ToggleKnowledgeRules,
+                                        ),
+                                        cx,
+                                    )
+                                    .selected(self.learning_skills.rules_open),
+                                )
                                 .child(self.button(
                                     "skill-open-markdown",
                                     ui.text("打开 Markdown", "Abrir Markdown"),
@@ -991,6 +1396,7 @@ impl AppView {
                 visible += 1;
                 let id = skill.id.clone();
                 let is_selected = selected == Some(Selection::Skill(skill.id.clone()));
+                let is_exemplar = self.learning_skills.is_exemplar(&skill.id);
                 list = list.child(
                     div()
                         .id(SharedString::from(format!("skill-row-{id}")))
@@ -1041,6 +1447,15 @@ impl AppView {
                                         .text_color(skill_accent)
                                         .child("Skill"),
                                 )
+                                .when(is_exemplar, |row| {
+                                    row.child(
+                                        div()
+                                            .flex_none()
+                                            .text_xs()
+                                            .text_color(skill_accent)
+                                            .child(ui.text("★ 范例", "★ Ejemplo")),
+                                    )
+                                })
                                 .when(!skill.patterns.is_empty(), |row| {
                                     row.child(
                                         div()
@@ -1223,7 +1638,7 @@ impl AppView {
                     Filter::All => ui.text("知识库还是空的。可以从资料提炼 Skill、在原文添加批注，或记录笔记。", "La base de conocimiento está vacía. Extrae Skills, añade anotaciones o escribe notas.").to_string(),
                     Filter::Skill => ui.text("还没有 Skill。点击「新建 Skill」开始。", "Aún no hay Skills. Pulsa «Nueva Skill».").to_string(),
                     Filter::Annotation => ui.text("还没有批注。在音频、视频或闪卡中划选文字即可添加批注。", "Aún no hay anotaciones. Selecciona texto en audio, vídeo o tarjetas para añadir una.").to_string(),
-                    Filter::Note => ui.text("还没有笔记。可在闪卡、音频或专注想法中记录笔记。", "Aún no hay notas. Escribe una en tarjetas, audio o ideas de concentración.").to_string(),
+                    Filter::Note => ui.text("还没有笔记。可在闪卡或音频中记录笔记。", "Aún no hay notas. Escribe una en tarjetas o audio.").to_string(),
                 }
             };
             list = list.child(
@@ -1310,7 +1725,11 @@ impl AppView {
             }
         };
 
-        let mut page = div().flex().flex_col().gap_4().child(header).child(
+        let mut page = div().flex().flex_col().gap_4().child(header);
+        if self.learning_skills.rules_open && matches!(filter, Filter::All | Filter::Skill) {
+            page = page.child(self.learning_skill_rules_drawer(cx));
+        }
+        page = page.child(
             div()
                 .flex()
                 .items_start()

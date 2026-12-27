@@ -1313,17 +1313,23 @@ impl Probe {
                 );
                 let long_summary =
                     "reference desk 是图书馆或机构里供读者咨询、查找资料和办理借还手续的服务台，通常有工作人员值守。"
-                        .repeat(3);
+                        .repeat(12);
+                let overlong_example =
+                    "This intentionally overlong example sentence must be skipped by the safety limit check. ".repeat(4);
                 let verbose = json!([{
                     "title": "reference desk",
                     "summary": long_summary,
                     "examples": [
-                        "This overly long example sentence is intentionally skipped by the concise limit check.",
+                        overlong_example,
                         "The reference desk can help you find books and answer questions.",
                         "Please return this library form to the reference desk today.",
                         "The reference desk staff can help you locate the right book.",
                         "Extra example four should be trimmed.",
                         "Extra example five should be trimmed.",
+                        "Extra example six should be trimmed.",
+                        "Extra example seven should be trimmed.",
+                        "Extra example eight should be trimmed.",
+                        "Extra example nine should be trimmed.",
                     ],
                     "patterns": [
                         "reference desk",
@@ -1331,6 +1337,11 @@ impl Probe {
                         "the reference desk",
                         "contact the reference desk",
                         "service desk",
+                        "front desk",
+                        "ask the desk",
+                        "desk staff",
+                        "library desk",
+                        "main desk",
                     ],
                     "sources": [1]
                 }]);
@@ -1427,7 +1438,7 @@ impl Probe {
                             example.chars().count()
                                 <= clarora_gpui::learning_skill_extract::MAX_EXAMPLE_CHARS
                         })
-                        && skill.patterns.len() <= limits.2
+                        && skill.patterns.len() == limits.2
                         && skill.patterns.iter().all(|pattern| {
                             pattern.chars().count()
                                 <= clarora_gpui::learning_skill_extract::MAX_PATTERN_CHARS

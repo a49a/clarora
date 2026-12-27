@@ -1046,7 +1046,13 @@ impl AppView {
         } else {
             Vec::new()
         };
+        let skill_ranges = if self.card_blind_active_for(card) {
+            Vec::new()
+        } else {
+            self.skill_match_ranges(&card.front)
+        };
         let accent = design::annotation_accent(cx);
+        let skill_accent = design::skill_accent(cx);
         let audio_playback = !card.media.is_empty() && card.kind != "video";
         let play_tip = audio_playback.then(|| {
             self.ui_lang
@@ -1072,12 +1078,20 @@ impl AppView {
             let note = annotation
                 .map(|annotation| annotation.note.trim().to_string())
                 .filter(|note| !note.is_empty());
+            let skill_matched = skill_ranges
+                .iter()
+                .any(|range| word.start < range.end && word.end > range.start);
             // Keep a transparent bottom border on plain words so every word
             // cell shares identical height and baseline with underlined words.
             let mut cell = div()
                 .id(("card-front-word", word_index))
                 .border_b_2()
                 .border_color(gpui::transparent_black())
+                .when(skill_matched, |cell| {
+                    cell.underline()
+                        .text_decoration_2()
+                        .text_decoration_color(skill_accent)
+                })
                 .child(self.subtitle_fragment(
                     subtitle_text_ui::Surface::Card,
                     0,
@@ -1105,6 +1119,24 @@ impl AppView {
                         cx.stop_propagation();
                         this.handle(Action::CardAnnotationEdit(id.clone()), window, cx);
                     }));
+                line = line.child(cell);
+            } else if skill_matched {
+                cell = cell
+                    .cursor_pointer()
+                    .hover(move |style| style.bg(skill_accent.opacity(0.18)).rounded_sm());
+                let popover_id = format!(
+                    "card-skill-word-{}-{}-{word_index}",
+                    if over_video { "v" } else { "c" },
+                    card.id
+                );
+                line = line.child(self.learning_skill_word_popover(
+                    popover_id,
+                    &card.front,
+                    word.clone(),
+                    cell,
+                    over_video || audio_playback,
+                    cx,
+                ));
             } else if audio_playback {
                 cell = cell
                     .cursor_pointer()
@@ -1130,8 +1162,10 @@ impl AppView {
                         cx.stop_propagation();
                         this.handle(Action::CardPlayWord(word_index), window, cx);
                     }));
+                line = line.child(cell);
+            } else {
+                line = line.child(cell);
             }
-            line = line.child(cell);
         }
         line.into_any_element()
     }
@@ -2803,7 +2837,14 @@ impl AppView {
                                     cx,
                                 )
                             {
-                                face = face.child(hint);
+                                face = face.child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .gap_2()
+                                        .flex_wrap()
+                                        .child(hint),
+                                );
                             }
                             face
                         } else {
@@ -2833,7 +2874,14 @@ impl AppView {
                                     cx,
                                 )
                             {
-                                face = face.child(hint);
+                                face = face.child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .gap_2()
+                                        .flex_wrap()
+                                        .child(hint),
+                                );
                             }
                             if zh_first && !has_zh {
                                 face = face.child(

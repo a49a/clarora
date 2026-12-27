@@ -27,6 +27,8 @@ pub(crate) enum InputKey {
     VideoGroupName,
     Front,
     Back,
+    ClipFront,
+    ClipBack,
     Question,
     SentenceQuery,
     Reference,
@@ -69,12 +71,13 @@ pub(crate) enum InputKey {
     SkillExamples,
     SkillPatterns,
     SkillPromptConstraints,
+    SkillRewriteFeedback,
     TemplateName,
     TemplateBody,
 }
 
 impl InputKey {
-    const ALL: [Self; 60] = [
+    const ALL: [Self; 63] = [
         Self::Search,
         Self::LibrarySearch,
         Self::LibraryGroups,
@@ -91,6 +94,8 @@ impl InputKey {
         Self::VideoGroupName,
         Self::Front,
         Self::Back,
+        Self::ClipFront,
+        Self::ClipBack,
         Self::Question,
         Self::SentenceQuery,
         Self::Reference,
@@ -133,6 +138,7 @@ impl InputKey {
         Self::SkillExamples,
         Self::SkillPatterns,
         Self::SkillPromptConstraints,
+        Self::SkillRewriteFeedback,
         Self::TemplateName,
         Self::TemplateBody,
     ];
@@ -219,6 +225,16 @@ impl InputKey {
             ),
             Self::Back => (
                 ui.text("翻译 / 释义", "Traducción o definición"),
+                true,
+                false,
+            ),
+            Self::ClipFront => (
+                ui.text("片段原文", "Texto del fragmento"),
+                true,
+                false,
+            ),
+            Self::ClipBack => (
+                ui.text("片段翻译", "Traducción del fragmento"),
                 true,
                 false,
             ),
@@ -398,8 +414,8 @@ impl InputKey {
             ),
             Self::SkillExamples => (
                 ui.text(
-                    "例句（3 条，每条简短，每行一条）",
-                    "Ejemplos (3, breves, uno por línea)",
+                    "例句（0–5 条，每条简短，每行一条）",
+                    "Ejemplos (0–5, breves, uno por línea)",
                 ),
                 true,
                 false,
@@ -418,6 +434,14 @@ impl InputKey {
                     "Restricciones para generar Skills (máx. 2000 caracteres)",
                 ),
                 true,
+                false,
+            ),
+            Self::SkillRewriteFeedback => (
+                ui.text(
+                    "输入修改意见，如“例句带中文”“补上动词变形”…",
+                    "Escribe una sugerencia, p. ej. «ejemplos con chino»…",
+                ),
+                false,
                 false,
             ),
             Self::TemplateName => (
@@ -466,12 +490,9 @@ impl AppInputs {
                             input.rows(3).soft_wrap(true)
                         } else if key == InputKey::AudioNote {
                             input.rows(5)
-                        } else if matches!(
-                            key,
-                            InputKey::CardNote
-                                | InputKey::TemplateBody
-                                | InputKey::SkillPromptConstraints
-                        ) {
+                        } else if key == InputKey::SkillPromptConstraints {
+                            input.auto_grow(12, 26).soft_wrap(true)
+                        } else if matches!(key, InputKey::CardNote | InputKey::TemplateBody) {
                             input.rows(4).soft_wrap(true)
                         } else {
                             input.rows(3)

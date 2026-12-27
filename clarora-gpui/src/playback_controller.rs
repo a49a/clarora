@@ -37,7 +37,8 @@ impl AppView {
             cx.notify();
         }
         let poll_delta = self.media.poll();
-        let card_playback_changed = self.poll_card_playback();
+        let sleep_changed = self.poll_sleep_timer();
+        let card_playback_changed = !self.media.sleep.hold && self.poll_card_playback();
         // Windows shutdown/restart does not always run the normal close hook.
         // Checkpoint the current media position periodically so at most a few
         // seconds are lost even when the process is terminated by the OS.
@@ -155,7 +156,10 @@ impl AppView {
         }
         let subtitle_changed = self.poll_background_subtitles();
         panel_changed |= subtitle_changed || data_changed || chat_running_changed;
-        let mut changed = self.poll_sentence_search()
+        let mut changed = self.poll_sentence_search();
+        changed |= self.poll_learning_skill_occurrences(cx);
+        changed |= self.poll_learning_skill_optimization(cx);
+        changed |= sleep_changed
             || focus_changed
             || subtitle_changed
             || blind_changed
@@ -174,15 +178,16 @@ impl AppView {
         changed |= self.poll_chatgpt(cx);
         changed |= self.poll_model_download();
         changed |= self.poll_audio_subtitles();
-        let pending_changed = self.poll_pending_video_start();
+        let pending_changed = !self.media.sleep.hold && self.poll_pending_video_start();
         changed |= pending_changed;
-        let sentence_changed = self.poll_video_sentence_repeat();
+        let sentence_changed = !self.media.sleep.hold && self.poll_video_sentence_repeat();
         changed |= sentence_changed;
         panel_changed |= tasks_changed || pending_changed || sentence_changed;
-        changed |= self.poll_audio_sentence_repeat();
-        changed |= self.poll_audio_review();
+        changed |= !self.media.sleep.hold && self.poll_audio_sentence_repeat();
+        changed |= !self.media.sleep.hold && self.poll_audio_review();
         changed |= self.poll_audio_sense_groups(cx);
-        if let (Some(a), Some(b)) = (self.media.session.loop_a, self.media.session.loop_b)
+        if !self.media.sleep.hold
+            && let (Some(a), Some(b)) = (self.media.session.loop_a, self.media.session.loop_b)
             && !self.sense_active()
             && self.media.session.sentence().is_none()
             && self.media.session.mode == PlaybackMode::Ab
@@ -193,7 +198,15 @@ impl AppView {
                 .player
                 .command(["seek".into(), a.to_string(), "absolute+exact".into()]);
         }
-        if self.media.session.owner().is_some()
+        let sleep_audio_sequence = self.media.sleep.active()
+            && self.media.sleep.continuous
+            && self.media.sleep.until_end.is_none()
+            && matches!(
+                self.media.session.mode,
+                PlaybackMode::Normal | PlaybackMode::Group | PlaybackMode::Continuous
+            );
+        if !self.media.sleep.hold
+            && self.media.session.owner().is_some()
             && !self.sense_active()
             && self.media.session.sentence().is_none()
             && (self.page != "video" || self.media.session.mode != PlaybackMode::Normal)
@@ -207,10 +220,11 @@ impl AppView {
                         self.media.player.command(["seek", "0", "absolute"]);
                         self.media.player.set("pause", "no");
                     } else if self.media.session.is_audio(&self.audio.current_id)
-                        && matches!(
-                            self.media.session.mode,
-                            PlaybackMode::Group | PlaybackMode::Continuous
-                        )
+                        && (sleep_audio_sequence
+                            || matches!(
+                                self.media.session.mode,
+                                PlaybackMode::Group | PlaybackMode::Continuous
+                            ))
                     {
                         let group = self
                             .audio
@@ -223,7 +237,9 @@ impl AppView {
                         {
                             let next = if index + 1 < group.len() {
                                 Some(group[index + 1].clone())
-                            } else if self.media.session.mode == PlaybackMode::Group {
+                            } else if self.media.session.mode == PlaybackMode::Group
+                                && !sleep_audio_sequence
+                            {
                                 group.first().map(|r| (*r).clone())
                             } else {
                                 None
@@ -265,6 +281,8 @@ impl AppView {
                 self.complete_video_once();
             }
             if ended
+                && !self.media.sleep.hold
+                && self.media.sleep.until_end.is_none()
                 && !self.media.session.end_handled
                 && self.can_auto_advance_video(&self.media.snapshot)
             {

@@ -39,6 +39,7 @@ pub(super) enum Outcome {
         from_start: bool,
     },
     VideoBatch {
+        pending: Vec<String>,
         videos: Vec<video_jobs::DownloadedVideo>,
         failed: Vec<(String, String)>,
         group: String,
