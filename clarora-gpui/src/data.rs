@@ -14,6 +14,18 @@ pub type Row = Map<String, Value>;
 pub(crate) type VaultSnapshot = (BTreeMap<String, Vec<Row>>, BTreeMap<String, String>);
 mod audio;
 mod cards;
+
+// Older desktop schedules use SQLite UTC, mobile schedules use RFC 3339.
+pub(crate) fn review_time(value: &str) -> Option<chrono::DateTime<chrono::Utc>> {
+    chrono::DateTime::parse_from_rfc3339(value)
+        .map(|time| time.to_utc())
+        .or_else(|_| {
+            chrono::NaiveDateTime::parse_from_str(value, "%Y-%m-%d %H:%M:%S%.f")
+                .map(|time| time.and_utc())
+        })
+        .ok()
+}
+
 pub use audio::AudioDirectoryImport;
 pub use cards::{GradePreview, GradeUndo};
 pub(crate) mod schema;

@@ -210,7 +210,7 @@ pub fn collect_inventory(lib: &Library, goal: &PlanGoal) -> Result<MaterialInven
             .unwrap_or(0);
         let due_cards: i64 = db
             .query_row(
-                "SELECT COUNT(*) FROM review_schedule WHERE suspended = 0 AND due_at <= datetime('now')",
+                "SELECT COUNT(*) FROM review_schedule WHERE suspended = 0 AND julianday(due_at) <= julianday('now')",
                 [],
                 |row| row.get(0),
             )

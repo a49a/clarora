@@ -408,7 +408,7 @@ export async function getDueReviewCards(
     const out: DueCardEntry[] = [];
     if (kind === "all" || kind === "word") {
       const [rows] = await database.executeSql(
-        "SELECT w.id AS id, w.word, w.meaning, s.card_id IS NULL AS is_new, s.due_at FROM words w LEFT JOIN review_schedule s ON s.card_kind = 'word' AND s.card_id = CAST(w.id AS TEXT) WHERE s.card_id IS NULL OR (s.suspended = 0 AND s.due_at <= ?)",
+        "SELECT w.id AS id, w.word, w.meaning, s.card_id IS NULL AS is_new, strftime('%Y-%m-%dT%H:%M:%fZ', s.due_at) AS due_at FROM words w LEFT JOIN review_schedule s ON s.card_kind = 'word' AND s.card_id = CAST(w.id AS TEXT) WHERE s.card_id IS NULL OR (s.suspended = 0 AND julianday(s.due_at) <= julianday(?))",
         [nowIso]
       );
       for (const row of rows.rows.raw() as Array<{ id: number; word: string; meaning: string; is_new: number; due_at: string }>) {
@@ -417,7 +417,7 @@ export async function getDueReviewCards(
     }
     if (kind === "all" || kind === "clip") {
       const [rows] = await database.executeSql(
-        "SELECT c.id, c.en_text, c.zh_text, c.audio_uri, c.start_ms, c.end_ms, s.card_id IS NULL AS is_new, s.due_at FROM clip_cards c LEFT JOIN review_schedule s ON s.card_kind = 'clip' AND s.card_id = c.id WHERE s.card_id IS NULL OR (s.suspended = 0 AND s.due_at <= ?)",
+        "SELECT c.id, c.en_text, c.zh_text, c.audio_uri, c.start_ms, c.end_ms, s.card_id IS NULL AS is_new, strftime('%Y-%m-%dT%H:%M:%fZ', s.due_at) AS due_at FROM clip_cards c LEFT JOIN review_schedule s ON s.card_kind = 'clip' AND s.card_id = c.id WHERE s.card_id IS NULL OR (s.suspended = 0 AND julianday(s.due_at) <= julianday(?))",
         [nowIso]
       );
       for (const row of rows.rows.raw() as Array<{ id: string; en_text: string; zh_text: string | null; audio_uri: string; start_ms: number; end_ms: number; is_new: number; due_at: string }>) {
@@ -430,7 +430,7 @@ export async function getDueReviewCards(
     }
     if ((kind === "all" || kind === "video") && Platform.OS === "macos") {
       const [rows] = await database.executeSql(
-        "SELECT v.id, v.en_text, v.zh_text, v.video_uri, s.card_id IS NULL AS is_new, s.due_at FROM video_clips v LEFT JOIN review_schedule s ON s.card_kind = 'video' AND s.card_id = v.id WHERE s.card_id IS NULL OR (s.suspended = 0 AND s.due_at <= ?)",
+        "SELECT v.id, v.en_text, v.zh_text, v.video_uri, s.card_id IS NULL AS is_new, strftime('%Y-%m-%dT%H:%M:%fZ', s.due_at) AS due_at FROM video_clips v LEFT JOIN review_schedule s ON s.card_kind = 'video' AND s.card_id = v.id WHERE s.card_id IS NULL OR (s.suspended = 0 AND julianday(s.due_at) <= julianday(?))",
         [nowIso]
       );
       for (const row of rows.rows.raw() as Array<{ id: string; en_text: string; zh_text: string | null; video_uri: string; is_new: number; due_at: string }>) {
@@ -443,7 +443,7 @@ export async function getDueReviewCards(
     }
     if (kind === "all" || kind === "ai") {
       const [rows] = await database.executeSql(
-        "SELECT a.id, a.question, a.answer, a.context_text, s.card_id IS NULL AS is_new, s.due_at FROM ai_cards a LEFT JOIN review_schedule s ON s.card_kind = 'ai' AND s.card_id = a.id WHERE s.card_id IS NULL OR (s.suspended = 0 AND s.due_at <= ?)",
+        "SELECT a.id, a.question, a.answer, a.context_text, s.card_id IS NULL AS is_new, strftime('%Y-%m-%dT%H:%M:%fZ', s.due_at) AS due_at FROM ai_cards a LEFT JOIN review_schedule s ON s.card_kind = 'ai' AND s.card_id = a.id WHERE s.card_id IS NULL OR (s.suspended = 0 AND julianday(s.due_at) <= julianday(?))",
         [nowIso]
       );
       for (const row of rows.rows.raw() as Array<{ id: string; question: string; answer: string; context_text: string; is_new: number; due_at: string }>) {
@@ -456,7 +456,7 @@ export async function getDueReviewCards(
     }
     if (kind === "all" || kind === "sentence") {
       const [rows] = await database.executeSql(
-        "SELECT c.*, s.card_id IS NULL AS is_new, s.due_at FROM sentence_cards c LEFT JOIN review_schedule s ON s.card_kind = 'sentence' AND s.card_id = c.id WHERE s.card_id IS NULL OR (s.suspended = 0 AND s.due_at <= ?)", [nowIso]
+        "SELECT c.*, s.card_id IS NULL AS is_new, strftime('%Y-%m-%dT%H:%M:%fZ', s.due_at) AS due_at FROM sentence_cards c LEFT JOIN review_schedule s ON s.card_kind = 'sentence' AND s.card_id = c.id WHERE s.card_id IS NULL OR (s.suspended = 0 AND julianday(s.due_at) <= julianday(?))", [nowIso]
       );
       for (const row of rows.rows.raw() as Array<SyncedSentenceCard & { is_new: number; due_at: string }>) {
         out.push({ card: sentenceReviewCard(row), isNew: !!row.is_new, dueAt: row.due_at ?? "" });
@@ -466,7 +466,7 @@ export async function getDueReviewCards(
   };
 
   const all = await collect();
-  const due = all.filter((item) => !item.isNew).sort((a, b) => (a.dueAt < b.dueAt ? -1 : 1));
+  const due = all.filter((item) => !item.isNew).sort((a, b) => (a.dueAt === b.dueAt ? 0 : a.dueAt < b.dueAt ? -1 : 1));
   const fresh = all.filter((item) => item.isNew).slice(0, newQuota);
   return {
     cards: [...due.map((item) => item.card), ...fresh.map((item) => item.card)],
@@ -1206,7 +1206,7 @@ export async function mergeSyncedLibrary(input: {
   for (const item of input.schedules ?? []) {
     if (!item.card_kind || !item.card_id) continue;
     await database.executeSql(
-      "INSERT INTO review_schedule (card_kind, card_id, ease, interval_days, due_at, reps, lapses, suspended, last_graded_at, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(card_kind, card_id) DO UPDATE SET ease = excluded.ease, interval_days = excluded.interval_days, due_at = excluded.due_at, reps = excluded.reps, lapses = excluded.lapses, suspended = excluded.suspended, last_graded_at = excluded.last_graded_at WHERE COALESCE(excluded.last_graded_at, '') >= COALESCE(review_schedule.last_graded_at, '')",
+      "INSERT INTO review_schedule (card_kind, card_id, ease, interval_days, due_at, reps, lapses, suspended, last_graded_at, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(card_kind, card_id) DO UPDATE SET ease = excluded.ease, interval_days = excluded.interval_days, due_at = excluded.due_at, reps = excluded.reps, lapses = excluded.lapses, suspended = excluded.suspended, last_graded_at = excluded.last_graded_at WHERE COALESCE(julianday(excluded.last_graded_at), -1) >= COALESCE(julianday(review_schedule.last_graded_at), -1)",
       [
         item.card_kind,
         item.card_id,
@@ -1448,7 +1448,7 @@ export async function importVaultData(data: VaultData, settingsUpdates?: Record<
         suffix = " ON CONFLICT(id) DO UPDATE SET audio_uri=excluded.audio_uri WHERE clip_cards.audio_uri = '' AND excluded.audio_uri <> ''";
       }
       if (table === 'review_schedule') {
-        suffix = " ON CONFLICT(card_kind,card_id) DO UPDATE SET " + columns.filter(c => c !== 'card_kind' && c !== 'card_id').map(c => `${c}=excluded.${c}`).join(',') + " WHERE COALESCE(excluded.last_graded_at,'') > COALESCE(review_schedule.last_graded_at,'')";
+        suffix = " ON CONFLICT(card_kind,card_id) DO UPDATE SET " + columns.filter(c => c !== 'card_kind' && c !== 'card_id').map(c => `${c}=excluded.${c}`).join(',') + " WHERE COALESCE(julianday(excluded.last_graded_at), -1) > COALESCE(julianday(review_schedule.last_graded_at), -1)";
       }
       // MAX is idempotent when the same backup is imported twice. It is not a sum of device activity.
       if (table === 'study_stats') suffix = ' ON CONFLICT(day) DO UPDATE SET ' + ['listen_seconds', 'review_count', 'pomodoro_count'].map(c => `${c}=MAX(study_stats.${c},excluded.${c})`).join(',');

@@ -458,7 +458,7 @@ impl Probe {
                     app.review_session.again,
                     app.review_session.weak.len()
                 );
-                let now = clarora_gpui::data::now();
+                let now = chrono::Utc::now();
                 let schedule = app.lib.list("review_schedule")?;
                 ensure!(
                     app.cards.iter().all(|card| card.id != "resume-2")
@@ -473,7 +473,8 @@ impl Probe {
                         && schedule[0]["reps"].as_i64() == Some(1)
                         && schedule[0]["due_at"]
                             .as_str()
-                            .is_some_and(|due| due > now.as_str()),
+                            .and_then(|due| chrono::DateTime::parse_from_rfc3339(due).ok())
+                            .is_some_and(|due| due > now),
                     "forgot card immediately returned to the queue or its 10-minute due was not saved: {schedule:?}"
                 );
                 self.require_saved(
@@ -601,7 +602,7 @@ impl Probe {
                 )?;
                 app.handle(Action::Flip, window, cx);
                 app.handle(Action::Grade("again".into()), window, cx);
-                let now = clarora_gpui::data::now();
+                let now = chrono::Utc::now();
                 ensure!(
                     app.status.contains("已评分")
                         && app.due
@@ -615,7 +616,10 @@ impl Probe {
                         && app.lib.list("review_schedule")?.iter().any(|row| {
                             row["card_id"] == json!("resume-3")
                                 && row["reps"].as_i64() == Some(1)
-                                && row["due_at"].as_str().is_some_and(|due| due > now.as_str())
+                                && row["due_at"]
+                                    .as_str()
+                                    .and_then(|due| chrono::DateTime::parse_from_rfc3339(due).ok())
+                                    .is_some_and(|due| due > now)
                         }),
                     "resumed round forgot grade failed: status={:?}, cards={}, again={}, weak={:?}",
                     app.status,

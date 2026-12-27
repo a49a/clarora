@@ -1,4 +1,4 @@
-use super::{Card, CardKind, Library, column_text, now, study_day, text};
+use super::{Card, CardKind, Library, column_text, study_day, text};
 use crate::{annotations, clip_marks};
 use anyhow::{Context, Result, ensure};
 use chrono::{Local, Utc};
@@ -226,7 +226,7 @@ impl Library {
                 )
             })
             .collect::<BTreeMap<_, _>>();
-        let now = now();
+        let now = Utc::now();
         let limit = self
             .setting("new_cards_per_day")?
             .parse::<usize>()
@@ -247,7 +247,9 @@ impl Library {
                 }
                 if schedule["reps"].as_i64().unwrap_or(0) > 0 {
                     let due_at = text(schedule, "due_at");
-                    if due_at <= now {
+                    if let Some(due_at) = super::review_time(&due_at)
+                        && due_at <= now
+                    {
                         scheduled.push((due_at, card));
                     }
                     continue;
@@ -367,9 +369,8 @@ impl Library {
         let (next_ease, days, next_lapses) = next_schedule(reps, ease, interval, lapses, grade)?;
         let graded_at = Utc::now();
         let due = (graded_at + chrono::Duration::seconds((days * 86400.) as i64))
-            .format("%Y-%m-%d %H:%M:%S")
-            .to_string();
-        let timestamp = graded_at.format("%Y-%m-%d %H:%M:%S").to_string();
+            .to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+        let timestamp = graded_at.to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
         let day = study_day(graded_at.with_timezone(&Local));
         let previous_next_kind = tx
             .query_row(

@@ -495,7 +495,10 @@ fn merge_snapshot_tx(
         };
         row.insert("card_id".into(), json!(key));
         let previous=tx.query_row("SELECT coalesce(last_graded_at,'') FROM review_schedule WHERE card_kind=? AND card_id=?",rusqlite::params![kind,key],|r|r.get::<_,String>(0)).ok();
-        if previous.is_some_and(|old| old >= text(&row, "last_graded_at")) {
+        if previous.is_some_and(|old| {
+            crate::data::review_time(&old)
+                >= crate::data::review_time(&text(&row, "last_graded_at"))
+        }) {
             continue;
         }
         tx.execute(
