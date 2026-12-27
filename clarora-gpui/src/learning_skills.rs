@@ -33,12 +33,463 @@ pub struct SkillMatch {
     pub range: Range<usize>,
 }
 
+const MAX_GAP_WORDS: usize = 3;
+const MAX_GAPPED_SEGMENTS: usize = 4;
+
 #[derive(Clone, Debug)]
 struct IndexEntry {
     pattern: String,
     id: String,
     needs_start_boundary: bool,
     needs_end_boundary: bool,
+}
+
+#[derive(Clone, Debug)]
+struct WordPattern {
+    id: String,
+    words: Vec<Vec<String>>,
+}
+
+#[derive(Clone, Debug)]
+struct GappedPattern {
+    id: String,
+    segments: Vec<Vec<Vec<String>>>,
+}
+
+struct TextToken {
+    range: Range<usize>,
+    lemmas: Vec<String>,
+}
+
+/// Shared phrase matcher used by both material highlights and read-only
+/// occurrence previews. Folding, Unicode normalization, Latin word-boundary
+/// rules, lightweight English lemmatization, and explicit `...` bounded-gap
+/// matching all live here so every surface stays consistent.
+#[derive(Clone, Debug, Default)]
+pub struct PatternMatcher {
+    index: HashMap<char, Vec<IndexEntry>>,
+    word_patterns: Vec<WordPattern>,
+    word_index: HashMap<String, Vec<usize>>,
+    gapped_patterns: Vec<GappedPattern>,
+    gapped_index: HashMap<String, Vec<usize>>,
+}
+
+impl PatternMatcher {
+    pub fn from_patterns(patterns: &[String]) -> Self {
+        let mut matcher = Self::default();
+        for pattern in patterns {
+            matcher.add_pattern(pattern, String::new());
+        }
+        matcher
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.index.is_empty() && self.word_patterns.is_empty() && self.gapped_patterns.is_empty()
+    }
+
+    fn add_pattern(&mut self, pattern: &str, id: String) {
+        let trimmed = pattern.trim();
+        if trimmed.is_empty() {
+            return;
+        }
+        if trimmed.contains("...") || trimmed.contains('…') {
+            let normalized = trimmed.replace('…', "...");
+            let raw_parts: Vec<&str> = normalized.split("...").collect();
+            if raw_parts.iter().all(|part| part.trim().is_empty()) {
+                return;
+            }
+            if raw_parts.len() >= 2 && raw_parts.len() <= MAX_GAPPED_SEGMENTS {
+                let mut segments = Vec::with_capacity(raw_parts.len());
+                let mut all_ascii = true;
+                for part in raw_parts {
+                    let Some(words) = parse_ascii_words(part.trim()) else {
+                        all_ascii = false;
+                        break;
+                    };
+                    segments.push(words_to_lemma_sets(&words));
+                }
+                if all_ascii {
+                    let pat_idx = self.gapped_patterns.len();
+                    for lemma in &segments[0][0] {
+                        self.gapped_index
+                            .entry(lemma.clone())
+                            .or_default()
+                            .push(pat_idx);
+                    }
+                    self.gapped_patterns.push(GappedPattern { id, segments });
+                    return;
+                }
+            }
+            add_literal_pattern(&mut self.index, trimmed, id);
+            return;
+        }
+        if let Some(words) = parse_ascii_words(trimmed) {
+            let lemma_sets = words_to_lemma_sets(&words);
+            let pat_idx = self.word_patterns.len();
+            for lemma in &lemma_sets[0] {
+                self.word_index
+                    .entry(lemma.clone())
+                    .or_default()
+                    .push(pat_idx);
+            }
+            self.word_patterns.push(WordPattern {
+                id,
+                words: lemma_sets,
+            });
+            return;
+        }
+        add_literal_pattern(&mut self.index, trimmed, id);
+    }
+
+    pub fn find_ranges(&self, text: &str) -> Vec<Range<usize>> {
+        let mut ranges = self
+            .find_all(text)
+            .into_iter()
+            .map(|hit| hit.range)
+            .filter(|range| range.start < range.end)
+            .collect::<Vec<_>>();
+        ranges.sort_by(|a, b| a.start.cmp(&b.start).then(a.end.cmp(&b.end)));
+        let mut merged: Vec<Range<usize>> = Vec::with_capacity(ranges.len());
+        for range in ranges {
+            if let Some(last) = merged.last_mut()
+                && range.start <= last.end
+            {
+                last.end = last.end.max(range.end);
+                continue;
+            }
+            merged.push(range);
+        }
+        merged
+    }
+
+    fn find_all(&self, text: &str) -> Vec<SkillMatch> {
+        if self.is_empty() || text.is_empty() {
+            return Vec::new();
+        }
+        let mut matches = Vec::new();
+        if !self.index.is_empty() {
+            self.find_literal_matches(text, &mut matches);
+        }
+        if !self.word_patterns.is_empty() || !self.gapped_patterns.is_empty() {
+            self.find_word_and_gapped_matches(text, &mut matches, false);
+        }
+        matches.sort_by(|a, b| {
+            a.range
+                .start
+                .cmp(&b.range.start)
+                .then(a.range.end.cmp(&b.range.end))
+                .then(a.id.cmp(&b.id))
+        });
+        matches.dedup_by(|a, b| a.id == b.id && a.range == b.range);
+        matches
+    }
+
+    fn find_literal_matches(&self, text: &str, matches: &mut Vec<SkillMatch>) {
+        let folded = fold_with_offsets(text);
+        for (byte_idx, ch) in folded.text.char_indices() {
+            if !folded.unit_starts[byte_idx] {
+                continue;
+            }
+            let Some(entries) = self.index.get(&ch) else {
+                continue;
+            };
+            for entry in entries {
+                if !folded.text[byte_idx..].starts_with(&entry.pattern) {
+                    continue;
+                }
+                let folded_end = byte_idx + entry.pattern.len();
+                if !folded.unit_ends[folded_end] {
+                    continue;
+                }
+                if folded.text[folded_end..]
+                    .chars()
+                    .next()
+                    .is_some_and(is_combining_mark)
+                {
+                    continue;
+                }
+                let start = folded.offsets[byte_idx];
+                let end = folded.offsets[folded_end];
+                if text[start..].chars().next().is_some_and(is_combining_mark) {
+                    continue;
+                }
+                if entry.needs_start_boundary
+                    && text[..start]
+                        .chars()
+                        .next_back()
+                        .is_some_and(is_latin_word_char)
+                {
+                    continue;
+                }
+                if entry.needs_end_boundary
+                    && text[end..].chars().next().is_some_and(is_latin_word_char)
+                {
+                    continue;
+                }
+                matches.push(SkillMatch {
+                    id: entry.id.clone(),
+                    range: start..end,
+                });
+            }
+        }
+    }
+
+    pub(crate) fn has_exact_gapped_match(&self, text: &str) -> bool {
+        if self.gapped_patterns.is_empty() {
+            return !self.find_ranges(text).is_empty();
+        }
+        let mut matches = Vec::new();
+        self.find_word_and_gapped_matches(text, &mut matches, true);
+        !matches.is_empty()
+    }
+
+    fn find_word_and_gapped_matches(&self, text: &str, matches: &mut Vec<SkillMatch>, exact: bool) {
+        let tokens = tokenize_words(text);
+        if tokens.is_empty() {
+            return;
+        }
+        let mut candidate_ids = Vec::new();
+        for start_idx in 0..tokens.len() {
+            if tokens[start_idx].lemmas.is_empty() {
+                continue;
+            }
+            if !self.word_patterns.is_empty() {
+                candidate_ids.clear();
+                for lemma in &tokens[start_idx].lemmas {
+                    if let Some(indices) = self.word_index.get(lemma) {
+                        candidate_ids.extend_from_slice(indices);
+                    }
+                }
+                candidate_ids.sort_unstable();
+                candidate_ids.dedup();
+                for &pat_idx in &candidate_ids {
+                    let pat = &self.word_patterns[pat_idx];
+                    if let Some(end_idx) =
+                        match_word_segment(text, &tokens, start_idx, &pat.words, exact)
+                    {
+                        matches.push(SkillMatch {
+                            id: pat.id.clone(),
+                            range: tokens[start_idx].range.start..tokens[end_idx].range.end,
+                        });
+                    }
+                }
+            }
+            if !self.gapped_patterns.is_empty() {
+                candidate_ids.clear();
+                for lemma in &tokens[start_idx].lemmas {
+                    if let Some(indices) = self.gapped_index.get(lemma) {
+                        candidate_ids.extend_from_slice(indices);
+                    }
+                }
+                candidate_ids.sort_unstable();
+                candidate_ids.dedup();
+                for &pat_idx in &candidate_ids {
+                    let pat = &self.gapped_patterns[pat_idx];
+                    if let Some(segment_ranges) =
+                        match_gapped_pattern(text, &tokens, start_idx, &pat.segments, exact)
+                    {
+                        for range in segment_ranges {
+                            matches.push(SkillMatch {
+                                id: pat.id.clone(),
+                                range,
+                            });
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn parse_ascii_words(text: &str) -> Option<Vec<&str>> {
+    let words: Vec<&str> = text.split_ascii_whitespace().collect();
+    if words.is_empty() {
+        return None;
+    }
+    if words
+        .iter()
+        .all(|word| !word.is_empty() && word.bytes().all(|b| b.is_ascii_alphabetic()))
+    {
+        Some(words)
+    } else {
+        None
+    }
+}
+
+fn words_to_lemma_sets(words: &[&str]) -> Vec<Vec<String>> {
+    words
+        .iter()
+        .map(|word| crate::english_lemmas::lemma_candidates(&word.to_ascii_lowercase()))
+        .collect()
+}
+
+fn lemmas_intersect(pattern_lemmas: &[String], token_lemmas: &[String]) -> bool {
+    pattern_lemmas
+        .iter()
+        .any(|p| token_lemmas.iter().any(|t| p == t))
+}
+
+fn match_word_segment(
+    text: &str,
+    tokens: &[TextToken],
+    start_idx: usize,
+    words: &[Vec<String>],
+    exact: bool,
+) -> Option<usize> {
+    if start_idx + words.len() > tokens.len() {
+        return None;
+    }
+    for (offset, pat_lemmas) in words.iter().enumerate() {
+        let tok_idx = start_idx + offset;
+        if offset > 0 {
+            let between = &text[tokens[tok_idx - 1].range.end..tokens[tok_idx].range.start];
+            if between.is_empty() || !between.chars().all(char::is_whitespace) {
+                return None;
+            }
+        }
+        let token = &tokens[tok_idx].lemmas;
+        let matches = if exact {
+            !token.is_empty() && pat_lemmas.first() == token.first()
+        } else {
+            lemmas_intersect(pat_lemmas, token)
+        };
+        if !matches {
+            return None;
+        }
+    }
+    Some(start_idx + words.len() - 1)
+}
+
+fn match_gapped_pattern(
+    text: &str,
+    tokens: &[TextToken],
+    start_idx: usize,
+    segments: &[Vec<Vec<String>>],
+    exact: bool,
+) -> Option<Vec<Range<usize>>> {
+    let first_end = match_word_segment(text, tokens, start_idx, &segments[0], exact)?;
+    let mut ranges = Vec::with_capacity(segments.len());
+    ranges.push(tokens[start_idx].range.start..tokens[first_end].range.end);
+    let mut prev_end = first_end;
+    for segment in &segments[1..] {
+        let mut matched_next = None;
+        for gap in 0..=MAX_GAP_WORDS {
+            let next_start = prev_end + 1 + gap;
+            if next_start >= tokens.len() {
+                break;
+            }
+            let between = &text[tokens[prev_end].range.end..tokens[next_start].range.start];
+            if between.chars().any(is_clause_boundary) {
+                break;
+            }
+            if let Some(next_end) = match_word_segment(text, tokens, next_start, segment, exact) {
+                matched_next = Some((next_start, next_end));
+                break;
+            }
+        }
+        let (next_start, next_end) = matched_next?;
+        ranges.push(tokens[next_start].range.start..tokens[next_end].range.end);
+        prev_end = next_end;
+    }
+    Some(ranges)
+}
+
+fn tokenize_words(text: &str) -> Vec<TextToken> {
+    let chars: Vec<(usize, char)> = text.char_indices().collect();
+    let mut tokens = Vec::new();
+    let mut i = 0usize;
+    while i < chars.len() {
+        let (start_byte, ch) = chars[i];
+        if !(is_latin_word_char(ch) || is_combining_mark(ch)) {
+            i += 1;
+            continue;
+        }
+        let mut j = i + 1;
+        while j < chars.len() {
+            let c = chars[j].1;
+            let internal_apostrophe = matches!(c, '\'' | '’')
+                && j + 1 < chars.len()
+                && is_latin_word_char(chars[j + 1].1);
+            if is_latin_word_char(c) || is_combining_mark(c) || internal_apostrophe {
+                j += 1;
+            } else {
+                break;
+            }
+        }
+        let end_byte = if j < chars.len() {
+            chars[j].0
+        } else {
+            text.len()
+        };
+        let slice = &text[start_byte..end_byte];
+        let lemmas = if !slice.is_empty() && slice.bytes().all(|b| b.is_ascii_alphabetic()) {
+            crate::english_lemmas::lemma_candidates(&slice.to_ascii_lowercase())
+        } else {
+            Vec::new()
+        };
+        tokens.push(TextToken {
+            range: start_byte..end_byte,
+            lemmas,
+        });
+        i = j;
+    }
+    tokens
+}
+
+fn is_clause_boundary(ch: char) -> bool {
+    matches!(
+        ch,
+        ',' | '.'
+            | ';'
+            | ':'
+            | '?'
+            | '!'
+            | '('
+            | ')'
+            | '['
+            | ']'
+            | '{'
+            | '}'
+            | '"'
+            | '“'
+            | '”'
+            | '—'
+            | '–'
+            | '\n'
+            | '\r'
+            | '，'
+            | '。'
+            | '；'
+            | '：'
+            | '？'
+            | '！'
+            | '（'
+            | '）'
+            | '【'
+            | '】'
+    )
+}
+
+fn add_literal_pattern(index: &mut HashMap<char, Vec<IndexEntry>>, pattern: &str, id: String) {
+    let trimmed = pattern.trim();
+    if trimmed.is_empty() {
+        return;
+    }
+    let folded_pattern = fold_pattern(trimmed);
+    let Some(first) = folded_pattern.chars().next() else {
+        return;
+    };
+    let first_base = folded_pattern.chars().find(|ch| !is_combining_mark(*ch));
+    let last_base = folded_pattern
+        .chars()
+        .rev()
+        .find(|ch| !is_combining_mark(*ch));
+    index.entry(first).or_default().push(IndexEntry {
+        pattern: folded_pattern,
+        id,
+        needs_start_boundary: first_base.is_some_and(is_latin_word_char),
+        needs_end_boundary: last_base.is_some_and(is_latin_word_char),
+    });
 }
 
 /// Parsed snapshot of `learning-skills.md` with a local phrase index.
@@ -48,7 +499,7 @@ pub struct SkillBook {
     entry_ids: Vec<String>,
     raw: String,
     existed: bool,
-    index: HashMap<char, Vec<IndexEntry>>,
+    matcher: PatternMatcher,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -99,6 +550,52 @@ impl SkillBook {
     /// Parsed skills in document order.
     pub fn skills(&self) -> &[Skill] {
         &self.skills
+    }
+
+    /// Merge `incoming_raw` into `local_raw` by Skill ID (case-insensitive).
+    /// Existing local Skills and surrounding Markdown stay intact; incoming
+    /// Skills whose IDs are not present locally are appended cleanly.
+    pub fn merge_markdown(local_raw: &str, incoming_raw: &str) -> Result<String> {
+        let local_book = Self::from_raw(local_raw.to_string(), true)?;
+        let incoming_book = Self::from_raw(incoming_raw.to_string(), true)?;
+        if local_book.skills.is_empty() && local_raw.trim().is_empty() {
+            return Ok(incoming_raw.to_string());
+        }
+        let parsed_local = parse_document(local_raw)?;
+        let mut result_raw = String::new();
+        if let Some(first) = parsed_local.first() {
+            result_raw.push_str(&local_raw[..first.start]);
+        } else {
+            result_raw.push_str(local_raw);
+        }
+        for (i, entry) in parsed_local.iter().enumerate() {
+            let entry_id = &local_book.entry_ids[i];
+            if entry.file_id.is_none() {
+                result_raw.push_str(&backfill_entry_id(&entry.raw, entry_id));
+            } else {
+                result_raw.push_str(&entry.raw);
+            }
+        }
+        let mut seen_ids: HashSet<String> = local_book
+            .entry_ids
+            .iter()
+            .map(|id| id.to_ascii_lowercase())
+            .collect();
+        let nl = newline_for(local_raw);
+        let mut added = 0usize;
+        for skill in &incoming_book.skills {
+            let key = skill.id.to_ascii_lowercase();
+            if seen_ids.insert(key) {
+                ensure_entry_separation(&mut result_raw, &nl);
+                result_raw.push_str(&render_new_entry(skill, &nl));
+                added += 1;
+            }
+        }
+        let merged = Self::from_raw(result_raw.clone(), true)?;
+        if merged.skills.len() != local_book.skills.len() + added {
+            bail!("merged learning-skills.md did not round-trip safely");
+        }
+        Ok(result_raw)
     }
 
     /// Create or update one skill while preserving the rest of the Markdown file.
@@ -251,66 +748,7 @@ impl SkillBook {
 
     /// Find all enabled skill phrase occurrences in `text`.
     pub fn matches(&self, text: &str) -> Vec<SkillMatch> {
-        if self.index.is_empty() {
-            return Vec::new();
-        }
-        let folded = fold_with_offsets(text);
-        let mut matches = Vec::new();
-        for (byte_idx, ch) in folded.text.char_indices() {
-            if !folded.unit_starts[byte_idx] {
-                continue;
-            }
-            let Some(entries) = self.index.get(&ch) else {
-                continue;
-            };
-            for entry in entries {
-                if !folded.text[byte_idx..].starts_with(&entry.pattern) {
-                    continue;
-                }
-                let folded_end = byte_idx + entry.pattern.len();
-                if !folded.unit_ends[folded_end] {
-                    continue;
-                }
-                if folded.text[folded_end..]
-                    .chars()
-                    .next()
-                    .is_some_and(is_combining_mark)
-                {
-                    continue;
-                }
-                let start = folded.offsets[byte_idx];
-                let end = folded.offsets[folded_end];
-                if text[start..].chars().next().is_some_and(is_combining_mark) {
-                    continue;
-                }
-                if entry.needs_start_boundary
-                    && text[..start]
-                        .chars()
-                        .next_back()
-                        .is_some_and(is_latin_word_char)
-                {
-                    continue;
-                }
-                if entry.needs_end_boundary
-                    && text[end..].chars().next().is_some_and(is_latin_word_char)
-                {
-                    continue;
-                }
-                matches.push(SkillMatch {
-                    id: entry.id.clone(),
-                    range: start..end,
-                });
-            }
-        }
-        matches.sort_by(|a, b| {
-            a.range
-                .start
-                .cmp(&b.range.start)
-                .then(a.range.end.cmp(&b.range.end))
-                .then(a.id.cmp(&b.id))
-        });
-        matches.dedup_by(|a, b| a.id == b.id && a.range == b.range);
-        matches
+        self.matcher.find_all(text)
     }
 
     fn from_raw(raw: String, existed: bool) -> Result<Self> {
@@ -338,34 +776,13 @@ impl SkillBook {
             skills.push(entry.skill);
         }
 
-        let mut index = HashMap::new();
+        let mut matcher = PatternMatcher::default();
         for skill in &skills {
             if !skill.enabled {
                 continue;
             }
             for pattern in &skill.patterns {
-                let trimmed = pattern.trim();
-                if trimmed.is_empty() {
-                    continue;
-                }
-                let folded_pattern = fold_pattern(trimmed);
-                let Some(first) = folded_pattern.chars().next() else {
-                    continue;
-                };
-                let first_base = folded_pattern.chars().find(|ch| !is_combining_mark(*ch));
-                let last_base = folded_pattern
-                    .chars()
-                    .rev()
-                    .find(|ch| !is_combining_mark(*ch));
-                index
-                    .entry(first)
-                    .or_insert_with(Vec::new)
-                    .push(IndexEntry {
-                        pattern: folded_pattern,
-                        id: skill.id.clone(),
-                        needs_start_boundary: first_base.is_some_and(is_latin_word_char),
-                        needs_end_boundary: last_base.is_some_and(is_latin_word_char),
-                    });
+                matcher.add_pattern(pattern, skill.id.clone());
             }
         }
 
@@ -374,7 +791,7 @@ impl SkillBook {
             entry_ids,
             raw,
             existed,
-            index,
+            matcher,
         })
     }
 

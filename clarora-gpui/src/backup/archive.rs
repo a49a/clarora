@@ -16,6 +16,8 @@ use std::{
     path::{Path, PathBuf},
 };
 
+const MAX_LEARNING_SKILLS_BYTES: u64 = 8 * 1024 * 1024;
+
 pub fn export_local(lib: &Library, path: &Path) -> Result<()> {
     export_local_cancellable(lib, path, &crate::process::cancel_token())
 }
@@ -86,6 +88,17 @@ pub fn export_local_scope(
             manifest
                 .sidecars
                 .insert(format!("source:{reference}"), name);
+        }
+        let skills_path = lib.root.join(crate::learning_skills::FILE_NAME);
+        if skills_path.is_file() {
+            check_cancel(cancel)?;
+            let size = fs::metadata(&skills_path)?.len();
+            ensure!(
+                size <= MAX_LEARNING_SKILLS_BYTES,
+                "learning-skills.md 超过 8 MiB，无法打包备份"
+            );
+            zip.start_file(crate::learning_skills::FILE_NAME, options)?;
+            copy_cancellable(fs::File::open(&skills_path)?, &mut zip, cancel)?;
         }
         zip.start_file("manifest.json", options)?;
         let manifest_json = serde_json::to_string(&manifest)?;
@@ -224,18 +237,67 @@ pub fn import_local_cancellable(lib: &Library, path: &Path, cancel: &Cancel) -> 
         })?;
         let book_files = crate::backup::restore::prepare_book_files(lib, &manifest, cancel)?;
         adopted.extend(book_files.clone());
-        if adopted.is_empty() {
+        let staged_skills = match zip.by_name(crate::learning_skills::FILE_NAME) {
+            Ok(entry) => {
+                check_cancel(cancel)?;
+                ensure!(
+                    entry.size() <= MAX_LEARNING_SKILLS_BYTES,
+                    "备份中的 learning-skills.md 超过 8 MiB"
+                );
+                let mut raw_skills = String::new();
+                entry
+                    .take(MAX_LEARNING_SKILLS_BYTES + 1)
+                    .read_to_string(&mut raw_skills)
+                    .context("备份中的 learning-skills.md 编码无效")?;
+                ensure!(
+                    (raw_skills.len() as u64) <= MAX_LEARNING_SKILLS_BYTES,
+                    "备份中的 learning-skills.md 超过 8 MiB"
+                );
+                let staged_dir = stage.join("skills");
+                fs::create_dir_all(&staged_dir)?;
+                let staged_file = staged_dir.join(crate::learning_skills::FILE_NAME);
+                fs::write(&staged_file, &raw_skills)?;
+                crate::learning_skills::SkillBook::load(&staged_dir)
+                    .context("备份中的 learning-skills.md 格式无效")?;
+                Some(staged_file)
+            }
+            Err(zip::result::ZipError::FileNotFound) => None,
+            Err(error) => return Err(error.into()),
+        };
+        let mut changes: Vec<crate::backup::local_commit::FileChange> = adopted
+            .iter()
+            .map(|path| crate::backup::local_commit::FileChange {
+                kind: crate::backup::local_commit::Kind::Adopt,
+                target: path.clone(),
+                staged: None,
+                had_target: false,
+            })
+            .collect();
+        if let Some(staged_file) = staged_skills {
+            let skills_target = lib.root.join(crate::learning_skills::FILE_NAME);
+            let kind = if skills_target.exists() {
+                let local_raw = fs::read_to_string(&skills_target)
+                    .context("无法读取现有 learning-skills.md 进行合并")?;
+                let incoming_raw = fs::read_to_string(&staged_file)
+                    .context("无法读取备份中的 learning-skills.md")?;
+                let merged_raw =
+                    crate::learning_skills::SkillBook::merge_markdown(&local_raw, &incoming_raw)
+                        .context("合并 learning-skills.md 失败")?;
+                fs::write(&staged_file, merged_raw)?;
+                crate::backup::local_commit::Kind::Replace
+            } else {
+                crate::backup::local_commit::Kind::Create
+            };
+            changes.push(crate::backup::local_commit::FileChange {
+                kind,
+                target: PathBuf::from(crate::learning_skills::FILE_NAME),
+                staged: Some(staged_file),
+                had_target: false,
+            });
+        }
+        if changes.is_empty() {
             finish_restore(lib, &mut manifest, &stage, cancel)
         } else {
-            let changes = adopted
-                .iter()
-                .map(|path| crate::backup::local_commit::FileChange {
-                    kind: crate::backup::local_commit::Kind::Adopt,
-                    target: path.clone(),
-                    staged: None,
-                    had_target: false,
-                })
-                .collect();
             let mut imported = 0usize;
             let committed = crate::backup::local_commit::commit(&lib.root, changes, |tx| {
                 imported = crate::backup::restore::finish_restore_with_tx(

@@ -111,6 +111,91 @@ pub fn run(root: &Path, results: &mut Vec<Value>) -> Result<()> {
         mode,
         scope,
     };
+    // Isolated audio fixture checks false roots, missing roots and exact-result priority.
+    let morphology = Library::open(root.join(format!("sentence-morphology-{}", id())))?;
+    let group = morphology.practice("Morphology")?;
+    let subtitles = morphology.root.join("media/morphology.srt");
+    let sentences = [
+        "Rated highly.",
+        "Rate this.",
+        "Rat in the barn.",
+        "Rats in the barn.",
+        "Caring matters.",
+        "Care matters.",
+        "Car in the drive.",
+        "Cars in the drive.",
+        "Used often.",
+        "Use this.",
+        "News travels.",
+        "New books.",
+        "Took everyone aback.",
+        "Take everyone aback.",
+        "The report was rated.",
+        "Quuxly is a made-up word.",
+    ];
+    fs::write(
+        &subtitles,
+        sentences
+            .iter()
+            .enumerate()
+            .map(|(i, text)| {
+                format!(
+                    "{}\n00:00:{i:02},000 --> 00:00:{i:02},900\n{text}\n\n",
+                    i + 1
+                )
+            })
+            .collect::<String>(),
+    )?;
+    morphology.put("listening_audios", json!({
+        "id":"morphology","practice_id":group,"name":"Morphology","audio_uri":media[0],"subtitle_uri":subtitles,
+    }))?;
+    for (phrase, mode, expected) in [
+        (
+            "rat",
+            MatchMode::Prefix,
+            vec!["Rat in the barn.", "Rats in the barn."],
+        ),
+        (
+            "car",
+            MatchMode::Contains,
+            vec!["Car in the drive.", "Cars in the drive."],
+        ),
+        (
+            "rate",
+            MatchMode::Contains,
+            vec!["Rate this.", "Rated highly.", "The report was rated."],
+        ),
+        (
+            "care",
+            MatchMode::Prefix,
+            vec!["Care matters.", "Caring matters."],
+        ),
+        ("use", MatchMode::Prefix, vec!["Use this.", "Used often."]),
+        ("new", MatchMode::Contains, vec!["New books."]),
+        (
+            "quuxly",
+            MatchMode::Prefix,
+            vec!["Quuxly is a made-up word."],
+        ),
+        (
+            "take ... aback",
+            MatchMode::Contains,
+            vec!["Take everyone aback.", "Took everyone aback."],
+        ),
+    ] {
+        let found =
+            sentence_search::search(&morphology, &query(phrase, mode, Scope::Audio), &cancel)?;
+        let actual = found
+            .hits
+            .iter()
+            .map(|hit| hit.english.as_str())
+            .collect::<Vec<_>>();
+        ensure!(
+            actual == expected,
+            "word forms for {phrase}: {actual:?}, expected {expected:?}"
+        );
+        checks.push(json!({"case":"dictionary search","query":phrase,"hits":actual,"passed":true}));
+    }
     let all = sentence_search::search(
         &lib,
         &query("  wHeN   IS  ", MatchMode::Prefix, Scope::All),
@@ -227,8 +312,48 @@ pub fn run(root: &Path, results: &mut Vec<Value>) -> Result<()> {
             == 3,
         "stale subtitle cache"
     );
+    fs::write(
+        &sub,
+        format!(
+            "{srt}\n4\n00:00:01,900 --> 00:00:02,000\nThey expanded quickly and it took him completely aback.\n"
+        ),
+    )?;
+    ensure!(
+        sentence_search::search(
+            &lib,
+            &query("expand", MatchMode::Contains, Scope::Audio),
+            &cancel
+        )?
+        .hits
+        .len()
+            == 1,
+        "english lemmatization should match expanded for expand"
+    );
+    ensure!(
+        sentence_search::search(
+            &lib,
+            &query("take ... aback", MatchMode::Contains, Scope::Audio),
+            &cancel
+        )?
+        .hits
+        .len()
+            == 1,
+        "gapped query should match took him completely aback"
+    );
+    ensure!(
+        sentence_search::search(
+            &lib,
+            &query("reexpand", MatchMode::Contains, Scope::Audio),
+            &cancel
+        )?
+        .hits
+        .is_empty(),
+        "word boundary must prevent unrelated prefix match"
+    );
     fs::write(&sub, srt)?;
-    checks.push(json!({"case":"empty/cancel/subtitle replacement","passed":true}));
+    checks.push(
+        json!({"case":"empty/cancel/subtitle replacement/lemmatization/gapped","passed":true}),
+    );
     lib.set_setting("audio_repeat_mode", "6")?;
     lib.set_setting("last_listening_position", "{\"position\":1}")?;
     let mut queue = Audition::new(Player::without_audio_device());

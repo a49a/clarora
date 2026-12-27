@@ -4,6 +4,8 @@ pub use crate::sentence_search_worker::Controller;
 use crate::{
     audio_tools,
     data::{Library, text},
+    english_lemmas,
+    learning_skills::PatternMatcher,
     process::Cancel,
     subtitles::{self, Cue},
     video_library, video_subtitles, video_transcript,
@@ -68,6 +70,79 @@ fn tokens(text: &str) -> Vec<String> {
         .filter(|s| !s.is_empty())
         .collect()
 }
+fn lemmas_intersect(a: &[String], b: &[String]) -> bool {
+    a.iter().any(|x| b.iter().any(|y| x == y))
+}
+fn token_lemmas(words: &[String]) -> Vec<Vec<String>> {
+    words
+        .iter()
+        .map(|word| english_lemmas::lemma_candidates(word))
+        .collect()
+}
+enum CompiledQuery {
+    Gapped(PatternMatcher),
+    Words(Vec<Vec<String>>),
+}
+impl CompiledQuery {
+    fn compile(phrase: &str, mode: MatchMode) -> Result<Self> {
+        let normalized = phrase.replace('’', "'");
+        if mode == MatchMode::Contains && (normalized.contains("...") || normalized.contains('…'))
+        {
+            let matcher = PatternMatcher::from_patterns(&[normalized]);
+            ensure!(!matcher.is_empty(), "请输入英文单词或短语，例如 When is");
+            return Ok(Self::Gapped(matcher));
+        }
+        let words = tokens(&normalized);
+        ensure!(!words.is_empty(), "请输入英文单词或短语，例如 When is");
+        Ok(Self::Words(token_lemmas(&words)))
+    }
+    /// Returns whether a match used the original spellings throughout.
+    fn match_exactness(&self, english: &str, mode: MatchMode) -> Option<bool> {
+        match self {
+            Self::Gapped(matcher) => {
+                let normalized = english.replace('’', "'");
+                if matcher.has_exact_gapped_match(&normalized) {
+                    Some(true)
+                } else {
+                    (!matcher.find_ranges(&normalized).is_empty()).then_some(false)
+                }
+            }
+            Self::Words(query_lemmas) => {
+                let words = tokens(english);
+                if words.len() < query_lemmas.len() {
+                    return None;
+                }
+                let window_count = match mode {
+                    MatchMode::Prefix => 1,
+                    MatchMode::Contains => words.len() - query_lemmas.len() + 1,
+                };
+                if words
+                    .windows(query_lemmas.len())
+                    .take(window_count)
+                    .any(|window| {
+                        window
+                            .iter()
+                            .zip(query_lemmas)
+                            .all(|(word, pattern)| pattern.first() == Some(word))
+                    })
+                {
+                    return Some(true);
+                }
+                let candidate = token_lemmas(&words);
+                candidate
+                    .windows(query_lemmas.len())
+                    .take(window_count)
+                    .any(|window| {
+                        window
+                            .iter()
+                            .zip(query_lemmas)
+                            .all(|(tok, pat)| lemmas_intersect(pat, tok))
+                    })
+                    .then_some(false)
+            }
+        }
+    }
+}
 fn check(cancel: &Cancel) -> Result<()> {
     ensure!(!cancel.load(Ordering::SeqCst), "已取消搜索");
     Ok(())
@@ -84,13 +159,14 @@ fn registered(path: &Path, kind: Scope, seen: &mut BTreeSet<(u8, PathBuf)>) -> b
     ))
 }
 pub fn search(lib: &Library, query: &Query, cancel: &Cancel) -> Result<Results> {
-    let words = tokens(&query.phrase);
-    ensure!(!words.is_empty(), "请输入英文单词或短语，例如 When is");
     ensure!(query.phrase.chars().count() <= 120, "句型最多 120 个字符");
+    let compiled = CompiledQuery::compile(&query.phrase, query.mode)?;
     check(cancel)?;
     let mut results = Results::default();
+    let mut expanded_hits = Vec::new();
     let mut sources = vec![];
     let mut seen = BTreeSet::new();
+    let mut video_reader: Option<video_subtitles::BatchReader> = None;
     if query.scope != Scope::Video {
         let groups: BTreeMap<_, _> = lib
             .list("listening_practices")?
@@ -122,8 +198,12 @@ pub fn search(lib: &Library, query: &Query, cancel: &Cancel) -> Result<Results> 
         }
     }
     if query.scope != Scope::Audio {
-        match video_library::Collection::load(lib) {
+        match video_library::Collection::load_read_only(lib) {
             Ok(collection) => {
+                match video_subtitles::BatchReader::open(lib) {
+                    Ok(reader) => video_reader = Some(reader),
+                    Err(error) => problem(&mut results, format!("视频字幕索引读取失败：{error:#}")),
+                }
                 for video in collection.items {
                     check(cancel)?;
                     if let Some(series) = video.series {
@@ -191,6 +271,8 @@ pub fn search(lib: &Library, query: &Query, cancel: &Cancel) -> Result<Results> 
                 } else {
                     vec![]
                 })
+            } else if let Some(reader) = &video_reader {
+                reader.load(lib, &source.path)
             } else {
                 video_subtitles::load(lib, &source.path)
             }
@@ -227,16 +309,16 @@ pub fn search(lib: &Library, query: &Query, cancel: &Cancel) -> Result<Results> 
                 continue;
             }
             let english = video_transcript::Transcript::from_cues(std::slice::from_ref(&cue)).text;
-            let candidate = tokens(&english);
-            let matched = match query.mode {
-                MatchMode::Prefix => candidate.starts_with(&words),
-                MatchMode::Contains => candidate.windows(words.len()).any(|w| w == words),
-            };
-            if matched {
+            if let Some(exact) = compiled.match_exactness(&english, query.mode) {
                 results.total += 1;
-                if results.hits.len() < MAX_RESULTS {
+                let hits = if exact {
+                    &mut results.hits
+                } else {
+                    &mut expanded_hits
+                };
+                if hits.len() < MAX_RESULTS {
                     let (_, translation) = subtitles::languages(std::slice::from_ref(&cue));
-                    results.hits.push(Hit {
+                    hits.push(Hit {
                         kind: source.kind,
                         label: source.label.clone(),
                         group: source.group.clone(),
@@ -249,5 +331,9 @@ pub fn search(lib: &Library, query: &Query, cancel: &Cancel) -> Result<Results> 
             }
         }
     }
+    let remaining = MAX_RESULTS - results.hits.len();
+    results
+        .hits
+        .extend(expanded_hits.into_iter().take(remaining));
     Ok(results)
 }

@@ -79,6 +79,10 @@ mod gpu_memory;
 mod history_properties;
 #[path = "support/kokoro.rs"]
 mod kokoro;
+#[path = "support/learning_skill_iteration.rs"]
+mod learning_skill_iteration;
+#[path = "support/learning_skill_occurrences.rs"]
+mod learning_skill_occurrences;
 #[path = "support/media_release.rs"]
 mod media_release;
 #[path = "support/model_navigation_native.rs"]
@@ -497,6 +501,8 @@ fn run_with_mode(output: &Path, results: &mut Vec<Value>, full: bool) -> Result<
         speaking_groups::run(&root, results)?;
         study_plan::run(&root, results)?;
         regressions::run(&root, results)?;
+        learning_skill_occurrences::run(&root, results)?;
+        learning_skill_iteration::run(&root, results)?;
         reliability(&lib, results, true)?;
     } else {
         // Run isolated headless suites in parallel across CPU cores, then run
@@ -525,6 +531,8 @@ fn run_with_mode(output: &Path, results: &mut Vec<Value>, full: bool) -> Result<
                     speaking_groups::run(&r2, out)?;
                     study_plan::run(&r2, out)?;
                     regressions::run(&r2, out)?;
+                    learning_skill_occurrences::run(&r2.join("learning-skill-occurrences"), out)?;
+                    learning_skill_iteration::run(&r2.join("learning-skill-iteration"), out)?;
                     Ok(())
                 }),
                 Box::new(move |out| {

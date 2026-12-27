@@ -59,6 +59,10 @@ impl Probe {
                     Player::without_audio_device(),
                 ));
                 app.handle(Action::Page("sentences".into()), window, cx);
+                ensure!(
+                    app.sentences.mode == clarora_gpui::sentence_search::MatchMode::Contains,
+                    "sentence search should default to contains mode"
+                );
                 app.inputs[crate::InputKey::SentenceQuery].update(cx, |input, cx| {
                     input.set_value("When", window, cx);
                     cx.emit(InputEvent::PressEnter {

@@ -267,6 +267,118 @@ pub fn load(lib: &Library, video: &Path) -> Result<Vec<Cue>> {
     Ok(Snapshot::read(lib, video)?.cues)
 }
 
+/// Read-only single-connection batch loader for scanning many videos at once.
+/// Preloads subtitle settings and `video_locations` into memory so videos
+/// without subtitles skip in O(1) without repeated SQLite or disk lookups.
+pub struct BatchReader {
+    settings: std::collections::HashMap<String, String>,
+    instances: std::collections::HashMap<String, String>,
+    has_legacy_keys: bool,
+}
+
+impl BatchReader {
+    pub fn open(lib: &Library) -> Result<Self> {
+        let db = lib.db()?;
+        let mut settings = std::collections::HashMap::new();
+        {
+            let mut stmt = db.prepare(
+                "SELECT key, value FROM app_settings \
+                 WHERE (key LIKE 'video_subtitles_%' OR key LIKE 'sub:v2:%') AND value <> ''",
+            )?;
+            let rows = stmt.query_map([], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+            })?;
+            for row in rows {
+                let (key, value) = row?;
+                settings.insert(key, value);
+            }
+        }
+        if settings.is_empty() {
+            return Ok(Self {
+                settings,
+                instances: std::collections::HashMap::new(),
+                has_legacy_keys: false,
+            });
+        }
+        let has_legacy_keys = settings.keys().any(|key| {
+            key.starts_with("video_subtitles_") && !key.starts_with("video_subtitles_instance_")
+        });
+        let mut instances = std::collections::HashMap::new();
+        {
+            let mut stmt = db.prepare(
+                "SELECT device_path, instance_id FROM video_locations \
+                 ORDER BY verified DESC, updated_ms DESC",
+            )?;
+            let rows = stmt.query_map([], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+            })?;
+            for row in rows {
+                let (device_path, instance_id) = row?;
+                instances.entry(device_path).or_insert(instance_id);
+            }
+        }
+        Ok(Self {
+            settings,
+            instances,
+            has_legacy_keys,
+        })
+    }
+
+    pub fn load(&self, lib: &Library, video: &Path) -> Result<Vec<Cue>> {
+        if self.settings.is_empty() {
+            return Ok(vec![]);
+        }
+        let normalized = video.canonicalize().unwrap_or_else(|_| video.to_path_buf());
+        let instance = self
+            .instances
+            .get(normalized.to_string_lossy().as_ref())
+            .or_else(|| self.instances.get(video.to_string_lossy().as_ref()));
+        let mut revision: Option<&str> = None;
+        if let Some(instance) = instance {
+            let base = format!("sub:v2:{instance}");
+            if let Some(active) = self.settings.get(&format!("{base}:active"))
+                && let Some(value) = self.settings.get(&format!("{base}:{active}"))
+            {
+                revision = Some(value.as_str());
+            }
+            if revision.is_none()
+                && let Some(value) = self
+                    .settings
+                    .get(&format!("video_subtitles_instance_{instance}"))
+            {
+                revision = Some(value.as_str());
+            }
+        }
+        if revision.is_none() && self.has_legacy_keys {
+            for old in [
+                identity_key(video).ok(),
+                legacy_identity_key(video).ok(),
+                Some(path_identity_key(video)),
+            ]
+            .into_iter()
+            .flatten()
+            {
+                if let Some(value) = self.settings.get(&old) {
+                    revision = Some(value.as_str());
+                    break;
+                }
+            }
+        }
+        let Some(revision) = revision else {
+            return Ok(vec![]);
+        };
+        let bytes = cache_bytes(lib, revision)?;
+        let cues = bytes
+            .as_ref()
+            .map(|bytes| {
+                std::str::from_utf8(bytes).map(|body| subtitles::parse_saved(body, revision))
+            })
+            .transpose()?
+            .unwrap_or_default();
+        Ok(cues)
+    }
+}
+
 fn track_revision(cues: &[Cue]) -> String {
     let mut canonical = String::new();
     for cue in cues {

@@ -16,6 +16,7 @@ macro_rules! scenarios {
 }
 scenarios! {ENTRIES; output,args,results;
     "--task-lifecycle-native-only",0,0 => {task_lifecycle_native::run(output,results)},
+    "--task-lifecycle-only",0,0 => {task_lifecycle_native::run(output,results)},
     "--task-runtime-only",0,0 => {task_runtime::run(output,results)},
     "--full",0,0 => { super::run(output,results) },
     "--fast",0,0 => { super::run_fast(output,results) },
@@ -279,6 +280,14 @@ let lib = Library::open(output.join(format!("video-repeat-{}", data::id())))?;
     },
     "--regressions-only",0,0 => {
         regressions::run(output, results)
+    },
+    "--learning-skill-occurrences-only",0,0 => {
+        let base = output.join(format!("skill-occurrences-scenario-{}", data::id()));
+        learning_skill_occurrences::run(&base, results)
+    },
+    "--learning-skill-iteration-only",0,0 => {
+        let base = output.join(format!("skill-iteration-scenario-{}", data::id()));
+        learning_skill_iteration::run(&base, results)
     },
     "--speaking-groups-only",0,0 => {speaking_groups::run(output, results)},
     "--writing-only",0,0 => {

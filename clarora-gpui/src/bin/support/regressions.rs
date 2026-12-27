@@ -252,12 +252,25 @@ pub fn run(output: &Path, results: &mut Vec<Value>) -> Result<()> {
             "word boundary violated for learning skill match: {non_boundary:?}"
         );
 
+        let target_examples = (0..learning_skill_extract::MAX_EXAMPLES - 1)
+            .map(|index| format!("Existing {index}."))
+            .collect::<Vec<_>>();
+        let target_patterns = std::iter::once("desk".to_string())
+            .chain(std::iter::once("front desk".to_string()))
+            .chain(
+                (0..learning_skill_extract::MAX_PATTERNS - 3).map(|index| format!("desk {index}")),
+            )
+            .collect::<Vec<_>>();
+        ensure!(
+            target_patterns.len() == learning_skill_extract::MAX_PATTERNS - 1,
+            "regression fixture pattern count mismatch"
+        );
         let target = Skill {
             id: saved.id.clone(),
             title: "desk terms".into(),
-            summary: "图".repeat(84),
-            examples: vec!["Existing one.".into(), "Existing two.".into()],
-            patterns: vec!["desk".into(), "front desk".into()],
+            summary: "图".repeat(learning_skill_extract::MAX_SUMMARY_CHARS - 4),
+            examples: target_examples.clone(),
+            patterns: target_patterns.clone(),
             sources: vec![],
             enabled: true,
         };
@@ -271,16 +284,18 @@ pub fn run(output: &Path, results: &mut Vec<Value>) -> Result<()> {
             enabled: true,
         };
         let merged = learning_skill_extract::append(&target, &draft);
+        let last_example = learning_skill_extract::MAX_EXAMPLES - 1;
+        let last_pattern = learning_skill_extract::MAX_PATTERNS - 1;
         ensure!(
             merged.summary.chars().count() <= learning_skill_extract::MAX_SUMMARY_CHARS
                 && merged.summary.contains("补充。")
                 && !merged.summary.contains("再加一句")
                 && merged.examples.len() == learning_skill_extract::MAX_EXAMPLES
-                && merged.examples[..2] == target.examples
-                && merged.examples[2] == "New one."
+                && merged.examples[..last_example] == target_examples[..]
+                && merged.examples[last_example] == "New one."
                 && merged.patterns.len() == learning_skill_extract::MAX_PATTERNS
-                && merged.patterns[..2] == target.patterns
-                && merged.patterns[2] == "new desk"
+                && merged.patterns[..last_pattern] == target_patterns[..]
+                && merged.patterns[last_pattern] == "new desk"
                 && learning_skill_extract::skill_content_chars(&merged)
                     <= learning_skill_extract::MAX_SKILL_CHARS,
             "append exceeded concise limits: summary={:?} examples={:?} patterns={:?}",
@@ -343,8 +358,70 @@ pub fn run(output: &Path, results: &mut Vec<Value>) -> Result<()> {
             after_delete.skills().is_empty(),
             "deleted skill remained in SkillBook"
         );
+
+        // Local ZIP backup & restore must carry learning-skills.md durably for
+        // both fresh libraries (Create) and existing libraries (Replace).
+        let backup_src = Library::open(root.join(format!("skills-zip-src-{}", data::id())))?;
+        let src_book = SkillBook::load(&backup_src.root)?;
+        let _ = src_book.upsert(
+            &backup_src.root,
+            &Skill {
+                id: String::new(),
+                title: "take ... aback".into(),
+                summary: "使大吃一惊".into(),
+                examples: vec!["It took him completely aback.".into()],
+                patterns: vec!["take ... aback".into()],
+                sources: vec!["backup-fixture".into()],
+                enabled: true,
+            },
+        )?;
+        let archive_path = root.join(format!("skills-backup-{}.zip", data::id()));
+        clarora_gpui::backup::export_local(&backup_src, &archive_path)?;
+
+        let fresh_dst = Library::open(root.join(format!("skills-zip-fresh-{}", data::id())))?;
+        clarora_gpui::backup::import_local(&fresh_dst, &archive_path)?;
+        let fresh_book = SkillBook::load(&fresh_dst.root)?;
+        ensure!(
+            fresh_book.skills().len() == 1 && fresh_book.skills()[0].title == "take ... aback",
+            "local ZIP restore did not create learning-skills.md: {:?}",
+            fresh_book.skills()
+        );
+
+        let existing_dst = Library::open(root.join(format!("skills-zip-exist-{}", data::id())))?;
+        let _ = SkillBook::load(&existing_dst.root)?.upsert(
+            &existing_dst.root,
+            &Skill {
+                id: String::new(),
+                title: "old skill".into(),
+                summary: "旧技能".into(),
+                examples: vec![],
+                patterns: vec!["old skill".into()],
+                sources: vec![],
+                enabled: true,
+            },
+        )?;
+        clarora_gpui::backup::import_local(&existing_dst, &archive_path)?;
+        let merged_book = SkillBook::load(&existing_dst.root)?;
+        ensure!(
+            merged_book.skills().len() == 2
+                && merged_book.skills().iter().any(|s| s.title == "old skill")
+                && merged_book
+                    .skills()
+                    .iter()
+                    .any(|s| s.title == "take ... aback"),
+            "local ZIP restore must merge learning-skills.md without dropping local skills: {:?}",
+            merged_book.skills()
+        );
+        // Re-importing the same backup must stay idempotent (no duplicate IDs).
+        clarora_gpui::backup::import_local(&existing_dst, &archive_path)?;
+        let idempotent_book = SkillBook::load(&existing_dst.root)?;
+        ensure!(
+            idempotent_book.skills().len() == 2,
+            "repeated local ZIP restore duplicated skills: {:?}",
+            idempotent_book.skills()
+        );
         cases.push(json!({
-            "case": "learning skills upsert/match/boundary/disable/delete persistence",
+            "case": "learning skills upsert/match/boundary/disable/delete/zip-backup-merge persistence",
             "passed": true
         }));
     }

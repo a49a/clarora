@@ -32,7 +32,7 @@ pub(super) struct State {
 impl Default for State {
     fn default() -> Self {
         Self {
-            mode: MatchMode::Prefix,
+            mode: MatchMode::Contains,
             scope: Scope::All,
             results: None,
             phrase: String::new(),
@@ -233,8 +233,8 @@ impl AppView {
         let searching = self.sentences.controller.is_loading();
         let mut filters = div().flex().items_center().gap_2().flex_wrap();
         for (label, mode) in [
-            ("句首匹配", MatchMode::Prefix),
             ("包含短语", MatchMode::Contains),
+            ("句首匹配", MatchMode::Prefix),
         ] {
             filters = filters.child(
                 self.button(
@@ -278,7 +278,7 @@ impl AppView {
         }
         let mut view=div().flex().flex_col().gap_4().w_full().child(panel(cx).gap_3()
             .child(div().text_lg().font_weight(FontWeight::SEMIBOLD).child("找到同一种表达，换着语境听"))
-            .child(div().text_sm().text_color(cx.theme().muted_foreground).child("检索所有音频组和视频各 P 的已有英文字幕，不区分大小写，按完整单词匹配。"))
+            .child(div().text_sm().text_color(cx.theme().muted_foreground).child("检索所有音频组和视频各 P 的已有英文字幕，不区分大小写，自动匹配常见英文词形变化，支持用 ... 匹配中间插词（如 take ... aback）。"))
             .child(div().flex().gap_2().items_end().flex_wrap().child(div().flex_1().min_w(px(200.)).child(self.field(crate::InputKey::SentenceQuery,"英文单词或短语")))
                 .child(self.button("sentence-submit","搜索全库",action(Command::Search),cx).primary().with_size(gpui_component::Size::Medium))
                 .when(searching,|v|v.child(self.button("sentence-cancel","取消搜索",action(Command::Cancel),cx))))
@@ -331,7 +331,15 @@ impl AppView {
                 );
         }
         if results.hits.is_empty() {
-            return view.child(panel(cx).child("没有找到匹配句。试试更短的句首，或切换为“包含短语”；也可以先给材料生成英文字幕。")).into_any_element();
+            let empty_hint = match self.sentences.mode {
+                MatchMode::Prefix => {
+                    "没有找到匹配句。当前为「句首匹配」，试试切换为「包含短语」或缩短关键词；也可以先给材料生成英文字幕。"
+                }
+                MatchMode::Contains => {
+                    "没有找到匹配句。试试更短的词或短语（可拆分短语可用 ...，如 take ... aback）；也可以先给材料生成英文字幕。"
+                }
+            };
+            return view.child(panel(cx).child(empty_hint)).into_any_element();
         }
         let mut transport = div()
             .flex()
