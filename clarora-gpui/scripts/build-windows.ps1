@@ -8,7 +8,7 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 $manifest = Join-Path $PSScriptRoot '../Cargo.toml'
-& cargo build --manifest-path $manifest --release --locked
+& cargo build --manifest-path $manifest --release --locked --bin clarora-gpui
 if ($LASTEXITCODE -ne 0) { throw 'Rust desktop build failed.' }
 if ($Distribution) {
     if (-not $RuntimeDir) { throw '-Distribution requires an explicit -RuntimeDir. Run prepare-windows-runtime.ps1 first.' }
