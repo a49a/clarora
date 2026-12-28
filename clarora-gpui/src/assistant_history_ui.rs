@@ -3,7 +3,7 @@ use super::*;
 use clarora_gpui::assistant::{self, ComparisonSide, Reference};
 use gpui_component::text::TextViewState;
 use gpui_kit::base::TextSelection;
-#[cfg(debug_assertions)]
+#[cfg(feature = "probes")]
 use std::cell::Cell;
 use std::{cell::RefCell, collections::BTreeMap, rc::Rc};
 
@@ -345,35 +345,35 @@ pub(super) struct HistoryView {
     answer_states: BTreeMap<AnswerKey, CachedAnswer>,
     scroll_handler_installed: bool,
     row_bounds: Rc<RefCell<BTreeMap<usize, Bounds<Pixels>>>>,
-    #[cfg(debug_assertions)]
+    #[cfg(feature = "probes")]
     mode_bounds: Rc<Cell<Option<[Bounds<Pixels>; 2]>>>,
-    #[cfg(debug_assertions)]
+    #[cfg(feature = "probes")]
     answer_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
-    #[cfg(debug_assertions)]
+    #[cfg(feature = "probes")]
     answer_bounds_by_turn: Rc<RefCell<BTreeMap<usize, Bounds<Pixels>>>>,
-    #[cfg(debug_assertions)]
+    #[cfg(feature = "probes")]
     comparison_bounds: Rc<RefCell<ComparisonBounds>>,
-    #[cfg(debug_assertions)]
+    #[cfg(feature = "probes")]
     conversation_rows: Rc<RefCell<Vec<Vec<Bounds<Pixels>>>>>,
-    #[cfg(debug_assertions)]
+    #[cfg(feature = "probes")]
     builds: Rc<Cell<u64>>,
-    #[cfg(debug_assertions)]
+    #[cfg(feature = "probes")]
     toc_mode: Rc<Cell<u8>>,
-    #[cfg(debug_assertions)]
+    #[cfg(feature = "probes")]
     toc_panel_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
-    #[cfg(debug_assertions)]
+    #[cfg(feature = "probes")]
     toc_reading_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
-    #[cfg(debug_assertions)]
+    #[cfg(feature = "probes")]
     toc_items: Rc<RefCell<Vec<Bounds<Pixels>>>>,
-    #[cfg(debug_assertions)]
+    #[cfg(feature = "probes")]
     toc_popup_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
-    #[cfg(debug_assertions)]
+    #[cfg(feature = "probes")]
     toc_sticky_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
-    #[cfg(debug_assertions)]
+    #[cfg(feature = "probes")]
     toc_sticky_visible: Rc<Cell<bool>>,
-    #[cfg(debug_assertions)]
+    #[cfg(feature = "probes")]
     toc_active_turn: Rc<Cell<usize>>,
-    #[cfg(debug_assertions)]
+    #[cfg(feature = "probes")]
     toc_titles: Rc<RefCell<Vec<String>>>,
 }
 impl HistoryView {
@@ -405,35 +405,35 @@ impl HistoryView {
             answer_states: BTreeMap::new(),
             scroll_handler_installed: false,
             row_bounds: Default::default(),
-            #[cfg(debug_assertions)]
+            #[cfg(feature = "probes")]
             mode_bounds: Default::default(),
-            #[cfg(debug_assertions)]
+            #[cfg(feature = "probes")]
             answer_bounds: Default::default(),
-            #[cfg(debug_assertions)]
+            #[cfg(feature = "probes")]
             answer_bounds_by_turn: Default::default(),
-            #[cfg(debug_assertions)]
+            #[cfg(feature = "probes")]
             comparison_bounds: Default::default(),
-            #[cfg(debug_assertions)]
+            #[cfg(feature = "probes")]
             conversation_rows: Default::default(),
-            #[cfg(debug_assertions)]
+            #[cfg(feature = "probes")]
             builds: app.assistant.debug_history_builds.clone(),
-            #[cfg(debug_assertions)]
+            #[cfg(feature = "probes")]
             toc_mode: Default::default(),
-            #[cfg(debug_assertions)]
+            #[cfg(feature = "probes")]
             toc_panel_bounds: Default::default(),
-            #[cfg(debug_assertions)]
+            #[cfg(feature = "probes")]
             toc_reading_bounds: Default::default(),
-            #[cfg(debug_assertions)]
+            #[cfg(feature = "probes")]
             toc_items: Default::default(),
-            #[cfg(debug_assertions)]
+            #[cfg(feature = "probes")]
             toc_popup_bounds: Default::default(),
-            #[cfg(debug_assertions)]
+            #[cfg(feature = "probes")]
             toc_sticky_bounds: Default::default(),
-            #[cfg(debug_assertions)]
+            #[cfg(feature = "probes")]
             toc_sticky_visible: Default::default(),
-            #[cfg(debug_assertions)]
+            #[cfg(feature = "probes")]
             toc_active_turn: Default::default(),
-            #[cfg(debug_assertions)]
+            #[cfg(feature = "probes")]
             toc_titles: Default::default(),
         }
     }
@@ -573,7 +573,7 @@ impl HistoryView {
             self.tail_padding = px(0.);
             self.answer_states.clear();
             self.row_bounds.borrow_mut().clear();
-            #[cfg(debug_assertions)]
+            #[cfg(feature = "probes")]
             self.comparison_bounds.borrow_mut().clear();
         } else if new_request {
             self.pinned_active_turn = None;
@@ -659,22 +659,22 @@ impl HistoryView {
         }
         cx.notify();
     }
-    #[cfg(debug_assertions)]
+    #[cfg(feature = "probes")]
     pub(super) fn mode_bounds(&self) -> Option<[Bounds<Pixels>; 2]> {
         self.mode_bounds.get()
     }
-    #[cfg(debug_assertions)]
+    #[cfg(feature = "probes")]
     pub(super) fn answer_bounds(&self) -> Option<Bounds<Pixels>> {
         self.answer_bounds.get()
     }
-    #[cfg(debug_assertions)]
+    #[cfg(feature = "probes")]
     pub(super) fn answer_bounds_for_turn(&self, turn_number: usize) -> Option<Bounds<Pixels>> {
         self.answer_bounds_by_turn
             .borrow()
             .get(&turn_number)
             .copied()
     }
-    #[cfg(debug_assertions)]
+    #[cfg(feature = "probes")]
     pub(super) fn comparison_column_bounds(
         &self,
         turn_number: usize,
@@ -685,47 +685,47 @@ impl HistoryView {
             *bounds.get(&(turn_number, 1))?,
         ))
     }
-    #[cfg(debug_assertions)]
+    #[cfg(feature = "probes")]
     pub(super) fn conversation_row_bounds(&self) -> Vec<Vec<Bounds<Pixels>>> {
         self.conversation_rows.borrow().clone()
     }
-    #[cfg(debug_assertions)]
+    #[cfg(feature = "probes")]
     pub(super) fn toc_mode(&self) -> u8 {
         self.toc_mode.get()
     }
-    #[cfg(debug_assertions)]
+    #[cfg(feature = "probes")]
     pub(super) fn toc_titles(&self) -> Vec<String> {
         self.toc_titles.borrow().clone()
     }
-    #[cfg(debug_assertions)]
+    #[cfg(feature = "probes")]
     pub(super) fn toc_panel_bounds(&self) -> Option<Bounds<Pixels>> {
         self.toc_panel_bounds.get()
     }
-    #[cfg(debug_assertions)]
+    #[cfg(feature = "probes")]
     pub(super) fn toc_reading_bounds(&self) -> Option<Bounds<Pixels>> {
         self.toc_reading_bounds.get()
     }
-    #[cfg(debug_assertions)]
+    #[cfg(feature = "probes")]
     pub(super) fn toc_item_bounds(&self) -> Vec<Bounds<Pixels>> {
         self.toc_items.borrow().clone()
     }
-    #[cfg(debug_assertions)]
+    #[cfg(feature = "probes")]
     pub(super) fn toc_popup_bounds(&self) -> Option<Bounds<Pixels>> {
         self.toc_popup_bounds.get()
     }
-    #[cfg(debug_assertions)]
+    #[cfg(feature = "probes")]
     pub(super) fn toc_sticky_bounds(&self) -> Option<Bounds<Pixels>> {
         self.toc_sticky_bounds.get()
     }
-    #[cfg(debug_assertions)]
+    #[cfg(feature = "probes")]
     pub(super) fn toc_sticky_visible(&self) -> bool {
         self.toc_sticky_visible.get()
     }
-    #[cfg(debug_assertions)]
+    #[cfg(feature = "probes")]
     pub(super) fn toc_active_turn(&self) -> usize {
         self.toc_active_turn.get()
     }
-    #[cfg(debug_assertions)]
+    #[cfg(feature = "probes")]
     pub(super) fn toc_popup_open(&self) -> bool {
         self.toc_popup_open
     }
@@ -1010,6 +1010,7 @@ fn pending_comparison_render<'a>(
     }
 }
 
+#[cfg(feature = "probes")]
 type ComparisonBounds = BTreeMap<(usize, u8), Bounds<Pixels>>;
 
 struct Turn<'a> {
@@ -1511,22 +1512,22 @@ impl HistoryView {
                     }
                     column = column.child(row);
                 }
-                let mut wrapper = if side_by_side {
+                let wrapper = if side_by_side {
                     div().flex_1().min_w_0()
                 } else {
                     div().w_full().min_w_0()
                 };
-                #[cfg(debug_assertions)]
-                {
+                #[cfg(feature = "probes")]
+                let wrapper = {
                     let bounds = self.comparison_bounds.clone();
                     let turn_number = turn.turn_number;
                     let side_index = side.side.index();
-                    wrapper = wrapper.on_children_prepainted(move |children, _, _| {
+                    wrapper.on_children_prepainted(move |children, _, _| {
                         if let Some(found) = children.first().copied() {
                             bounds.borrow_mut().insert((turn_number, side_index), found);
                         }
-                    });
-                }
+                    })
+                };
                 columns = columns.child(wrapper.child(column));
             }
             let comparison_box = div()
@@ -1582,7 +1583,7 @@ impl HistoryView {
             }
         } else if let Some(answer) = visible_answer {
             let answer_element = self.answer_view(turn.index, turn.answer_key, answer);
-            #[cfg(debug_assertions)]
+            #[cfg(feature = "probes")]
             let answer_element = {
                 let bounds = self.answer_bounds.clone();
                 let by_turn = self.answer_bounds_by_turn.clone();
@@ -1903,7 +1904,7 @@ impl HistoryView {
         let muted_foreground = cx.theme().muted_foreground;
         let width = if mode == TocMode::Wide { 172. } else { 48. };
         let mut inner = div().flex().flex_col().w_full();
-        #[cfg(debug_assertions)]
+        #[cfg(feature = "probes")]
         {
             let items = self.toc_items.clone();
             inner = inner.on_children_prepainted(move |children, _, _| {
@@ -1965,7 +1966,7 @@ impl HistoryView {
         let border = cx.theme().border;
         let muted_foreground = cx.theme().muted_foreground;
         let mut inner = div().flex().flex_col().w_full();
-        #[cfg(debug_assertions)]
+        #[cfg(feature = "probes")]
         {
             let items = self.toc_items.clone();
             inner = inner.on_children_prepainted(move |children, _, _| {
@@ -2253,7 +2254,7 @@ impl HistoryView {
 
 impl Render for HistoryView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        #[cfg(debug_assertions)]
+        #[cfg(feature = "probes")]
         {
             self.builds.set(self.builds.get().saturating_add(1));
             self.answer_bounds.set(None);
@@ -2351,7 +2352,7 @@ impl Render for HistoryView {
                 }
             })
             .collect();
-        #[cfg(debug_assertions)]
+        #[cfg(feature = "probes")]
         {
             *self.toc_titles.borrow_mut() = toc_entries
                 .iter()
@@ -2363,10 +2364,10 @@ impl Render for HistoryView {
         } else {
             TocMode::None
         };
-        #[cfg(debug_assertions)]
+        #[cfg(feature = "probes")]
         self.toc_mode.set(toc_mode.code());
         let active_turn = self.active_turn_index();
-        #[cfg(debug_assertions)]
+        #[cfg(feature = "probes")]
         self.toc_active_turn.set(active_turn);
         if self.turns.len() < 2 && self.toc_popup_open {
             self.toc_popup_open = false;
@@ -2458,7 +2459,7 @@ impl Render for HistoryView {
                                 ));
                             let row_bounds = this.row_bounds.clone();
                             let history_handle = cx.entity().downgrade();
-                            #[cfg(debug_assertions)]
+                            #[cfg(feature = "probes")]
                             let conversation_rows = this.conversation_rows.clone();
                             let row = row.on_children_prepainted(move |children, _, cx| {
                                 let mut changed = false;
@@ -2469,7 +2470,7 @@ impl Render for HistoryView {
                                         changed = true;
                                     }
                                 }
-                                #[cfg(debug_assertions)]
+                                #[cfg(feature = "probes")]
                                 {
                                     let mut rows = conversation_rows.borrow_mut();
                                     if rows.len() <= row_idx {
@@ -2505,7 +2506,7 @@ impl Render for HistoryView {
             } else {
                 false
             };
-            #[cfg(debug_assertions)]
+            #[cfg(feature = "probes")]
             self.toc_sticky_visible.set(sticky_visible);
             let sticky = sticky_visible.then(|| {
                 let entry = &toc_entries[active_turn];
@@ -2568,25 +2569,19 @@ impl Render for HistoryView {
                             .child(self.pending_status_text()),
                     );
                 }
-                div()
-                    .absolute()
-                    .top_0()
-                    .left_0()
-                    .right(px(8.))
-                    .on_children_prepainted({
-                        #[cfg(debug_assertions)]
-                        let bounds = self.toc_sticky_bounds.clone();
-                        move |children, _, _| {
-                            #[cfg(debug_assertions)]
-                            bounds.set(children.first().copied());
-                        }
+                let container = div().absolute().top_0().left_0().right(px(8.));
+                #[cfg(feature = "probes")]
+                let container = {
+                    let bounds = self.toc_sticky_bounds.clone();
+                    container.on_children_prepainted(move |children, _, _| {
+                        bounds.set(children.first().copied());
                     })
-                    .child(bar)
-                    .into_any_element()
+                };
+                container.child(bar).into_any_element()
             });
             let popup = (toc_mode == TocMode::Popup && self.toc_popup_open).then(|| {
                 let popup = self.toc_popup(&toc_entries, active_turn, window, cx);
-                #[cfg(debug_assertions)]
+                #[cfg(feature = "probes")]
                 {
                     let bounds = self.toc_popup_bounds.clone();
                     div()
@@ -2600,7 +2595,7 @@ impl Render for HistoryView {
                         .child(popup)
                         .into_any_element()
                 }
-                #[cfg(not(debug_assertions))]
+                #[cfg(not(feature = "probes"))]
                 popup
             });
             let reading = div()
@@ -2624,7 +2619,7 @@ impl Render for HistoryView {
                 .bg(design::canvas(cx));
             if matches!(toc_mode, TocMode::Wide | TocMode::Rail) {
                 let panel = self.toc_panel(toc_mode, &toc_entries, active_turn, window, cx);
-                #[cfg(debug_assertions)]
+                #[cfg(feature = "probes")]
                 let panel = {
                     let bounds = self.toc_panel_bounds.clone();
                     div()
@@ -2639,7 +2634,7 @@ impl Render for HistoryView {
                 conversation = conversation.child(panel);
             }
             conversation = conversation.child(reading);
-            #[cfg(debug_assertions)]
+            #[cfg(feature = "probes")]
             let conversation = {
                 let panel = self.toc_panel_bounds.clone();
                 let reading = self.toc_reading_bounds.clone();
@@ -2820,7 +2815,7 @@ impl Render for HistoryView {
             .gap_2()
             .child(self.view_button(false, cx))
             .child(self.view_button(true, cx));
-        #[cfg(debug_assertions)]
+        #[cfg(feature = "probes")]
         let mode_buttons = {
             let bounds = self.mode_bounds.clone();
             mode_buttons.on_children_prepainted(move |children, _, _| {

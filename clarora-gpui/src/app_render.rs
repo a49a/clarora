@@ -4,7 +4,7 @@ use super::*;
 impl Render for AppView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let _ = self.flush_card_notes_scroll(window, cx);
-        #[cfg(debug_assertions)]
+        #[cfg(feature = "probes")]
         self.capture_chatgpt_settings_layouts(window, cx);
         let mut images = Vec::new();
         let active_video_frame = self
@@ -18,6 +18,17 @@ impl Render for AppView {
             });
         }
         if self.page == "pdf" {
+            if let Some(page) = self.reading.ebook_resume_page
+                && let Some(offset) = self
+                    .reading
+                    .ebook_anchors
+                    .get(page)
+                    .and_then(|anchor| anchor.get())
+            {
+                self.page_scroll
+                    .set_offset(point(px(0.), -offset.min(self.page_scroll.max_offset().y)));
+                self.reading.ebook_resume_page = None;
+            }
             if let Some(reading) = &self.reading.ebook_reading {
                 images.extend(reading.images.values().cloned());
             } else {
@@ -170,7 +181,19 @@ impl Render for AppView {
                 .take()
                 .expect("settled narrow page mounts the assistant panel")
         } else {
-            let content = self.content(window, cx);
+            let knowledge = self.page == "skills";
+            let content = if knowledge {
+                let width = window.viewport_size().width
+                    - px(224. * navigation_progress)
+                    - if self.assistant_embedded {
+                        px(self.assistant_width)
+                    } else {
+                        px(0.)
+                    };
+                self.knowledge_page(width, window, cx)
+            } else {
+                self.content(window, cx)
+            };
             let scroll = div()
                 .id("page-scroll")
                 .track_scroll(&self.page_scroll)
@@ -184,9 +207,16 @@ impl Render for AppView {
                     |view| view.overflow_x_scroll(),
                 )
                 .p_8()
-                .when(self.page == "video" || self.page == "listening", |v| {
-                    v.p_4()
-                })
+                .when(
+                    knowledge
+                        || matches!(self.page.as_str(), "sentences" | "listening" | "library"),
+                    |view| view.p_0().overflow_hidden(),
+                )
+                .when(
+                    matches!(self.page.as_str(), "flashcard" | "plan" | "stats" | "pdf"),
+                    |v| v.bg(cx.theme().background),
+                )
+                .when(self.page == "video", |v| v.p_4())
                 .when(
                     self.page == "pdf"
                         && (self.reading.pdf_path.is_some()
@@ -300,7 +330,6 @@ impl Render for AppView {
                 beta,
                 compact_video_header,
                 page_body,
-                window,
                 cx,
             ))
             .when_some(assistant, |view, panel| {
@@ -663,6 +692,15 @@ impl AppView {
             {
                 this.assistant.dragging = true;
             }
+            if let Some((start, ratio, height)) = this.video.height_drag {
+                if event.dragging() {
+                    this.video.stage_ratio =
+                        (ratio + f32::from(event.position.y - start) / height).clamp(0.34, 0.70);
+                    cx.notify();
+                } else {
+                    this.finish_video_resize();
+                }
+            }
             if let Some((start, width)) = this.video.resize {
                 if event.dragging() {
                     let available = (f32::from(window.viewport_size().width)
@@ -963,6 +1001,15 @@ impl AppView {
             cx.stop_propagation();
             return;
         }
+        if event.keystroke.key == "escape"
+            && self.page == "library"
+            && !self.audio.library.tool.is_empty()
+            && !window.has_active_dialog(cx)
+        {
+            self.handle(Action::LibraryTool(String::new()), window, cx);
+            cx.stop_propagation();
+            return;
+        }
         if self.learning_skill_generation.is_open() && event.keystroke.key == "escape" {
             self.handle(
                 Action::Skill(crate::domains::skills::Command::CloseGeneration),
@@ -1189,11 +1236,10 @@ impl AppView {
         &mut self,
         ui: UiLang,
         title: &'static str,
-        subtitle: &'static str,
+        _subtitle: &'static str,
         beta: bool,
         compact_video_header: bool,
         page_body: AnyElement,
-        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Div {
         div()
@@ -1204,12 +1250,9 @@ impl AppView {
                     .flex_col()
                     .child(
                         div()
-                            .px_8()
+                            .px_4()
                             .when(compact_video_header, |header| header.px_3())
-                            .py_6()
-                            .when(self.page == "video" || self.page == "listening", |v| {
-                                v.py_3()
-                            })
+                            .py_2()
                             .border_b_1()
                             .border_color(cx.theme().border)
                             .bg(design::canvas(cx))
@@ -1217,11 +1260,12 @@ impl AppView {
                             .justify_between()
                             .items_center()
                             .flex_wrap()
-                            .gap_4()
+                            .gap_2()
                             .child(
                                 div()
                                     .flex()
-                                    .flex_col()
+                                    .flex_wrap()
+                                    .items_center()
                                     .gap_2()
                                     .when(compact_video_header, |heading| heading.w_full())
                                     .child(
@@ -1233,14 +1277,11 @@ impl AppView {
                                             .child(
                                                 self.button(
                                                     "navigation-toggle",
-                                                    if self.navigation_open {
-                                                        ui.text("收起导航", "Ocultar navegación")
-                                                    } else {
-                                                        ui.text("展开导航", "Mostrar navegación")
-                                                    },
+                                                    "",
                                                     Action::Navigation,
                                                     cx,
                                                 )
+                                                .accessibility_label(ui.text("显示或隐藏导航", "Mostrar u ocultar navegación"))
                                                 .icon(
                                                     Icon::new(IconName::ChevronDown)
                                                         .path(if self.navigation_open {
@@ -1334,7 +1375,9 @@ impl AppView {
                                                             .child(
                                                                 self.button(
                                                                     "nav-back",
-                                                                    "←",
+                                                                    if back_target == Some("sentences") && matches!(self.page.as_str(), "listening" | "video") {
+                                                                        ui.text("← 返回结果", "← Resultados")
+                                                                    } else { "←" },
                                                                     Action::NavigateBack,
                                                                     cx,
                                                                 )
@@ -1368,7 +1411,7 @@ impl AppView {
                                                     )
                                                 },
                                             )
-                                            .when(!compact_video_header, |row| {
+                                            .when(!compact_video_header && self.page != "listening", |row| {
                                                 row.child(
                                                     div()
                                                         .text_xs()
@@ -1391,24 +1434,11 @@ impl AppView {
                                             .when(self.page == "video", |row| row.flex_wrap())
                                             .child(
                                                 div()
-                                                    .text_size(px(27.))
+                                                    .text_size(px(19.))
                                                     .font_weight(FontWeight::SEMIBOLD)
                                                     .child(title),
                                             )
-                                            .when(self.page == "video", |row| {
-                                                row.child(
-                                                    self.button(
-                                                        "video-import",
-                                                        ui.text("＋ 导入视频", "＋ Importar vídeo"),
-                                                        Action::VideoImport,
-                                                        cx,
-                                                    )
-                                                    .primary()
-                                                    .h(px(32.))
-                                                    .cursor_pointer()
-                                                    .disabled(self.tasks.foreground.is_running()),
-                                                )
-                                            })
+                                            .when(self.page == "listening" && !self.audio_preview_active() && !self.audio.practices.is_empty(), |row| row.flex_wrap().child(self.audio_breadcrumbs(cx)))
                                             .when(self.page == "flashcard", |row| {
                                                 row.child(
                                                     self.button(
@@ -1435,93 +1465,6 @@ impl AppView {
                                                 )
                                             })
                                             .when(self.page == "flashcard", |row| row.flex_wrap())
-                                            .when(self.page == "listening", |row| {
-                                                row.child(self.audio_group_header_menu(cx))
-                                                    .child(self.audio_current_header_menu(cx))
-                                            })
-                                            .when(self.page == "video", |row| {
-                                                let starred = self
-                                                    .video
-                                                    .collection
-                                                    .items
-                                                    .iter()
-                                                    .filter(|video| {
-                                                        video_library::matches_group(
-                                                            video,
-                                                            &self.video.group,
-                                                        ) && clarora_gpui::video_stars::video_starred_in(
-                                                            &self.video.starred_keys,
-                                                            video,
-                                                        )
-                                                    })
-                                                    .count();
-                                                let filter_label: SharedString = match ui {
-                                                    UiLang::Zh => {
-                                                        match (self.video.star_only, starred) {
-                                                            (true, 0) => "只看星标 ✓".into(),
-                                                            (true, n) => {
-                                                                format!("只看星标 · {n} ✓").into()
-                                                            }
-                                                            (false, 0) => "只看星标".into(),
-                                                            (false, n) => {
-                                                                format!("只看星标 ({n})").into()
-                                                            }
-                                                        }
-                                                    }
-                                                    UiLang::Es => {
-                                                        match (self.video.star_only, starred) {
-                                                            (true, 0) => {
-                                                                "Solo destacadas ✓".into()
-                                                            }
-                                                            (true, n) => format!(
-                                                                "Solo destacadas · {n} ✓"
-                                                            )
-                                                            .into(),
-                                                            (false, 0) => {
-                                                                "Solo destacadas".into()
-                                                            }
-                                                            (false, n) => {
-                                                                format!("Solo destacadas ({n})")
-                                                                    .into()
-                                                            }
-                                                        }
-                                                    }
-                                                };
-                                                row.child(self.video_group_header_menu(cx))
-                                                    .child(self.video_current_star_button(cx))
-                                                    .when(
-                                                        self.video_current_star_key().is_some(),
-                                                        |row| {
-                                                            row.child(
-                                                                div()
-                                                                    .w(px(1.))
-                                                                    .h(px(16.))
-                                                                    .bg(cx.theme().border),
-                                                            )
-                                                        },
-                                                    )
-                                                    .child(
-                                                        self.button(
-                                                            "video-star-filter",
-                                                            filter_label,
-                                                            Action::VideoStarFilter,
-                                                            cx,
-                                                        )
-                                                        .when(self.video.star_only, |b| b.primary())
-                                                        .when(!self.video.star_only, |b| b.outline())
-                                                        .tooltip(if self.video.star_only {
-                                                            ui.text(
-                                                                "退出筛选，显示全部视频",
-                                                                "Salir del filtro y ver todos los vídeos",
-                                                            )
-                                                        } else {
-                                                            ui.text(
-                                                                "只显示已标星的视频与 B 站分 P",
-                                                                "Ver solo los vídeos y partes destacadas",
-                                                            )
-                                                        }),
-                                                    )
-                                            })
                                             .when(
                                                 self.page == "pdf"
                                                     && (self.reading.ebook_reading.is_some()
@@ -1545,12 +1488,7 @@ impl AppView {
                                                 )
                                             }),
                                     )
-                                    .child(
-                                        div()
-                                            .text_sm()
-                                            .text_color(cx.theme().muted_foreground)
-                                            .child(subtitle),
-                                    ),
+
                             )
                             .child(
                                 div()
@@ -1558,16 +1496,8 @@ impl AppView {
                                     .gap_4()
                                     .items_center()
                                     .flex_wrap()
+                                    .when(self.page == "listening", |v| v.gap_2())
                                     .child(self.computer_focus_control(cx))
-                                    .child(
-                                        self.button(
-                                            "floating-window-toggle",
-                                            ui.text("悬浮窗", "Ventana flotante"),
-                                            Action::FloatingWindow,
-                                            cx,
-                                        )
-                                        .outline(),
-                                    )
                                     .child(
                                         self.button(
                                             "assistant-toggle",
@@ -1579,7 +1509,7 @@ impl AppView {
                                     ),
                             ),
                     )
-                    .child(self.focus_timer_bar(window, cx))
+                    .when(self.page != "listening" || self.focus_mode.active(), |v| v.children(self.focus_pending_review(cx)))
                     .children(self.subtitle_task_banner(cx))
                     .child(page_body)
     }

@@ -11,6 +11,7 @@ pub(super) enum Command {
     ManageLocalMedia(local_media_ui::ManageTarget),
     FocusNotesAll,
     StatsRange(u8),
+    StatsTrend(u8),
     StatsDay(String),
     StatsSection(u8),
     Shortcuts,
@@ -93,6 +94,12 @@ impl Command {
             Command::StatsRange(range) => {
                 ensure!(range <= 3, "统计范围无效");
                 app.stats.range = range;
+                cx.notify();
+            }
+
+            Command::StatsTrend(metric) => {
+                ensure!(metric <= 2, "统计指标无效");
+                app.stats.trend = metric;
                 cx.notify();
             }
 

@@ -26,7 +26,7 @@ pub(super) enum TemplateEditorMode {
 }
 
 pub(super) struct State {
-    #[cfg(debug_assertions)]
+    #[cfg(feature = "probes")]
     pub debug_history_builds: std::rc::Rc<std::cell::Cell<u64>>,
     pub enabled: bool,
     pub legacy: bool,
@@ -190,7 +190,7 @@ impl State {
 impl Default for State {
     fn default() -> Self {
         Self {
-            #[cfg(debug_assertions)]
+            #[cfg(feature = "probes")]
             debug_history_builds: Default::default(),
             enabled: false,
             legacy: false,
@@ -804,7 +804,7 @@ impl AppView {
                     "
 ",
                 ),
-            "video" if !self.video_repeat_blind() && !self.video.cues.is_empty() => self
+            "video" if !self.video_repeat_masks_english() && !self.video.cues.is_empty() => self
                 .video
                 .cues
                 .iter()
@@ -1264,9 +1264,27 @@ impl AppView {
             _ => None,
         };
         let dictionary_action = ((reference.kind == ReferenceKind::SelectedSubtitle
-            || matches!(self.page.as_str(), "flashcard" | "discover"))
+            || matches!(
+                self.page.as_str(),
+                "flashcard" | "discover" | "speaking" | "writing"
+            ))
             && reference.text.chars().any(|ch| ch.is_ascii_alphabetic()))
         .then(|| Action::DictionaryLookup(reference.text.clone()));
+        let skill_action = (matches!(self.page.as_str(), "speaking" | "writing")
+            && !reference.text.trim().is_empty()
+            && reference.text.chars().count() <= 2_000)
+            .then(|| {
+                let source = match self.page.as_str() {
+                    "speaking" => self
+                        .speaking_current_label()
+                        .map(|label| format!("口语草稿 · {label}"))
+                        .unwrap_or_else(|| "口语草稿".into()),
+                    _ => "写作练习".into(),
+                };
+                Action::Skill(crate::domains::skills::Command::NewPrefilled(
+                    crate::writing_ui::skill_prefill_from_selection(&reference.text, source),
+                ))
+            });
         let clip_action = (self.page == "listening"
             && !self.audio.blind.enabled
             && self
@@ -1278,6 +1296,7 @@ impl AppView {
         let count = 2
             + usize::from(annotate_action.is_some())
             + usize::from(dictionary_action.is_some())
+            + usize::from(skill_action.is_some())
             + usize::from(clip_action.is_some());
         let width = selection_offer_width(count)
             .min(f32::from(window.viewport_size().width) - 16.)
@@ -1344,6 +1363,17 @@ impl AppView {
                     )
                     .into_any_element(),
                 )
+                .when_some(skill_action, |bar, action| {
+                    bar.child(
+                        button(
+                            "selection-save-skill",
+                            ui.text("存为 Skill", "Guardar Skill"),
+                            action,
+                            false,
+                        )
+                        .into_any_element(),
+                    )
+                })
                 .when_some(annotate_action, |bar, action| {
                     bar.child(
                         button(

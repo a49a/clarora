@@ -415,13 +415,13 @@ pub(super) fn content(
             metric_card(
                 cx,
                 format!("{} · {}", range_label, ui.text("复习卡片", "Repasos")),
-                format!("{review:.0}"),
+                format!("{:.0}", review + 0.0),
                 ui.text("张卡片", "tarjetas").to_string(),
             ),
             metric_card(
                 cx,
                 format!("{} · {}", range_label, ui.text("完成番茄钟", "Pomodoros")),
-                format!("{pomodoro:.0}"),
+                format!("{:.0}", pomodoro + 0.0),
                 ui.text("轮", "sesiones").to_string(),
             ),
         ]),
@@ -451,16 +451,6 @@ pub(super) fn content(
     };
     let selected_date =
         chrono::NaiveDate::parse_from_str(&selected_day, "%Y-%m-%d").unwrap_or(today);
-    content = content.child(focus_calendar_panel(
-        app,
-        today,
-        &selected_day,
-        ui,
-        compact,
-        window,
-        cx,
-    ));
-
     let last14 = (0..14)
         .rev()
         .map(|offset| {
@@ -487,46 +477,75 @@ pub(super) fn content(
             )
         })
         .collect::<Vec<_>>();
-    let shared_max = focus_days
+    let review_days = last14
         .iter()
-        .chain(media_days.iter())
-        .map(|(_, value)| *value)
-        .fold(10_f64, f64::max);
-    content = content.child(
-        panel(cx)
-            .child(
-                div()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(ui.text("近 14 天学习趋势", "Tendencia · últimos 14 días")),
+        .map(|(day, _)| {
+            (
+                day.clone(),
+                daily.get(day).map_or(0., |stat| stat.review_count),
             )
+        })
+        .collect::<Vec<_>>();
+    let metrics = [
+        ("focus", ui.text("专注", "Enfoque"), focus_days),
+        ("media", ui.text("媒体播放", "Reproducción"), media_days),
+        ("review", ui.text("复习卡片", "Repasos"), review_days),
+    ];
+    let (key, label, days) = &metrics[usize::from(app.stats.trend)];
+    let max = days.iter().map(|(_, v)| *v).fold(1., f64::max);
+    content = content.child(
+        div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .border_t_1()
+            .border_b_1()
+            .border_color(cx.theme().border)
+            .py_3()
             .child(
                 div()
-                    .text_xs()
-                    .text_color(cx.theme().muted_foreground)
-                    .child(ui.text(
-                        "两行共享分钟刻度，点击任意日期查看当日记录",
-                        "Ambas filas comparten la escala en minutos; haz clic en una fecha para seleccionarla",
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
+                    .child(
+                        div()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(ui.text("近 14 天趋势", "Tendencia de 14 días")),
+                    )
+                    .child(div().flex().items_center().flex_wrap().gap_1().children(
+                        metrics.iter().enumerate().map(|(i, (_, label, _))| {
+                            app.button(
+                                format!("stats-trend-option-{i}"),
+                                *label,
+                                Action::StatsTrend(i as u8),
+                                cx,
+                            )
+                            .ghost()
+                            .selected(app.stats.trend == i as u8)
+                        }),
                     )),
             )
             .child(shared_trend_chart(
                 ui,
                 cx,
-                "focus",
-                ui.text("已结束专注", "Enfoque"),
-                &focus_days,
-                shared_max,
-                &selected_day,
-            ))
-            .child(shared_trend_chart(
-                ui,
-                cx,
-                "media",
-                ui.text("媒体播放", "Media"),
-                &media_days,
-                shared_max,
+                key,
+                label,
+                days,
+                max,
                 &selected_day,
             )),
     );
+    content = content.child(focus_calendar_panel(
+        app,
+        today,
+        &selected_day,
+        ui,
+        compact,
+        window,
+        cx,
+    ));
 
     let heatmap_open = app.stats.sections[0];
     let heatmap_body = heatmap_open.then(|| {
@@ -823,7 +842,12 @@ fn shared_trend_chart(
         };
         let date = day.get(5..).unwrap_or(day).to_string();
         let day_value = *minutes;
-        let tip = format!("{} · {} · {}", day, title, format_minutes(ui, day_value));
+        let value = if key == "review" {
+            format!("{day_value:.0} {}", t(ui, "张", "tarjetas"))
+        } else {
+            format_minutes(ui, day_value)
+        };
+        let tip = format!("{day} · {title} · {value}");
         let day_action = day.clone();
         let day_id = format!("stats-trend-{key}-{day}");
         bars = bars.child(
@@ -839,9 +863,9 @@ fn shared_trend_chart(
                 .px(px(2.))
                 .rounded_md()
                 .when(selected, |v| {
-                    v.bg(theme.accent.opacity(0.12))
+                    v.bg(theme.primary.opacity(0.12))
                         .border_1()
-                        .border_color(theme.accent)
+                        .border_color(theme.primary)
                 })
                 .hover(|v| v.bg(theme.muted.opacity(0.3)))
                 .cursor_pointer()
@@ -854,7 +878,7 @@ fn shared_trend_chart(
                     div()
                         .text_xs()
                         .text_color(if selected {
-                            theme.accent
+                            theme.primary
                         } else {
                             theme.muted_foreground
                         })
@@ -870,7 +894,7 @@ fn shared_trend_chart(
                         .h(px(height))
                         .rounded_t_sm()
                         .bg(if selected {
-                            theme.accent
+                            theme.primary
                         } else {
                             theme.primary.opacity(0.8)
                         }),
@@ -879,7 +903,7 @@ fn shared_trend_chart(
                     div()
                         .text_xs()
                         .text_color(if selected {
-                            theme.accent
+                            theme.primary
                         } else {
                             theme.muted_foreground
                         })
@@ -897,7 +921,13 @@ fn shared_trend_chart(
                 .font_weight(FontWeight::SEMIBOLD)
                 .child(title),
         )
-        .child(bars)
+        .child(
+            div()
+                .id("stats-trend-scroll")
+                .min_w_0()
+                .overflow_x_scroll()
+                .child(bars.min_w(px(360.))),
+        )
 }
 
 /// One date × two-hour time-slot cell is a horizontal golden rectangle:
@@ -913,12 +943,12 @@ const CALENDAR_HEADER_HEIGHT: f32 = 44.;
 const CALENDAR_BOTTOM_LABEL: f32 = 18.;
 const CALENDAR_BODY_HEIGHT: f32 = 24. * CALENDAR_HOUR_HEIGHT;
 
-#[cfg(debug_assertions)]
+#[cfg(feature = "probes")]
 fn calendar_probe_child(key: impl Into<String>) -> Option<AnyElement> {
     crate::probes::ui_smoke_probe::calendar_probe_marker(&key.into())
 }
 
-#[cfg(not(debug_assertions))]
+#[cfg(not(feature = "probes"))]
 fn calendar_probe_child(_key: impl Into<String>) -> Option<AnyElement> {
     None
 }
@@ -1192,17 +1222,17 @@ fn calendar_reveal_offset(viewport_width: f32, days: u8, column: usize, current:
     desired.clamp(0., max_offset)
 }
 
-#[cfg(debug_assertions)]
+#[cfg(feature = "probes")]
 pub(super) fn calendar_probe_day_width() -> f32 {
     CALENDAR_DAY_WIDTH
 }
 
-#[cfg(debug_assertions)]
+#[cfg(feature = "probes")]
 pub(super) fn calendar_probe_block_width() -> f32 {
     CALENDAR_DAY_WIDTH - 2. * CALENDAR_BLOCK_INSET
 }
 
-#[cfg(debug_assertions)]
+#[cfg(feature = "probes")]
 pub(super) fn calendar_probe_self_check() -> anyhow::Result<()> {
     anyhow::ensure!(
         calendar_duration(UiLang::Zh, 0) == "0 秒" && calendar_duration(UiLang::Es, 0) == "0 s",

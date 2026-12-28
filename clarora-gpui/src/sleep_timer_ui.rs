@@ -40,7 +40,11 @@ impl AppView {
         } else if timer.active() {
             ui.text("☾ 播完停止", "☾ Al terminar").to_string()
         } else {
-            ui.text("☾ 睡眠定时", "☾ Temporizador").to_string()
+            if self.page == "video" {
+                "☾".to_string()
+            } else {
+                ui.text("☾ 睡眠定时", "☾ Temporizador").to_string()
+            }
         };
         let mut options = Vec::new();
         let mut item = |label: String, command, checked, disabled| {

@@ -323,7 +323,7 @@ impl AppView {
                     cx.notify();
                     return false;
                 }
-                #[cfg(debug_assertions)]
+                #[cfg(feature = "probes")]
                 self.diagnostic_closing(window, cx);
                 window.remove_window();
                 true

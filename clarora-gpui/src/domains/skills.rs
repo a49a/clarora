@@ -6,6 +6,7 @@ use super::*;
 #[derive(Clone)]
 pub(crate) enum Command {
     New,
+    NewPrefilled(crate::writing_ui::SkillPrefill),
     Select(String),
     Edit,
     CancelEdit,
@@ -43,6 +44,7 @@ pub(crate) enum Command {
     OccurrenceAudition(usize),
     OccurrenceLocate(usize),
     ToggleExemplar,
+    AddExemplar(String),
     RemoveExemplar(String),
     ToggleKnowledgeRules,
     OptimizeSelected,
@@ -70,6 +72,10 @@ impl Command {
     ) -> Result<()> {
         match self {
             Command::New => app.learning_skill_new(window, cx),
+            Command::NewPrefilled(prefill) => {
+                navigate(app, "skills".into(), true, window, cx)?;
+                app.learning_skill_new_prefilled(prefill, window, cx);
+            }
             Command::Select(id) => app.learning_skill_select(&id, window, cx),
             Command::Edit => app.learning_skill_edit(window, cx),
             Command::CancelEdit => app.learning_skill_cancel_edit(cx),
@@ -122,6 +128,7 @@ impl Command {
                 app.learning_skill_locate_occurrence(index, window, cx)?
             }
             Command::ToggleExemplar => app.learning_skill_toggle_exemplar(cx)?,
+            Command::AddExemplar(id) => app.learning_skill_add_exemplar(&id, cx)?,
             Command::RemoveExemplar(id) => app.learning_skill_remove_exemplar(&id, cx)?,
             Command::ToggleKnowledgeRules => app.learning_skill_toggle_knowledge_rules(window, cx),
             Command::OptimizeSelected => app.learning_skill_optimize_selected(cx)?,

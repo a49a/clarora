@@ -1,12 +1,12 @@
 //! Page router dispatching the active section to its page view module.
 use super::*;
 
-#[cfg(debug_assertions)]
+#[cfg(feature = "probes")]
 fn plan_stats_probe_child(key: impl Into<String>) -> Option<AnyElement> {
     crate::probes::ui_smoke_probe::calendar_probe_marker(&key.into())
 }
 
-#[cfg(not(debug_assertions))]
+#[cfg(not(feature = "probes"))]
 fn plan_stats_probe_child(_key: impl Into<String>) -> Option<AnyElement> {
     None
 }
@@ -133,12 +133,10 @@ impl AppView {
     }
 
     pub(super) fn content(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        let mut content = div()
-            .flex()
-            .flex_col()
-            .gap_5()
-            .w_full()
-            .when(self.page == "listening", |v| v.h_full().min_h_0());
+        let mut content = div().flex().flex_col().gap_5().w_full().when(
+            matches!(self.page.as_str(), "listening" | "sentences" | "library"),
+            |v| v.h_full().min_h_0(),
+        );
         if matches!(self.page.as_str(), "plan" | "stats") {
             content = content.child(self.plan_stats_header(cx));
         }
@@ -168,7 +166,7 @@ impl AppView {
             )));
         }
         match self.page.as_str() {
-            "sentences" => return self.sentence_search_view(window, cx),
+            "sentences" => return self.sentence_search_view(cx),
             "plan" => {
                 content = content.child(self.study_plan_view(window, cx));
             }
@@ -273,7 +271,6 @@ impl AppView {
                     cx,
                 ))
             }
-            "skills" => content = content.child(self.knowledge_page(window, cx)),
             "meditation" => {
                 content = content
                     .child(

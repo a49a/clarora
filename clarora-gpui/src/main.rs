@@ -10,6 +10,7 @@ mod audio_annotation_ui;
 mod audio_controller;
 mod audio_current_ui;
 mod audio_directory_ui;
+mod audio_discover_ui;
 mod audio_group_ui;
 mod audio_player_ui;
 mod audio_remove_ui;
@@ -26,9 +27,9 @@ mod data_controller;
 mod design;
 mod diagnostics;
 mod dictionary_ui;
-#[cfg(debug_assertions)]
+#[cfg(feature = "probes")]
 mod probes;
-#[cfg(debug_assertions)]
+#[cfg(feature = "probes")]
 use probes::*;
 mod domains;
 mod feedback_ui;
@@ -64,6 +65,7 @@ mod task_status;
 mod task_ui;
 mod ui;
 mod video_controller;
+mod video_discover_ui;
 mod video_import_ui;
 mod video_job_ui;
 mod video_library_ui;
@@ -211,7 +213,7 @@ enum VideoCaptionSource {
     Hidden,
 }
 struct AppView {
-    #[cfg(debug_assertions)]
+    #[cfg(feature = "probes")]
     diagnostic: Option<diagnostics::Active>,
     lib: Library,
     ui_lang: UiLang,
@@ -345,6 +347,9 @@ fn read_timed_subtitle(path: &std::path::Path, ui: UiLang) -> Result<Vec<Cue>> {
     Ok(subtitles::parse(&body))
 }
 
+type MenuOption = (String, Action, bool, bool);
+type MenuGroup = (String, Vec<MenuOption>);
+
 impl AppView {
     fn set_ui_language(&mut self, ui: UiLang, window: &mut Window, cx: &mut Context<Self>) {
         self.ui_lang = ui;
@@ -422,7 +427,7 @@ impl AppView {
             .map(|value| value == "true")
             .unwrap_or(false);
         let mut this = Self {
-            #[cfg(debug_assertions)]
+            #[cfg(feature = "probes")]
             diagnostic: None,
             data: Default::default(),
             loads: Default::default(),
@@ -739,11 +744,21 @@ impl AppView {
             this.video.parts_series_key = Some(key.clone());
             this.restore_parts_anchor(Some(&key));
         }
-        this.video.captions_enabled =
-            this.lib.setting("video_captions_enabled").ok().as_deref() != Some("false");
+        let preference = this.lib.setting("video_captions_enabled").ok();
+        this.video.captions_explicit = matches!(preference.as_deref(), Some("true" | "false"));
+        this.video.captions_enabled = preference.as_deref() != Some("false");
         this.media
             .player
             .set_subtitles_visible(this.video.captions_enabled);
+        this.video.side_by_side =
+            this.lib.setting("video_study_layout").ok().as_deref() == Some("side");
+        this.video.stage_ratio = this
+            .lib
+            .setting("video_stage_ratio")
+            .ok()
+            .and_then(|value| value.parse::<f32>().ok())
+            .filter(|ratio| (0.34..=0.70).contains(ratio))
+            .unwrap_or(0.55);
         this.video.subtitle_size = this
             .lib
             .setting("video_subtitle_size")
@@ -758,6 +773,8 @@ impl AppView {
             .and_then(|value| value.parse::<u16>().ok())
             .filter(|ms| [200, 350, 500, 650].contains(ms))
             .unwrap_or(350);
+        this.audio.reading_layout =
+            this.lib.setting("audio_subtitle_layout").ok().as_deref() == Some("reading");
         this.audio.font_size = this
             .lib
             .setting("subtitle_font_size")
@@ -778,6 +795,13 @@ impl AppView {
             this.lib.setting("sleep_timer_fade").ok().as_deref() != Some("false");
         this.media.sleep.continuous =
             this.lib.setting("sleep_timer_continuous").ok().as_deref() != Some("false");
+        this.video.directory_open = match this.lib.setting("video_directory_open").ok().as_deref() {
+            Some("true") => true,
+            Some("false") => false,
+            _ => f32::from(window.viewport_size().width) >= 1120.,
+        };
+        this.video.directory_discover =
+            this.lib.setting("video_directory_source").ok().as_deref() == Some("discover");
         this.video.auto_next_part =
             this.lib.setting("video_auto_next").ok().as_deref() != Some("false");
         this.video.youtube_browser = this
@@ -908,6 +932,62 @@ impl AppView {
                 })
                 .detach();
         }
+        cx.subscribe_in(
+            &this.inputs[InputKey::AudioDiscoverSearch],
+            window,
+            |this, input, event, window, cx| {
+                if this.page == "listening"
+                    && this.audio.discover.open
+                    && matches!(
+                        event,
+                        InputEvent::PressEnter {
+                            secondary: false,
+                            ..
+                        }
+                    )
+                    && !input.update(cx, |input, cx| {
+                        input.marked_text_range(window, cx).is_some()
+                    })
+                {
+                    this.handle(Action::DiscoverSearch, window, cx);
+                }
+            },
+        )
+        .detach();
+        cx.subscribe(
+            &this.inputs[InputKey::VideoDirectorySearch],
+            |_, _, event, cx| {
+                if matches!(event, InputEvent::Change) {
+                    cx.notify();
+                }
+            },
+        )
+        .detach();
+        cx.subscribe_in(
+            &this.inputs[InputKey::VideoDiscoverSearch],
+            window,
+            |this, input, event, window, cx| {
+                if this.page == "video"
+                    && (this.video.tab == 4
+                        || this.video.tab == 0
+                            && this.video.directory_discover
+                            && this.video.directory_open)
+                    && matches!(
+                        event,
+                        InputEvent::PressEnter {
+                            secondary: false,
+                            ..
+                        }
+                    )
+                    && !input.update(cx, |input, cx| {
+                        input.marked_text_range(window, cx).is_some()
+                    })
+                {
+                    this.handle(Action::VideoDiscoverSearch, window, cx);
+                }
+            },
+        )
+        .detach();
         if this.page == "speaking"
             && let Err(error) = this.reload_speaking_questions(window, cx)
         {
@@ -1124,7 +1204,7 @@ impl AppView {
                 } else {
                     this.video.path = Some(path.clone());
                     this.load_video_subtitles(&path);
-                    this.video.tab = 3;
+                    this.video.tab = 0;
                 }
             } else {
                 this.video.series = None;
@@ -1982,19 +2062,28 @@ impl AppView {
         &self,
         key: impl Into<SharedString>,
         label: String,
-        options: Vec<(String, Action, bool, bool)>,
+        options: Vec<MenuOption>,
         cx: &Context<Self>,
     ) -> impl IntoElement {
-        self.menu_control(key, label, options, false, None, cx)
+        self.menu_control(key, label, vec![(String::new(), options)], false, None, cx)
+    }
+    fn player_grouped_menu(
+        &self,
+        key: impl Into<SharedString>,
+        label: String,
+        groups: Vec<MenuGroup>,
+        cx: &Context<Self>,
+    ) -> impl IntoElement {
+        self.menu_control(key, label, groups, false, None, cx)
     }
     fn surface_menu(
         &self,
         key: impl Into<SharedString>,
         label: String,
-        options: Vec<(String, Action, bool, bool)>,
+        options: Vec<MenuOption>,
         cx: &Context<Self>,
     ) -> impl IntoElement {
-        self.menu_control(key, label, options, true, None, cx)
+        self.menu_control(key, label, vec![(String::new(), options)], true, None, cx)
     }
     /// A surface menu with an explicit button style, used where the menu sits
     /// on a colored surface that the theme does not describe (video fullscreen).
@@ -2002,17 +2091,24 @@ impl AppView {
         &self,
         key: impl Into<SharedString>,
         label: String,
-        options: Vec<(String, Action, bool, bool)>,
+        options: Vec<MenuOption>,
         style: ButtonCustomVariant,
         cx: &Context<Self>,
     ) -> impl IntoElement {
-        self.menu_control(key, label, options, true, Some(style), cx)
+        self.menu_control(
+            key,
+            label,
+            vec![(String::new(), options)],
+            true,
+            Some(style),
+            cx,
+        )
     }
     fn menu_control(
         &self,
         key: impl Into<SharedString>,
         label: String,
-        options: Vec<(String, Action, bool, bool)>,
+        groups: Vec<MenuGroup>,
         surface: bool,
         style: Option<ButtonCustomVariant>,
         cx: &Context<Self>,
@@ -2060,27 +2156,35 @@ impl AppView {
         };
         button.dropdown_menu_with_anchor(Anchor::BottomRight, move |mut menu, _, _| {
             menu = menu.action_context(focus.clone());
-            for (label, action, checked, disabled) in options.clone() {
-                let view = view.clone();
-                menu = menu.item(
-                    PopupMenuItem::new(label)
-                        .checked(checked)
-                        .disabled(disabled)
-                        .on_click(move |_, window, cx| {
-                            let view = view.clone();
-                            let action = action.clone();
-                            let handle = window.window_handle();
-                            // Dismiss restores the menu's action context.
-                            // Run afterward so actions opening an input or
-                            // dialog retain their newly assigned focus.
-                            cx.defer(move |cx| {
-                                let _ = handle.update(cx, move |_, window, cx| {
-                                    let _ =
-                                        view.update(cx, |this, cx| this.handle(action, window, cx));
+            for (group_index, (heading, options)) in groups.clone().into_iter().enumerate() {
+                if group_index > 0 {
+                    menu = menu.separator();
+                }
+                if !heading.is_empty() {
+                    menu = menu.item(PopupMenuItem::label(heading));
+                }
+                for (label, action, checked, disabled) in options {
+                    let view = view.clone();
+                    menu = menu.item(
+                        PopupMenuItem::new(label)
+                            .checked(checked)
+                            .disabled(disabled)
+                            .on_click(move |_, window, cx| {
+                                let view = view.clone();
+                                let action = action.clone();
+                                let handle = window.window_handle();
+                                // Dismiss restores the menu's action context.
+                                // Run afterward so actions opening an input or
+                                // dialog retain their newly assigned focus.
+                                cx.defer(move |cx| {
+                                    let _ = handle.update(cx, move |_, window, cx| {
+                                        let _ = view
+                                            .update(cx, |this, cx| this.handle(action, window, cx));
+                                    });
                                 });
-                            });
-                        }),
-                );
+                            }),
+                    );
+                }
             }
             menu
         })
@@ -2093,34 +2197,58 @@ impl AppView {
         options: Vec<(String, Action, bool, bool)>,
         cx: &Context<Self>,
     ) -> impl IntoElement {
+        self.selection_menu(
+            Button::new(ElementId::Name(key.into()))
+                .label(label)
+                .small(),
+            options,
+            None,
+            cx,
+        )
+    }
+    fn selection_menu(
+        &self,
+        button: Button,
+        options: Vec<MenuOption>,
+        selector_width: Option<f32>,
+        cx: &Context<Self>,
+    ) -> impl IntoElement {
         let view = cx.entity().downgrade();
         let focus = self.focus.clone();
-        Button::new(ElementId::Name(key.into()))
-            .label(label)
-            .small()
-            .dropdown_menu_with_anchor(Anchor::BottomRight, move |mut menu, _, _| {
-                menu = menu.action_context(focus.clone());
-                for (label, action, checked, disabled) in options.clone() {
-                    let view = view.clone();
-                    menu = menu.item(
-                        PopupMenuItem::new(label)
-                            .checked(checked)
-                            .disabled(disabled)
-                            .on_click(move |_, window, cx| {
-                                let view = view.clone();
-                                let action = action.clone();
-                                let handle = window.window_handle();
-                                cx.defer(move |cx| {
-                                    let _ = handle.update(cx, move |_, window, cx| {
-                                        let _ = view
-                                            .update(cx, |this, cx| this.handle(action, window, cx));
-                                    });
+        let anchor = if selector_width.is_some() {
+            Anchor::TopLeft
+        } else {
+            Anchor::BottomRight
+        };
+        button.dropdown_menu_with_anchor(anchor, move |mut menu, window, _| {
+            if let Some(width) = selector_width {
+                menu = menu
+                    .min_w(px(width))
+                    .max_w((window.viewport_size().width - px(24.)).min(px(540.)))
+                    .scrollable(true);
+            }
+            menu = menu.action_context(focus.clone());
+            for (label, action, checked, disabled) in options.clone() {
+                let view = view.clone();
+                menu = menu.item(
+                    PopupMenuItem::new(label)
+                        .checked(checked)
+                        .disabled(disabled)
+                        .on_click(move |_, window, cx| {
+                            let view = view.clone();
+                            let action = action.clone();
+                            let handle = window.window_handle();
+                            cx.defer(move |cx| {
+                                let _ = handle.update(cx, move |_, window, cx| {
+                                    let _ =
+                                        view.update(cx, |this, cx| this.handle(action, window, cx));
                                 });
-                            }),
-                    );
-                }
-                menu
-            })
+                            });
+                        }),
+                );
+            }
+            menu
+        })
     }
     fn group_menu(
         &self,
@@ -2130,9 +2258,7 @@ impl AppView {
         tooltip: &'static str,
         cx: &Context<Self>,
     ) -> impl IntoElement {
-        let view = cx.entity().downgrade();
-        let focus = self.focus.clone();
-        Button::new(ElementId::Name(key.into()))
+        let button = Button::new(ElementId::Name(key.into()))
             .label(label)
             .h(px(36.))
             .px_3()
@@ -2148,30 +2274,8 @@ impl AppView {
                     .foreground(cx.theme().primary)
                     .hover(cx.theme().primary.opacity(0.14))
                     .active(cx.theme().primary.opacity(0.22)),
-            )
-            .dropdown_menu_with_anchor(Anchor::BottomRight, move |mut menu, _, _| {
-                menu = menu.action_context(focus.clone());
-                for (label, action, checked, disabled) in options.clone() {
-                    let view = view.clone();
-                    menu = menu.item(
-                        PopupMenuItem::new(label)
-                            .checked(checked)
-                            .disabled(disabled)
-                            .on_click(move |_, window, cx| {
-                                let view = view.clone();
-                                let action = action.clone();
-                                let handle = window.window_handle();
-                                cx.defer(move |cx| {
-                                    let _ = handle.update(cx, move |_, window, cx| {
-                                        let _ = view
-                                            .update(cx, |this, cx| this.handle(action, window, cx));
-                                    });
-                                });
-                            }),
-                    );
-                }
-                menu
-            })
+            );
+        self.selection_menu(button, options, None, cx)
     }
 
     fn player_volume(&self, cx: &Context<Self>) -> impl IntoElement {
@@ -2328,7 +2432,7 @@ fn main() -> Result<()> {
             .join("Clarora-GPUI"),
     };
     #[cfg(not(windows))]
-    let _instance = if cfg!(debug_assertions) && startup.diagnostic.is_some() {
+    let _instance = if cfg!(feature = "probes") && startup.diagnostic.is_some() {
         None
     } else {
         match acquire_single_instance(&root) {
@@ -2340,13 +2444,13 @@ fn main() -> Result<()> {
             }
         }
     };
-    #[cfg(debug_assertions)]
+    #[cfg(feature = "probes")]
     let library = if let Some(launch) = &startup.diagnostic {
         launch.prepare()?
     } else {
         Library::open(root)?
     };
-    #[cfg(not(debug_assertions))]
+    #[cfg(not(feature = "probes"))]
     let library = Library::open(root)?;
     if let Err(error) = clarora_gpui::local_cache::cleanup_orphan_transcription_temp(&library) {
         eprintln!("启动清理残留转写临时文件失败：{error:#}");
@@ -2504,7 +2608,7 @@ fn main() -> Result<()> {
                 }
             })
             .detach();
-            #[cfg(debug_assertions)]
+            #[cfg(feature = "probes")]
             let diagnostic = startup.diagnostic;
             let main_task = cx.open_window(
                 WindowOptions {
@@ -2522,7 +2626,7 @@ fn main() -> Result<()> {
                     let view = cx.new(|cx| {
                         #[allow(unused_mut)]
                         let mut view = AppView::new(library, window, cx);
-                        #[cfg(debug_assertions)]
+                        #[cfg(feature = "probes")]
                         if let Some(launch) = &diagnostic {
                             view.diagnostic = Some(launch.start());
                         }

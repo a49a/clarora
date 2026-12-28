@@ -170,12 +170,16 @@ pub fn annotation_accent(cx: &App) -> Hsla {
 }
 /// Purple marker for Learning Skill hints and matched phrase underlines.
 pub fn skill_accent(cx: &App) -> Hsla {
-    rgb(if cx.theme().is_dark() {
-        0xa8b4ff
+    if cx.theme().is_dark() {
+        skill_on_dark()
     } else {
-        0x4847a6
-    })
-    .into()
+        rgb(0x791bc2).into()
+    }
+}
+
+/// Video captions have a dark backdrop even when the app is in light mode.
+pub fn skill_on_dark() -> Hsla {
+    rgb(0xd395ff).into()
 }
 /// Soft warm gold for per-item review stars. Deliberately distinct from the
 /// green primary accent (filters and queue toggles) so a starred item reads as
@@ -230,6 +234,12 @@ fn paths(name: &str) -> Option<&'static str> {
         }
         "fullscreen" => "<path d='M9 3H3v6m12-6h6v6M3 15v6h6m12-6v6h-6'/>",
         "fullscreen-exit" => "<path d='M3 9h6V3m6 0v6h6M9 21v-6H3m18 0h-6v6'/>",
+        "video-panel-open" => {
+            "<rect x='3' y='4' width='18' height='16' rx='3'/><path d='M15 4v16M10 9l-3 3 3 3'/>"
+        }
+        "video-panel-close" => {
+            "<rect x='3' y='4' width='18' height='16' rx='3'/><path d='M15 4v16M8 9l3 3-3 3'/>"
+        }
         "sidebar-open" => "<path d='M3 4v16M7 6l6 6-6 6m7-12 6 6-6 6' stroke-width='2.5'/>",
         "sidebar-close" => "<path d='M21 4v16M17 6l-6 6 6 6M10 6l-6 6 6 6' stroke-width='2.5'/>",
         "play" => "<path d='m9 5 11 7-11 7Z' fill='black' stroke='none'/>",
@@ -251,6 +261,14 @@ fn paths(name: &str) -> Option<&'static str> {
         }
         "bookmark" => "<path d='M6 21V5a2 2 0 0 1 2-2h8a2 2 0 0 1 2 2v16l-6-4Z'/>",
         "send" => "<path d='M12 20V4m-6 6 6-6 6 6'/>",
+        "audio-group" => {
+            "<path d='M3 6a2 2 0 0 1 2-2h5l2.5 3H19a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z'/><path d='M3 10h18'/>"
+        }
+        "audio-track" => {
+            "<path d='M3 10v4m4.5-8v12M12 3v18m4.5-14v10M21 10v4' stroke-width='2.2'/>"
+        }
+        "chevron-left" => "<path d='m15 6-6 6 6 6' stroke-width='2.2'/>",
+        "chevron-right" => "<path d='m9 6 6 6-6 6' stroke-width='2.2'/>",
         "chevron-up" => "<path d='m6 15 6-6 6 6'/>",
         "chevron-down" => "<path d='m6 9 6 6 6-6'/>",
         "sun" => {

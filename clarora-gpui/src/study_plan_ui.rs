@@ -9,6 +9,7 @@ use clarora_gpui::study_plan::{
 #[derive(Clone, Debug)]
 pub(crate) enum Command {
     SelectPlan(String),
+    #[cfg(feature = "probes")]
     SelectStation(usize),
     SelectDay(usize, usize),
     ToggleItem(String),
@@ -1405,11 +1406,13 @@ impl AppView {
                 div().text_xs().text_color(muted).child(progress)
             });
 
+        let expanded = self.study_plan.map_open || editing || !selected_is_active || plan_complete;
         let mut tasks = div().flex().flex_col().gap_3();
         for (ii, item) in station.items.iter().enumerate() {
             let item_id = item.id.clone();
             let mins = display_minutes(item);
-            let focused = !item.done && can_change;
+            let focused =
+                !item.done && can_change && station.items.iter().position(|i| !i.done) == Some(ii);
             let mut row = div()
                 .flex()
                 .flex_col()
@@ -1500,8 +1503,18 @@ impl AppView {
                 if let Some((id, label, mref)) = jump {
                     if can_change {
                         actions = actions.child(
-                            self.button(id, label, Action::StudyPlan(Command::OpenRef(mref)), cx)
-                                .primary(),
+                            self.button(
+                                id,
+                                if focused {
+                                    ui.text("继续学习", "Continuar").to_string()
+                                } else {
+                                    label
+                                },
+                                Action::StudyPlan(Command::OpenRef(mref)),
+                                cx,
+                            )
+                            .when(focused, |b| b.primary().h(px(36.)).px_4())
+                            .when(!focused, |b| b.outline()),
                         );
                         actions = actions.child(
                             self.button(
@@ -1552,7 +1565,19 @@ impl AppView {
                     );
                 }
             }
-            row = row.child(actions);
+            row = row
+                .when(!expanded, |v| {
+                    v.flex_row()
+                        .items_center()
+                        .justify_between()
+                        .flex_wrap()
+                        .border_0()
+                        .border_b_1()
+                        .rounded_none()
+                        .bg(cx.theme().background)
+                        .py_5()
+                })
+                .child(actions);
             tasks = tasks.child(row);
         }
 
@@ -1569,8 +1594,8 @@ impl AppView {
                 cx.theme().border
             })
             .bg(cx.theme().background)
-            .child(detail_header)
-            .child(week_block)
+            .when(!expanded, |v| v.border_0().p_0())
+            .when(expanded, |v| v.child(detail_header).child(week_block))
             .when_some(notice, |view, notice| view.child(notice))
             .child(meta)
             .child(tasks);
@@ -1579,7 +1604,7 @@ impl AppView {
             "每日预算已拆成 10–45 分钟的任务块，并轮换使用本机真实材料。"
                 | "Presupuesto diario dividido en bloques de 10–45 min y materiales reales rotados de tu biblioteca."
         );
-        if !station.reason.is_empty() && !generic_timed_reason {
+        if expanded && !station.reason.is_empty() && !generic_timed_reason {
             detail = detail.child(
                 div()
                     .px_3()
@@ -1619,7 +1644,9 @@ impl AppView {
             .max(0.);
         let detail_width = (available * 0.36).clamp(350., 390.);
         let two_column = available >= 880.;
-        let body = if two_column {
+        let body = if !expanded {
+            div().child(detail)
+        } else if two_column {
             div()
                 .flex()
                 .items_start()
@@ -1644,7 +1671,49 @@ impl AppView {
             .border_1()
             .border_color(cx.theme().border)
             .bg(cx.theme().background)
+            .when(!expanded, |v| v.border_0().p_0())
             .child(top_bar)
+            .when(!plan_complete && !editing, |v| {
+                v.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap_2()
+                        .flex_wrap()
+                        .child(div().text_size(px(24.)).font_semibold().child(
+                            if selected_is_active {
+                                ui.text("今日学习", "Hoy")
+                            } else {
+                                ui.text("查看任务", "Tareas")
+                            },
+                        ))
+                        .child(if selected_is_active {
+                            Button::new("toggle-plan-map")
+                                .label(if expanded {
+                                    ui.text("收起路线图", "Ocultar ruta")
+                                } else {
+                                    ui.text("查看路线图", "Ver ruta")
+                                })
+                                .ghost()
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.study_plan.map_open = !this.study_plan.map_open;
+                                    cx.notify();
+                                }))
+                        } else {
+                            self.button(
+                                "resume-study-plan",
+                                ui.text("回到当前进度", "Volver al progreso"),
+                                Action::StudyPlan(Command::SelectDay(
+                                    active_chapter_idx,
+                                    active_station_idx,
+                                )),
+                                cx,
+                            )
+                            .primary()
+                        }),
+                )
+            })
             .child(body)
             .into_any_element()
     }

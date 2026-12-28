@@ -205,8 +205,163 @@ impl ReviewSessionState {
     }
 }
 
+pub(super) struct ShortMergeScan {
+    pub(super) id: u64,
+    pub(super) group: String,
+    pub(super) open_drawer: bool,
+    pub(super) cancel: Cancel,
+    pub(super) rx: mpsc::Receiver<
+        std::result::Result<Vec<clarora_gpui::audio_tools::ShortAudioCandidate>, String>,
+    >,
+}
+
+impl Drop for ShortMergeScan {
+    fn drop(&mut self) {
+        self.cancel.store(true, Ordering::SeqCst);
+    }
+}
+
+pub(super) enum DiscoverOutcome {
+    Search(std::result::Result<Vec<clarora_gpui::audio_discover::PodcastShow>, String>),
+    Feed(std::result::Result<clarora_gpui::audio_discover::FeedResult, String>),
+}
+
+pub(super) struct DiscoverWorker {
+    pub(super) id: u64,
+    pub(super) cancel: Cancel,
+    pub(super) rx: mpsc::Receiver<DiscoverOutcome>,
+}
+
+impl Drop for DiscoverWorker {
+    fn drop(&mut self) {
+        self.cancel.store(true, Ordering::SeqCst);
+    }
+}
+
+#[derive(Clone, Debug)]
+pub(super) struct AudioPreviewActive {
+    pub(super) show_title: String,
+    pub(super) episode: clarora_gpui::audio_discover::PodcastEpisode,
+}
+
+pub(super) struct PreviewSubtitles {
+    seq: u64,
+    cancel: Cancel,
+    rx: mpsc::Receiver<Vec<Cue>>,
+}
+impl PreviewSubtitles {
+    pub(super) fn start(
+        seq: u64,
+        fetch: impl FnOnce(&Cancel) -> Vec<Cue> + Send + 'static,
+    ) -> Self {
+        let cancel = process::cancel_token();
+        let token = cancel.clone();
+        let (tx, rx) = mpsc::channel();
+        std::thread::spawn(move || {
+            let cues = fetch(&token);
+            if !token.load(Ordering::SeqCst) {
+                let _ = tx.send(cues);
+            }
+        });
+        Self { seq, cancel, rx }
+    }
+    pub(super) fn poll(slot: &mut Option<Self>, seq: u64) -> Option<Vec<Cue>> {
+        let task = slot.as_ref()?;
+        if task.seq != seq {
+            *slot = None;
+            return None;
+        }
+        let cues = match task.rx.try_recv() {
+            Ok(cues) => cues,
+            Err(mpsc::TryRecvError::Empty) => return None,
+            Err(mpsc::TryRecvError::Disconnected) => Vec::new(),
+        };
+        *slot = None;
+        Some(cues)
+    }
+}
+impl Drop for PreviewSubtitles {
+    fn drop(&mut self) {
+        self.cancel.store(true, Ordering::SeqCst);
+    }
+}
+
+pub(super) struct DiscoverPreviewWorker {
+    pub(super) id: u64,
+    pub(super) show_title: String,
+    pub(super) episode: clarora_gpui::audio_discover::PodcastEpisode,
+    pub(super) cancel: Cancel,
+    pub(super) rx: mpsc::Receiver<
+        std::result::Result<clarora_gpui::audio_discover::AudioPreviewStream, String>,
+    >,
+}
+
+impl Drop for DiscoverPreviewWorker {
+    fn drop(&mut self) {
+        self.cancel.store(true, Ordering::SeqCst);
+    }
+}
+
+pub(super) struct AudioDiscoverState {
+    pub(super) open: bool,
+    pub(super) category: clarora_gpui::audio_discover::Category,
+    pub(super) search_results: Option<Vec<clarora_gpui::audio_discover::PodcastShow>>,
+    pub(super) active_feed: Option<clarora_gpui::audio_discover::FeedResult>,
+    pub(super) import_to_current_group: bool,
+    pub(super) preview_active: Option<AudioPreviewActive>,
+    pub(super) preview_cues: Vec<Cue>,
+    pub(super) preview_scroll: ListState,
+    pub(super) preview_center: subtitle_follow_ui::Follow,
+    pub(super) preview_active_cue: Option<usize>,
+    pub(super) preview_follow: bool,
+    pub(super) preview_loading_url: Option<String>,
+    pub(super) preview_subtitles: Option<PreviewSubtitles>,
+    pub(super) preview_seq: u64,
+    pub(super) preview_worker: Option<DiscoverPreviewWorker>,
+    pub(super) imported_urls: std::collections::BTreeSet<String>,
+    pub(super) last_imported_audio: Option<(String, String)>,
+    pub(super) loading_label: Option<String>,
+    pub(super) error: Option<String>,
+    pub(super) seq: u64,
+    pub(super) worker: Option<DiscoverWorker>,
+    pub(super) feed_cache:
+        std::collections::HashMap<String, clarora_gpui::audio_discover::FeedResult>,
+}
+
+impl Default for AudioDiscoverState {
+    fn default() -> Self {
+        Self {
+            open: false,
+            category: clarora_gpui::audio_discover::Category::All,
+            search_results: None,
+            active_feed: None,
+            import_to_current_group: false,
+            preview_active: None,
+            preview_cues: Vec::new(),
+            preview_scroll: ListState::new(0, ListAlignment::Top, px(200.)),
+            preview_center: Default::default(),
+            preview_active_cue: None,
+            preview_follow: true,
+            preview_loading_url: None,
+            preview_seq: 0,
+            preview_subtitles: None,
+            preview_worker: None,
+            imported_urls: Default::default(),
+            last_imported_audio: None,
+            loading_label: None,
+            error: None,
+            seq: 0,
+            worker: None,
+            feed_cache: Default::default(),
+        }
+    }
+}
+
 pub(super) struct AudioState {
     pub(super) library: audio_library::State,
+    pub(super) discover: AudioDiscoverState,
+    pub(super) short_merge_scan: Option<ShortMergeScan>,
+    pub(super) short_merge_scan_seq: u64,
     pub(super) rename_subscription: Option<Subscription>,
     pub(super) library_scroll: ScrollHandle,
     pub(super) practices: Vec<Row>,
@@ -230,6 +385,8 @@ pub(super) struct AudioState {
     pub(super) follow: bool,
     pub(super) blind: blind_listening::State,
     pub(super) blind_chinese: bool,
+    pub(super) copied_at: Option<(String, std::time::Instant)>,
+    pub(super) original_subtitles_only: bool,
     pub(super) blind_pending: Option<(Instant, String, blind_listening::Revealed)>,
     pub(super) blind_settle_until: Option<Instant>,
     pub(super) clip_mode: bool,
@@ -239,6 +396,7 @@ pub(super) struct AudioState {
     pub(super) clip_draft_source: Option<(String, u64, u64)>,
     pub(super) tools_open: bool,
     pub(super) note_open: bool,
+    pub(super) reading_layout: bool,
     pub(super) show_current: bool,
     pub(super) current_scroll: ScrollHandle,
     pub(super) font_size: u8,
@@ -262,6 +420,7 @@ pub(super) struct AudioState {
     )>,
     pub(super) scene_art_open: bool,
     pub(super) repeat_mode: PlaybackMode,
+    pub(super) repeat_lead_mode: Option<clarora_gpui::video_repeat::RepeatLeadMode>,
     pub(super) pending_repeat_pause: Option<bool>,
     pub(super) pending_repeat_position: Option<f64>,
     pub(super) sense: crate::audio_sense_groups_controller::SenseState,
@@ -270,6 +429,9 @@ impl AudioState {
     pub(super) fn new(lib: &Library) -> Self {
         Self {
             library: Default::default(),
+            discover: Default::default(),
+            short_merge_scan: None,
+            short_merge_scan_seq: 0,
             rename_subscription: None,
             library_scroll: ScrollHandle::new(),
             practices: vec![],
@@ -298,7 +460,10 @@ impl AudioState {
             clip_draft_source: None,
             tools_open: false,
             note_open: false,
-            show_current: true,
+            copied_at: None,
+            original_subtitles_only: false,
+            reading_layout: false,
+            show_current: false,
             current_scroll: ScrollHandle::new(),
             font_size: 18,
             key_points: vec![],
@@ -317,9 +482,13 @@ impl AudioState {
                 .setting("audio_repeat_mode")
                 .ok()
                 .and_then(|v| v.parse().ok())
-                .filter(|n| [0, 1, 3, 4, 5, 6, 7].contains(n))
+                .filter(|n| [0, 1, 3, 4, 5, 6, 7, 8, 9].contains(n))
                 .map(PlaybackMode::from_index)
                 .unwrap_or_default(),
+            repeat_lead_mode: lib
+                .setting("audio_repeat_lead_mode")
+                .ok()
+                .and_then(|v| clarora_gpui::video_repeat::RepeatLeadMode::parse(&v)),
             pending_repeat_pause: None,
             pending_repeat_position: None,
             sense: Default::default(),
@@ -345,7 +514,96 @@ pub(super) struct VideoImportDraft {
     pub(super) part: Option<usize>,
     pub(super) group: String,
 }
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum VideoTextMode {
+    Bilingual,
+    Original,
+    Blind,
+}
+
+pub(super) enum VideoDiscoverOutcome {
+    Channel(std::result::Result<clarora_gpui::video_discover::ChannelFeed, String>),
+    Search(std::result::Result<Vec<clarora_gpui::video_discover::VideoItem>, String>),
+}
+
+pub(super) struct VideoDiscoverWorker {
+    pub(super) id: u64,
+    pub(super) cancel: Cancel,
+    pub(super) rx: mpsc::Receiver<VideoDiscoverOutcome>,
+}
+
+impl Drop for VideoDiscoverWorker {
+    fn drop(&mut self) {
+        self.cancel.store(true, Ordering::SeqCst);
+    }
+}
+
+pub(super) struct VideoPreviewWorker {
+    pub(super) id: u64,
+    pub(super) watch_url: String,
+    pub(super) channel: String,
+    pub(super) cancel: Cancel,
+    pub(super) rx:
+        mpsc::Receiver<std::result::Result<clarora_gpui::video_discover::PreviewStream, String>>,
+}
+
+impl Drop for VideoPreviewWorker {
+    fn drop(&mut self) {
+        self.cancel.store(true, Ordering::SeqCst);
+    }
+}
+
+pub(super) struct VideoDiscoverState {
+    pub(super) category: clarora_gpui::video_discover::Category,
+    pub(super) search_results: Option<Vec<clarora_gpui::video_discover::VideoItem>>,
+    pub(super) active_channel: Option<clarora_gpui::video_discover::ChannelFeed>,
+    pub(super) preview_loading_url: Option<String>,
+    pub(super) preview_active: Option<(String, String, String)>,
+    pub(super) preview_cues: Vec<Cue>,
+    pub(super) preview_active_cue: Option<usize>,
+    pub(super) loading_label: Option<String>,
+    pub(super) error: Option<String>,
+    pub(super) seq: u64,
+    pub(super) worker: Option<VideoDiscoverWorker>,
+    pub(super) preview_subtitles: Option<PreviewSubtitles>,
+    pub(super) preview_seq: u64,
+    pub(super) preview_scroll: ListState,
+    pub(super) preview_center: subtitle_follow_ui::Follow,
+    pub(super) preview_worker: Option<VideoPreviewWorker>,
+    pub(super) channel_cache:
+        std::collections::HashMap<String, clarora_gpui::video_discover::ChannelFeed>,
+    pub(super) detected_subs:
+        std::collections::HashMap<String, clarora_gpui::video_discover::DetectedSubtitles>,
+}
+
+impl Default for VideoDiscoverState {
+    fn default() -> Self {
+        Self {
+            category: clarora_gpui::video_discover::Category::All,
+            search_results: None,
+            active_channel: None,
+            preview_loading_url: None,
+            preview_active: None,
+            preview_cues: Vec::new(),
+            preview_active_cue: None,
+            loading_label: None,
+            error: None,
+            seq: 0,
+            worker: None,
+            preview_seq: 0,
+            preview_subtitles: None,
+            preview_worker: None,
+            preview_scroll: ListState::new(0, ListAlignment::Top, px(200.)),
+            preview_center: Default::default(),
+            channel_cache: Default::default(),
+            detected_subs: Default::default(),
+        }
+    }
+}
+
 pub(super) struct VideoState {
+    pub(super) discover: VideoDiscoverState,
+    pub(super) text_mode: VideoTextMode,
     pub(super) path: Option<PathBuf>,
     pub(super) series: Option<bilibili::Series>,
     pub(super) auto_next_part: bool,
@@ -374,6 +632,7 @@ pub(super) struct VideoState {
     pub(super) transcript_paragraphs: std::rc::Rc<Vec<SharedString>>,
     pub(super) transcript_revision: u64,
     pub(super) captions_enabled: bool,
+    pub(super) captions_explicit: bool,
     pub(super) material: Option<video_qa::Material>,
     pub(super) material_error: String,
     pub(super) scroll: ListState,
@@ -381,14 +640,27 @@ pub(super) struct VideoState {
     pub(super) tab: usize,
     pub(super) tools_open: bool,
     pub(super) star_only: bool,
+    pub(super) side_by_side: bool,
+    pub(super) stage_ratio: f32,
+    pub(super) height_drag: Option<(Pixels, f32, f32)>,
     pub(super) panel_width: f32,
     pub(super) resize: Option<(Pixels, f32)>,
+    pub(super) directory_discover: bool,
+    pub(super) discovery_scroll: gpui::ScrollHandle,
+    pub(super) directory_open: bool,
+    pub(super) directory_scroll: UniformListScrollHandle,
+    pub(super) directory_anchor: Option<(Option<String>, String, bool, String)>,
+    // Visible rows reuse the saved position until selection or filter changes.
+    pub(super) directory_progress:
+        std::cell::RefCell<std::collections::HashMap<String, Option<(bool, f64)>>>,
+    pub(super) directory_batch: bool,
     pub(super) parts_scroll: UniformListScrollHandle,
     /// Series whose manual part-list position is currently installed in
     /// `parts_scroll`; avoids resetting the list when only the playing P changes.
     pub(super) parts_series_key: Option<String>,
     pub(super) active: Option<usize>,
     pub(super) sentence_repeat: Option<u32>,
+    pub(super) repeat_lead_mode: Option<clarora_gpui::video_repeat::RepeatLeadMode>,
     /// Preserve a sentence-repeat mode while background subtitles replace cues.
     pub(super) repeat_resume: Option<Option<u32>>,
     pub(super) repeat_mode: PlaybackMode,
@@ -490,6 +762,7 @@ impl VideoState {
                 .collect(),
         );
         self.transcript_revision = self.transcript_revision.wrapping_add(1);
+        self.center.reset();
         self.scroll.reset(cues.len());
         self.transcript_scroll
             .reset(self.transcript.paragraphs.len());
@@ -645,6 +918,7 @@ impl VideoState {
 
     pub(super) fn new(lib: &Library, cx: &mut Context<AppView>) -> Self {
         Self {
+            discover: Default::default(),
             path: None,
             series: None,
             auto_next_part: true,
@@ -664,19 +938,35 @@ impl VideoState {
             transcript_paragraphs: std::rc::Rc::new(Vec::new()),
             transcript_revision: 0,
             captions_enabled: true,
+            captions_explicit: false,
+            text_mode: VideoTextMode::Bilingual,
             material: None,
             material_error: String::new(),
             scroll: ListState::new(0, ListAlignment::Top, px(200.)),
             center: Default::default(),
-            tab: 3,
+            tab: 0,
             tools_open: false,
             star_only: false,
+            side_by_side: false,
+            stage_ratio: 0.55,
+            height_drag: None,
             panel_width: 360.,
             resize: None,
+            directory_discover: false,
+            discovery_scroll: gpui::ScrollHandle::new(),
+            directory_open: false,
+            directory_progress: Default::default(),
+            directory_batch: false,
+            directory_anchor: None,
+            directory_scroll: UniformListScrollHandle::new(),
             parts_scroll: UniformListScrollHandle::new(),
             parts_series_key: None,
             active: None,
             sentence_repeat: None,
+            repeat_lead_mode: lib
+                .setting("video_repeat_lead_mode")
+                .ok()
+                .and_then(|v| clarora_gpui::video_repeat::RepeatLeadMode::parse(&v)),
             repeat_resume: None,
             repeat_mode: PlaybackMode::Normal,
             pending_start: None,
@@ -900,6 +1190,12 @@ impl PlaybackState {
         mode: PlaybackMode,
         request_id: u64,
     ) {
+        if !matches!(
+            owner,
+            PlaybackOwner::AudioPreview | PlaybackOwner::VideoPreview
+        ) {
+            self.player.set("http-proxy", "");
+        }
         self.activate(owner, path.clone(), mode);
         self.load_after = Some(self.player.snapshot().load_revision);
         self.player
@@ -922,6 +1218,7 @@ impl PlaybackState {
         self.player.set("pause", if paused { "yes" } else { "no" });
     }
     pub(super) fn release(&mut self) {
+        self.player.set("http-proxy", "");
         self.player.clear_sentence_repeat();
         self.player.set("loop-file", "no");
         self.player.set("pause", "yes");
@@ -964,7 +1261,7 @@ pub(super) struct TasksState {
     pub(super) audio_subtitles: audio_subtitles_controller::State,
     pub(super) audio_sense_groups: audio_sense_groups_controller::SenseTaskState,
     pub(super) backup_progress: Option<backup::UploadProgress>,
-    #[cfg(debug_assertions)]
+    #[cfg(feature = "probes")]
     pub(super) backup_fixture: Option<std::net::SocketAddr>,
     pub(super) video_download_progress: Option<process::VideoDownloadProgress>,
     pub(super) progress_label: String,
@@ -991,7 +1288,7 @@ impl TasksState {
             audio_subtitles: Default::default(),
             audio_sense_groups: Default::default(),
             backup_progress: None,
-            #[cfg(debug_assertions)]
+            #[cfg(feature = "probes")]
             backup_fixture: None,
             video_download_progress: None,
             progress_label: String::new(),
@@ -1152,6 +1449,7 @@ impl TtsState {
 
 pub(super) struct StatsState {
     pub(super) range: u8,
+    pub(super) trend: u8,
     /// Selected study day for the focus-period breakdown; empty means today.
     pub(super) day: String,
     pub(super) hour: Option<usize>,
@@ -1179,6 +1477,7 @@ impl Default for StatsState {
     fn default() -> Self {
         Self {
             range: 0,
+            trend: 0,
             day: String::new(),
             hour: None,
             calendar_days: 7,
@@ -1201,6 +1500,8 @@ pub(super) struct ReadingState {
     pub(super) pdf_width: i32,
     pub(super) pdf_bookmarks: Vec<(String, u16)>,
     pub(super) ebook_reading: Option<ebook::Reading>,
+    pub(super) ebook_anchors: Vec<std::rc::Rc<std::cell::Cell<Option<Pixels>>>>,
+    pub(super) ebook_resume_page: Option<usize>,
     pub(super) toc_open: bool,
     pub(super) library_open: bool,
     pub(super) link_import_open: bool,
@@ -1216,6 +1517,8 @@ impl Default for ReadingState {
             pdf_width: 1000,
             pdf_bookmarks: vec![],
             ebook_reading: None,
+            ebook_anchors: Vec::new(),
+            ebook_resume_page: None,
             toc_open: false,
             library_open: false,
             link_import_open: false,
@@ -1232,6 +1535,7 @@ pub(super) struct OcrState {
 
 #[derive(Default)]
 pub(super) struct StudyPlanState {
+    pub(super) map_open: bool,
     pub(super) loaded: bool,
     pub(super) plans: Vec<clarora_gpui::study_plan::StudyPlan>,
     pub(super) selected_id: Option<String>,

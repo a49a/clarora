@@ -109,13 +109,22 @@ impl Command {
                     let page = (reading.page as i64 + i64::from(delta))
                         .clamp(0, reading.book.pages.len() as i64 - 1)
                         as usize;
-                    let book = reading.book.clone();
-                    let font = reading.font_size;
-                    app.begin("正在翻页…", move |_, cancel, _| {
-                        let mut reading = ebook::Reading::load(book, page, &cancel)?;
-                        reading.font_size = font;
-                        Ok(Outcome::Ebook(reading))
-                    });
+                    let reading = app.reading.ebook_reading.as_mut().expect("ebook is open");
+                    reading.page = page;
+                    ebook::save_progress(&app.lib, reading)?;
+                    app.lib.set_setting("pdf_current", &json!({"path":reading.book.path,"page":page,"width":app.reading.pdf_width}).to_string())?;
+                    if let Some(offset) = app
+                        .reading
+                        .ebook_anchors
+                        .get(page)
+                        .and_then(|anchor| anchor.get())
+                    {
+                        app.page_scroll
+                            .set_offset(point(px(0.), -offset.min(app.page_scroll.max_offset().y)));
+                    } else {
+                        app.reading.ebook_resume_page = Some(page);
+                    }
+                    cx.notify();
                 } else {
                     let page = (app.reading.pdf_page as i32 + delta)
                         .clamp(0, app.reading.pdf_pages.saturating_sub(1) as i32)
@@ -187,6 +196,10 @@ impl Completed {
                         );
                     }
                     let _ = app.lib.set_setting("pdf_current", &json!({"path":reading.book.path,"page":reading.page,"width":app.reading.pdf_width}).to_string());
+                    app.reading.ebook_anchors = (0..reading.book.pages.len())
+                        .map(|_| Default::default())
+                        .collect();
+                    app.reading.ebook_resume_page = (reading.page > 0).then_some(reading.page);
                     app.reading.ebook_reading = Some(reading);
                     app.reading.toc_open = false;
                     app.reading.library_open = false;
@@ -199,6 +212,8 @@ impl Completed {
                 app.reading.pdf_path = Some(path);
                 app.reading.pdf_width = width;
                 app.reading.ebook_reading = None;
+                app.reading.ebook_anchors.clear();
+                app.reading.ebook_resume_page = None;
                 app.reading.document_text = page.text;
                 app.reading.pdf_image = Some(page.image);
                 app.reading.pdf_page = page.page;

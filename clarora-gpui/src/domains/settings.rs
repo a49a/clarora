@@ -906,7 +906,7 @@ impl Completed {
 }
 
 fn media_storage(app: &AppView) -> Result<backup::Storage> {
-    #[cfg(debug_assertions)]
+    #[cfg(feature = "probes")]
     if let Some(fixture) = app.tasks.backup_fixture {
         return backup::Storage::loopback_fixture(fixture);
     }

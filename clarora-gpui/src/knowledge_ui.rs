@@ -2,16 +2,18 @@
 //! Skill storage stays in `learning-skills.md`; annotations and notes keep
 //! their existing stores and are loaded only on page entry/reactivation.
 use super::*;
+use crate::audio_player_ui::card_menu_action_item;
+use crate::domains::skills::Command;
 use clarora_gpui::annotations::{self, Annotation};
 use clarora_gpui::learning_skills::Skill;
-use gpui_component::StyledExt;
+use gpui_component::{StyledExt, button::DropdownButton};
 
 const LIST_LIMIT: usize = 500;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) enum Filter {
-    #[default]
     All,
+    #[default]
     Skill,
     Annotation,
     Note,
@@ -83,6 +85,9 @@ pub(super) struct State {
     pub notes: Vec<NoteEntry>,
     pub selected: Option<Selection>,
     pub error: String,
+    pub list_scroll: ScrollHandle,
+    pub detail_scroll: ScrollHandle,
+    pub show_list: bool,
 }
 
 impl State {
@@ -407,6 +412,14 @@ fn format_seconds(seconds: f64) -> String {
     format!("{:02}:{:02}", total / 60, total % 60)
 }
 
+pub(super) fn skill_expression(skill: &Skill) -> &str {
+    skill
+        .patterns
+        .iter()
+        .find(|pattern| !pattern.trim().is_empty())
+        .map_or(skill.title.as_str(), String::as_str)
+}
+
 fn skill_matches(skill: &Skill, query: &str) -> bool {
     query.is_empty()
         || skill.title.to_lowercase().contains(query)
@@ -453,7 +466,10 @@ impl AppView {
             return;
         };
         self.knowledge.filter = filter;
+        self.knowledge.list_scroll.set_offset(Point::default());
+        self.knowledge.detail_scroll.set_offset(Point::default());
         self.knowledge_ensure_selection(window, cx);
+        self.knowledge.show_list = true;
         cx.notify();
     }
 
@@ -473,6 +489,8 @@ impl AppView {
         self.learning_skills.optimization.cancel();
         self.learning_skill_clear_occurrences();
         self.knowledge.selected = Some(Selection::Annotation(id.to_string()));
+        self.knowledge.show_list = false;
+        self.knowledge.detail_scroll.set_offset(Point::default());
         cx.notify();
     }
 
@@ -681,6 +699,8 @@ impl AppView {
         self.learning_skills.optimization.cancel();
         self.learning_skill_clear_occurrences();
         self.knowledge.selected = Some(Selection::Note(id.to_string()));
+        self.knowledge.show_list = false;
+        self.knowledge.detail_scroll.set_offset(Point::default());
         cx.notify();
     }
 
@@ -1178,7 +1198,7 @@ impl AppView {
             .into_any_element()
     }
 
-    #[cfg(debug_assertions)]
+    #[cfg(feature = "probes")]
     pub(super) fn knowledge_probe_counts(&self, cx: &Context<Self>) -> (usize, usize, usize) {
         let ui = self.ui_lang;
         let query = self.value(InputKey::SkillSearch, cx).trim().to_lowercase();
@@ -1206,6 +1226,7 @@ impl AppView {
 
     pub(super) fn knowledge_page(
         &mut self,
+        width: Pixels,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -1245,146 +1266,97 @@ impl AppView {
             .cloned()
             .collect::<Vec<_>>();
 
-        let header = panel(cx)
-            .gap_3()
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap_3()
-                    .flex_wrap()
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap_1()
-                            .child(
-                                div()
-                                    .text_2xl()
-                                    .font_semibold()
-                                    .child(ui.text("知识库", "Base de conocimiento")),
-                            )
-                            .child(
-                                div()
-                                    .text_sm()
-                                    .text_color(cx.theme().muted_foreground)
-                                    .child(ui.text(
-                                        "集中查看 Skill、批注和笔记；Skill 可继续在材料中命中，批注与笔记保留在各自来源。",
-                                        "Revisa Skills, anotaciones y notas en un solo lugar; las Skills siguen apareciendo en tus materiales.",
-                                    )),
-                            ),
+        let narrow = width < px(660.);
+        let tabs = [
+            (Filter::Skill, "skill", "Skill", skill_total),
+            (
+                Filter::Annotation,
+                "annotation",
+                ui.text("批注", "Anotaciones"),
+                annotation_total,
+            ),
+            (Filter::Note, "note", ui.text("笔记", "Notas"), note_total),
+            (
+                Filter::All,
+                "all",
+                ui.text("全部", "Todo"),
+                skill_total + annotation_total + note_total,
+            ),
+        ];
+        let owner = cx.entity().downgrade();
+        let header = div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .justify_between()
+            .gap_2()
+            .px_4()
+            .py_2()
+            .flex_none()
+            .border_b_1()
+            .border_color(cx.theme().border)
+            .bg(cx.theme().background)
+            .child(div().flex().flex_wrap().gap_1().children(tabs.map(
+                |(tab, tag, label, count)| {
+                    self.button(
+                        format!("knowledge-filter-{tag}"),
+                        format!("{label} {count}"),
+                        Action::Skill(Command::Filter(tag.into())),
+                        cx,
                     )
-                    .when(matches!(filter, Filter::All | Filter::Skill), |row| {
-                        row.child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap_2()
-                                .flex_wrap()
-                                .child(
+                    .ghost()
+                    .selected(filter == tab)
+                },
+            )))
+            .when(matches!(filter, Filter::All | Filter::Skill), |row| {
+                row.child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .gap_2()
+                        .items_center()
+                        .child(
+                            self.button(
+                                "knowledge-rules",
+                                ui.text("规则与范例", "Reglas y ejemplos"),
+                                Action::Skill(Command::ToggleKnowledgeRules),
+                                cx,
+                            )
+                            .ghost(),
+                        )
+                        .child(
+                            DropdownButton::new("skill-create")
+                                .button(
                                     self.button(
                                         "skill-extract",
                                         ui.text("从资料提炼", "Extraer de materiales"),
-                                        Action::Skill(
-                                            crate::domains::skills::Command::StartMaterials,
-                                        ),
+                                        Action::Skill(Command::StartMaterials),
                                         cx,
                                     )
                                     .primary(),
                                 )
-                                .child(self.button(
-                                    "skill-new",
-                                    ui.text("新建 Skill", "Nueva Skill"),
-                                    Action::Skill(crate::domains::skills::Command::New),
-                                    cx,
-                                ))
-                                .child(
-                                    self.button(
-                                        "skill-rules-toggle",
-                                        if self.learning_skills.rules_open {
-                                            ui.text("规则与范例 ▴", "Reglas y ejemplos ▴")
-                                        } else {
-                                            ui.text("规则与范例 ▾", "Reglas y ejemplos ▾")
-                                        },
-                                        Action::Skill(
-                                            crate::domains::skills::Command::ToggleKnowledgeRules,
-                                        ),
-                                        cx,
-                                    )
-                                    .selected(self.learning_skills.rules_open),
-                                )
-                                .child(self.button(
-                                    "skill-open-markdown",
-                                    ui.text("打开 Markdown", "Abrir Markdown"),
-                                    Action::Skill(
-                                        crate::domains::skills::Command::OpenMarkdown,
-                                    ),
-                                    cx,
-                                )),
-                        )
-                    }),
-            )
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .flex_wrap()
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w(px(260.))
-                            .max_w(px(560.))
-                            .child(Input::new(&self.inputs[InputKey::SkillSearch])),
-                    )
-                    .child(self.button(
-                        "knowledge-filter-all",
-                        match ui {
-                            UiLang::Zh => format!("全部 ({})", skill_total + annotation_total + note_total),
-                            UiLang::Es => format!("Todo ({})", skill_total + annotation_total + note_total),
-                        },
-                        Action::Skill(crate::domains::skills::Command::Filter("all".into())),
-                        cx,
-                    )
-                    .outline()
-                    .selected(filter == Filter::All))
-                    .child(self.button(
-                        "knowledge-filter-skill",
-                        match ui {
-                            UiLang::Zh => format!("Skill ({skill_total})"),
-                            UiLang::Es => format!("Skill ({skill_total})"),
-                        },
-                        Action::Skill(crate::domains::skills::Command::Filter("skill".into())),
-                        cx,
-                    )
-                    .outline()
-                    .selected(filter == Filter::Skill))
-                    .child(self.button(
-                        "knowledge-filter-annotation",
-                        match ui {
-                            UiLang::Zh => format!("批注 ({annotation_total})"),
-                            UiLang::Es => format!("Anotaciones ({annotation_total})"),
-                        },
-                        Action::Skill(crate::domains::skills::Command::Filter(
-                            "annotation".into(),
-                        )),
-                        cx,
-                    )
-                    .outline()
-                    .selected(filter == Filter::Annotation))
-                    .child(self.button(
-                        "knowledge-filter-note",
-                        match ui {
-                            UiLang::Zh => format!("笔记 ({note_total})"),
-                            UiLang::Es => format!("Notas ({note_total})"),
-                        },
-                        Action::Skill(crate::domains::skills::Command::Filter("note".into())),
-                        cx,
-                    )
-                    .outline()
-                    .selected(filter == Filter::Note)),
-            );
+                                .dropdown_menu_with_anchor(
+                                    Anchor::BottomRight,
+                                    move |menu, _, _| {
+                                        menu.item(card_menu_action_item(
+                                            owner.clone(),
+                                            ui.text("手动新建 Skill", "Nueva Skill"),
+                                            Action::Skill(Command::New),
+                                            false,
+                                        ))
+                                        .item(
+                                            card_menu_action_item(
+                                                owner.clone(),
+                                                ui.text("打开 Skill Markdown", "Abrir Markdown"),
+                                                Action::Skill(Command::OpenMarkdown),
+                                                false,
+                                            ),
+                                        )
+                                    },
+                                ),
+                        ),
+                )
+            });
 
         let skill_accent = design::skill_accent(cx);
         let annotation_accent = design::annotation_accent(cx);
@@ -1407,65 +1379,47 @@ impl AppView {
                         .py_2()
                         .rounded_md()
                         .cursor_pointer()
-                        .when(is_selected, |row| row.bg(cx.theme().muted))
+                        .when(is_selected, |row| row.bg(cx.theme().primary.opacity(0.12)))
                         .hover(|row| row.bg(cx.theme().accent))
                         .child(
                             div()
                                 .flex()
-                                .items_center()
-                                .justify_between()
+                                .items_start()
                                 .gap_2()
-                                .child(div().min_w_0().truncate().text_sm().font_semibold().child(
-                                    if skill.title.is_empty() {
-                                        ui.text("未命名", "Sin título").to_string()
-                                    } else {
-                                        skill.title.clone()
-                                    },
-                                ))
-                                .when(!skill.enabled, |row| {
-                                    row.child(
-                                        div()
-                                            .flex_none()
-                                            .text_xs()
-                                            .text_color(cx.theme().muted_foreground)
-                                            .child(ui.text("已暂停", "Pausada")),
-                                    )
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .text_sm()
+                                        .font_semibold()
+                                        .child(skill_expression(skill).to_owned()),
+                                )
+                                .when(is_exemplar, |row| {
+                                    row.child(div().text_color(skill_accent).child("★"))
                                 }),
                         )
                         .child(
                             div()
-                                .flex()
-                                .items_center()
-                                .gap_1()
-                                .child(
-                                    div()
-                                        .px_1p5()
-                                        .py_0p5()
-                                        .rounded_full()
-                                        .bg(skill_accent.opacity(0.14))
-                                        .text_xs()
-                                        .text_color(skill_accent)
-                                        .child("Skill"),
-                                )
-                                .when(is_exemplar, |row| {
-                                    row.child(
-                                        div()
-                                            .flex_none()
-                                            .text_xs()
-                                            .text_color(skill_accent)
-                                            .child(ui.text("★ 范例", "★ Ejemplo")),
-                                    )
-                                })
-                                .when(!skill.patterns.is_empty(), |row| {
-                                    row.child(
-                                        div()
-                                            .min_w_0()
-                                            .truncate()
-                                            .text_xs()
-                                            .text_color(cx.theme().muted_foreground)
-                                            .child(skill.patterns.join(" · ")),
-                                    )
-                                }),
+                                .text_xs()
+                                .text_color(cx.theme().muted_foreground)
+                                .child(format!(
+                                    "{}{}{}",
+                                    if filter == Filter::All {
+                                        "Skill · "
+                                    } else {
+                                        ""
+                                    },
+                                    if skill.enabled {
+                                        ""
+                                    } else {
+                                        ui.text("已暂停 · ", "Pausada · ")
+                                    },
+                                    if skill.title == skill_expression(skill) {
+                                        compact(&skill.summary, 100)
+                                    } else {
+                                        compact(&skill.title, 100)
+                                    },
+                                )),
                         )
                         .on_click(cx.listener(move |this, _, window, cx| {
                             this.handle(
@@ -1636,7 +1590,7 @@ impl AppView {
             } else {
                 match filter {
                     Filter::All => ui.text("知识库还是空的。可以从资料提炼 Skill、在原文添加批注，或记录笔记。", "La base de conocimiento está vacía. Extrae Skills, añade anotaciones o escribe notas.").to_string(),
-                    Filter::Skill => ui.text("还没有 Skill。点击「新建 Skill」开始。", "Aún no hay Skills. Pulsa «Nueva Skill».").to_string(),
+                    Filter::Skill => ui.text("还没有 Skill。可以从资料提炼，或在下拉菜单中手动新建。", "Aún no hay Skills. Extrae una de tus materiales o créala desde el menú.").to_string(),
                     Filter::Annotation => ui.text("还没有批注。在音频、视频或闪卡中划选文字即可添加批注。", "Aún no hay anotaciones. Selecciona texto en audio, vídeo o tarjetas para añadir una.").to_string(),
                     Filter::Note => ui.text("还没有笔记。可在闪卡或音频中记录笔记。", "Aún no hay notas. Escribe una en tarjetas o audio.").to_string(),
                 }
@@ -1650,25 +1604,38 @@ impl AppView {
             );
         }
 
-        let left = panel(cx)
-            .w(px(300.))
-            .flex_none()
-            .gap_2()
+        let selected = selected.as_ref().filter(|selected| match selected {
+            Selection::Skill(id) => skills.iter().any(|item| &item.id == id),
+            Selection::Annotation(id) => annotations.iter().any(|item| &item.id == id),
+            Selection::Note(id) => notes.iter().any(|item| &item.id == id),
+        });
+        let show_list = narrow && (self.knowledge.show_list || selected.is_none()) && !editing;
+        let left = div()
+            .flex()
+            .flex_col()
+            .min_h_0()
+            .flex_shrink_0()
+            .when(narrow, |view| view.w_full())
+            .when(!narrow, |view| {
+                view.w((width * 0.28).clamp(px(218.), px(360.)))
+            })
+            .bg(design::canvas(cx))
+            .border_r_1()
+            .border_color(cx.theme().border)
             .child(
                 div()
-                    .text_xs()
-                    .font_semibold()
-                    .text_color(cx.theme().muted_foreground)
-                    .child(format!(
-                        "{} · {}",
-                        ui.text("当前列表", "Lista actual"),
-                        visible
-                    )),
+                    .p_3()
+                    .flex_none()
+                    .child(Input::new(&self.inputs[InputKey::SkillSearch])),
             )
             .child(
                 div()
                     .id("knowledge-list")
-                    .max_h(px(560.))
+                    .flex_1()
+                    .min_h_0()
+                    .px_3()
+                    .pb_3()
+                    .track_scroll(&self.knowledge.list_scroll)
                     .overflow_y_scroll()
                     .child(list),
             );
@@ -1676,7 +1643,7 @@ impl AppView {
         let detail = if editing {
             self.learning_skill_editor(window, cx)
         } else {
-            match &selected {
+            match selected {
                 Some(Selection::Skill(id)) => self
                     .learning_skills
                     .book
@@ -1725,18 +1692,51 @@ impl AppView {
             }
         };
 
-        let mut page = div().flex().flex_col().gap_4().child(header);
-        if self.learning_skills.rules_open && matches!(filter, Filter::All | Filter::Skill) {
-            page = page.child(self.learning_skill_rules_drawer(cx));
-        }
-        page = page.child(
-            div()
-                .flex()
-                .items_start()
-                .gap_4()
-                .child(left)
-                .child(div().flex_1().min_w_0().child(detail)),
-        );
+        let detail_column = div()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_h_0()
+            .min_w_0()
+            .bg(cx.theme().background)
+            .when(narrow && !editing, |view| {
+                view.child(
+                    div().flex_none().px_3().pt_2().child(
+                        Button::new("knowledge-back-to-list")
+                            .label(ui.text("‹ 列表", "‹ Lista"))
+                            .ghost()
+                            .small()
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.knowledge.show_list = true;
+                                cx.notify();
+                            })),
+                    ),
+                )
+            })
+            .child(
+                div()
+                    .id("knowledge-detail")
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .track_scroll(&self.knowledge.detail_scroll)
+                    .child(div().w_full().max_w(px(940.)).mx_auto().child(detail)),
+            );
+        let mut page = div()
+            .h_full()
+            .min_h_0()
+            .flex()
+            .flex_col()
+            .child(header)
+            .child(
+                div()
+                    .flex()
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_hidden()
+                    .when(!narrow || show_list, |view| view.child(left))
+                    .when(!show_list, |view| view.child(detail_column)),
+            );
         if !error.is_empty() {
             page = page.child(
                 panel(cx)

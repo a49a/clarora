@@ -58,16 +58,16 @@ impl Command {
                     !app.tasks.cloud.is_running(),
                     "已有云备份任务正在执行，请完成或取消后重试"
                 );
-                #[cfg(debug_assertions)]
+                #[cfg(feature = "probes")]
                 let fixture = app.tasks.backup_fixture;
                 let scope = app.settings.backup_scope;
                 let started =
                     app.begin_cloud("正在整理云备份…", move |lib, cancel, tx| {
-                        #[cfg(debug_assertions)]
+                        #[cfg(feature = "probes")]
                         let storage = fixture
                             .map(backup::Storage::loopback_fixture)
                             .unwrap_or_else(|| backup::Storage::load(&lib))?;
-                        #[cfg(not(debug_assertions))]
+                        #[cfg(not(feature = "probes"))]
                         let storage = backup::Storage::load(&lib)?;
                         let incremental = storage.incremental_supported();
                         let progress = move |progress| {

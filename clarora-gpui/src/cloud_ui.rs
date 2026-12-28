@@ -29,16 +29,16 @@ impl AppView {
         ensure!(!self.tasks.cloud.is_running(), "请先完成当前云任务再同步");
         self.flush_writing(cx)?;
         self.cloud.last_attempt = Instant::now();
-        #[cfg(debug_assertions)]
+        #[cfg(feature = "probes")]
         let fixture = self.tasks.backup_fixture;
         let started = self.begin_cloud("正在同步云端资料…", move |lib, cancel, tx| {
-            #[cfg(debug_assertions)]
+            #[cfg(feature = "probes")]
             let storage = if let Some(address) = fixture {
                 backup::Storage::loopback_fixture(address)?
             } else {
                 backup::Storage::load(&lib)?
             };
-            #[cfg(not(debug_assertions))]
+            #[cfg(not(feature = "probes"))]
             let storage = backup::Storage::load(&lib)?;
             let result = storage.synchronize(&lib, &cancel, move |progress| {
                 let _ = tx.send(TaskUpdate::BackupProgress(progress));

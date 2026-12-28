@@ -38,6 +38,7 @@ impl Command {
                 app.study_plan.notice.clear();
                 cx.notify();
             }
+            #[cfg(feature = "probes")]
             study_plan_ui::Command::SelectStation(st) => {
                 app.study_plan.station_idx = st;
                 app.study_plan.just_completed_station = None;
