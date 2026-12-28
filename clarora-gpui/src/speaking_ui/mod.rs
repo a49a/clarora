@@ -4,7 +4,7 @@ use clarora_gpui::{
     speaking::{self, AudioEdit, Group, Question},
     writing::{Review, ReviewMode, ReviewSubject},
 };
-use writing_ui::{ReviewAction, ReviewHistory};
+use writing_ui::{ReviewAction, ReviewViewState};
 
 const SPEAKING_RATES: [f64; 8] = [0.6, 0.7, 0.8, 0.9, 1., 1.25, 1.5, 2.];
 
@@ -14,7 +14,7 @@ pub(super) enum PromptText {
     Translation { source: String, text: String },
 }
 
-#[cfg(debug_assertions)]
+#[cfg(feature = "probes")]
 type SpeakingLayoutBounds = std::rc::Rc<std::cell::Cell<Option<Bounds<Pixels>>>>;
 
 #[derive(Default)]
@@ -52,15 +52,17 @@ pub(super) struct SpeakingLibrary {
     draft_autosave: Option<Task<()>>,
     draft_save_error: Option<String>,
     show_reviews: bool,
-    selected_review: Option<String>,
-    show_review_source: bool,
-    show_review_notes: bool,
+    review_view: ReviewViewState,
     review_scroll: ScrollHandle,
-    #[cfg(debug_assertions)]
+    #[cfg(feature = "probes")]
     layout_probe: Option<SpeakingLayoutBounds>,
 }
 
 impl AppView {
+    pub(super) fn speaking_current_label(&self) -> Option<String> {
+        self.speaking.current.as_ref().map(Question::label)
+    }
+
     pub(super) fn reload_speaking_questions(
         &mut self,
         window: &mut Window,
@@ -134,7 +136,7 @@ impl AppView {
         if self.speaking_draft_dirty(cx) {
             self.speaking.draft_autosave = Some(cx.spawn(async move |this, cx| {
                 cx.background_executor()
-                    .timer(Duration::from_millis(650))
+                    .timer(writing_ui::DRAFT_AUTOSAVE_DELAY)
                     .await;
                 let _ = this.update(cx, |this, cx| {
                     if !this.speaking.saving {
@@ -210,9 +212,7 @@ impl AppView {
         self.stop_speaking_prompt();
         self.speaking.waveform.start_at = 0.;
         self.speaking.show_reviews = false;
-        self.speaking.selected_review = None;
-        self.speaking.show_review_source = false;
-        self.speaking.show_review_notes = false;
+        self.speaking.review_view.reset();
         self.speaking
             .review_scroll
             .set_offset(point(px(0.), px(0.)));
@@ -645,11 +645,9 @@ impl AppView {
             .filter(|question| question.id == id)
         {
             question.reviews.retain(|saved| saved.id != review.id);
-            self.speaking.selected_review = Some(review.id.clone());
+            self.speaking.review_view.select_id(review.id.clone());
             question.reviews.insert(0, review);
             self.speaking.show_reviews = true;
-            self.speaking.show_review_source = false;
-            self.speaking.show_review_notes = false;
             self.speaking
                 .review_scroll
                 .set_offset(point(px(0.), px(0.)));
@@ -663,21 +661,16 @@ impl AppView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        match action {
-            ReviewAction::Select(id) => {
-                self.speaking.selected_review = Some(id);
-                self.speaking.show_review_source = false;
-                self.speaking.show_review_notes = false;
+        if self.speaking.review_view.apply_local(&action) {
+            if matches!(action, ReviewAction::Select(_)) {
                 self.speaking
                     .review_scroll
                     .set_offset(point(px(0.), px(0.)));
             }
-            ReviewAction::ToggleSubmission => {
-                self.speaking.show_review_source = !self.speaking.show_review_source
-            }
-            ReviewAction::ToggleNotes => {
-                self.speaking.show_review_notes = !self.speaking.show_review_notes
-            }
+            cx.notify();
+            return;
+        }
+        match action {
             ReviewAction::FollowUp(id) => {
                 if let Some(review) = self
                     .speaking
@@ -689,6 +682,26 @@ impl AppView {
                     writing_ui::quote_review(self, context, window, cx);
                 }
             }
+            ReviewAction::ApplyRevision(text) => {
+                self.inputs
+                    .textarea(crate::InputKey::SpeakingAnswerDraft)
+                    .update(cx, |input, cx| input.replace_all(text, window, cx));
+                self.schedule_speaking_draft_save(cx);
+                self.report_status(
+                    FeedbackKind::Info,
+                    "已采纳建议稿到口语草稿，原提交快照仍保留在批改历史".into(),
+                );
+            }
+            ReviewAction::SaveSkill(prefill) => {
+                self.handle(
+                    Action::Skill(crate::domains::skills::Command::NewPrefilled(prefill)),
+                    window,
+                    cx,
+                );
+            }
+            ReviewAction::Select(_)
+            | ReviewAction::ToggleSubmission
+            | ReviewAction::ToggleNotes => {}
         }
         cx.notify();
     }
@@ -1377,6 +1390,6 @@ fn speaking_result_body(id: &'static str, text: &str) -> impl IntoElement {
         .child(text.to_owned())
 }
 
-#[cfg(debug_assertions)]
+#[cfg(feature = "probes")]
 #[path = "../probes/speaking_ui_probe.rs"]
 pub(super) mod probe;

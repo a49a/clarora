@@ -1,11 +1,74 @@
-//! Review history and Markdown/table rendering for writing feedback.
+//! Review history and Markdown/table rendering shared by Writing Practice and Speaking Drafts.
 use super::*;
+
+/// Shared review-history selection and disclosure state for Writing and Speaking.
+#[derive(Default)]
+pub(crate) struct ReviewViewState {
+    pub selected: Option<String>,
+    pub show_submission: bool,
+    pub show_notes: bool,
+}
+
+impl ReviewViewState {
+    pub(crate) fn select_latest(&mut self, reviews: &[Review]) {
+        self.selected = reviews.first().map(|review| review.id.clone());
+        self.show_submission = false;
+        self.show_notes = false;
+    }
+
+    pub(crate) fn select_id(&mut self, id: String) {
+        self.selected = Some(id);
+        self.show_submission = false;
+        self.show_notes = false;
+    }
+
+    pub(crate) fn reset(&mut self) {
+        self.selected = None;
+        self.show_submission = false;
+        self.show_notes = false;
+    }
+
+    /// Apply pure view-state actions (`Select`, `ToggleSubmission`, `ToggleNotes`).
+    /// Returns `true` if handled locally.
+    pub(crate) fn apply_local(&mut self, action: &ReviewAction) -> bool {
+        match action {
+            ReviewAction::Select(id) => {
+                self.select_id(id.clone());
+                true
+            }
+            ReviewAction::ToggleSubmission => {
+                self.show_submission = !self.show_submission;
+                true
+            }
+            ReviewAction::ToggleNotes => {
+                self.show_notes = !self.show_notes;
+                true
+            }
+            _ => false,
+        }
+    }
+
+    pub(crate) fn history<'a>(
+        &'a self,
+        reviews: &'a [Review],
+        source_label: String,
+    ) -> ReviewHistory<'a> {
+        ReviewHistory {
+            reviews,
+            selected: self.selected.as_deref(),
+            show_submission: self.show_submission,
+            show_notes: self.show_notes,
+            source_label,
+        }
+    }
+}
 
 pub struct ReviewHistory<'a> {
     pub reviews: &'a [Review],
     pub selected: Option<&'a str>,
     pub show_submission: bool,
     pub show_notes: bool,
+    pub source_label: String,
 }
 
 pub fn quote_review(
@@ -228,6 +291,7 @@ pub fn correction_history<T: 'static>(
         .or_else(|| history.reviews.first())
     {
         let review_id = review.id.clone();
+        let review_skill_prefill = skill_prefill_from_review(review, history.source_label.clone());
         panel = panel
             .child(
                 div()
@@ -240,26 +304,53 @@ pub fn correction_history<T: 'static>(
                     )),
             )
             .child(
-                Button::new("writing-review-follow-up")
-                    .primary()
-                    .small()
-                    .label("追问 AI")
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        on_action(this, ReviewAction::FollowUp(review_id.clone()), window, cx)
-                    })),
-            )
-            .child(
-                Button::new("writing-review-source")
-                    .outline()
-                    .small()
-                    .label(if history.show_submission {
-                        "收起提交原文"
-                    } else {
-                        "查看本次提交原文"
-                    })
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        on_action(this, ReviewAction::ToggleSubmission, window, cx);
-                    })),
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        Button::new("writing-review-follow-up")
+                            .primary()
+                            .small()
+                            .label("追问 AI")
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                on_action(
+                                    this,
+                                    ReviewAction::FollowUp(review_id.clone()),
+                                    window,
+                                    cx,
+                                )
+                            })),
+                    )
+                    .child(
+                        Button::new("writing-review-save-skill")
+                            .outline()
+                            .small()
+                            .label("存为 Skill")
+                            .tooltip("将本次批改中的核心表达预填到知识库 Skill 编辑器")
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                on_action(
+                                    this,
+                                    ReviewAction::SaveSkill(review_skill_prefill.clone()),
+                                    window,
+                                    cx,
+                                )
+                            })),
+                    )
+                    .child(
+                        Button::new("writing-review-source")
+                            .outline()
+                            .small()
+                            .label(if history.show_submission {
+                                "收起提交原文"
+                            } else {
+                                "查看本次提交原文"
+                            })
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                on_action(this, ReviewAction::ToggleSubmission, window, cx);
+                            })),
+                    ),
             )
             .when(history.show_submission, |panel| {
                 panel.child(
@@ -311,7 +402,14 @@ pub fn correction_history<T: 'static>(
                 )
             })
             .child(if review.edits.is_some() {
-                revision_result(review, history.show_notes, on_action, cx).into_any_element()
+                revision_result(
+                    review,
+                    history.show_notes,
+                    &history.source_label,
+                    on_action,
+                    cx,
+                )
+                .into_any_element()
             } else {
                 markdown_with_tables(
                     &format!("writing-feedback-{}", review.id),
@@ -326,6 +424,7 @@ pub fn correction_history<T: 'static>(
 fn revision_result<T: 'static>(
     review: &Review,
     show_notes: bool,
+    source_label: &str,
     on_action: fn(&mut T, ReviewAction, &mut Window, &mut Context<T>),
     cx: &Context<T>,
 ) -> Div {
@@ -440,31 +539,112 @@ fn revision_result<T: 'static>(
             .when(show_notes, |result| {
                 result.child(card(cx).children(annotations.iter().enumerate().map(
                     |(index, (_, edit))| {
+                        let prefill = skill_prefill_from_revision(edit, source_label.to_owned());
                         div()
-                            .whitespace_normal()
-                            .child(format!("{} · {}", index + 1, edit.reason))
+                            .flex()
+                            .items_start()
+                            .justify_between()
+                            .gap_2()
+                            .child(div().flex_1().min_w_0().whitespace_normal().child(format!(
+                                "{} · {}",
+                                index + 1,
+                                edit.reason
+                            )))
+                            .child(
+                                Button::new(SharedString::from(format!(
+                                    "writing-revision-skill-{}-{index}",
+                                    review.id
+                                )))
+                                .ghost()
+                                .xsmall()
+                                .label("存为 Skill")
+                                .on_click(cx.listener(
+                                    move |this, _, window, cx| {
+                                        on_action(
+                                            this,
+                                            ReviewAction::SaveSkill(prefill.clone()),
+                                            window,
+                                            cx,
+                                        )
+                                    },
+                                )),
+                            )
                     },
                 )))
             })
-            .child(revision_text("完整建议稿 · 预览", &preview, cx))
+            .child(revision_preview_card(
+                "完整建议稿 · 预览",
+                &preview,
+                on_action,
+                cx,
+            ))
     })
 }
 
-fn revision_text(label: &'static str, text: &str, cx: &App) -> Div {
+fn revision_preview_card<T: 'static>(
+    label: &'static str,
+    text: &str,
+    on_action: fn(&mut T, ReviewAction, &mut Window, &mut Context<T>),
+    cx: &Context<T>,
+) -> Div {
+    let copy_text = text.to_owned();
+    let apply_text = text.to_owned();
     div()
         .min_w_0()
         .max_w_full()
         .flex()
         .flex_col()
-        .gap_1()
+        .gap_2()
         .p_3()
         .rounded_md()
         .bg(cx.theme().muted)
         .child(
             div()
-                .text_sm()
-                .font_weight(FontWeight::SEMIBOLD)
-                .child(label),
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .justify_between()
+                .gap_2()
+                .child(
+                    div()
+                        .text_sm()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(label),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .child(
+                            Button::new("writing-revision-copy")
+                                .outline()
+                                .xsmall()
+                                .label("复制建议稿")
+                                .on_click(cx.listener(move |_, _, _, cx| {
+                                    cx.write_to_clipboard(ClipboardItem::new_string(
+                                        copy_text.clone(),
+                                    ));
+                                })),
+                        )
+                        .child(
+                            Button::new("writing-revision-apply")
+                                .primary()
+                                .xsmall()
+                                .label("采纳到草稿")
+                                .tooltip(
+                                    "用完整建议稿替换当前作答草稿并自动保存，本次历史快照仍会保留",
+                                )
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    on_action(
+                                        this,
+                                        ReviewAction::ApplyRevision(apply_text.clone()),
+                                        window,
+                                        cx,
+                                    )
+                                })),
+                        ),
+                ),
         )
         .child(div().whitespace_normal().child(text.to_owned()))
 }

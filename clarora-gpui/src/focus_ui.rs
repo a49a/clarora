@@ -51,14 +51,46 @@ impl AppView {
 
     pub(super) fn computer_focus_control(&self, cx: &Context<Self>) -> AnyElement {
         if !self.focus_mode.active() {
-            return self.focus_mode_button(cx);
+            let timer = self.focus_mode_button(cx);
+            if self.video.fullscreen || !self.timer.active_round() {
+                return timer;
+            }
+            return div()
+                .flex()
+                .items_center()
+                .flex_wrap()
+                .gap_2()
+                .child(timer)
+                .child(
+                    self.button(
+                        "focus-note-toggle",
+                        "分心想法记录",
+                        Action::FocusNoteToggle,
+                        cx,
+                    )
+                    .outline()
+                    .selected(self.focus_note_open)
+                    .tooltip("记录分心时的念头，计时继续"),
+                )
+                .into_any_element();
         }
         let primary: Hsla = if self.video.fullscreen {
             rgb(0x6ab397).into()
         } else {
             cx.theme().primary
         };
-        div()
+        let distractions = self.timer.distractions();
+        let distraction_label = if distractions == 0 {
+            "分心 +1".to_string()
+        } else {
+            format!("分心 {distractions} +1")
+        };
+        let note_label = if self.focus_note_open {
+            "收起记录"
+        } else {
+            "分心想法记录"
+        };
+        let mut row = div()
             .id("computer-focus-control")
             .flex()
             .items_center()
@@ -66,6 +98,7 @@ impl AppView {
             .gap_2()
             .child(
                 div()
+                    .id("computer-focus-status")
                     .text_sm()
                     .font_weight(FontWeight::BOLD)
                     .px_3()
@@ -75,13 +108,78 @@ impl AppView {
                     .border_color(primary.opacity(0.4))
                     .bg(primary.opacity(0.12))
                     .text_color(primary)
-                    .child(format!(
-                        "电脑专注中 · {} 退出",
-                        focus_mode_ui::EXIT_SHORTCUT
-                    )),
-            )
-            .child(self.focus_mode_button(cx))
-            .into_any_element()
+                    .tooltip(move |window, cx| {
+                        Tooltip::new(format!(
+                            "电脑专注中 · 按 {} 立即退出",
+                            focus_mode_ui::EXIT_SHORTCUT
+                        ))
+                        .build(window, cx)
+                    })
+                    .child(if self.video.fullscreen {
+                        format!("电脑专注中 · {} 退出", focus_mode_ui::EXIT_SHORTCUT)
+                    } else {
+                        format!("电脑专注 {}", clock(self.timer_seconds as f64))
+                    }),
+            );
+        if !self.video.fullscreen {
+            let note_button = self
+                .button(
+                    "computer-focus-note-toggle",
+                    note_label,
+                    Action::FocusNoteToggle,
+                    cx,
+                )
+                .outline()
+                .selected(self.focus_note_open)
+                .tooltip("电脑专注中随时记录、查看或编辑想法");
+            let distraction_button = self
+                .button(
+                    "computer-focus-distraction",
+                    distraction_label,
+                    Action::FocusDistraction,
+                    cx,
+                )
+                .outline()
+                .tooltip("记录一次分心 +1");
+            #[cfg(feature = "probes")]
+            let note_el =
+                focus_mode_probe::wrap_control_bounds("computer-focus-note-toggle", note_button);
+            #[cfg(not(feature = "probes"))]
+            let note_el = note_button;
+            #[cfg(feature = "probes")]
+            let distraction_el = focus_mode_probe::wrap_control_bounds(
+                "computer-focus-distraction",
+                distraction_button,
+            );
+            #[cfg(not(feature = "probes"))]
+            let distraction_el = distraction_button;
+            row = row.child(note_el).child(distraction_el).when(
+                self.timer.goal_met(focus_timer::now_ms()),
+                |row| {
+                    row.child(
+                        self.button("computer-focus-finish", "结束本轮", Action::FocusFinish, cx)
+                            .outline(),
+                    )
+                },
+            );
+        }
+        row.child(self.focus_mode_button(cx)).into_any_element()
+    }
+
+    pub(super) fn focus_pending_review(&self, cx: &Context<Self>) -> Option<AnyElement> {
+        self.timer
+            .recent()
+            .first()
+            .filter(|round| round.review_pending)
+            .map(|round| {
+                div()
+                    .px_4()
+                    .py_2()
+                    .border_b_1()
+                    .border_color(cx.theme().border)
+                    .child(self.focus_review(round, true, cx))
+                    .into_any_element()
+            })
     }
 
     pub(super) fn focus_timer_bar(
@@ -166,25 +264,34 @@ impl AppView {
                         .when(fullscreen, |button| button.custom(bar_button(false))),
                 )
             })
-            .child(
-                self.button(
-                    "focus-note-toggle",
-                    if self.focus_note_open {
-                        "收起想法"
-                    } else {
-                        "想法"
-                    },
-                    Action::FocusNoteToggle,
-                    cx,
-                )
-                .outline()
-                .h(px(32.))
-                .when(fullscreen, |button| {
-                    button.custom(bar_button(self.focus_note_open))
-                })
-                .selected(self.focus_note_open)
-                .tooltip("随时记录、查看或编辑专注想法；内容和来源都保存在本机"),
-            )
+            .child({
+                let btn = self
+                    .button(
+                        "focus-note-toggle",
+                        if self.focus_note_open {
+                            "收起记录"
+                        } else {
+                            "分心想法记录"
+                        },
+                        Action::FocusNoteToggle,
+                        cx,
+                    )
+                    .outline()
+                    .h(px(32.))
+                    .when(fullscreen, |button| {
+                        button.custom(bar_button(self.focus_note_open))
+                    })
+                    .selected(self.focus_note_open)
+                    .tooltip("随时记录、查看或编辑分心想法记录；内容和来源都保存在本机");
+                #[cfg(feature = "probes")]
+                {
+                    focus_mode_probe::wrap_control_bounds("focus-note-toggle", btn)
+                }
+                #[cfg(not(feature = "probes"))]
+                {
+                    btn
+                }
+            })
             .when(self.timer.active_round(), |row| {
                 let more = format!("更多 · 分心 {}", self.timer.distractions());
                 let options = vec![(
@@ -193,13 +300,16 @@ impl AppView {
                     false,
                     !self.timer.active_round(),
                 )];
-                row.child(if fullscreen {
+                let menu = if fullscreen {
                     self.surface_menu_styled("focus-more", more, options, bar_button(false), cx)
                         .into_any_element()
                 } else {
                     self.surface_menu("focus-more", more, options, cx)
                         .into_any_element()
-                })
+                };
+                #[cfg(feature = "probes")]
+                let menu = focus_mode_probe::wrap_control_bounds("focus-more", menu);
+                row.child(menu)
             });
         let row = div()
             .w_full()
@@ -527,7 +637,7 @@ impl AppView {
                         div()
                             .text_xs()
                             .text_color(cx.theme().muted_foreground)
-                            .child("最多 4 张图片，单张不超过 15 MB；保存后可在「冥想放松 → 专注想法」查看"),
+                            .child("最多 4 张图片，单张不超过 15 MB；保存后可在「冥想放松 → 分心想法记录」查看"),
                     ),
             )
             .when(!self.focus_notes.is_empty(), |view| {
@@ -880,9 +990,9 @@ impl AppView {
                 self.button(
                     "focus-review-note",
                     if self.focus_note_open {
-                        "收起想法"
+                        "收起记录"
                     } else {
-                        "补记想法"
+                        "分心想法记录"
                     },
                     Action::FocusNoteToggle,
                     cx,
@@ -993,13 +1103,17 @@ impl AppView {
             .flex()
             .flex_col()
             .gap_2()
-            .child(div().font_weight(FontWeight::SEMIBOLD).child("专注想法"));
+            .child(
+                div()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child("分心想法记录"),
+            );
         if self.focus_notes.is_empty() {
             notes = notes.child(
                 div()
                     .text_sm()
                     .text_color(cx.theme().muted_foreground)
-                    .child("专注时点顶部「记想法」，临时的念头、疑问和待办会保存在这里。"),
+                    .child("专注时点顶部「分心想法记录」，临时的念头、疑问和待办会保存在这里。"),
             );
         }
         for (i, note) in self.focus_notes.iter().enumerate() {

@@ -34,7 +34,7 @@ impl Mode {
     pub fn active(&self) -> bool {
         self.native.is_some()
     }
-    #[cfg(debug_assertions)]
+    #[cfg(feature = "probes")]
     pub fn expire_safety_limit(&mut self) {
         self.unlock_at_ms = 0;
     }
@@ -49,11 +49,11 @@ impl Mode {
 }
 impl AppView {
     fn focus_probe_active(&self) -> bool {
-        #[cfg(debug_assertions)]
+        #[cfg(feature = "probes")]
         {
             std::env::args().any(|a| a == "--focus-mode-check")
         }
-        #[cfg(not(debug_assertions))]
+        #[cfg(not(feature = "probes"))]
         {
             false
         }
@@ -439,15 +439,57 @@ impl AppView {
         let active_round = self.timer.active_round();
         let goal = self.timer.goal_seconds();
         let in_rest = !self.timer.focus();
+        let compact = !self.video.fullscreen;
+        let timer_label = if self.timer.focus() {
+            "专注"
+        } else {
+            "休息"
+        };
+        let listening = self.page == "listening";
+        let pending = self
+            .timer
+            .recent()
+            .first()
+            .filter(|round| listening && round.review_pending)
+            .map(|round| {
+                (
+                    round.id.clone(),
+                    clock((round.actual_ms / 1000) as f64),
+                    round.distractions,
+                )
+            });
+        let display = if let Some((_, duration, _)) = &pending
+            && !active_round
+        {
+            format!("● {duration} 待评价 ▾")
+        } else if listening && !active_round && !in_rest {
+            format!("{} ▾", self.focus_control_label())
+        } else {
+            format!("{timer_label} {} ▾", clock(self.timer_seconds as f64))
+        };
+        let note_label = if self.focus_note_open {
+            "收起记录"
+        } else {
+            "分心想法记录"
+        };
+        let distractions = self.timer.distractions();
         let primary_label = self.focus_control_label().to_string();
         let primary_action = self.focus_control_primary_action();
         let label = div()
             .flex_none()
             .line_height(relative(1.))
             .font_weight(FontWeight::BOLD)
-            .text_color(cx.theme().primary_foreground)
-            .child(format!("{primary_label} ▾"));
-        #[cfg(debug_assertions)]
+            .text_color(if listening {
+                cx.theme().primary
+            } else {
+                cx.theme().primary_foreground
+            })
+            .child(if compact {
+                display
+            } else {
+                format!("{primary_label} ▾")
+            });
+        #[cfg(feature = "probes")]
         let label = label.children(if self.timer.awaiting_focus() {
             focus_mode_probe::button_color_probe(cx.theme().primary, "timer-confirmation")
         } else {
@@ -455,80 +497,154 @@ impl AppView {
         });
         Button::new("global-focus-control")
             .child(label)
-            .h(px(40.))
+            .h(px(if listening { 32. } else { 40. }))
             .px_4()
+            .when(listening, |b| b.px_2())
             .border_1()
-            .border_color(cx.theme().primary)
-            .custom(
+            .border_color(if listening {
+                cx.theme().primary.opacity(0.12)
+            } else {
+                cx.theme().primary
+            })
+            .custom(if listening {
+                ButtonCustomVariant::new(cx)
+                    .color(cx.theme().primary.opacity(0.10))
+                    .foreground(cx.theme().primary)
+                    .hover(cx.theme().primary.opacity(0.17))
+                    .active(cx.theme().primary.opacity(0.22))
+            } else {
                 ButtonCustomVariant::new(cx)
                     .color(cx.theme().primary)
                     .foreground(cx.theme().primary_foreground)
                     .hover(cx.theme().primary_hover)
                     .active(cx.theme().primary_active)
-                    .shadow(true),
-            )
+                    .shadow(true)
+            })
             .tooltip(if cfg!(target_os = "macos") {
                 format!("管理专注计时和电脑专注。电脑专注开启后可按 {EXIT_SHORTCUT} 立即退出。")
             } else {
                 "管理专注计时和时长。".into()
             })
-            .dropdown_menu_with_anchor(Anchor::BottomRight, move |mut menu, window, cx| {
-                // The builder runs before the menu takes focus. Cancel restores
-                // the original editor; a successful start restores video focus.
-                menu = menu
-                    .action_context(window.focused(cx).unwrap_or_else(|| fallback_focus.clone()));
-                menu = menu.item(Self::focus_menu_item(
-                    view.clone(),
-                    primary_label.clone(),
-                    primary_action.clone(),
-                ));
-                if active_round {
-                    if cfg!(target_os = "macos") {
-                        menu = menu.item(Self::focus_menu_item(
-                            view.clone(),
-                            "开启电脑专注",
-                            Action::FocusResume,
-                        ));
-                    }
-                    return menu;
-                }
-                let duration_view = view.clone();
-                menu = menu.separator().submenu(
-                    "最低专注目标",
-                    window,
-                    cx,
-                    move |mut sub, _, _| {
-                        for minutes in focus_timer::GOAL_PRESETS_MINUTES {
-                            let label = if minutes * 60 == goal {
-                                format!("✓ {minutes} 分钟")
-                            } else {
-                                format!("{minutes} 分钟")
-                            };
-                            sub = sub.item(Self::focus_menu_item(
-                                duration_view.clone(),
+            .dropdown_menu_with_anchor(
+                if listening {
+                    Anchor::TopRight
+                } else {
+                    Anchor::BottomRight
+                },
+                move |mut menu, window, cx| {
+                    // The builder runs before the menu takes focus. Cancel restores
+                    // the original editor; a successful start restores video focus.
+                    menu = menu.action_context(
+                        window.focused(cx).unwrap_or_else(|| fallback_focus.clone()),
+                    );
+                    if let Some((id, duration, distractions)) = &pending {
+                        menu = menu.item(
+                            PopupMenuItem::new(format!(
+                                "本轮 {duration} · 分心 {distractions} 次 · 感觉如何？"
+                            ))
+                            .disabled(true),
+                        );
+                        for (level, label) in [
+                            (Some(1), "轻松"),
+                            (Some(2), "一般"),
+                            (Some(3), "疲劳"),
+                            (None, "稍后评价"),
+                        ] {
+                            menu = menu.item(Self::focus_menu_item(
+                                view.clone(),
                                 label,
-                                Action::Timer(minutes * 60),
+                                Action::FocusReview(id.clone(), level),
                             ));
                         }
-                        sub
-                    },
-                );
-                if cfg!(target_os = "macos") && !in_rest {
+                        if !active_round {
+                            menu = menu.item(Self::focus_menu_item(
+                                view.clone(),
+                                "补记分心想法",
+                                Action::FocusNoteToggle,
+                            ));
+                        }
+                        menu = menu.separator();
+                    }
                     menu = menu.item(Self::focus_menu_item(
                         view.clone(),
-                        format!("开启电脑专注 · 最低 {} 分钟", goal / 60),
-                        Action::FocusStart(goal),
+                        primary_label.clone(),
+                        primary_action.clone(),
                     ));
-                }
-                if in_rest {
-                    menu = menu.item(Self::focus_menu_item(
-                        view.clone(),
-                        "结束休息",
-                        Action::TimerReset,
-                    ));
-                }
-                menu
-            })
+                    if compact {
+                        if !active_round && pending.is_none() {
+                            menu = menu.item(Self::focus_menu_item(
+                                view.clone(),
+                                note_label,
+                                Action::FocusNoteToggle,
+                            ));
+                        }
+                        menu = menu.item(Self::focus_menu_item(
+                            view.clone(),
+                            "悬浮窗",
+                            Action::FloatingWindow,
+                        ));
+                        if active_round {
+                            menu = menu
+                                .item(Self::focus_menu_item(
+                                    view.clone(),
+                                    "结束本轮",
+                                    Action::FocusFinish,
+                                ))
+                                .item(Self::focus_menu_item(
+                                    view.clone(),
+                                    format!("记录分心（{distractions}）"),
+                                    Action::FocusDistraction,
+                                ));
+                        }
+                    }
+                    if active_round {
+                        if cfg!(target_os = "macos") {
+                            menu = menu.item(Self::focus_menu_item(
+                                view.clone(),
+                                "开启电脑专注",
+                                Action::FocusResume,
+                            ));
+                        }
+                        return menu;
+                    }
+                    let duration_view = view.clone();
+                    menu = menu.separator().submenu(
+                        "最低专注目标",
+                        window,
+                        cx,
+                        move |mut sub, _, _| {
+                            for minutes in focus_timer::GOAL_PRESETS_MINUTES {
+                                let label = if minutes * 60 == goal {
+                                    format!("✓ {minutes} 分钟")
+                                } else {
+                                    format!("{minutes} 分钟")
+                                };
+                                sub = sub.item(Self::focus_menu_item(
+                                    duration_view.clone(),
+                                    label,
+                                    Action::Timer(minutes * 60),
+                                ));
+                            }
+                            sub
+                        },
+                    );
+                    if cfg!(target_os = "macos") && !in_rest {
+                        menu = menu.item(Self::focus_menu_item(
+                            view.clone(),
+                            format!("开启电脑专注 · 最低 {} 分钟", goal / 60),
+                            Action::FocusStart(goal),
+                        ));
+                    }
+                    if in_rest {
+                        menu = menu.item(Self::focus_menu_item(
+                            view.clone(),
+                            "结束休息",
+                            Action::TimerReset,
+                        ));
+                    }
+                    menu
+                },
+            )
             .into_any_element()
     }
 
@@ -662,7 +778,7 @@ pub(super) mod native {
             #[cfg(target_os = "macos")]
             {
                 let diagnostic =
-                    cfg!(debug_assertions) && std::env::args().any(|a| a == "--focus-mode-check");
+                    cfg!(feature = "probes") && std::env::args().any(|a| a == "--focus-mode-check");
                 if diagnostic {
                     ensure!(
                         std::env::var("CLARORA_FOCUS_DIAGNOSTIC_INACTIVE").as_deref() == Ok("1")

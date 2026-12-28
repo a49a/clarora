@@ -11,7 +11,6 @@ use rusqlite::{OptionalExtension, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
 use std::{
     fs,
-    io::Read,
     path::{Path, PathBuf},
     sync::atomic::Ordering,
 };
@@ -260,30 +259,7 @@ pub fn group_review_context(group: &Group, questions: &[Question]) -> Result<Str
 }
 
 pub fn read_answer_draft(path: &Path) -> Result<String> {
-    let supported = path
-        .extension()
-        .and_then(|ext| ext.to_str())
-        .is_some_and(|ext| ext.eq_ignore_ascii_case("txt") || ext.eq_ignore_ascii_case("md"));
-    ensure!(
-        supported && path.is_file(),
-        "请选择 UTF-8 编码的 .txt 或 .md 文件"
-    );
-    let max_bytes = MAX_ANSWER_DRAFT_CHARS * 4 + 3;
-    let mut bytes = Vec::new();
-    fs::File::open(path)?
-        .take((max_bytes + 1) as u64)
-        .read_to_end(&mut bytes)?;
-    ensure!(bytes.len() <= max_bytes, "草稿文件过大");
-    let text = String::from_utf8(bytes).context("草稿文件需要使用 UTF-8 编码")?;
-    let text = text
-        .strip_prefix('\u{feff}')
-        .unwrap_or(&text)
-        .replace("\r\n", "\n")
-        .replace('\r', "\n");
-    ensure!(!text.trim().is_empty(), "草稿文件没有文字");
-    ensure!(!text.contains('\0'), "草稿文件含有非文本内容");
-    validate_answer_draft(&text)?;
-    Ok(text)
+    writing::read_draft_file(path)
 }
 
 pub fn validate_answer_draft(text: &str) -> Result<()> {

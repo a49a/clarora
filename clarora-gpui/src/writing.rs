@@ -9,7 +9,10 @@ use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, 
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::{
+    fs,
+    io::Read,
     ops::Range,
+    path::Path,
     sync::atomic::Ordering,
     time::{Duration, Instant},
 };
@@ -20,6 +23,53 @@ pub const MAX_ANSWER_CHARS: usize = 60_000;
 pub const MAX_MINIMUM_WORDS: usize = MAX_ANSWER_CHARS.div_ceil(2);
 const MAX_TAGS: usize = 12;
 const MAX_TAG_CHARS: usize = 40;
+
+/// Validate and normalize a UTF-8 `.txt` or `.md` draft file for both writing
+/// and speaking answer editors.
+pub fn read_draft_file(path: &Path) -> Result<String> {
+    let supported = path
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("txt") || ext.eq_ignore_ascii_case("md"));
+    ensure!(
+        supported && path.is_file(),
+        "请选择 UTF-8 编码的 .txt 或 .md 文件"
+    );
+    let max_bytes = MAX_ANSWER_CHARS * 4 + 3;
+    let mut bytes = Vec::new();
+    fs::File::open(path)?
+        .take((max_bytes + 1) as u64)
+        .read_to_end(&mut bytes)?;
+    ensure!(bytes.len() <= max_bytes, "草稿文件过大");
+    let text = String::from_utf8(bytes).context("草稿文件需要使用 UTF-8 编码")?;
+    let text = text
+        .strip_prefix('\u{feff}')
+        .unwrap_or(&text)
+        .replace("\r\n", "\n")
+        .replace('\r', "\n");
+    ensure!(!text.trim().is_empty(), "草稿文件没有文字");
+    ensure!(!text.contains('\0'), "草稿文件含有非文本内容");
+    ensure!(
+        text.chars().count() <= MAX_ANSWER_CHARS,
+        "作答草稿最多 {MAX_ANSWER_CHARS} 字符"
+    );
+    Ok(text)
+}
+
+/// Append imported text to an existing draft (separated by a blank line when
+/// non-empty) while enforcing the shared answer character cap.
+pub fn append_draft_text(existing: &str, incoming: &str) -> Result<String> {
+    let mut combined = existing.to_owned();
+    if !combined.is_empty() {
+        combined.push_str("\n\n");
+    }
+    combined.push_str(incoming);
+    ensure!(
+        combined.chars().count() <= MAX_ANSWER_CHARS,
+        "作答草稿最多 {MAX_ANSWER_CHARS} 字符"
+    );
+    Ok(combined)
+}
 
 /// Count answer words without treating standalone punctuation as words.
 pub fn answer_word_count(text: &str) -> usize {

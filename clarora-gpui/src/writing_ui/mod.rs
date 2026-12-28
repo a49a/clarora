@@ -24,7 +24,7 @@ const EDITOR_HEIGHT: Pixels = px(440.);
 const EDITOR_HEADER_HEIGHT: Pixels = px(28.);
 const EDITOR_COLUMN_WIDTH: Pixels = px(380.);
 
-#[cfg(all(debug_assertions, target_os = "macos"))]
+#[cfg(all(feature = "probes", target_os = "macos"))]
 type ColumnBounds = std::rc::Rc<std::cell::Cell<Option<[Bounds<Pixels>; 2]>>>;
 
 struct CorrectionTask {
@@ -41,7 +41,7 @@ enum GroupFilter {
     Group(String),
 }
 
-#[cfg(all(debug_assertions, target_os = "macos"))]
+#[cfg(all(feature = "probes", target_os = "macos"))]
 pub(super) mod paste_probe {
     use super::*;
     use crate::{AppView, diagnostics};
@@ -170,7 +170,7 @@ pub(super) mod paste_probe {
             writing.update(cx, |view, cx| {
                 let entry = view.edited(cx);
                 if self.ink_shown {
-                    ensure!(view.show_feedback && view.show_revision_notes);
+                    ensure!(view.show_feedback && view.review_view.show_notes);
                     ensure!(entry.answer == "The current draft remains editable.");
                     view.follow_up_review("fixture-review", window, cx);
                     self.follow_up_opened = true;
@@ -245,7 +245,7 @@ pub(super) mod paste_probe {
                         view.show_feedback
                             && view.current.reviews[0].answer == "Earlier submission"
                     );
-                    view.show_revision_notes = true;
+                    view.review_view.show_notes = true;
                     self.ink_shown = true;
                     let handle = window.window_handle();
                     cx.defer(move |cx| {
@@ -343,11 +343,11 @@ pub(super) struct WritingView {
     prompt: Entity<TextareaState>,
     prompt_markdown: bool,
     prompt_preview: bool,
-    #[cfg(all(debug_assertions, target_os = "macos"))]
+    #[cfg(all(feature = "probes", target_os = "macos"))]
     test_pasteboard: Option<objc2::rc::Retained<objc2_app_kit::NSPasteboard>>,
-    #[cfg(all(debug_assertions, target_os = "macos"))]
+    #[cfg(all(feature = "probes", target_os = "macos"))]
     test_column_bounds: ColumnBounds,
-    #[cfg(all(debug_assertions, target_os = "macos"))]
+    #[cfg(all(feature = "probes", target_os = "macos"))]
     test_workspace_bounds: ColumnBounds,
     answer: Entity<TextareaState>,
     minimum_words: Entity<InputState>,
@@ -358,10 +358,8 @@ pub(super) struct WritingView {
     save_status: String,
     save_failed: bool,
     load_error: Option<String>,
-    selected_review: Option<String>,
+    review_view: ReviewViewState,
     show_feedback: bool,
-    show_submission: bool,
-    show_revision_notes: bool,
     delete_confirm: Option<String>,
     correction: Option<CorrectionTask>,
     correction_status: Option<(String, bool)>,
@@ -499,17 +497,19 @@ impl WritingView {
             group_id: current.group_id.clone(),
             group_input,
             creating_group: false,
-            selected_review: current.reviews.first().map(|review| review.id.clone()),
+            review_view: ReviewViewState {
+                selected: current.reviews.first().map(|review| review.id.clone()),
+                show_submission: false,
+                show_notes: false,
+            },
             show_feedback: false,
-            show_submission: false,
-            show_revision_notes: false,
             prompt_markdown: current.prompt_markdown,
             prompt_preview: current.prompt_markdown,
-            #[cfg(all(debug_assertions, target_os = "macos"))]
+            #[cfg(all(feature = "probes", target_os = "macos"))]
             test_pasteboard: None,
-            #[cfg(all(debug_assertions, target_os = "macos"))]
+            #[cfg(all(feature = "probes", target_os = "macos"))]
             test_column_bounds: ColumnBounds::default(),
-            #[cfg(all(debug_assertions, target_os = "macos"))]
+            #[cfg(all(feature = "probes", target_os = "macos"))]
             test_workspace_bounds: ColumnBounds::default(),
             tags: current.tags.clone(),
             current,
@@ -701,9 +701,7 @@ impl WritingView {
             self.save_status = "尚未保存 · 停止输入后自动保存".into();
             self.save_failed = false;
             self.autosave = Some(cx.spawn(async move |this, cx| {
-                cx.background_executor()
-                    .timer(Duration::from_millis(650))
-                    .await;
+                cx.background_executor().timer(DRAFT_AUTOSAVE_DELAY).await;
                 let _ = this.update(cx, |this, cx| {
                     let _ = this.flush(cx);
                 });
@@ -877,10 +875,8 @@ impl WritingView {
                 cx,
             )
         });
-        self.selected_review = entry.reviews.first().map(|review| review.id.clone());
+        self.review_view.select_latest(&entry.reviews);
         self.show_feedback = false;
-        self.show_submission = false;
-        self.show_revision_notes = false;
         self.delete_confirm = None;
         self.save_status = if self.entries.iter().any(|saved| saved.id == entry.id) {
             format!("已保存 · {}", display_time(&entry.updated_at))
@@ -1011,9 +1007,7 @@ impl WritingView {
                     self.current.reviews.retain(|saved| saved.id != review.id);
                     self.current.reviews.insert(0, review.clone());
                     self.current.updated_at = review.created_at.clone();
-                    self.selected_review = Some(review.id);
-                    self.show_submission = false;
-                    self.show_revision_notes = false;
+                    self.review_view.select_id(review.id);
                 }
                 self.entries.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
                 self.correction_status = Some((format!("“{title}”批改完成，原稿已保留"), false));
@@ -1037,14 +1031,60 @@ impl WritingView {
 
     fn show_feedback(&mut self, show: bool, cx: &mut Context<Self>) {
         self.show_feedback = show;
-        self.show_submission = false;
-        self.show_revision_notes = false;
+        self.review_view.show_submission = false;
+        self.review_view.show_notes = false;
         self.page_scroll.set_offset(point(px(0.), px(0.)));
         cx.notify();
     }
 
+    fn pick_answer_draft(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let entry_id = self.current.id.clone();
+        let picker = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some("导入作答草稿（.txt 或 .md）".into()),
+        });
+        cx.spawn_in(window, async move |this, window| {
+            let path = match picker.await {
+                Ok(Ok(Some(paths))) => paths.into_iter().next(),
+                _ => None,
+            };
+            let Some(path) = path else { return };
+            let text = window
+                .background_executor()
+                .spawn(async move { writing::read_draft_file(&path) })
+                .await;
+            let _ = this.update_in(window, |this, window, cx| {
+                if this.current.id != entry_id {
+                    return;
+                }
+                match text.and_then(|incoming| {
+                    let current = this.answer.read(cx).value().to_string();
+                    writing::append_draft_text(&current, &incoming)
+                }) {
+                    Ok(combined) => {
+                        this.answer
+                            .update(cx, |input, cx| input.replace_all(combined, window, cx));
+                        this.changed(cx);
+                    }
+                    Err(error) => {
+                        let owner = this.owner.clone();
+                        let message = format!("导入作答草稿失败：{error:#}");
+                        let _ = owner.update(cx, |app, cx| {
+                            app.report_status(FeedbackKind::Error, message);
+                            cx.notify();
+                        });
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     fn clipboard_html(&self) -> Option<String> {
-        #[cfg(all(debug_assertions, target_os = "macos"))]
+        #[cfg(all(feature = "probes", target_os = "macos"))]
         if let Some(board) = &self.test_pasteboard {
             return super::writing_clipboard::html_from_board(board);
         }
@@ -1480,7 +1520,7 @@ impl WritingView {
             .when(stacked, |layout| layout.flex_col())
             .child(browser)
             .child(detail.when(!stacked, |detail| detail.flex_1()));
-        #[cfg(all(debug_assertions, target_os = "macos"))]
+        #[cfg(all(feature = "probes", target_os = "macos"))]
         let layout = if self.test_pasteboard.is_some() {
             let bounds = self.test_workspace_bounds.clone();
             layout
@@ -1582,15 +1622,43 @@ impl WritingView {
     }
 
     fn review_action(&mut self, action: ReviewAction, window: &mut Window, cx: &mut Context<Self>) {
+        if self.review_view.apply_local(&action) {
+            cx.notify();
+            return;
+        }
         match action {
-            ReviewAction::Select(id) => {
-                self.selected_review = Some(id);
-                self.show_submission = false;
-                self.show_revision_notes = false;
-            }
-            ReviewAction::ToggleSubmission => self.show_submission = !self.show_submission,
-            ReviewAction::ToggleNotes => self.show_revision_notes = !self.show_revision_notes,
             ReviewAction::FollowUp(id) => self.follow_up_review(&id, window, cx),
+            ReviewAction::ApplyRevision(text) => {
+                self.answer
+                    .update(cx, |input, cx| input.replace_all(text, window, cx));
+                self.show_feedback = false;
+                self.changed(cx);
+                let owner = self.owner.clone();
+                window.defer(cx, move |_, cx| {
+                    let _ = owner.update(cx, |app, cx| {
+                        app.report_status(
+                            FeedbackKind::Info,
+                            "已采纳建议稿到作答草稿，原提交快照仍保留在批改历史".into(),
+                        );
+                        cx.notify();
+                    });
+                });
+            }
+            ReviewAction::SaveSkill(prefill) => {
+                let owner = self.owner.clone();
+                window.defer(cx, move |window, cx| {
+                    let _ = owner.update(cx, |app, cx| {
+                        app.handle(
+                            Action::Skill(crate::domains::skills::Command::NewPrefilled(prefill)),
+                            window,
+                            cx,
+                        );
+                    });
+                });
+            }
+            ReviewAction::Select(_)
+            | ReviewAction::ToggleSubmission
+            | ReviewAction::ToggleNotes => {}
         }
         cx.notify();
     }
@@ -1607,13 +1675,10 @@ impl WritingView {
     }
 
     fn correction_history(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let source_label = format!("写作练习 · {}", display_title(&self.current));
         correction_history(
-            ReviewHistory {
-                reviews: &self.current.reviews,
-                selected: self.selected_review.as_deref(),
-                show_submission: self.show_submission,
-                show_notes: self.show_revision_notes,
-            },
+            self.review_view
+                .history(&self.current.reviews, source_label),
             Self::review_action,
             window,
             cx,
@@ -1636,16 +1701,7 @@ impl Render for WritingView {
         let answer = self.answer.read(cx).value();
         let character_count = answer.chars().count();
         let word_count = writing::answer_word_count(answer.as_ref());
-        let word_status = match self.minimum_words_value(cx) {
-            Some(minimum) if word_count < minimum => {
-                format!(
-                    "{word_count} / {minimum} 词 · 还差 {} 词",
-                    minimum - word_count
-                )
-            }
-            Some(minimum) => format!("{word_count} / {minimum} 词 · 已达标"),
-            None => format!("{word_count} 词"),
-        };
+        let minimum_words = self.minimum_words_value(cx);
         let prompt_count = self.prompt.read(cx).value().chars().count();
         let title_count = self.title.read(cx).value().chars().count();
         let running_here = self
@@ -1776,30 +1832,38 @@ impl Render for WritingView {
                             .child("我的作答")
                             .child(
                                 div()
-                                    .id("writing-answer-word-count")
-                                    .rounded_md()
-                                    .bg(cx.theme().accent)
-                                    .px_2()
-                                    .py_0p5()
-                                    .child(word_status),
+                                    .flex()
+                                    .items_center()
+                                    .gap_2()
+                                    .child(word_status_badge(
+                                        "writing-answer-word-count",
+                                        word_count,
+                                        minimum_words,
+                                        cx,
+                                    ))
+                                    .child(
+                                        Button::new("writing-import-answer-draft")
+                                            .small()
+                                            .outline()
+                                            .label("导入文本")
+                                            .tooltip(
+                                                "支持 UTF-8 的 .txt 和 .md，有内容时追加到末尾",
+                                            )
+                                            .on_click(cx.listener(|this, _, window, cx| {
+                                                this.pick_answer_draft(window, cx)
+                                            })),
+                                    ),
                             ),
                     )
                     .child(body_input(&self.answer))
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(if character_count > writing::MAX_ANSWER_CHARS {
-                                cx.theme().danger
-                            } else {
-                                cx.theme().muted_foreground
-                            })
-                            .child(format!(
-                                "作答 {character_count} / {} 字符",
-                                writing::MAX_ANSWER_CHARS
-                            )),
-                    ),
+                    .child(char_count_text(
+                        "作答",
+                        character_count,
+                        writing::MAX_ANSWER_CHARS,
+                        cx,
+                    )),
             );
-        #[cfg(all(debug_assertions, target_os = "macos"))]
+        #[cfg(all(feature = "probes", target_os = "macos"))]
         let editors = if self.test_pasteboard.is_some() {
             let bounds = self.test_column_bounds.clone();
             editors
@@ -1918,20 +1982,14 @@ impl Render for WritingView {
                                 ),
                         )
                     })
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w(px(140.))
-                            .text_sm()
-                            .text_color(if self.save_failed {
-                                cx.theme().danger
-                            } else if dirty {
-                                cx.theme().muted_foreground
-                            } else {
-                                cx.theme().primary
-                            })
-                            .child(self.save_status.clone()),
-                    ),
+                    .child(save_status_row(
+                        self.save_status.clone(),
+                        self.save_failed,
+                        dirty,
+                        "writing-copy-save-error",
+                        self.save_failed.then(|| self.save_status.clone()),
+                        cx,
+                    )),
             )
             .child(
                 div()
@@ -1988,8 +2046,16 @@ pub(super) enum ReviewAction {
     FollowUp(String),
     ToggleSubmission,
     ToggleNotes,
+    ApplyRevision(String),
+    SaveSkill(SkillPrefill),
 }
 
+mod draft_ui;
 mod review_ui;
+use draft_ui::*;
+pub(super) use draft_ui::{
+    DRAFT_AUTOSAVE_DELAY, SkillPrefill, char_count_text, save_status_row,
+    skill_prefill_from_selection, word_status_badge,
+};
 use review_ui::*;
-pub(super) use review_ui::{ReviewHistory, correction_history, quote_review};
+pub(super) use review_ui::{ReviewViewState, correction_history, quote_review};

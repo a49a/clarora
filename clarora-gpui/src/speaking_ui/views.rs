@@ -148,7 +148,7 @@ impl AppView {
                         )
                 },
             ));
-        #[cfg(debug_assertions)]
+        #[cfg(feature = "probes")]
         let layout = if let Some(bounds) = self.speaking.layout_probe.clone() {
             layout
                 .on_children_prepainted(move |children, _, _| bounds.set(children.first().copied()))
@@ -696,13 +696,12 @@ impl AppView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Result<()> {
-        let mut draft = self.value(crate::InputKey::SpeakingAnswerDraft, cx);
-        if !draft.is_empty() {
-            draft.push_str("\n\n");
-        }
-        draft.push_str(text);
-        speaking::validate_answer_draft(&draft)?;
-        self.set(crate::InputKey::SpeakingAnswerDraft, draft, window, cx);
+        let current = self.value(crate::InputKey::SpeakingAnswerDraft, cx);
+        let draft = clarora_gpui::writing::append_draft_text(&current, text)?;
+        self.inputs
+            .textarea(crate::InputKey::SpeakingAnswerDraft)
+            .update(cx, |input, cx| input.replace_all(draft, window, cx));
+        self.schedule_speaking_draft_save(cx);
         Ok(())
     }
 
@@ -723,13 +722,6 @@ impl AppView {
         let chars = draft.chars().count();
         let limit = speaking::MAX_ANSWER_DRAFT_CHARS;
         let target_words = self.speaking_target_words(cx);
-        let word_status = match target_words {
-            Some(target) if words < target => {
-                format!("{words} / {target} 词 · 还差 {} 词", target - words)
-            }
-            Some(target) => format!("{words} / {target} 词 · 已达到目标"),
-            None => format!("{words} 词"),
-        };
         let has_draft = !draft.trim().is_empty();
         let has_prompt = !self
             .inputs
@@ -792,7 +784,19 @@ impl AppView {
                     .items_center()
                     .justify_between()
                     .gap_2()
-                    .child(div().font_weight(FontWeight::SEMIBOLD).child("作答草稿"))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(div().font_weight(FontWeight::SEMIBOLD).child("作答草稿"))
+                            .child(writing_ui::word_status_badge(
+                                "speaking-answer-word-count",
+                                words,
+                                target_words,
+                                cx,
+                            )),
+                    )
                     .child(
                         div()
                             .flex()
@@ -838,37 +842,15 @@ impl AppView {
                     .items_center()
                     .justify_between()
                     .gap_2()
-                    .text_xs()
-                    .text_color(cx.theme().muted_foreground)
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .whitespace_normal()
-                            .when(save_error.is_some(), |status| {
-                                status.text_color(cx.theme().danger)
-                            })
-                            .child(save_status),
-                    )
-                    .when_some(save_error, |row, error| {
-                        row.child(
-                            Button::new("speaking-copy-draft-error")
-                                .small()
-                                .outline()
-                                .label("复制错误")
-                                .on_click(cx.listener(move |_, _, _, cx| {
-                                    cx.write_to_clipboard(gpui::ClipboardItem::new_string(
-                                        error.clone(),
-                                    ));
-                                })),
-                        )
-                    })
-                    .child(
-                        div()
-                            .flex_shrink_0()
-                            .when(chars > limit, |count| count.text_color(cx.theme().danger))
-                            .child(format!("{word_status} · {chars} / {limit} 字符")),
-                    ),
+                    .child(writing_ui::save_status_row(
+                        save_status,
+                        save_error.is_some(),
+                        draft_dirty,
+                        "speaking-copy-draft-error",
+                        save_error,
+                        cx,
+                    ))
+                    .child(writing_ui::char_count_text("", chars, limit, cx)),
             )
             .child(
                 div()
@@ -1160,13 +1142,11 @@ impl AppView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let source_label = format!("口语草稿 · {}", question.label());
         writing_ui::correction_history(
-            ReviewHistory {
-                reviews: &question.reviews,
-                selected: self.speaking.selected_review.as_deref(),
-                show_submission: self.speaking.show_review_source,
-                show_notes: self.speaking.show_review_notes,
-            },
+            self.speaking
+                .review_view
+                .history(&question.reviews, source_label),
             Self::speaking_review_action,
             window,
             cx,

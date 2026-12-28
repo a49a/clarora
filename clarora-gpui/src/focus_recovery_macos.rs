@@ -257,7 +257,7 @@ impl Drop for Recovery {
     }
 }
 
-#[cfg(debug_assertions)]
+#[cfg(feature = "probes")]
 pub(crate) mod probe {
     use super::*;
 

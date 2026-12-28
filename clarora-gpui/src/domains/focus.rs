@@ -303,7 +303,7 @@ impl Command {
                     app.set(crate::InputKey::FocusNote, "", window, cx);
                     app.report_status(
                         FeedbackKind::Info,
-                        "想法已记录；专注结束后可在「冥想放松 → 专注想法」查看".into(),
+                        "想法已记录；专注结束后可在「冥想放松 → 分心想法记录」查看".into(),
                     );
                 }
             }
