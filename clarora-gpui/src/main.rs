@@ -194,13 +194,13 @@ const NAV_ORDER: &[&str] = &[
     "sentences",
     "library",
     "pdf",
-    "ocr",
     "plan",
     "skills",
     "meditation",
     "settings",
     "discover",
     "flashcard",
+    "ocr",
     "saved",
 ];
 use domains::Action;

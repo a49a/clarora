@@ -149,6 +149,7 @@ impl UiLang {
             "library" => self.text("资料库", "Biblioteca"),
             "plan" => self.text("我的", "Mi espacio"),
             "discover" => self.text("复习", "Repaso"),
+            "ocr" => self.text("实验室", "Laboratorio"),
             _ => "",
         }
     }
