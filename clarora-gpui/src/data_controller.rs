@@ -14,12 +14,12 @@ pub(super) struct Loads {
     pub(super) discover_due: HashSet<String>,
     pub(super) discover_favorites: HashSet<String>,
     pub(super) error: String,
-    #[cfg(debug_assertions)]
+    #[cfg(feature = "probes")]
     refresh_count: u64,
 }
 
 impl Loads {
-    #[cfg(debug_assertions)]
+    #[cfg(feature = "probes")]
     pub(super) fn refresh_count(&self) -> u64 {
         self.refresh_count
     }
@@ -55,7 +55,7 @@ impl AppView {
     }
 
     pub(super) fn refresh(&mut self) {
-        #[cfg(debug_assertions)]
+        #[cfg(feature = "probes")]
         {
             self.loads.refresh_count = self.loads.refresh_count.wrapping_add(1);
         }
@@ -200,6 +200,9 @@ impl AppView {
         self.audio.library.preview = snapshot.audio_library.preview;
         self.audio.library.subtitle_count = snapshot.audio_library.subtitle_count;
         self.audio.library.merges = snapshot.audio_library.merges;
+        self.audio
+            .library
+            .prune_short_merge(&self.audio.practice_id, &self.audio.audios);
         let mut refocus_due = false;
         let mut restored_position = false;
         if let Some(cards) = snapshot.cards {
@@ -287,6 +290,7 @@ impl AppView {
             self.invalidate_blind();
             self.audio.scroll.reset(self.audio.cues.len());
             self.audio.active = None;
+            self.audio.center.reset();
             self.audio.current_scroll.set_offset(Point::default());
             self.refresh_annotation_placements();
         }
@@ -348,7 +352,10 @@ impl AppView {
         }
         if self.loads.restore_pending {
             self.loads.restore_pending = false;
-            if self.page == "listening" {
+            if self.page == "listening"
+                && !self.audio_preview_active()
+                && self.audio.discover.preview_loading_url.is_none()
+            {
                 self.restore_listening_cached();
             }
         }

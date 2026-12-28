@@ -13,6 +13,8 @@ pub enum Mode {
     Sentence,
     SentenceThree,
     SentenceFive,
+    SentenceFour,
+    SentenceSix,
 }
 impl Mode {
     /// The persisted values and menu indices predate typed playback modes.
@@ -25,6 +27,8 @@ impl Mode {
             5 => Self::Sentence,
             6 => Self::SentenceThree,
             7 => Self::SentenceFive,
+            8 => Self::SentenceFour,
+            9 => Self::SentenceSix,
             _ => Self::Normal,
         }
     }
@@ -38,13 +42,28 @@ impl Mode {
             Self::Sentence => 5,
             Self::SentenceThree => 6,
             Self::SentenceFive => 7,
+            Self::SentenceFour => 8,
+            Self::SentenceSix => 9,
         }
     }
     pub fn is_sentence(self) -> bool {
         matches!(
             self,
-            Self::Sentence | Self::SentenceThree | Self::SentenceFive
+            Self::Sentence
+                | Self::SentenceThree
+                | Self::SentenceFour
+                | Self::SentenceFive
+                | Self::SentenceSix
         )
+    }
+    pub fn sentence_total(self) -> Option<u32> {
+        match self {
+            Self::SentenceThree => Some(3),
+            Self::SentenceFour => Some(4),
+            Self::SentenceFive => Some(5),
+            Self::SentenceSix => Some(6),
+            _ => None,
+        }
     }
 }
 
@@ -55,6 +74,8 @@ pub enum Owner {
     Video,
     Card { kind: String, id: String },
     Background,
+    AudioPreview,
+    VideoPreview,
 }
 
 /// Invalidated even when reopening the same path for the same page.

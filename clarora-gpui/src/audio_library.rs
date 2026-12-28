@@ -81,6 +81,69 @@ pub fn default_practice_name(practices: &[Row], date: NaiveDate) -> String {
     name
 }
 
+pub struct ShortMergeSuggestion {
+    pub group: String,
+    pub items: Vec<crate::audio_tools::ShortAudioCandidate>,
+    pub selected: BTreeSet<String>,
+    pub dismissed: bool,
+}
+
+impl ShortMergeSuggestion {
+    pub fn new(group: String, items: Vec<crate::audio_tools::ShortAudioCandidate>) -> Self {
+        let selected = items.iter().take(500).map(|item| item.id.clone()).collect();
+        Self {
+            group,
+            items,
+            selected,
+            dismissed: false,
+        }
+    }
+
+    pub fn selected_count(&self) -> usize {
+        self.items
+            .iter()
+            .filter(|item| self.selected.contains(&item.id))
+            .count()
+    }
+
+    pub fn selected_duration(&self) -> f64 {
+        self.items
+            .iter()
+            .filter(|item| self.selected.contains(&item.id))
+            .map(|item| item.duration)
+            .sum()
+    }
+
+    pub fn has_mixed_subtitles(&self) -> bool {
+        let mut with_sub = false;
+        let mut without_sub = false;
+        for item in self
+            .items
+            .iter()
+            .filter(|item| self.selected.contains(&item.id))
+        {
+            if item.has_subtitle {
+                with_sub = true;
+            } else {
+                without_sub = true;
+            }
+        }
+        with_sub && without_sub
+    }
+
+    pub fn prune(&mut self, rows: &[Row], merges: &crate::audio_tools::Catalog) {
+        self.items.retain(|item| {
+            !merges.hidden(&item.id)
+                && merges.source_count(&item.id) == 0
+                && rows
+                    .iter()
+                    .any(|r| text(r, "id") == item.id && text(r, "practice_id") == self.group)
+        });
+        let valid: BTreeSet<&str> = self.items.iter().map(|item| item.id.as_str()).collect();
+        self.selected.retain(|id| valid.contains(id.as_str()));
+    }
+}
+
 pub struct State {
     pub selected: String,
     pub renaming: Option<RenameTarget>,
@@ -97,6 +160,7 @@ pub struct State {
     pub starred: BTreeSet<String>,
     pub merges: crate::audio_tools::Catalog,
     pub show_sources: bool,
+    pub short_merge: Option<ShortMergeSuggestion>,
 }
 
 impl Default for State {
@@ -116,6 +180,7 @@ impl Default for State {
             starred: BTreeSet::new(),
             merges: crate::audio_tools::Catalog::default(),
             show_sources: false,
+            short_merge: None,
         }
     }
 }
@@ -151,6 +216,25 @@ impl State {
         Ok(())
     }
 
+    pub fn prune_short_merge(&mut self, group: &str, rows: &[Row]) {
+        if let Some(suggestion) = self.short_merge.as_mut() {
+            if suggestion.group != group {
+                self.short_merge = None;
+                if self.tool == "merge-suggest" {
+                    self.tool.clear();
+                }
+            } else {
+                suggestion.prune(rows, &self.merges);
+                if suggestion.items.len() < 2 {
+                    self.short_merge = None;
+                    if self.tool == "merge-suggest" {
+                        self.tool.clear();
+                    }
+                }
+            }
+        }
+    }
+
     pub fn sync(&mut self, group: &str, rows: &[Row]) {
         if self.renaming.as_ref().is_some_and(|target| {
             target.group != group
@@ -165,6 +249,7 @@ impl State {
             .filter(|r| Path::new(&text(r, "subtitle_uri")).is_file())
             .map(|r| text(r, "id"))
             .collect();
+        self.prune_short_merge(group, rows);
         if !rows
             .iter()
             .any(|r| text(r, "id") == self.selected && text(r, "practice_id") == group)

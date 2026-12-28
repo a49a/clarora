@@ -2,7 +2,10 @@
 use super::*;
 pub(super) enum Command {
     Practice(String),
-    LibrarySelect { id: String, reveal: bool },
+    LibrarySelect {
+        id: String,
+        reveal: bool,
+    },
     LibraryRenameAudio(String),
     LibraryCommitRename,
     LibraryCancelRename,
@@ -23,6 +26,29 @@ pub(super) enum Command {
     LibraryStudy(bool),
     MergeAudios,
     CheckAudio(String),
+    ScanShortAudioMerge,
+    ToggleShortAudioCandidate(String),
+    SelectAllShortAudioCandidates(bool),
+    DismissShortAudioMerge,
+    ConfirmShortAudioMerge,
+    AudioDiscoverOpen,
+    AudioDiscoverToggle,
+    DiscoverCategory(clarora_gpui::audio_discover::Category),
+    DiscoverSearch,
+    DiscoverClearSearch,
+    DiscoverOpenFeed(String),
+    DiscoverBackToShows,
+    DiscoverToggleTargetGroup,
+    DiscoverPreview {
+        show_title: String,
+        episode: Box<clarora_gpui::audio_discover::PodcastEpisode>,
+    },
+    DiscoverStopPreview,
+    DiscoverImportEpisode {
+        show_title: String,
+        episode: Box<clarora_gpui::audio_discover::PodcastEpisode>,
+    },
+    DiscoverStudyImported,
 }
 impl Command {
     pub(super) fn effects(&self, _app: &AppView) -> Effects {
@@ -49,6 +75,8 @@ impl Command {
                 app.audio.library.filter = 0;
                 app.audio.library.tool.clear();
                 app.audio.library.pending_delete.clear();
+                app.audio.library.short_merge = None;
+                app.audio.short_merge_scan = None;
                 app.set(crate::InputKey::LibrarySearch, "", window, cx);
                 app.refresh();
             }
@@ -405,6 +433,212 @@ impl Command {
                         )?))
                     },
                 );
+            }
+
+            Command::ScanShortAudioMerge => {
+                ensure!(!app.audio.practice_id.is_empty(), "请先选择练习组");
+                let group = app.audio.practice_id.clone();
+                app.start_short_merge_scan(&group, true);
+                app.report_status(FeedbackKind::Info, "正在扫描组内短音频（≤ 10 秒）…".into());
+            }
+
+            Command::ToggleShortAudioCandidate(id) => {
+                if let Some(suggestion) = app.audio.library.short_merge.as_mut()
+                    && suggestion.group == app.audio.practice_id
+                    && suggestion.items.iter().any(|item| item.id == id)
+                    && !suggestion.selected.insert(id.clone())
+                {
+                    suggestion.selected.remove(&id);
+                }
+            }
+
+            Command::SelectAllShortAudioCandidates(select_all) => {
+                if let Some(suggestion) = app.audio.library.short_merge.as_mut()
+                    && suggestion.group == app.audio.practice_id
+                {
+                    suggestion.selected.clear();
+                    if select_all {
+                        suggestion.selected.extend(
+                            suggestion
+                                .items
+                                .iter()
+                                .take(500)
+                                .map(|item| item.id.clone()),
+                        );
+                    }
+                }
+            }
+
+            Command::DismissShortAudioMerge => {
+                if let Some(suggestion) = app.audio.library.short_merge.as_mut() {
+                    suggestion.dismissed = true;
+                }
+                if app.audio.library.tool == "merge-suggest" {
+                    app.audio.library.tool.clear();
+                }
+            }
+
+            Command::ConfirmShortAudioMerge => {
+                ensure!(
+                    !app.tasks.foreground.is_running(),
+                    "请完成或取消当前任务后再合并"
+                );
+                let group = app.audio.practice_id.clone();
+                let suggestion = app
+                    .audio
+                    .library
+                    .short_merge
+                    .as_ref()
+                    .filter(|s| s.group == group)
+                    .context("当前组没有待核对的短音频合并方案")?;
+                let rows = suggestion
+                    .items
+                    .iter()
+                    .filter(|item| suggestion.selected.contains(&item.id))
+                    .filter_map(|item| {
+                        app.audio
+                            .audios
+                            .iter()
+                            .find(|r| text(r, "id") == item.id && text(r, "practice_id") == group)
+                            .cloned()
+                    })
+                    .collect::<Vec<_>>();
+                ensure!(
+                    (2..=500).contains(&rows.len()),
+                    "请勾选 2–500 条短音频后再合并"
+                );
+                app.begin_scoped(
+                    TaskScope::Application,
+                    "正在合并短音频与字幕…",
+                    move |lib, cancel, _| {
+                        Ok(Outcome::AudioMerged(clarora_gpui::audio_tools::merge(
+                            &lib, &rows, &group, &cancel,
+                        )?))
+                    },
+                );
+            }
+
+            Command::AudioDiscoverOpen => {
+                if app.page != "listening" {
+                    app.handle(Action::Page("listening".into()), window, cx);
+                }
+                app.audio.discover.open = true;
+                app.inputs
+                    .focus(crate::InputKey::AudioDiscoverSearch, window, cx);
+            }
+
+            Command::AudioDiscoverToggle => {
+                app.audio.discover.open = !app.audio.discover.open;
+                if app.audio.discover.open {
+                    app.inputs
+                        .focus(crate::InputKey::AudioDiscoverSearch, window, cx);
+                } else {
+                    window.focus(&app.focus, cx);
+                }
+            }
+
+            Command::DiscoverCategory(category) => {
+                app.audio.discover.category = category;
+                app.audio.discover.search_results = None;
+                app.audio.discover.active_feed = None;
+                app.audio.discover.error = None;
+                app.audio.discover.loading_label = None;
+                app.audio.discover.worker = None;
+            }
+
+            Command::DiscoverSearch => {
+                let query = app.value(crate::InputKey::AudioDiscoverSearch, cx);
+                let trimmed = query.trim();
+                if trimmed.is_empty() {
+                    app.audio.discover.search_results = None;
+                    app.audio.discover.active_feed = None;
+                    app.audio.discover.error = None;
+                    app.audio.discover.loading_label = None;
+                    app.audio.discover.worker = None;
+                } else if clarora_gpui::audio_discover::looks_like_url(trimmed) {
+                    app.start_discover_feed(trimmed.to_string());
+                } else {
+                    app.start_discover_search(trimmed.to_string());
+                }
+            }
+
+            Command::DiscoverClearSearch => {
+                app.set(crate::InputKey::AudioDiscoverSearch, "", window, cx);
+                app.audio.discover.search_results = None;
+                app.audio.discover.active_feed = None;
+                app.audio.discover.error = None;
+                app.audio.discover.loading_label = None;
+                app.audio.discover.worker = None;
+            }
+
+            Command::DiscoverOpenFeed(feed_url) => {
+                app.start_discover_feed(feed_url);
+            }
+
+            Command::DiscoverBackToShows => {
+                app.audio.discover.active_feed = None;
+                app.audio.discover.error = None;
+                app.audio.discover.loading_label = None;
+                app.audio.discover.worker = None;
+            }
+
+            Command::DiscoverToggleTargetGroup => {
+                app.audio.discover.import_to_current_group =
+                    !app.audio.discover.import_to_current_group;
+            }
+
+            Command::DiscoverPreview {
+                show_title,
+                episode,
+            } => {
+                app.toggle_discover_preview(&show_title, *episode)?;
+            }
+
+            Command::DiscoverStopPreview => {
+                app.stop_discover_preview_and_restore();
+            }
+
+            Command::DiscoverImportEpisode {
+                show_title,
+                episode,
+            } => {
+                ensure!(
+                    !app.tasks.foreground.is_running(),
+                    "请完成或取消当前任务后再导入"
+                );
+                app.stop_discover_preview();
+                let target_group = if app.audio.discover.import_to_current_group
+                    && !app.audio.practice_id.is_empty()
+                {
+                    Some(app.audio.practice_id.clone())
+                } else {
+                    None
+                };
+                let label = format!("正在下载播客单集「{}」…", episode.title);
+                let episode_data = *episode;
+                app.begin_scoped(TaskScope::Application, &label, move |lib, cancel, _| {
+                    let result = clarora_gpui::audio_discover::import_episode(
+                        &lib,
+                        &show_title,
+                        target_group.as_deref(),
+                        &episode_data,
+                        &cancel,
+                    )?;
+                    Ok(Outcome::PodcastEpisodeImported(result))
+                });
+            }
+
+            Command::DiscoverStudyImported => {
+                app.stop_discover_preview();
+                app.audio.discover.open = false;
+                app.audio.library.tool.clear();
+                if let Some((group_id, audio_id)) = app.audio.discover.last_imported_audio.clone() {
+                    app.audio.practice_id = group_id;
+                    let _ = app.lib.set_setting("library_group", &app.audio.practice_id);
+                    app.audio.library.selected = audio_id.clone();
+                    app.audio.blind.enabled = false;
+                    app.handle(Action::Audio(audio_id), window, cx);
+                }
             }
         }
         Ok(())

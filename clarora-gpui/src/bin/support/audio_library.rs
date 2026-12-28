@@ -11,6 +11,9 @@ pub fn run(lib: &Library, fixture: &Path, results: &mut Vec<Value>) -> Result<()
     run_inline_rename(lib, fixture, results)?;
     run_import_rollback(lib, fixture, results)?;
     run_directory_import(lib, fixture, results)?;
+    run_short_audio_merge_suggestion(lib, results)?;
+    run_audio_discover_e2e(lib, results)?;
+    run_video_discover_e2e(lib, results)?;
     // An isolated real library prevents management operations affecting other E2E workflows.
     let lib = Library::open(lib.root.join("audio-manager"))?;
     let date = chrono::NaiveDate::from_ymd_opt(2026, 10, 23).unwrap();
@@ -633,5 +636,727 @@ fn run_inline_rename(lib: &Library, fixture: &Path, results: &mut Vec<Value>) ->
         }))?,
     )?;
     results.push(json!({"workflow":"音频行内改名：真实SQLite → 目标ID及取消 → 名称校验/跨组冲突 → 移动删除失效 → Unicode重开持久化","passed":true,"evidence":"audio-inline-rename/inline-rename-evidence.json"}));
+    Ok(())
+}
+
+fn write_test_wav(path: &Path, seconds: u32) -> Result<()> {
+    let spec = hound::WavSpec {
+        channels: 1,
+        sample_rate: 8000,
+        bits_per_sample: 16,
+        sample_format: hound::SampleFormat::Int,
+    };
+    let mut writer = hound::WavWriter::create(path, spec)?;
+    for sample in 0..(8000 * seconds) {
+        let value = ((sample as f32 * 0.08).sin() * 6000.) as i16;
+        writer.write_sample(value)?;
+    }
+    writer.finalize()?;
+    Ok(())
+}
+
+fn run_short_audio_merge_suggestion(parent: &Library, results: &mut Vec<Value>) -> Result<()> {
+    let lib = Library::open(parent.root.join("audio-short-merge-suggestion"))?;
+    let source_dir = lib.root.join("Sentence Pack");
+    fs::create_dir_all(&source_dir)?;
+    write_test_wav(&source_dir.join("Lesson 10.wav"), 2)?;
+    write_test_wav(&source_dir.join("Lesson 2.wav"), 2)?;
+    write_test_wav(&source_dir.join("Lesson 3.wav"), 2)?;
+    write_test_wav(&source_dir.join("Lesson 1.wav"), 12)?;
+    fs::write(source_dir.join("Broken.mp3"), b"not valid mp3 data")?;
+    fs::write(
+        source_dir.join("Lesson 2.srt"),
+        "1\n00:00:00,000 --> 00:00:01,500\nShort sentence two.\n",
+    )?;
+
+    let imported = lib.import_audio_directory(&source_dir)?;
+    ensure!(
+        imported.imported == 5 && imported.errors.is_empty(),
+        "短音频目录导入数量不符：{:?}",
+        imported.errors
+    );
+    let cancel = clarora_gpui::process::cancel_token();
+    let candidates = clarora_gpui::audio_tools::scan_short_audios(
+        &lib,
+        &imported.group,
+        clarora_gpui::audio_tools::SHORT_AUDIO_MAX_SECONDS,
+        &cancel,
+    )?;
+    let names = candidates
+        .iter()
+        .map(|item| item.name.as_str())
+        .collect::<Vec<_>>();
+    ensure!(
+        names == vec!["Lesson 2", "Lesson 3", "Lesson 10"],
+        "≤10秒候选筛选或自然排序错误：{names:?}"
+    );
+    ensure!(
+        candidates[0].has_subtitle && !candidates[1].has_subtitle && !candidates[2].has_subtitle,
+        "候选字幕状态标记错误：{candidates:?}"
+    );
+    let suggestion =
+        audio_library::ShortMergeSuggestion::new(imported.group.clone(), candidates.clone());
+    ensure!(
+        suggestion.selected_count() == 3
+            && suggestion.has_mixed_subtitles()
+            && (suggestion.selected_duration() - 6.).abs() < 0.5,
+        "短音频推荐摘要统计错误"
+    );
+
+    // Exact boundary check on pure selector (10.0 included, >10.0 / 0 / NaN excluded).
+    let rows = lib.list("listening_audios")?;
+    let merges = clarora_gpui::audio_tools::Catalog::load(&lib, &rows)?;
+    let mut synthetic = std::collections::BTreeMap::new();
+    for row in &rows {
+        let id = text(row, "id");
+        match text(row, "name").as_str() {
+            "Lesson 2" => {
+                synthetic.insert(id, 10.0);
+            }
+            "Lesson 3" => {
+                synthetic.insert(id, 10.01);
+            }
+            "Lesson 10" => {
+                synthetic.insert(id, 0.0);
+            }
+            "Lesson 1" => {
+                synthetic.insert(id, f64::NAN);
+            }
+            _ => {}
+        }
+    }
+    let boundary = clarora_gpui::audio_tools::select_short_candidates(
+        &rows,
+        &merges,
+        &imported.group,
+        &synthetic,
+        clarora_gpui::audio_tools::SHORT_AUDIO_MAX_SECONDS,
+    );
+    ensure!(
+        boundary.len() == 1 && boundary[0].name == "Lesson 2",
+        "10秒精确边界判定错误：{boundary:?}"
+    );
+
+    // Confirm merging the 3 short clips (no extra silence -> ~6s merged output).
+    let merge_rows = candidates
+        .iter()
+        .filter_map(|item| rows.iter().find(|row| text(row, "id") == item.id).cloned())
+        .collect::<Vec<_>>();
+    let merged = clarora_gpui::audio_tools::merge(&lib, &merge_rows, &imported.group, &cancel)?;
+    ensure!(
+        merged.sources == 3 && !merged.subtitles_complete,
+        "短音频合并结果异常"
+    );
+    let merged_duration = clarora_gpui::audio_tools::probe_duration(
+        Path::new(&text(&merged.row, "audio_uri")),
+        &cancel,
+    )?;
+    ensure!(
+        (merged_duration - 6.).abs() < 0.5,
+        "不加额外静音合并后的时长偏离预期：{merged_duration}"
+    );
+    // Re-scanning must exclude both hidden sources and the merged track itself (even though 6s <= 10s).
+    let after_merge = clarora_gpui::audio_tools::scan_short_audios(
+        &lib,
+        &imported.group,
+        clarora_gpui::audio_tools::SHORT_AUDIO_MAX_SECONDS,
+        &cancel,
+    )?;
+    ensure!(
+        after_merge.is_empty(),
+        "合并后仍重复推荐已合并源音频或合并产物：{after_merge:?}"
+    );
+
+    // Group with only 1 short clip must not produce >= 2 candidates.
+    let single_dir = lib.root.join("Single Short");
+    fs::create_dir_all(&single_dir)?;
+    write_test_wav(&single_dir.join("Only One.wav"), 3)?;
+    write_test_wav(&single_dir.join("Long Track.wav"), 12)?;
+    let single_group = lib.import_audio_directory(&single_dir)?;
+    let single_candidates = clarora_gpui::audio_tools::scan_short_audios(
+        &lib,
+        &single_group.group,
+        clarora_gpui::audio_tools::SHORT_AUDIO_MAX_SECONDS,
+        &cancel,
+    )?;
+    ensure!(
+        single_candidates.len() < 2,
+        "仅 1 条短音频误触发合并推荐：{single_candidates:?}"
+    );
+
+    fs::write(
+        lib.root.join("short-merge-suggestion-evidence.json"),
+        serde_json::to_vec_pretty(&json!({
+            "threshold_seconds": clarora_gpui::audio_tools::SHORT_AUDIO_MAX_SECONDS,
+            "natural_order_candidates": names,
+            "merged_duration_seconds": merged_duration,
+            "post_merge_candidates": after_merge.len(),
+            "single_short_candidates": single_candidates.len(),
+            "boundary_10s_exact": true
+        }))?,
+    )?;
+    results.push(json!({
+        "workflow": "短音频合并推荐（≤10秒、无额外静音）：目录导入扫描 → 自然排序/坏文件容错/10秒边界 → 确认合并 → 合并后不重复推荐",
+        "passed": true,
+        "evidence": "audio-short-merge-suggestion/short-merge-suggestion-evidence.json"
+    }));
+    Ok(())
+}
+
+fn run_audio_discover_e2e(parent: &Library, results: &mut Vec<Value>) -> Result<()> {
+    use clarora_gpui::audio_discover::{self, Category};
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+
+    // 1. Curated catalog integrity & SSRF protection checks.
+    for cat in Category::ALL {
+        let shows = audio_discover::curated_shows(cat);
+        ensure!(!shows.is_empty(), "精选推荐分类 {cat:?} 为空");
+        let mut urls = BTreeSet::new();
+        for show in &shows {
+            clarora_gpui::web_doc::validate_web_url(&show.feed_url)?;
+            ensure!(
+                urls.insert(show.feed_url.clone()),
+                "精选推荐存在重复 RSS：{}",
+                show.feed_url
+            );
+        }
+    }
+    let cancel = clarora_gpui::process::cancel_token();
+    ensure!(
+        audio_discover::fetch_feed_episodes("http://127.0.0.1:9/feed.xml", &cancel).is_err()
+            && audio_discover::fetch_feed_episodes("file:///etc/passwd", &cancel).is_err(),
+        "生产 RSS 读取未拦截 loopback 或 file:// 地址"
+    );
+
+    for cat in [Category::Learning, Category::Toefl, Category::Daily] {
+        let shows = audio_discover::curated_shows(cat);
+        ensure!(
+            shows.iter().any(|s| s.has_official_transcript),
+            "精选播客分类 {cat:?} 缺少含官方字幕的节目"
+        );
+    }
+
+    // 2. iTunes search JSON parsing & deduplication.
+    let parsed_search = audio_discover::parse_itunes_search_json(
+        r#"{"resultCount":3,"results":[
+            {"collectionName":"6 Minute English","artistName":"BBC","feedUrl":"https://example.com/a.rss","primaryGenreName":"Education","trackCount":120},
+            {"collectionName":"Duplicate Feed","artistName":"BBC","feedUrl":"https://example.com/a.rss"},
+            {"collectionName":"No Feed","artistName":"Nobody"}
+        ]}"#,
+    )?;
+    ensure!(
+        parsed_search.len() == 1 && parsed_search[0].title == "6 Minute English",
+        "iTunes 搜索结果解析或去重异常：{parsed_search:?}"
+    );
+
+    // 3. Real local HTTP server serving RSS + WAV audio + VTT transcript + 404 transcript + HTML error audio.
+    let lib = Library::open(parent.root.join("audio-discover-e2e"))?;
+    let sample_wav_path = lib.root.join("fixture-ep.wav");
+    write_test_wav(&sample_wav_path, 2)?;
+    let wav_bytes = fs::read(&sample_wav_path)?;
+    let vtt_bytes =
+        b"WEBVTT\n\n00:00:00.000 --> 00:00:01.500\nWelcome to academic English listening.\n"
+            .to_vec();
+
+    let listener = TcpListener::bind("127.0.0.1:0")?;
+    let addr = listener.local_addr()?;
+    let base = format!("http://{addr}");
+    let rss_xml = format!(
+        r#"<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0" xmlns:itunes="http://www.itunes.com/dtds/podcast-1.0.dtd" xmlns:podcast="https://podcastindex.org/namespace/1.0">
+  <channel>
+    <title>TOEFL Science Daily</title>
+    <link>{base}/show</link>
+    <itunes:author>Clarora Fixture</itunes:author>
+    <description><![CDATA[<p>Short <b>academic</b> talks.</p>]]></description>
+    <item>
+      <guid>ep-1</guid>
+      <link>{base}/episode?a=1&amp;b=2</link>
+      <title>Ep 1: Ocean Currents</title>
+      <pubDate>Mon, 20 Oct 2026 08:00:00 GMT</pubDate>
+      <itunes:duration>06:12</itunes:duration>
+      <enclosure url="{base}/ep1.wav" type="audio/wav"/>
+      <podcast:transcript url="{base}/ep1.vtt" type="text/vtt"/>
+    </item>
+    <item>
+      <guid>ep-2</guid>
+      <title>Ep 2: Missing Transcript</title>
+      <itunes:duration>185</itunes:duration>
+      <enclosure url="{base}/ep2.wav" type="audio/wav"/>
+      <podcast:transcript url="{base}/missing.srt" type="application/srt"/>
+    </item>
+    <item>
+      <guid>ep-3</guid>
+      <link>file:///invalid</link>
+      <title>Ep 3: Broken HTML Audio</title>
+      <enclosure url="{base}/broken.mp3" type="audio/mpeg"/>
+    </item>
+  </channel>
+</rss>"#
+    )
+    .into_bytes();
+
+    let mut huge_rss = String::from(
+        r#"<?xml version="1.0" encoding="UTF-8"?><rss version="2.0"><channel><title>Huge Archive Podcast</title>"#,
+    );
+    for i in 1..=30 {
+        huge_rss.push_str(&format!(
+            r#"<item><guid>h-{i}</guid><title>Episode {i}</title><enclosure url="{base}/ep1.wav" type="audio/wav"/></item>"#
+        ));
+    }
+    // Append > 5 MiB of trailing old archive data after the first 25 episodes.
+    huge_rss.push_str("<!--");
+    huge_rss.push_str(&"x".repeat(5 * 1024 * 1024));
+    huge_rss.push_str("--></channel></rss>");
+    let huge_rss_xml = huge_rss.into_bytes();
+
+    let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let server_stop = stop.clone();
+    listener.set_nonblocking(true)?;
+    let server = std::thread::spawn(move || {
+        while !server_stop.load(Ordering::SeqCst) {
+            match listener.accept() {
+                Ok((mut stream, _)) => {
+                    let _ = stream.set_read_timeout(Some(std::time::Duration::from_secs(2)));
+                    let mut req = [0u8; 4096];
+                    let n = stream.read(&mut req).unwrap_or(0);
+                    let first_line = String::from_utf8_lossy(&req[..n])
+                        .lines()
+                        .next()
+                        .unwrap_or("")
+                        .to_string();
+                    let path = first_line.split_whitespace().nth(1).unwrap_or("/");
+                    let (status, ct, body): (&str, &str, &[u8]) = match path {
+                        "/feed.xml" => ("200 OK", "application/rss+xml; charset=utf-8", &rss_xml),
+                        "/huge-feed.xml" => (
+                            "200 OK",
+                            "application/rss+xml; charset=utf-8",
+                            &huge_rss_xml,
+                        ),
+                        "/ep1.wav" | "/ep2.wav" => ("200 OK", "audio/wav", &wav_bytes),
+                        "/ep1.vtt" => ("200 OK", "text/vtt; charset=utf-8", &vtt_bytes),
+                        "/broken.mp3" => (
+                            "200 OK",
+                            "text/html; charset=utf-8",
+                            b"<!DOCTYPE html><html>error</html>",
+                        ),
+                        _ => ("404 Not Found", "text/plain", b"not found"),
+                    };
+                    let header = format!(
+                        "HTTP/1.1 {status}\r\nContent-Type: {ct}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        body.len()
+                    );
+                    let _ = stream.write_all(header.as_bytes());
+                    let _ = stream.write_all(body);
+                    let _ = stream.flush();
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                }
+                Err(_) => break,
+            }
+        }
+    });
+
+    let test_result = (|| -> Result<()> {
+        let feed = audio_discover::fetch_feed_local_fixture(&format!("{base}/feed.xml"), &cancel)?;
+        let huge_feed =
+            audio_discover::fetch_feed_local_fixture(&format!("{base}/huge-feed.xml"), &cancel)?;
+        ensure!(
+            huge_feed.show_title == "Huge Archive Podcast" && huge_feed.episodes.len() == 25,
+            "超大归档 RSS 未按前 25 集流式截断解析：{:?}",
+            huge_feed.episodes.len()
+        );
+        ensure!(
+            feed.show_title == "TOEFL Science Daily"
+                && feed.episodes.len() == 3
+                && feed.show_link == format!("{base}/show")
+                && feed.episodes[0].web_url == Some(format!("{base}/episode?a=1&b=2"))
+                && feed.episodes[1].web_url.is_none()
+                && feed.episodes[2].web_url.is_none()
+                && feed.episodes[0].duration_seconds == Some(372)
+                && feed.episodes[0].transcript_ext.as_deref() == Some("vtt")
+                && feed.episodes[1].duration_seconds == Some(185),
+            "RSS 解析字段不符：{feed:?}"
+        );
+
+        // Failed first imports must leave no group or published media.
+        let groups_before = lib.list("listening_practices")?;
+        let media_files = || -> Result<BTreeSet<std::path::PathBuf>> {
+            Ok(fs::read_dir(lib.root.join("media"))?
+                .map(|entry| entry.map(|e| e.path()))
+                .collect::<std::io::Result<_>>()?)
+        };
+        let files_before = media_files()?;
+        let mut missing = feed.episodes[0].clone();
+        missing.audio_url = format!("{base}/missing.wav");
+        let import_first = |ep| {
+            audio_discover::import_episode_local_fixture(&lib, &feed.show_title, None, ep, &cancel)
+        };
+        let missing_error = import_first(&missing).expect_err("missing audio was imported");
+        ensure!(
+            format!("{missing_error:#}").contains("404")
+                && lib.list("listening_practices")? == groups_before
+                && media_files()? == files_before,
+            "404 left behind a podcast group or files"
+        );
+        lib.db()?.execute_batch("CREATE TRIGGER reject_podcast BEFORE INSERT ON listening_audios BEGIN SELECT RAISE(ABORT,'reject podcast'); END;")?;
+        let rejected = import_first(&feed.episodes[0]);
+        lib.db()?.execute_batch("DROP TRIGGER reject_podcast")?;
+        ensure!(
+            rejected.is_err_and(|e| format!("{e:#}").contains("reject podcast"))
+                && lib.list("listening_practices")? == groups_before
+                && media_files()? == files_before,
+            "failed insert left a group, audio or subtitle behind"
+        );
+
+        // Import Ep 1: auto-creates show group and imports converted SRT transcript.
+        let ep1 = audio_discover::import_episode_local_fixture(
+            &lib,
+            &feed.show_title,
+            None,
+            &feed.episodes[0],
+            &cancel,
+        )?;
+        ensure!(
+            ep1.group_name == "TOEFL Science Daily" && ep1.subtitle_imported,
+            "单集 1 未自动建组或未导入官方字幕：{ep1:?}"
+        );
+        let rows = lib.list("listening_audios")?;
+        let ep1_row = rows
+            .iter()
+            .find(|r| text(r, "id") == ep1.audio_id)
+            .context("找不到单集 1 记录")?;
+        let srt_body = fs::read_to_string(text(ep1_row, "subtitle_uri"))?;
+        ensure!(
+            srt_body.contains("Welcome to academic English listening."),
+            "导入的官方 VTT 字幕内容不符：{srt_body:?}"
+        );
+
+        // Re-importing Ep 1 into the same group deduplicates the name cleanly.
+        let ep1_dup = audio_discover::import_episode_local_fixture(
+            &lib,
+            &feed.show_title,
+            Some(&ep1.group_id),
+            &feed.episodes[0],
+            &cancel,
+        )?;
+        ensure!(
+            ep1_dup.group_id == ep1.group_id && ep1_dup.audio_name.ends_with("(2)"),
+            "重复导入未自动避让同名：{ep1_dup:?}"
+        );
+
+        // Import Ep 2: 404 transcript must NOT fail audio import.
+        let ep2 = audio_discover::import_episode_local_fixture(
+            &lib,
+            &feed.show_title,
+            Some(&ep1.group_id),
+            &feed.episodes[1],
+            &cancel,
+        )?;
+        ensure!(
+            !ep2.subtitle_imported && ep2.subtitle_note.is_some(),
+            "官方字幕 404 时未优雅降级：{ep2:?}"
+        );
+
+        // Import Ep 3: HTML error page masquerading as audio must be rejected cleanly.
+        let count_before = lib.list("listening_audios")?.len();
+        ensure!(
+            audio_discover::import_episode_local_fixture(
+                &lib,
+                &feed.show_title,
+                Some(&ep1.group_id),
+                &feed.episodes[2],
+                &cancel,
+            )
+            .is_err(),
+            "伪装音频的 HTML 错误页未被拒绝"
+        );
+        ensure!(
+            lib.list("listening_audios")?.len() == count_before,
+            "失败导入残留了数据库记录"
+        );
+
+        // Stream preflight and optional subtitles are independent jobs.
+        for (i, suffix) in [(0, "/ep1.wav"), (1, "/ep2.wav")] {
+            let ep = &feed.episodes[i];
+            let stream =
+                audio_discover::resolve_preview_stream_local_fixture(&ep.audio_url, &cancel)?;
+            ensure!(stream.stream_url.ends_with(suffix), "试听地址错误");
+            let cues = audio_discover::fetch_preview_subtitles_local_fixture(
+                ep.transcript_url.as_deref().context("缺少测试字幕链接")?,
+                &cancel,
+            )?;
+            if i == 0 {
+                ensure!(
+                    cues.len() == 1
+                        && cues[0]
+                            .text
+                            .contains("Welcome to academic English listening."),
+                    "VTT 解析失败"
+                );
+            } else {
+                ensure!(cues.is_empty(), "404 字幕应返回空列表");
+            }
+        }
+        ensure!(
+            audio_discover::resolve_preview_stream_local_fixture(
+                &feed.episodes[2].audio_url,
+                &cancel
+            )
+            .is_err(),
+            "流式试听预检未拒绝 HTML 错误页"
+        );
+
+        // Preview clip buffering (uses reqwest path rather than raw URL in mpv).
+        let preview_path = audio_discover::fetch_preview_clip_local_fixture(
+            &lib,
+            &feed.episodes[0].audio_url,
+            &feed.episodes[0].audio_mime,
+            &cancel,
+        )?;
+        ensure!(
+            preview_path.is_file() && fs::metadata(&preview_path)?.len() > 0,
+            "音频试听缓存文件未生成：{preview_path:?}"
+        );
+        ensure!(
+            audio_discover::fetch_preview_clip_local_fixture(
+                &lib,
+                &feed.episodes[2].audio_url,
+                &feed.episodes[2].audio_mime,
+                &cancel,
+            )
+            .is_err(),
+            "试听缓存未拒绝 HTML 错误页"
+        );
+
+        // Cancelled download must abort with zero writes.
+        let cancelled = clarora_gpui::process::cancel_token();
+        cancelled.store(true, Ordering::SeqCst);
+        ensure!(
+            audio_discover::import_episode_local_fixture(
+                &lib,
+                &feed.show_title,
+                Some(&ep1.group_id),
+                &feed.episodes[0],
+                &cancelled,
+            )
+            .is_err()
+                && lib.list("listening_audios")?.len() == count_before,
+            "取消下载仍写入了音频记录"
+        );
+
+        fs::write(
+            lib.root.join("audio-discover-evidence.json"),
+            serde_json::to_vec_pretty(&json!({
+                "curated_total": audio_discover::curated_shows(Category::All).len(),
+                "ssrf_rejected": true,
+                "itunes_dedup": true,
+                "rss_episodes": feed.episodes.len(),
+                "ep1_subtitle_imported": ep1.subtitle_imported,
+                "ep1_dup_name": ep1_dup.audio_name,
+                "ep2_graceful_fallback": !ep2.subtitle_imported && ep2.subtitle_note.is_some(),
+                "first_import_404_clean":true,
+                "first_import_sql_rollback_clean":true,
+                "html_audio_rejected": true,
+                "cancel_clean": true
+            }))?,
+        )?;
+        Ok(())
+    })();
+    stop.store(true, Ordering::SeqCst);
+    let _ = server.join();
+    test_result?;
+    results.push(json!({
+        "workflow": "英语音频发现与导入：精选清单/SSRF拦截 → 本机HTTP RSS解析 → 官方VTT字幕自动挂载 → 404字幕降级/HTML拒绝/取消清理",
+        "passed": true,
+        "evidence": "audio-discover-e2e/audio-discover-evidence.json"
+    }));
+    Ok(())
+}
+
+fn run_video_discover_e2e(parent: &Library, results: &mut Vec<Value>) -> Result<()> {
+    use clarora_gpui::video_discover::{self, Category};
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+
+    for cat in Category::ALL {
+        let channels = video_discover::curated_channels(cat);
+        ensure!(!channels.is_empty(), "精选视频频道分类 {cat:?} 为空");
+        let mut ids = BTreeSet::new();
+        for ch in &channels {
+            clarora_gpui::web_doc::validate_web_url(&ch.feed_url())?;
+            ensure!(
+                ids.insert(ch.channel_id.clone()),
+                "精选视频频道重复：{}",
+                ch.channel_id
+            );
+        }
+    }
+
+    let cancel = clarora_gpui::process::cancel_token();
+    ensure!(
+        video_discover::resolve_preview_stream("http://127.0.0.1:9/v", "x", None, &cancel).is_err()
+            && video_discover::resolve_preview_stream("file:///etc/passwd", "x", None, &cancel)
+                .is_err(),
+        "视频试看流解析未拦截 loopback 或 file:// 地址"
+    );
+
+    // yt-dlp --dump-single-json preview & subtitle track detection.
+    let bilingual_stream = video_discover::parse_preview_stream_json(
+        r#"{"title":"Sleep Inertia","url":"https://example.com/v1.mp4","subtitles":{"en":[{"ext":"vtt","url":"https://example.com/en.vtt"}],"zh-Hans":[{"ext":"vtt","url":"https://example.com/zh.vtt"}]}}"#,
+        "https://www.youtube.com/watch?v=vid1",
+        "Fallback",
+        None,
+    )?;
+    ensure!(
+        bilingual_stream.detected_subs == video_discover::DetectedSubtitles::Bilingual
+            && bilingual_stream.title == "Sleep Inertia"
+            && bilingual_stream.en_sub_url.as_deref() == Some("https://example.com/en.vtt")
+            && bilingual_stream.zh_sub_url.as_deref() == Some("https://example.com/zh.vtt"),
+        "双语官方字幕检测异常：{bilingual_stream:?}"
+    );
+    let merged_preview = video_discover::merge_bilingual_cues(
+        vec![clarora_gpui::subtitles::Cue {
+            start: 0.0,
+            end: 3.0,
+            text: "Why do we sleep?".into(),
+            track: None,
+        }],
+        &[clarora_gpui::subtitles::Cue {
+            start: 0.2,
+            end: 2.8,
+            text: "我们为什么要睡觉？".into(),
+            track: None,
+        }],
+    );
+    ensure!(
+        merged_preview.len() == 1
+            && merged_preview[0].text == "Why do we sleep?\n我们为什么要睡觉？",
+        "视频试看双语字幕合并异常：{merged_preview:?}"
+    );
+    let english_stream = video_discover::parse_preview_stream_json(
+        r#"{"requested_formats":[{"url":"https://example.com/v2.mp4"}],"subtitles":{"en-US":[{"ext":"vtt"}]}}"#,
+        "https://www.youtube.com/watch?v=vid2",
+        "Fallback Title",
+        None,
+    )?;
+    ensure!(
+        english_stream.detected_subs == video_discover::DetectedSubtitles::English
+            && english_stream.title == "Fallback Title"
+            && english_stream.stream_url == "https://example.com/v2.mp4",
+        "英文官方字幕或 requested_formats 回退检测异常：{english_stream:?}"
+    );
+    let auto_stream = video_discover::parse_preview_stream_json(
+        r#"{"url":"https://example.com/v3.mp4","subtitles":{"live_chat":[]},"automatic_captions":{"en":[{"ext":"vtt"}]}}"#,
+        "https://www.youtube.com/watch?v=vid3",
+        "Auto Only",
+        None,
+    )?;
+    ensure!(
+        auto_stream.detected_subs == video_discover::DetectedSubtitles::AutoOnly,
+        "仅自动字幕检测异常：{auto_stream:?}"
+    );
+
+    // yt-dlp JSONL search parser.
+    let parsed_jsonl = video_discover::parse_ytdlp_search_jsonl(
+        "WARNING: ignored\n\
+         {\"id\":\"abc123\",\"title\":\"Brain Science & Memory\",\"channel\":\"TED-Ed\",\"duration\":293.4,\"description\":\"Short talk.\",\"webpage_url\":\"https://www.youtube.com/watch?v=abc123\"}\n\
+         {\"id\":\"abc123\",\"title\":\"Duplicate\",\"channel\":\"TED-Ed\"}\n\
+         {\"id\":\"def456\",\"title\":\"Daily Idioms\",\"uploader\":\"BBC Learning English\",\"duration\":180}\n",
+    );
+    ensure!(
+        parsed_jsonl.len() == 2
+            && parsed_jsonl[0].video_id == "abc123"
+            && parsed_jsonl[0].duration_seconds == Some(293)
+            && parsed_jsonl[1].watch_url == "https://www.youtube.com/watch?v=def456",
+        "yt-dlp 搜索 JSONL 解析异常：{parsed_jsonl:?}"
+    );
+
+    // Local TCP HTTP YouTube Atom RSS server.
+    let atom_xml = br#"<?xml version="1.0" encoding="UTF-8"?>
+<feed xmlns:yt="http://www.youtube.com/xml/schemas/2015" xmlns:media="http://search.yahoo.com/mrss/" xmlns="http://www.w3.org/2005/Atom">
+  <title>TED-Ed Fixture</title>
+  <entry>
+    <yt:videoId>vid001</yt:videoId>
+    <title>How Memory Works &amp; Why We Forget</title>
+    <link rel="alternate" href="https://www.youtube.com/watch?v=vid001"/>
+    <author><name>TED-Ed</name></author>
+    <published>2026-10-20T12:00:00+00:00</published>
+    <media:group>
+      <media:description>Explore how memory consolidates during sleep.</media:description>
+    </media:group>
+  </entry>
+  <entry>
+    <yt:videoId>vid002</yt:videoId>
+    <title>Ocean Acidification Explained</title>
+    <author><name>TED-Ed</name></author>
+    <published>2026-10-18T09:00:00+00:00</published>
+  </entry>
+</feed>"#
+        .to_vec();
+
+    let listener = TcpListener::bind("127.0.0.1:0")?;
+    let addr = listener.local_addr()?;
+    let feed_url = format!("http://{addr}/videos.xml");
+    let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let server_stop = stop.clone();
+    listener.set_nonblocking(true)?;
+    let server = std::thread::spawn(move || {
+        while !server_stop.load(Ordering::SeqCst) {
+            match listener.accept() {
+                Ok((mut stream, _)) => {
+                    let _ = stream.set_read_timeout(Some(std::time::Duration::from_secs(2)));
+                    let mut req = [0u8; 2048];
+                    let _ = stream.read(&mut req);
+                    let header = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/atom+xml; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        atom_xml.len()
+                    );
+                    let _ = stream.write_all(header.as_bytes());
+                    let _ = stream.write_all(&atom_xml);
+                    let _ = stream.flush();
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                }
+                Err(_) => break,
+            }
+        }
+    });
+
+    let feed = video_discover::fetch_channel_local_fixture(&feed_url, &cancel);
+    stop.store(true, Ordering::SeqCst);
+    let _ = server.join();
+    let feed = feed?;
+    ensure!(
+        feed.channel_title == "TED-Ed Fixture"
+            && feed.videos.len() == 2
+            && feed.videos[0].video_id == "vid001"
+            && feed.videos[0].title == "How Memory Works & Why We Forget"
+            && feed.videos[0].published == "2026-10-20"
+            && feed.videos[0].summary.contains("memory consolidates")
+            && feed.videos[1].watch_url == "https://www.youtube.com/watch?v=vid002",
+        "YouTube Atom RSS 解析结果不符：{feed:?}"
+    );
+
+    let out_dir = parent.root.join("video-discover-e2e");
+    fs::create_dir_all(&out_dir)?;
+    fs::write(
+        out_dir.join("video-discover-evidence.json"),
+        serde_json::to_vec_pretty(&json!({
+            "curated_channels": video_discover::curated_channels(Category::All).len(),
+            "ssrf_rejected": true,
+            "jsonl_parsed": parsed_jsonl.len(),
+            "atom_videos": feed.videos.len(),
+            "entity_decoded": feed.videos[0].title
+        }))?,
+    )?;
+    results.push(json!({
+        "workflow": "英语视频发现：精选YouTube频道清单/SSRF拦截 → 本机HTTP Atom RSS解析 → yt-dlp JSONL检索解析",
+        "passed": true,
+        "evidence": "video-discover-e2e/video-discover-evidence.json"
+    }));
     Ok(())
 }

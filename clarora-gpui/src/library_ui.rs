@@ -11,10 +11,8 @@ impl AppView {
             }
             - 64.)
             .max(260.);
-        let tall = f32::from(window.viewport_size().height) >= 680.;
-        let group_rail = width >= 1000. && tall;
-        let split = width >= 720. && tall;
-        let height = (f32::from(window.viewport_size().height) - 330.).max(320.);
+        let empty_library = self.audio.practices.is_empty();
+        let group_rail = width >= 1000. && !empty_library;
         let group_name = self
             .audio
             .practices
@@ -51,7 +49,14 @@ impl AppView {
                     && self.audio.library.subtitle_ids.contains(&text(r, "id"))
             })
             .count();
-        let mut root = div().flex().flex_col().gap_4().w_full().min_w_0();
+        let mut root = div()
+            .relative()
+            .h_full()
+            .flex()
+            .flex_col()
+            .w_full()
+            .min_w_0()
+            .min_h_0();
         let group_query = self
             .value(crate::InputKey::LibraryGroups, cx)
             .trim()
@@ -78,95 +83,146 @@ impl AppView {
                 )
             })
             .collect();
-        let mut toolbar = div().flex().items_center().gap_2().flex_wrap();
+        let mut toolbar = div()
+            .flex_none()
+            .flex()
+            .items_center()
+            .gap_2()
+            .flex_wrap()
+            .px_4()
+            .py_2()
+            .border_b_1()
+            .border_color(cx.theme().border);
         if !group_rail {
             toolbar = toolbar
-                .child(
-                    div()
-                        .w(px(160.))
-                        .child(Input::new(&self.inputs[crate::InputKey::LibraryGroups])),
+                .when(
+                    self.audio.practices.len() > 5 || !group_query.is_empty(),
+                    |v| {
+                        v.child(
+                            div()
+                                .w(px(140.))
+                                .child(Input::new(&self.inputs[InputKey::LibraryGroups])),
+                        )
+                    },
                 )
                 .child(self.player_menu(
                     "library-group-menu",
-                    format!(
-                        "练习组：{}",
-                        group_name.chars().take(22).collect::<String>()
-                    ),
+                    format!("{} ▾", group_name.chars().take(24).collect::<String>()),
                     group_options,
                     cx,
                 ));
         }
+        let group_missing = self.audio.practice_id.is_empty();
+        let batch_disabled = busy
+            || self.tasks.audio_subtitles.lane.is_running()
+            || group_missing
+            || group_total <= hidden_sources;
         toolbar = toolbar
+            .child(div().flex_1())
+            .child(self.button_menu(
+                "library-group-actions",
+                "组设置 ▾".into(),
+                vec![
+                    (
+                        "整组生成英文字幕".into(),
+                        Action::AudioGroupSubtitles(clarora_gpui::audio_batch::Mode::English),
+                        false,
+                        batch_disabled,
+                    ),
+                    (
+                        "整组补充译文".into(),
+                        Action::AudioGroupSubtitles(clarora_gpui::audio_batch::Mode::Chinese),
+                        false,
+                        batch_disabled,
+                    ),
+                    (
+                        "检查短音频合并（≤10秒）".into(),
+                        Action::ScanShortAudioMerge,
+                        false,
+                        busy || group_missing || group_total.saturating_sub(hidden_sources) < 2,
+                    ),
+                    (
+                        "新建组".into(),
+                        Action::LibraryTool("group-new".into()),
+                        false,
+                        busy,
+                    ),
+                    (
+                        "重命名或删除组".into(),
+                        Action::LibraryTool("group-rename".into()),
+                        false,
+                        busy || group_missing,
+                    ),
+                    (
+                        "复习星标".into(),
+                        Action::LibraryStudyStarred,
+                        false,
+                        busy || !group_starred,
+                    ),
+                ],
+                cx,
+            ))
             .child(
-                self.button(
-                    "library-new-group",
-                    "＋ 新建组",
-                    Action::LibraryTool("group-new".into()),
-                    cx,
-                )
-                .disabled(busy),
-            )
-            .child(
-                self.button(
-                    "library-rename-group",
-                    "组设置",
-                    Action::LibraryTool("group-rename".into()),
-                    cx,
-                )
-                .disabled(busy || self.audio.practice_id.is_empty()),
-            )
-            .child(
-                self.button(
-                    "library-import",
-                    "＋ 导入音频",
-                    Action::Pick("audio".into()),
-                    cx,
-                )
-                .primary()
-                .disabled(busy || self.audio.practice_id.is_empty()),
-            )
-            .child(
-                self.button(
-                    "library-import-directory",
-                    "＋ 导入文件夹",
-                    Action::Pick("audio-directory".into()),
-                    cx,
-                )
-                .outline()
-                .tooltip("选择文件夹后可导入当前组或新建练习组，文件名作为组内音频名")
-                .disabled(busy),
-            )
-            .child(
-                self.button(
-                    "library-study-starred",
-                    "★ 复习星标",
-                    Action::LibraryStudyStarred,
-                    cx,
-                )
-                .outline()
-                .tooltip(if group_starred {
-                    "只在本练习组的星标音频之间切换复习"
-                } else {
-                    "先给音频点 ☆，再加入星标复习"
-                })
-                .disabled(busy || !group_starred),
-            )
-            .child(
-                self.button(
-                    "library-tts",
-                    "文字转音频",
-                    Action::LibraryTool("tts".into()),
-                    cx,
-                )
-                .selected(self.audio.library.tool == "tts")
-                .disabled(self.audio.practice_id.is_empty()),
+                Button::new("library-add")
+                    .label("＋ 添加音频 ▾")
+                    .small()
+                    .primary()
+                    .disabled(busy)
+                    .dropdown_menu_with_anchor(Anchor::BottomRight, {
+                        let owner = cx.entity().downgrade();
+                        let focus = self.focus.clone();
+                        move |menu, _, _| {
+                            menu.action_context(focus.clone())
+                                .item(PopupMenuItem::label("本地导入"))
+                                .item(
+                                    crate::audio_player_ui::card_menu_action_item(
+                                        owner.clone(),
+                                        "导入音频文件…",
+                                        if group_missing {
+                                            Action::LibraryTool("group-new".into())
+                                        } else {
+                                            Action::Pick("audio".into())
+                                        },
+                                        false,
+                                    )
+                                    .disabled(busy),
+                                )
+                                .item(
+                                    crate::audio_player_ui::card_menu_action_item(
+                                        owner.clone(),
+                                        "导入文件夹",
+                                        Action::Pick("audio-directory".into()),
+                                        false,
+                                    )
+                                    .disabled(busy),
+                                )
+                                .separator()
+                                .item(PopupMenuItem::label("在线与生成"))
+                                .item(
+                                    crate::audio_player_ui::card_menu_action_item(
+                                        owner.clone(),
+                                        "发现公开英语音频",
+                                        Action::AudioDiscoverOpen,
+                                        false,
+                                    )
+                                    .disabled(busy),
+                                )
+                                .item(
+                                    crate::audio_player_ui::card_menu_action_item(
+                                        owner.clone(),
+                                        "文字转音频",
+                                        Action::LibraryTool("tts".into()),
+                                        false,
+                                    )
+                                    .disabled(group_missing),
+                                )
+                        }
+                    }),
             );
-        root = root.child(toolbar);
-        let mut board = div()
-            .flex()
-            .gap_4()
-            .min_w_0()
-            .when(!split, |v| v.flex_col());
+        root = root
+            .bg(cx.theme().background)
+            .when(!empty_library, |v| v.child(toolbar));
+        let mut board = div().flex().flex_1().min_h_0().min_w_0();
         if group_rail {
             let group_query = self
                 .value(crate::InputKey::LibraryGroups, cx)
@@ -231,7 +287,7 @@ impl AppView {
                     .w(px(180.))
                     .flex_shrink_0()
                     .p_3()
-                    .h(px(height))
+                    .min_h_0()
                     .child(
                         div()
                             .text_sm()
@@ -247,37 +303,15 @@ impl AppView {
             self.audio
                 .library
                 .visible(&self.audio.audios, &self.audio.practice_id, &query);
-        let mut list = panel(cx)
-            .flex_1()
-            .min_w_0()
-            .p_0()
-            .overflow_hidden()
-            .when(split, |v| v.h(px(height)));
-        let mut list_head = div()
-            .p_4()
+        let mut list = div()
             .flex()
             .flex_col()
-            .gap_3()
-            .border_b_1()
-            .border_color(cx.theme().border)
-            .child(
-                div()
-                    .text_lg()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(group_name.clone()),
-            )
-            .child(
-                div()
-                    .text_xs()
-                    .text_color(cx.theme().muted_foreground)
-                    .child(format!(
-                        "{group_total} 条音频 · {attached} 条附字幕 · {} 条待配字幕",
-                        group_total - attached
-                    )),
-            )
-            .child(self.audio_group_subtitle_actions("library", group_total - hidden_sources, cx))
-            .when(hidden_sources > 0, |v| v.child(div().text_xs().text_color(cx.theme().muted_foreground).child(format!("学习时使用合并版本；已隐藏 {hidden_sources} 条原音频，原文件和字幕均保留。"))))
-            .child(Input::new(&self.inputs[crate::InputKey::LibrarySearch]));
+            .flex_1()
+            .min_w_0()
+            .min_h_0()
+            .overflow_hidden();
+        let mut list_head=div().flex_none().px_4().py_3().flex().flex_col().gap_2().border_b_1().border_color(cx.theme().border)
+            .when(hidden_sources>0,|v|v.child(div().text_xs().text_color(cx.theme().muted_foreground).child(format!("学习时使用合并版本；已隐藏 {hidden_sources} 条原音频，原文件和字幕均保留。"))));
         let mut filters = div().flex().gap_1().items_center().flex_wrap();
         for (i, label) in [(0, "全部"), (1, "附字幕"), (2, "待配字幕"), (3, "★ 星标")]
         {
@@ -288,6 +322,8 @@ impl AppView {
                     Action::LibraryFilter(i),
                     cx,
                 )
+                .ghost()
+                .h(px(32.))
                 .selected(self.audio.library.filter == i),
             );
         }
@@ -346,7 +382,26 @@ impl AppView {
             filters =
                 filters.child(self.button("library-reset", "重置筛选", Action::LibraryReset, cx));
         }
-        list_head = list_head.child(filters);
+        list_head = list_head.child(
+            div()
+                .flex()
+                .flex_wrap()
+                .gap_3()
+                .items_center()
+                .child(filters)
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(cx.theme().muted_foreground)
+                        .child(format!("{group_total} 条音频 · {attached} 条附字幕")),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w(px(160.))
+                        .child(Input::new(&self.inputs[InputKey::LibrarySearch])),
+                ),
+        );
         if self.audio.library.batch {
             let ids = audio_library::scoped_ids(
                 &self.audio.audios,
@@ -403,14 +458,76 @@ impl AppView {
                     .child("合并按当前列表排序进行；原音频和字幕保留，学习时自动隐藏原条目。"),
             );
         }
-        list = list.child(list_head);
+        if let Some(suggestion) = self
+            .audio
+            .library
+            .short_merge
+            .as_ref()
+            .filter(|s| s.group == self.audio.practice_id && !s.dismissed && s.items.len() >= 2)
+        {
+            let count = suggestion.items.len();
+            let total_seconds: f64 = suggestion.items.iter().map(|item| item.duration).sum();
+            list_head = list_head.child(
+                div()
+                    .w_full()
+                    .px_3()
+                    .py_2()
+                    .rounded_lg()
+                    .bg(cx.theme().primary.opacity(0.08))
+                    .border_1()
+                    .border_color(cx.theme().primary.opacity(0.28))
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(px(200.))
+                            .text_sm()
+                            .text_color(cx.theme().foreground)
+                            .child(format!(
+                                "发现 {count} 条短音频（≤ 10 秒，共 {}），可合并为 1 条精听音频（原音频保留）",
+                                format_short_duration(total_seconds)
+                            )),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(
+                                self.button(
+                                    "library-short-merge-review",
+                                    "核对合并",
+                                    Action::LibraryTool("merge-suggest".into()),
+                                    cx,
+                                )
+                                .primary()
+                                .disabled(busy),
+                            )
+                            .child(
+                                self.button(
+                                    "library-short-merge-dismiss",
+                                    "暂不合并",
+                                    Action::DismissShortAudioMerge,
+                                    cx,
+                                )
+                                .ghost(),
+                            ),
+                    ),
+            );
+        }
+        list = list.when(group_total > 0, |v| v.child(list_head));
         let mut rows = div()
             .id("library-audio-list")
             .track_scroll(&self.audio.library_scroll)
             .flex()
             .flex_col()
             .min_h_0()
-            .when(split, |v| v.flex_1().overflow_y_scroll());
+            .flex_1()
+            .overflow_y_scroll();
         for (index, row) in visible.iter().enumerate() {
             let key = text(row, "id");
             let selected = key == self.audio.library.selected;
@@ -628,54 +745,161 @@ impl AppView {
                                 }),
                         ),
                 )
-                .child(
-                    div()
-                        .text_xs()
-                        .text_color(cx.theme().muted_foreground)
-                        .child(if selected { "已选" } else { "›" }),
-                ),
+                .when(!self.audio.library.batch && !missing, |item| {
+                    let id = key.clone();
+                    item.child(
+                        Button::new(SharedString::from(format!("library-study-{key}")))
+                            .label("学习 ›")
+                            .ghost()
+                            .small()
+                            .disabled(busy)
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                cx.stop_propagation();
+                                this.handle(
+                                    Action::LibrarySelect {
+                                        id: id.clone(),
+                                        reveal: false,
+                                    },
+                                    window,
+                                    cx,
+                                );
+                                if this.audio.library.selected == id {
+                                    this.handle(Action::LibraryStudy(false), window, cx);
+                                }
+                            })),
+                    )
+                }),
             );
         }
         if visible.is_empty() {
-            rows = rows.child(
-                div()
+            if empty_library {
+                rows = rows
+                    .justify_center()
+                    .items_center()
+                    .gap_4()
                     .p_6()
-                    .flex()
-                    .flex_col()
-                    .gap_3()
-                    .child(div().text_lg().child(if self.audio.practice_id.is_empty() {
-                        "先创建一个练习组"
-                    } else if group_total == 0 {
-                        "把想学的内容放进来"
-                    } else {
-                        "没有匹配的音频"
-                    }))
+                    .text_center()
                     .child(
                         div()
-                            .text_sm()
-                            .text_color(cx.theme().muted_foreground)
-                            .child(if group_total == 0 {
-                                "导入本地音频，或把文字生成带字幕的语音。"
-                            } else {
-                                "调整搜索词或字幕筛选条件。"
-                            }),
-                    ),
-            );
+                            .text_2xl()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child("开始你的第一组精听"),
+                    )
+                    .child(div().text_color(cx.theme().muted_foreground).child(
+                        "挑选精选托福、短精听或日常英语播客，试听后一键导入；也可导入本地音频。",
+                    ))
+                    .child(
+                        self.button(
+                            "library-first-discover",
+                            "发现推荐英语音频",
+                            Action::AudioDiscoverOpen,
+                            cx,
+                        )
+                        .primary()
+                        .h(px(42.))
+                        .px_5()
+                        .disabled(busy),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .justify_center()
+                            .gap_2()
+                            .child(
+                                self.button(
+                                    "library-first-group",
+                                    "＋ 新建练习组",
+                                    Action::LibraryTool("group-new".into()),
+                                    cx,
+                                )
+                                .outline()
+                                .disabled(busy),
+                            )
+                            .child(
+                                self.button(
+                                    "library-first-folder",
+                                    "从文件夹导入",
+                                    Action::Pick("audio-directory".into()),
+                                    cx,
+                                )
+                                .ghost()
+                                .disabled(busy),
+                            ),
+                    );
+            } else {
+                rows = rows.child(
+                    div()
+                        .p_6()
+                        .flex()
+                        .flex_col()
+                        .gap_3()
+                        .child(div().text_lg().child(if self.audio.practice_id.is_empty() {
+                            "先创建一个练习组"
+                        } else if group_total == 0 {
+                            "把想学的内容放进来"
+                        } else {
+                            "没有匹配的音频"
+                        }))
+                        .child(
+                            div()
+                                .text_sm()
+                                .text_color(cx.theme().muted_foreground)
+                                .child(if group_total == 0 {
+                                    "导入本地音频、从精选公开英语播客挑选单集，或把文字生成带字幕的语音。"
+                                } else {
+                                    "调整搜索词或字幕筛选条件。"
+                                }),
+                        )
+                        .when(group_total == 0, |empty| {
+                            empty.child(
+                                div().flex().flex_wrap().gap_2().child(
+                                    self.button(
+                                        "library-empty-discover",
+                                        "发现公开英语音频",
+                                        Action::AudioDiscoverOpen,
+                                        cx,
+                                    )
+                                    .outline()
+                                    .disabled(busy),
+                                ),
+                            )
+                        }),
+                );
+            }
         }
         list = list.child(rows);
-        let detail = self.library_detail(cx).when(split, |v| {
-            v.w(px(if group_rail { 290. } else { 310. }))
-                .flex_shrink_0()
-                .h(px(height))
-                .overflow_y_scroll()
-        });
-        // Explicit editors stay visible above the list in a small window.
-        if !split && !self.audio.library.tool.is_empty() {
-            board = board.child(detail).child(list);
-        } else {
-            board = board.child(list).child(detail);
-        }
-        root.child(board).into_any_element()
+        root.child(board.child(list))
+            .when(!self.audio.library.tool.is_empty(), |root| {
+                root.child(
+                    div()
+                        .id("library-details-overlay")
+                        .absolute()
+                        .inset_0()
+                        .flex()
+                        .justify_end()
+                        .bg(cx.theme().foreground.opacity(0.13))
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.handle(Action::LibraryTool(String::new()), window, cx);
+                        }))
+                        .child(
+                            div()
+                                .id("library-details-panel")
+                                .occlude()
+                                .w(px(405.))
+                                .max_w_full()
+                                .min_h_0()
+                                .overflow_y_scroll()
+                                .p_4()
+                                .bg(cx.theme().background)
+                                .border_l_1()
+                                .border_color(cx.theme().border)
+                                .on_click(|_, _, cx| cx.stop_propagation())
+                                .child(self.library_detail(cx)),
+                        ),
+                )
+            })
+            .into_any_element()
     }
     fn library_detail(&self, cx: &Context<Self>) -> Stateful<Div> {
         let busy = self.tasks.foreground.is_running();
@@ -693,6 +917,188 @@ impl AppView {
         );
         match self.audio.library.tool.as_str() {
             "tts" => return detail.child(close).child(self.tts_panel(cx)),
+            "merge-suggest" => {
+                let Some(suggestion) = self
+                    .audio
+                    .library
+                    .short_merge
+                    .as_ref()
+                    .filter(|s| s.group == self.audio.practice_id)
+                else {
+                    return detail.child(
+                        panel(cx)
+                            .child(div().text_lg().child("核对短音频合并"))
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .text_color(cx.theme().muted_foreground)
+                                    .child("当前组没有待核对的短音频（≤ 10 秒至少需要 2 条）。"),
+                            )
+                            .child(close),
+                    );
+                };
+                let selected_count = suggestion.selected_count();
+                let total_count = suggestion.items.len();
+                let selected_duration = suggestion.selected_duration();
+                let mixed_subtitles = suggestion.has_mixed_subtitles();
+                let can_confirm = !busy && (2..=500).contains(&selected_count);
+                let mut card = panel(cx)
+                    .child(
+                        div()
+                            .text_lg()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child("核对短音频合并（≤ 10 秒）"),
+                    )
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(cx.theme().muted_foreground)
+                            .child(format!(
+                                "已选 {selected_count} / {total_count} 条 · 预计总长 {} · 按文件名顺序合并，不加额外静音；原音频和字幕全部保留。",
+                                format_short_duration(selected_duration)
+                            )),
+                    )
+                    .when(mixed_subtitles, |card| {
+                        card.child(
+                            div()
+                                .text_xs()
+                                .text_color(cx.theme().danger)
+                                .child("提示：所选音频中部分缺少字幕，合并后需为合并版本重新生成字幕（原字幕保留）。"),
+                        )
+                    })
+                    .when(selected_count > 500, |card| {
+                        card.child(
+                            div()
+                                .text_xs()
+                                .text_color(cx.theme().danger)
+                                .child("单次最多合并 500 条，请取消勾选超出部分。"),
+                        )
+                    })
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(
+                                self.button(
+                                    "short-merge-select-all",
+                                    "全选",
+                                    Action::SelectAllShortAudioCandidates(true),
+                                    cx,
+                                )
+                                .disabled(busy || selected_count == total_count.min(500)),
+                            )
+                            .child(
+                                self.button(
+                                    "short-merge-clear",
+                                    "清空",
+                                    Action::SelectAllShortAudioCandidates(false),
+                                    cx,
+                                )
+                                .disabled(busy || selected_count == 0),
+                            ),
+                    );
+                let mut items_list = div().flex().flex_col().gap_1().w_full().min_w_0();
+                for (idx, item) in suggestion.items.iter().enumerate() {
+                    let checked = suggestion.selected.contains(&item.id);
+                    let id = item.id.clone();
+                    items_list = items_list.child(
+                        div()
+                            .id(SharedString::from(format!("short-merge-item-{idx}")))
+                            .w_full()
+                            .min_w_0()
+                            .px_2p5()
+                            .py_2()
+                            .rounded_md()
+                            .border_1()
+                            .border_color(if checked {
+                                cx.theme().primary.opacity(0.45)
+                            } else {
+                                cx.theme().border
+                            })
+                            .bg(if checked {
+                                cx.theme().primary.opacity(0.06)
+                            } else {
+                                cx.theme().background
+                            })
+                            .cursor_pointer()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.handle(
+                                    Action::ToggleShortAudioCandidate(id.clone()),
+                                    window,
+                                    cx,
+                                );
+                            }))
+                            .child(
+                                div()
+                                    .w(px(16.))
+                                    .text_sm()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(if checked {
+                                        cx.theme().primary
+                                    } else {
+                                        cx.theme().muted_foreground
+                                    })
+                                    .child(if checked { "✓" } else { "○" }),
+                            )
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_sm()
+                                    .child(item.name.clone()),
+                            )
+                            .child(
+                                div()
+                                    .flex_shrink_0()
+                                    .text_xs()
+                                    .text_color(cx.theme().muted_foreground)
+                                    .child(format!(
+                                        "{:.1}s · {}",
+                                        item.duration,
+                                        if item.has_subtitle {
+                                            "有字幕"
+                                        } else {
+                                            "无字幕"
+                                        }
+                                    )),
+                            ),
+                    );
+                }
+                card = card.child(items_list).child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .gap_2()
+                        .pt_2()
+                        .child(
+                            self.button(
+                                "short-merge-confirm",
+                                format!("确认合并（{selected_count} 条）"),
+                                Action::ConfirmShortAudioMerge,
+                                cx,
+                            )
+                            .primary()
+                            .disabled(!can_confirm),
+                        )
+                        .child(
+                            self.button(
+                                "short-merge-cancel",
+                                "暂不合并",
+                                Action::DismissShortAudioMerge,
+                                cx,
+                            )
+                            .outline(),
+                        )
+                        .child(close),
+                );
+                return detail.child(card);
+            }
             "group-new" | "group-rename" => {
                 let title = match self.audio.library.tool.as_str() {
                     "group-new" => "新建练习组",
@@ -920,5 +1326,92 @@ impl AppView {
             );
         detail = detail.child(card);
         detail
+    }
+
+    pub(super) fn start_short_merge_scan(&mut self, group: &str, open_drawer: bool) {
+        if group.is_empty() {
+            return;
+        }
+        self.audio.short_merge_scan_seq = self.audio.short_merge_scan_seq.wrapping_add(1);
+        let id = self.audio.short_merge_scan_seq;
+        let cancel = process::cancel_token();
+        let worker_cancel = cancel.clone();
+        let lib = self.lib.clone();
+        let group_owned = group.to_string();
+        let (tx, rx) = mpsc::channel();
+        self.audio.short_merge_scan = Some(app_state::ShortMergeScan {
+            id,
+            group: group_owned.clone(),
+            open_drawer,
+            cancel,
+            rx,
+        });
+        std::thread::spawn(move || {
+            let result = clarora_gpui::audio_tools::scan_short_audios(
+                &lib,
+                &group_owned,
+                clarora_gpui::audio_tools::SHORT_AUDIO_MAX_SECONDS,
+                &worker_cancel,
+            )
+            .map_err(|error| format!("{error:#}"));
+            let _ = tx.send(result);
+        });
+    }
+
+    pub(super) fn poll_short_merge_scan(&mut self, _cx: &mut Context<Self>) -> bool {
+        let result = match self
+            .audio
+            .short_merge_scan
+            .as_ref()
+            .map(|scan| scan.rx.try_recv())
+        {
+            Some(Ok(result)) => result,
+            Some(Err(mpsc::TryRecvError::Empty)) | None => return false,
+            Some(Err(mpsc::TryRecvError::Disconnected)) => {
+                self.audio.short_merge_scan = None;
+                return false;
+            }
+        };
+        let Some(scan) = self.audio.short_merge_scan.take() else {
+            return false;
+        };
+        if scan.id != self.audio.short_merge_scan_seq || scan.group != self.audio.practice_id {
+            return false;
+        }
+        match result {
+            Ok(candidates) => {
+                if candidates.len() >= 2 {
+                    self.audio.library.short_merge = Some(
+                        audio_library::ShortMergeSuggestion::new(scan.group.clone(), candidates),
+                    );
+                    if scan.open_drawer {
+                        self.audio.library.tool = "merge-suggest".into();
+                    }
+                } else {
+                    self.audio.library.short_merge = None;
+                    if scan.open_drawer {
+                        self.report_status(
+                            FeedbackKind::Info,
+                            "当前组内没有可合并的短音频（≤ 10 秒至少需要 2 条）".into(),
+                        );
+                    }
+                }
+            }
+            Err(error) => {
+                if scan.open_drawer {
+                    self.report_status(FeedbackKind::Error, format!("扫描短音频失败：{error}"));
+                }
+            }
+        }
+        true
+    }
+}
+
+fn format_short_duration(seconds: f64) -> String {
+    let total = seconds.round().max(0.) as u64;
+    if total >= 60 {
+        format!("{} 分 {} 秒", total / 60, total % 60)
+    } else {
+        format!("{total} 秒")
     }
 }

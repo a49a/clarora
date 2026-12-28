@@ -13,6 +13,8 @@ use gpui::{
 pub(crate) enum InputKey {
     Search,
     LibrarySearch,
+    AudioDiscoverSearch,
+    VideoDiscoverSearch,
     LibraryGroups,
     LibraryName,
     AudioNote,
@@ -24,6 +26,7 @@ pub(crate) enum InputKey {
     CardAnnotationNote,
     LibraryAudioName,
     Group,
+    VideoDirectorySearch,
     VideoGroupName,
     Front,
     Back,
@@ -77,9 +80,11 @@ pub(crate) enum InputKey {
 }
 
 impl InputKey {
-    const ALL: [Self; 63] = [
+    const ALL: [Self; 66] = [
         Self::Search,
         Self::LibrarySearch,
+        Self::AudioDiscoverSearch,
+        Self::VideoDiscoverSearch,
         Self::LibraryGroups,
         Self::LibraryName,
         Self::AudioNote,
@@ -91,6 +96,7 @@ impl InputKey {
         Self::CardAnnotationNote,
         Self::LibraryAudioName,
         Self::Group,
+        Self::VideoDirectorySearch,
         Self::VideoGroupName,
         Self::Front,
         Self::Back,
@@ -150,6 +156,22 @@ impl InputKey {
             Self::Search => (ui.text("搜索内容", "Buscar contenido"), false, false),
             Self::LibrarySearch => (
                 ui.text("搜索当前组的音频", "Buscar audio en el grupo"),
+                false,
+                false,
+            ),
+            Self::AudioDiscoverSearch => (
+                ui.text(
+                    "搜索英语播客关键词，或粘贴 RSS 链接…",
+                    "Busca podcasts en inglés o pega un enlace RSS…",
+                ),
+                false,
+                false,
+            ),
+            Self::VideoDiscoverSearch => (
+                ui.text(
+                    "搜索英语 YouTube 视频，如 TOEFL lecture、TED…",
+                    "Busca vídeos de YouTube en inglés…",
+                ),
                 false,
                 false,
             ),
@@ -213,6 +235,7 @@ impl InputKey {
             ),
             Self::LibraryAudioName => (ui.text("音频名称", "Nombre del audio"), false, false),
             Self::Group => (ui.text("练习组名称", "Nombre del grupo"), false, false),
+            Self::VideoDirectorySearch => (ui.text("搜索视频", "Buscar vídeo"), false, false),
             Self::VideoGroupName => (
                 ui.text("视频分组名称", "Nombre del grupo de vídeos"),
                 false,

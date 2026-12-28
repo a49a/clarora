@@ -49,6 +49,7 @@ pub mod blind_listening;
 pub mod tts;
 
 pub mod audio_batch;
+pub mod audio_discover;
 pub mod audio_library;
 pub mod audio_scene_art;
 pub mod audio_sense_groups;
@@ -56,6 +57,7 @@ pub mod audio_sense_groups_ai;
 
 pub mod twitter_doc;
 pub mod ui_language;
+pub mod video_discover;
 pub mod video_library;
 pub mod video_model;
 pub mod video_progress;

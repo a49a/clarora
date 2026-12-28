@@ -76,6 +76,7 @@ pub(super) enum Outcome {
     SpeakingDraftAudio(PathBuf),
     AudioMerged(clarora_gpui::audio_tools::Merged),
     AudioDirectoryImported(clarora_gpui::data::AudioDirectoryImport),
+    PodcastEpisodeImported(clarora_gpui::audio_discover::ImportedEpisode),
     LearningSkillSources {
         request_id: u64,
         root: PathBuf,
@@ -88,6 +89,7 @@ pub(super) enum Outcome {
     },
 }
 pub(super) enum TaskUpdate {
+    #[cfg(feature = "probes")]
     SubtitleProgress(String),
     VideoDownloadProgress(Option<process::VideoDownloadProgress>),
     Chunk(clarora_gpui::chat_store::Request, ai::ChatReply),
@@ -199,6 +201,7 @@ impl AppView {
         self.report_status(FeedbackKind::Progress, label.into());
         true
     }
+    #[cfg(feature = "probes")]
     pub(super) fn begin_subtitle(
         &mut self,
         title: &str,
@@ -246,6 +249,7 @@ impl AppView {
         while let Some(event) = self.tasks.foreground.poll() {
             match event {
                 task_runtime::Event::Progress { value, .. } => match value {
+                    #[cfg(feature = "probes")]
                     TaskUpdate::SubtitleProgress(stage) => {
                         changed = true;
                         if let Some(notice) = self

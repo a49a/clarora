@@ -186,9 +186,15 @@ impl Library {
     }
 
     pub fn practice(&self, name: &str) -> Result<String> {
-        ensure!(!name.trim().is_empty(), "请输入练习组名称");
         let mut db = self.db()?;
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let key = Self::practice_in(&tx, name)?;
+        tx.commit()?;
+        Ok(key)
+    }
+
+    pub(crate) fn practice_in(tx: &rusqlite::Transaction<'_>, name: &str) -> Result<String> {
+        ensure!(!name.trim().is_empty(), "请输入练习组名称");
         let existing = tx
             .query_row(
                 "SELECT id FROM listening_practices WHERE lower(name)=lower(?)",
@@ -204,7 +210,6 @@ impl Library {
             "INSERT INTO listening_practices (id,name,created_at) VALUES (?,?,?)",
             params![key, name.trim(), now()],
         )?;
-        tx.commit()?;
         Ok(key)
     }
 
@@ -340,8 +345,18 @@ impl Library {
             .unwrap_or_default()
             .to_string_lossy()
             .into_owned();
+        ensure_available(&self.db()?, practice, &name)?;
+        self.import_audio_resolving(path, |_| Ok((practice.to_owned(), name)))
+    }
+
+    /// Copy attachments before locking SQLite. Resolve the destination and
+    /// register the audio in one transaction, rolling files back on failure.
+    pub(crate) fn import_audio_resolving(
+        &self,
+        path: &Path,
+        resolve: impl FnOnce(&rusqlite::Transaction<'_>) -> Result<(String, String)>,
+    ) -> Result<AudioRecord> {
         let mut db = self.db()?;
-        ensure_available(&db, practice, &name)?;
         let media = self.copy_media(path, "media")?;
         let mut subtitle = None;
         let result = (|| {
@@ -352,9 +367,12 @@ impl Library {
             {
                 subtitle = Some(self.copy_media(&path, "media")?);
             }
+            let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            let (practice_id, name) = resolve(&tx)?;
+            ensure_available(&tx, &practice_id, &name)?;
             let audio = AudioRecord {
                 id: id(),
-                practice_id: practice.into(),
+                practice_id,
                 name,
                 audio_uri: media.to_string_lossy().into_owned(),
                 subtitle_uri: subtitle
@@ -364,8 +382,6 @@ impl Library {
                 note: String::new(),
                 created_at: now(),
             };
-            let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-            ensure_available(&tx, practice, &audio.name)?;
             tx.execute(
                 "INSERT INTO listening_audios (id,practice_id,name,audio_uri,subtitle_uri,created_at) VALUES (?,?,?,?,?,?)",
                 params![audio.id, audio.practice_id, audio.name, audio.audio_uri, audio.subtitle_uri, audio.created_at],
