@@ -15,6 +15,7 @@ pub(in crate::domains) enum Command {
     VideoClearLoop,
     VideoRepeatCue,
     VideoSentenceRepeat(Option<usize>, Option<u32>),
+    VideoRepeatLeadMode(clarora_gpui::video_repeat::RepeatLeadMode),
     VideoStopSentenceRepeat,
     VideoSentence(bool),
     VideoArrow(bool, bool),
@@ -36,7 +37,9 @@ pub(in crate::domains) enum Command {
     CancelVideoSubtitles,
     DismissVideoSubtitles,
     VideoAsk(video_qa::Scope),
+    VideoText(crate::app_state::VideoTextMode),
     VideoFollow,
+    VideoSideBySide(bool),
     VideoPanel(usize),
     VideoTools,
     VideoTranscriptMode(bool),
@@ -59,6 +62,21 @@ pub(in crate::domains) enum Command {
     VideoGroupRename,
     VideoGroupDelete,
     VideoSetGroup(String, String),
+    VideoDiscoverCategory(clarora_gpui::video_discover::Category),
+    VideoDiscoverSearch,
+    VideoDiscoverClearSearch,
+    VideoDiscoverOpenChannel(clarora_gpui::video_discover::VideoChannel),
+    VideoDiscoverBackToChannels,
+    VideoDiscoverPreview {
+        watch_url: String,
+        title: String,
+        channel: String,
+    },
+    VideoDiscoverStopPreview,
+    VideoDiscoverDownload {
+        watch_url: String,
+        channel: String,
+    },
 }
 impl Command {
     pub(in crate::domains) fn effects(&self, app: &AppView) -> Effects {
@@ -74,6 +92,7 @@ impl Command {
                         | Command::VideoClearLoop
                         | Command::VideoRepeatCue
                         | Command::VideoSentenceRepeat(..)
+                        | Command::VideoRepeatLeadMode(..)
                         | Command::VideoStopSentenceRepeat
                         | Command::VideoSentence(..)
                         | Command::VideoPlayCue(..)
@@ -92,9 +111,34 @@ impl Command {
         window: &mut Window,
         cx: &mut Context<AppView>,
     ) -> Result<()> {
+        if app.video_preview_active()
+            && matches!(
+                &self,
+                Command::VideoPlayCue(_)
+                    | Command::VideoCopyTranscript
+                    | Command::VideoAskTranscript
+                    | Command::VideoAnnotate(_)
+                    | Command::VideoAnnotationSave
+            )
+        {
+            anyhow::bail!("请先下载视频再使用本地字幕操作");
+        }
+        if matches!(
+            &self,
+            Command::VideoSelect(_)
+                | Command::VideoSelectFromStart(_)
+                | Command::VideoEpisodes(_)
+                | Command::SelectPart(_)
+        ) && (app.video_preview_active() || app.video.discover.preview_loading_url.is_some())
+        {
+            app.stop_video_discover_preview();
+        }
         match self {
             Command::VideoTimelineSeek(time) => {
-                if app.page == "video" && app.video.sentence_repeat.is_some() {
+                if app.page == "video"
+                    && !app.video_preview_active()
+                    && app.video.sentence_repeat.is_some()
+                {
                     app.seek_video_timeline_repeat(time)?;
                 } else {
                     app.handle(Action::SeekTo(time), window, cx);
@@ -123,12 +167,13 @@ impl Command {
 
             Command::VideoCaptions => {
                 ensure!(app.page == "video", "请先进入视频学习");
-                let enabled = !app.video.captions_enabled;
+                let enabled = !app.video_overlay_enabled();
                 app.lib.set_setting(
                     "video_captions_enabled",
                     if enabled { "true" } else { "false" },
                 )?;
                 app.video.captions_enabled = enabled;
+                app.video.captions_explicit = true;
                 if enabled && app.video.caption_source == VideoCaptionSource::Hidden {
                     app.video.caption_source = if app.video.cues.is_empty() {
                         VideoCaptionSource::Track
@@ -137,7 +182,9 @@ impl Command {
                     };
                     app.media.player.set("sid", "auto");
                 }
-                app.media.player.set_subtitles_visible(enabled);
+                app.media.player.set_subtitles_visible(
+                    enabled && app.video.text_mode == crate::app_state::VideoTextMode::Bilingual,
+                );
                 app.report_status(
                     FeedbackKind::Info,
                     if enabled {
@@ -279,6 +326,10 @@ impl Command {
                 app.start_video_sentence_repeat(index, total)?;
             }
 
+            Command::VideoRepeatLeadMode(mode) => {
+                app.set_video_repeat_lead_mode(mode)?;
+            }
+
             Command::VideoStopSentenceRepeat => app.clear_video_sentence_repeat(),
 
             Command::VideoArrow(next, held) => app.video_arrow(next, held, window, cx),
@@ -344,7 +395,7 @@ impl Command {
                         app.media.snapshot.duration,
                     )? {
                         app.media.session.set_video_sentence(Some(session));
-                        app.follow_video_repeat();
+                        app.follow_video_repeat(false);
                     } else {
                         app.report_status(
                             FeedbackKind::Info,
@@ -593,6 +644,8 @@ impl Command {
             Command::VideoTools => app.video.tools_open = !app.video.tools_open,
 
             Command::VideoSelect(key) => {
+                let mode = (matches!(app.video.tab, 0 | 3) && app.page == "video")
+                    .then_some(app.video.transcript_open);
                 ensure!(
                     !app.tasks.foreground.is_running(),
                     "请完成或取消当前任务后再切换视频"
@@ -610,6 +663,14 @@ impl Command {
                 let path = video.resume_path().context("视频文件不可用")?;
                 if !app.open_continue(path, true) {
                     return Ok(());
+                }
+                if let Some(full) = mode {
+                    app.video.tab = 0;
+                    app.video.transcript_open = full;
+                    if let Some(reading) = &mut app.video.reading_restore {
+                        reading.tab = 0;
+                        reading.transcript_open = full;
+                    }
                 }
                 app.video.tools_open = false;
                 app.refresh_auto_background(cx)?;
@@ -681,23 +742,82 @@ impl Command {
                     app.refresh_auto_background(cx)?;
                 }
                 app.video.tab = 1;
+                if let Some(reading) = &mut app.video.reading_restore {
+                    reading.tab = 1;
+                }
                 app.video.tools_open = false;
             }
 
+            Command::VideoSideBySide(side) => {
+                app.lib
+                    .set_setting("video_study_layout", if side { "side" } else { "stacked" })?;
+                app.video.side_by_side = side;
+                app.video.height_drag = None;
+                app.video.resize = None;
+                if app.video.follow
+                    && let Some(i) = app.video.active
+                {
+                    app.video.center.request(i);
+                }
+            }
             Command::VideoPanel(tab) => {
-                ensure!(tab < 4, "无效学习面板");
-                app.video.tab = tab;
+                ensure!(tab <= 4, "无效学习面板");
+                if tab == 1 {
+                    let open = !app.directory_visible();
+                    app.lib
+                        .set_setting("video_directory_open", if open { "true" } else { "false" })?;
+                    if !open && app.video.tab != 0 {
+                        app.video.directory_discover = app.video.tab == 4;
+                    }
+                    app.video.directory_open = open;
+                    app.video.tab = if open && app.video.directory_discover {
+                        4
+                    } else {
+                        0
+                    };
+                } else {
+                    app.video.tab = if tab == 3 { 0 } else { tab };
+                    if matches!(tab, 3 | 4) {
+                        app.video.directory_open = true;
+                        app.video.directory_discover = tab == 4;
+                        app.lib.set_setting("video_directory_open", "true")?;
+                        app.lib.set_setting(
+                            "video_directory_source",
+                            if tab == 4 { "discover" } else { "library" },
+                        )?;
+                    }
+                }
+                if let Some(reading) = &mut app.video.reading_restore {
+                    reading.tab = 0;
+                }
                 if tab == 2 {
                     app.video.tab = 0;
                     app.open_assistant(window, cx);
                     app.inputs
                         .textarea(crate::InputKey::Question)
                         .update(cx, |state, cx| state.focus(window, cx));
+                } else if tab == 4 {
+                    app.inputs
+                        .focus(crate::InputKey::VideoDiscoverSearch, window, cx);
                 } else {
                     window.focus(&app.focus, cx);
                 }
             }
 
+            Command::VideoText(mode) => {
+                app.video.text_mode = mode;
+                app.subtitle_text.borrow_mut().clear();
+                app.video.transcript_selection = None;
+                app.media.player.set_subtitles_visible(
+                    app.video.captions_enabled
+                        && mode == crate::app_state::VideoTextMode::Bilingual,
+                );
+                if app.video.follow
+                    && let Some(i) = app.video.active
+                {
+                    app.video.center.request(i);
+                }
+            }
             Command::VideoFollow => {
                 app.video.follow = !app.video.follow;
                 if app.video.follow
@@ -713,7 +833,15 @@ impl Command {
                     app.subtitle_text.borrow_mut().clear();
                 }
                 app.video.transcript_open = show;
-                app.video.tab = 0;
+                if !show
+                    && app.video.follow
+                    && let Some(i) = app.video.active
+                {
+                    app.video.center.request(i);
+                }
+                if let Some(reading) = &mut app.video.reading_restore {
+                    reading.transcript_open = show;
+                }
                 app.focus.focus(window, cx);
             }
 
@@ -1011,6 +1139,85 @@ impl Command {
                 })
                 .detach();
             }
+
+            Command::VideoDiscoverCategory(category) => {
+                app.video.discover.category = category;
+                app.video.discover.search_results = None;
+                app.video.discover.active_channel = None;
+                app.video.discover.error = None;
+                app.video.discover.loading_label = None;
+                app.video.discover.worker = None;
+            }
+
+            Command::VideoDiscoverSearch => {
+                let query = app.value(crate::InputKey::VideoDiscoverSearch, cx);
+                let trimmed = query.trim();
+                if trimmed.is_empty() {
+                    app.video.discover.search_results = None;
+                    app.video.discover.active_channel = None;
+                    app.video.discover.error = None;
+                    app.video.discover.loading_label = None;
+                    app.video.discover.worker = None;
+                } else {
+                    app.start_video_discover_search(trimmed.to_string());
+                }
+            }
+
+            Command::VideoDiscoverClearSearch => {
+                app.set(crate::InputKey::VideoDiscoverSearch, "", window, cx);
+                app.video.discover.search_results = None;
+                app.video.discover.active_channel = None;
+                app.video.discover.error = None;
+                app.video.discover.loading_label = None;
+                app.video.discover.worker = None;
+            }
+
+            Command::VideoDiscoverOpenChannel(channel) => {
+                app.start_video_discover_channel(channel);
+            }
+
+            Command::VideoDiscoverBackToChannels => {
+                app.video.discover.active_channel = None;
+                app.video.discover.error = None;
+                app.video.discover.loading_label = None;
+                app.video.discover.worker = None;
+            }
+
+            Command::VideoDiscoverPreview {
+                watch_url,
+                title,
+                channel,
+            } => {
+                app.toggle_video_discover_preview(&watch_url, &title, &channel)?;
+            }
+
+            Command::VideoDiscoverStopPreview => {
+                app.finish_video_preview();
+            }
+
+            Command::VideoDiscoverDownload { watch_url, channel } => {
+                ensure!(
+                    !app.tasks.foreground.is_running(),
+                    "请完成或取消当前任务后再下载视频"
+                );
+                app.finish_video_preview();
+                let group = if !channel.trim().is_empty() {
+                    channel.trim().to_string()
+                } else if app.video.group != video_library::UNGROUPED {
+                    app.video.group.clone()
+                } else {
+                    String::new()
+                };
+                let origin_revision = app.media.session.revision();
+                let browser = app.video.youtube_browser;
+                app.begin_external_download(
+                    process::VideoSource::YouTube,
+                    watch_url,
+                    browser,
+                    origin_revision,
+                    group,
+                );
+            }
         }
         Ok(())
     }
@@ -1018,33 +1225,40 @@ impl Command {
 
 pub(in crate::domains) fn leave(app: &mut AppView, next: &str) {
     if app.page == "video" && next != "video" {
+        app.stop_video_discover_preview();
         // Suspend the file-bound request; preserve the page's repeat preference.
         app.reset_video_sentence_request();
     }
 }
 pub(in crate::domains) fn enter(app: &mut AppView) {
-    if app.page == "video"
-        && let Some(path) = app.video.path.clone()
-    {
-        let trusted = app
-            .video
-            .collection
-            .active()
-            .and_then(|video| video.origin.as_ref())
-            .is_none_or(|origin| clarora_gpui::video_source::media_matches_origin(&path, origin));
-        if trusted {
-            app.open_continue(path, false);
-        } else {
-            app.video.path = None;
-            app.report_status(
-                FeedbackKind::Error,
-                "视频尚未通过来源校验，请重新下载或重新关联该视频".into(),
-            );
-        }
-    }
+    app.restore_local_video();
 }
 
 impl AppView {
+    pub(crate) fn restore_local_video(&mut self) {
+        if self.page == "video"
+            && let Some(path) = self.video.path.clone()
+        {
+            let trusted = self
+                .video
+                .collection
+                .active()
+                .and_then(|video| video.origin.as_ref())
+                .is_none_or(|origin| {
+                    clarora_gpui::video_source::media_matches_origin(&path, origin)
+                });
+            if trusted {
+                self.open_continue(path, false);
+            } else {
+                self.video.path = None;
+                self.report_status(
+                    FeedbackKind::Error,
+                    "视频尚未通过来源校验，请重新下载或重新关联该视频".into(),
+                );
+            }
+        }
+    }
+
     fn begin_video_translate(&mut self) -> Result<()> {
         ensure!(
             self.tasks.video_job.is_none(),

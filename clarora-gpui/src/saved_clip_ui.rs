@@ -41,6 +41,19 @@ impl AppView {
             ),
         );
     }
+    /// A word underline needs only overlap. A sentence star owns the two
+    /// original boundaries, allowing small subtitle rounding differences.
+    pub(super) fn saved_video_sentence(&self, cue: &Cue) -> Vec<clip_marks::Saved> {
+        let tolerance = ((cue.end - cue.start) * 0.05).min(0.020);
+        self.video_saved
+            .iter()
+            .filter(|r| {
+                (r.start - cue.start).abs() <= tolerance && (r.end - cue.end).abs() <= tolerance
+            })
+            .map(|r| r.saved.clone())
+            .collect()
+    }
+
     pub(super) fn saved_at(&self, audio: bool, start: f64, end: f64) -> Vec<clip_marks::Saved> {
         (if audio {
             &self.audio_saved
@@ -157,7 +170,7 @@ impl AppView {
         } else {
             self.skill_word_matches(&original)
         };
-        let skill_word_spans = if !audio && !skill_flags.is_empty() {
+        let skill_word_spans = if !skill_flags.is_empty() {
             clarora_gpui::annotations::word_byte_spans(&original)
         } else {
             Vec::new()
@@ -184,6 +197,10 @@ impl AppView {
             let saved = self.saved_at(audio, word.start, word.end);
             let marked = !saved.is_empty();
             let skill_matched = skill_flags.get(j).copied().unwrap_or(false);
+            let skill_word_range = (!selecting && skill_matched)
+                .then(|| skill_word_spans.get(j).cloned())
+                .flatten();
+            let skill_popover_active = skill_word_range.is_some();
             let cell = div()
                 .id((
                     if audio {
@@ -219,6 +236,7 @@ impl AppView {
                     v.underline()
                         .text_decoration_2()
                         .text_decoration_color(skill_accent)
+                        .when(!marked, |word| word.text_color(skill_accent))
                 })
                 .when(!audio, |v| {
                     v.border_b_2().border_color(gpui::transparent_black())
@@ -241,7 +259,7 @@ impl AppView {
                     edges.filter(|e| e.end.cue == index && e.end.word == j),
                     |v, e| v.child(clip_selection_ui::text_edge(e.end, false, cx)),
                 )
-                .when(audio, |v| {
+                .when(audio && !skill_popover_active, |v| {
                     v.cursor_pointer().on_click(cx.listener(
                         move |this, event: &ClickEvent, window, cx| {
                             cx.stop_propagation();
@@ -274,16 +292,14 @@ impl AppView {
                             }),
                         )
                 });
-            let cell = cell.when(!audio && skill_matched, |v| {
+            let cell = cell.when(skill_popover_active, |v| {
                 v.cursor_pointer()
                     .hover(move |style| style.bg(skill_accent.opacity(0.18)).rounded_sm())
             });
-            if !audio
-                && skill_matched
-                && let Some(word_range) = skill_word_spans.get(j).cloned()
-            {
+            if let Some(word_range) = skill_word_range {
+                let prefix = if audio { "audio" } else { "video" };
                 line = line.child(self.learning_skill_word_popover(
-                    format!("video-cue-skill-word-{index}-{j}"),
+                    format!("{prefix}-cue-skill-word-{index}-{j}"),
                     &original,
                     word_range,
                     cell,

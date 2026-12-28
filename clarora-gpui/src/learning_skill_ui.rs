@@ -1,5 +1,7 @@
 //! Learning Skill library page and cached match hints.
 use super::*;
+use crate::audio_player_ui::card_menu_action_item;
+use crate::domains::skills::Command;
 use clarora_gpui::learning_skill_extract;
 use clarora_gpui::learning_skill_occurrences::{
     self as occurrences, OccurrenceKind, OccurrenceTarget, ScanResult,
@@ -110,6 +112,7 @@ pub(super) struct OptimizationState {
 }
 
 impl OptimizationState {
+    #[cfg(feature = "probes")]
     pub(super) fn is_running(&self) -> bool {
         self.job.is_some()
     }
@@ -157,7 +160,6 @@ pub(super) struct State {
     pub(super) confirm_delete: bool,
     pub(super) notice: String,
     pub(super) exemplar_ids: Vec<String>,
-    pub(super) rules_open: bool,
     pub(super) detail: DetailOccurrences,
     pub(super) draft: DraftOccurrences,
     pub(super) optimization: OptimizationState,
@@ -178,7 +180,6 @@ impl State {
             confirm_delete: false,
             notice: String::new(),
             exemplar_ids: Vec::new(),
-            rules_open: false,
             detail: DetailOccurrences::default(),
             draft: DraftOccurrences::default(),
             optimization: OptimizationState::default(),
@@ -417,6 +418,13 @@ impl State {
             Err(error) => self.error = format!("{error:#}"),
         }
     }
+}
+
+#[derive(Clone)]
+pub(super) struct PopoverAnnotation {
+    pub(super) quote: String,
+    pub(super) note: String,
+    pub(super) edit_action: Action,
 }
 
 impl AppView {
@@ -661,6 +669,8 @@ impl AppView {
     }
 
     pub(super) fn learning_skill_new(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.knowledge.show_list = false;
+        self.knowledge.detail_scroll.set_offset(Point::default());
         self.learning_skills.selected = None;
         self.knowledge.selected = None;
         self.learning_skills.optimization.cancel();
@@ -679,12 +689,34 @@ impl AppView {
         cx.notify();
     }
 
+    pub(super) fn learning_skill_new_prefilled(
+        &mut self,
+        prefill: crate::writing_ui::SkillPrefill,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.learning_skill_new(window, cx);
+        let examples = prefill.examples.join("\n");
+        let patterns = prefill.patterns.join("\n");
+        if !prefill.source.trim().is_empty() {
+            self.learning_skills.draft_sources = Some(vec![prefill.source]);
+        }
+        self.set(InputKey::SkillTitle, prefill.title, window, cx);
+        self.set(InputKey::SkillBody, prefill.summary, window, cx);
+        self.set(InputKey::SkillExamples, examples, window, cx);
+        self.set(InputKey::SkillPatterns, patterns.clone(), window, cx);
+        self.learning_skill_draft_input_changed(&patterns, cx);
+        cx.notify();
+    }
+
     pub(super) fn learning_skill_select(
         &mut self,
         id: &str,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.knowledge.show_list = false;
+        self.knowledge.detail_scroll.set_offset(Point::default());
         self.learning_skills.selected = Some(id.to_string());
         self.learning_skills.editing = false;
         self.learning_skills.draft_sources = None;
@@ -895,9 +927,24 @@ impl AppView {
         let Some(id) = self.learning_skills.selected.clone() else {
             return Ok(());
         };
+        self.learning_skill_change_exemplar(&id, cx)
+    }
+
+    pub(super) fn learning_skill_add_exemplar(
+        &mut self,
+        id: &str,
+        cx: &mut Context<Self>,
+    ) -> Result<()> {
+        if self.learning_skills.is_exemplar(id) {
+            return Ok(());
+        }
+        self.learning_skill_change_exemplar(id, cx)
+    }
+
+    fn learning_skill_change_exemplar(&mut self, id: &str, cx: &mut Context<Self>) -> Result<()> {
         let enabled = learning_skill_extract::toggle_exemplar(
             &self.lib,
-            &id,
+            id,
             self.learning_skills.book.skills(),
         )?;
         self.learning_skills.exemplar_ids = learning_skill_extract::load_exemplar_ids(&self.lib);
@@ -937,12 +984,19 @@ impl AppView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.learning_skills.rules_open = !self.learning_skills.rules_open;
-        if self.learning_skills.rules_open {
-            let stored = learning_skill_extract::load_constraints(&self.lib);
-            self.set(InputKey::SkillPromptConstraints, stored, window, cx);
-        }
-        cx.notify();
+        let stored = learning_skill_extract::load_constraints(&self.lib);
+        self.set(InputKey::SkillPromptConstraints, stored, window, cx);
+        let owner = cx.entity().downgrade();
+        let ui = self.ui_lang;
+        window.open_sheet(cx, move |sheet, window, cx| {
+            let sheet = sheet
+                .title(ui.text("规则与范例", "Reglas y ejemplos"))
+                .size(window.viewport_size().width.min(px(450.)));
+            match owner.update(cx, |this, cx| this.learning_skill_rules_drawer(cx)) {
+                Ok(content) => sheet.child(content),
+                Err(_) => sheet,
+            }
+        });
     }
 
     pub(super) fn learning_skill_optimize_selected(
@@ -1196,18 +1250,22 @@ impl AppView {
             return Ok(());
         };
         ensure!(proposed.id == target_id, "优化结果与当前 Skill 不匹配");
-        ensure!(
-            self.learning_skills
-                .book
-                .skills()
-                .iter()
-                .any(|skill| skill.id == target_id),
-            "目标 Skill 已不存在，无法采纳优化"
-        );
-        let saved = self
+        let current = self
             .learning_skills
             .book
-            .upsert(&self.lib.root, &proposed)?;
+            .skills()
+            .iter()
+            .find(|skill| skill.id == target_id)
+            .context("目标 Skill 已不存在，无法采纳优化")?;
+        // Only model-editable content comes from the proposal.
+        let updated = Skill {
+            title: proposed.title,
+            summary: proposed.summary,
+            examples: proposed.examples,
+            patterns: proposed.patterns,
+            ..current.clone()
+        };
+        let saved = self.learning_skills.book.upsert(&self.lib.root, &updated)?;
         self.learning_skills.set_book(saved);
         self.learning_skills.optimization.discard_result();
         self.learning_skills.draft_id.clear();
@@ -1245,7 +1303,7 @@ impl AppView {
         self.learning_skills.optimization.cancel();
         self.learning_skills.selected = Some(target_id.clone());
         self.learning_skills.draft_id = target_id.clone();
-        self.learning_skills.draft_sources = Some(proposed.sources.clone());
+        self.learning_skills.draft_sources = None;
         self.learning_skills.editing = true;
         self.learning_skills.confirm_delete = false;
         self.learning_skills.notice.clear();
@@ -1381,6 +1439,28 @@ impl AppView {
         pause_media_on_open: bool,
         cx: &Context<Self>,
     ) -> AnyElement {
+        self.learning_skill_word_popover_with_annotation(
+            popover_id,
+            original,
+            word_range,
+            None,
+            trigger,
+            pause_media_on_open,
+            cx,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn learning_skill_word_popover_with_annotation(
+        &self,
+        popover_id: String,
+        original: &str,
+        word_range: std::ops::Range<usize>,
+        annotation: Option<PopoverAnnotation>,
+        trigger: impl IntoElement + 'static,
+        pause_media_on_open: bool,
+        cx: &Context<Self>,
+    ) -> AnyElement {
         let all_matches = self.learning_skills.cached_matches_arc(original);
         let matches = all_matches
             .iter()
@@ -1395,6 +1475,7 @@ impl AppView {
             popover_id,
             skills,
             matched_phrases,
+            annotation,
             trigger,
             false,
             true,
@@ -1443,6 +1524,7 @@ impl AppView {
         hint_key: String,
         skills: Vec<Skill>,
         matched_phrases: Vec<String>,
+        annotation: Option<PopoverAnnotation>,
         trigger: impl IntoElement + 'static,
         stop_mouse_down: bool,
         controlled_word: bool,
@@ -1450,7 +1532,8 @@ impl AppView {
         cx: &Context<Self>,
     ) -> AnyElement {
         let ui = self.ui_lang;
-        let indigo = design::skill_accent(cx);
+        let purple = design::skill_accent(cx);
+        let ann_accent = design::annotation_accent(cx);
         let view = cx.entity().downgrade();
         let open_view = view.clone();
         let open_id = hint_key.clone();
@@ -1504,23 +1587,87 @@ impl AppView {
             .child(popover.content(move |_, _, cx| {
                         let popover_muted = cx.theme().muted;
                         let popover_muted_fg = cx.theme().muted_foreground;
+                        let popover_border = cx.theme().border;
                         let mut content = div()
                             .flex()
                             .flex_col()
                             .gap_2()
                             .min_w(px(280.))
-                            .max_w(px(420.))
-                            .child(
+                            .max_w(px(420.));
+                        if let Some(ann) = annotation.clone() {
+                            let ann_view = view.clone();
+                            let edit_action = ann.edit_action.clone();
+                            content = content.child(
                                 div()
-                                    .text_xs()
-                                    .font_semibold()
-                                    .text_color(indigo)
-                                    .child(format!(
-                                        "{} Skill{}",
-                                        skills.len(),
-                                        if skills.len() == 1 { "" } else { "s" }
-                                    )),
-                            );
+                                    .flex()
+                                    .flex_col()
+                                    .gap_1()
+                                    .p_2()
+                                    .rounded_md()
+                                    .border_1()
+                                    .border_color(ann_accent.opacity(0.45))
+                                    .bg(ann_accent.opacity(0.08))
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .items_center()
+                                            .justify_between()
+                                            .gap_2()
+                                            .child(
+                                                div()
+                                                    .text_xs()
+                                                    .font_semibold()
+                                                    .text_color(ann_accent)
+                                                    .child(if ann.quote.trim().is_empty() {
+                                                        ui.text("批注", "Nota").to_string()
+                                                    } else {
+                                                        format!(
+                                                            "{} · {}",
+                                                            ui.text("批注", "Nota"),
+                                                            ann.quote.trim()
+                                                        )
+                                                    }),
+                                            )
+                                            .child(
+                                                Button::new("skill-popover-edit-annotation")
+                                                    .label(ui.text("编辑批注", "Editar nota"))
+                                                    .ghost()
+                                                    .xsmall()
+                                                    .on_click(move |_, window, cx| {
+                                                        let _ = ann_view.update(cx, |this, cx| {
+                                                            this.learning_skills
+                                                                .open_word_popover = None;
+                                                            this.handle(
+                                                                edit_action.clone(),
+                                                                window,
+                                                                cx,
+                                                            );
+                                                        });
+                                                    }),
+                                            ),
+                                    )
+                                    .when(!ann.note.trim().is_empty(), |card| {
+                                        card.child(
+                                            div()
+                                                .text_xs()
+                                                .whitespace_normal()
+                                                .child(ann.note.trim().to_string()),
+                                        )
+                                    }),
+                            )
+                            .child(div().h(px(1.)).w_full().bg(popover_border));
+                        }
+                        content = content.child(
+                            div()
+                                .text_xs()
+                                .font_semibold()
+                                .text_color(purple)
+                                .child(format!(
+                                    "{} Skill{}",
+                                    skills.len(),
+                                    if skills.len() == 1 { "" } else { "s" }
+                                )),
+                        );
                         if !matched_phrases.is_empty() {
                             content = content.child(
                                 div()
@@ -1543,15 +1690,27 @@ impl AppView {
                                                     .px_2()
                                                     .py_0p5()
                                                     .rounded_full()
-                                                    .bg(indigo.opacity(0.14))
+                                                    .bg(purple.opacity(0.14))
                                                     .text_xs()
-                                                    .text_color(indigo)
+                                                    .text_color(purple)
                                                     .child(phrase.clone())
                                             })),
                                     ),
                             );
                         }
-                        content.children(skills.iter().map(|skill| {
+                        let search = matched_phrases.first().filter(|phrase| phrase.chars().count() <= 120);
+                        content.when_some(search, |body, phrase| {
+                            let view = view.clone();
+                            let phrase = phrase.clone();
+                            body.child(Button::new("skill-search-phrase")
+                                .label(ui.text("在资料中对照听", "Buscar en mis materiales")).ghost().small()
+                                .on_click(move |_, window, cx| {
+                                    let _ = view.update(cx, |this, cx| {
+                                        this.handle(Action::Sentence(crate::sentence_search_ui::Command::OpenPhrase(
+                                            phrase.clone())), window, cx);
+                                    });
+                                }))
+                        }).children(skills.iter().map(|skill| {
                             let id = skill.id.clone();
                             let pause_id = skill.id.clone();
                             let view = view.clone();
@@ -1670,7 +1829,7 @@ impl AppView {
             .collect::<Vec<_>>();
         let ui = self.ui_lang;
         let hint_key = format!("skill-hint-{location}-{}", ids.join("-"));
-        let indigo = design::skill_accent(cx);
+        let purple = design::skill_accent(cx);
         let label = if skills.len() > 1 {
             format!("✦ {} Skills", skills.len())
         } else {
@@ -1693,14 +1852,16 @@ impl AppView {
             .tab_stop(true)
             .custom(
                 ButtonCustomVariant::new(cx)
-                    .foreground(indigo)
-                    .hover(cx.theme().accent)
-                    .active(cx.theme().muted),
+                    .color(cx.theme().background.blend(purple.opacity(0.10)))
+                    .foreground(purple)
+                    .hover(cx.theme().background.blend(purple.opacity(0.16)))
+                    .active(cx.theme().background.blend(purple.opacity(0.20))),
             );
         Some(self.build_skill_popover(
             hint_key,
             skills,
             matched_phrases,
+            None,
             trigger,
             true,
             false,
@@ -2058,60 +2219,48 @@ impl AppView {
             }
             block
         };
-        panel(cx)
-            .gap_3()
+        let owner = cx.entity().downgrade();
+        let expression = knowledge_ui::skill_expression(skill);
+        div()
+            .flex()
+            .flex_col()
+            .p_6()
+            .gap_4()
             .child(
                 div()
                     .flex()
-                    .items_start()
-                    .justify_between()
                     .flex_wrap()
-                    .gap_3()
+                    .justify_between()
+                    .items_center()
+                    .gap_2()
                     .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap_1()
-                            .min_w_0()
-                            .child(div().text_xl().font_semibold().child(selectable_plain_text(
-                                format!("skill-detail-{skill_id}-title"),
-                                &skill.title,
-                            )))
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .text_color(cx.theme().muted_foreground)
-                                    .child(if skill.enabled {
-                                        ui.text("标记已启用", "Marcas activas")
-                                    } else {
-                                        ui.text("标记已暂停", "Marcas pausadas")
-                                    }),
-                            ),
+                        self.button(
+                            "skill-toggle",
+                            if skill.enabled {
+                                ui.text("● 自动标记中", "● Marcas activas")
+                            } else {
+                                ui.text("标记已暂停", "Marcas pausadas")
+                            },
+                            Action::Skill(Command::ToggleEnabled),
+                            cx,
+                        )
+                        .ghost()
+                        .selected(skill.enabled)
+                        .tooltip(ui.text("切换自动标记", "Cambiar marcado automático")),
                     )
                     .child(
                         div()
                             .flex()
                             .flex_wrap()
-                            .gap_2()
-                            .child(self.button(
-                                "skill-edit",
-                                ui.text("编辑", "Editar"),
-                                Action::Skill(crate::domains::skills::Command::Edit),
-                                cx,
-                            ))
+                            .gap_1()
                             .child(
                                 self.button(
-                                    "skill-exemplar",
-                                    if is_exemplar {
-                                        ui.text("★ 风格范例", "★ Ejemplo de estilo")
-                                    } else {
-                                        ui.text("☆ 设为范例", "☆ Usar como ejemplo")
-                                    },
-                                    Action::Skill(crate::domains::skills::Command::ToggleExemplar),
+                                    "skill-edit",
+                                    ui.text("编辑", "Editar"),
+                                    Action::Skill(Command::Edit),
                                     cx,
                                 )
-                                .ghost()
-                                .selected(is_exemplar),
+                                .ghost(),
                             )
                             .child(
                                 self.button(
@@ -2119,49 +2268,85 @@ impl AppView {
                                     if optimizing {
                                         ui.text("取消优化", "Cancelar optimización")
                                     } else {
-                                        ui.text("✨ 优化", "✨ Optimizar")
+                                        ui.text("✦ 优化", "✦ Optimizar")
                                     },
-                                    Action::Skill(
-                                        crate::domains::skills::Command::OptimizeSelected,
-                                    ),
+                                    Action::Skill(Command::OptimizeSelected),
                                     cx,
                                 )
-                                .outline(),
+                                .ghost(),
                             )
-                            .child(self.button(
-                                "skill-toggle",
-                                if skill.enabled {
-                                    ui.text("暂停标记", "Pausar marcas")
-                                } else {
-                                    ui.text("恢复标记", "Activar marcas")
-                                },
-                                Action::Skill(crate::domains::skills::Command::ToggleEnabled),
-                                cx,
-                            ))
-                            .child(self.button(
-                                "skill-delete",
-                                if confirm_delete {
-                                    ui.text("确认删除", "Confirmar eliminación")
-                                } else {
-                                    ui.text("删除", "Eliminar")
-                                },
-                                Action::Skill(if confirm_delete {
-                                    crate::domains::skills::Command::DeleteConfirm
-                                } else {
-                                    crate::domains::skills::Command::DeletePrompt
-                                }),
-                                cx,
-                            ))
-                            .when(confirm_delete, |buttons| {
-                                buttons.child(self.button(
-                                    "skill-delete-cancel",
-                                    ui.text("取消", "Cancelar"),
-                                    Action::Skill(crate::domains::skills::Command::CancelEdit),
-                                    cx,
-                                ))
-                            }),
+                            .child(
+                                Button::new("skill-more")
+                                    .label("…")
+                                    .ghost()
+                                    .small()
+                                    .tooltip(ui.text("更多 Skill 操作", "Más acciones de la Skill"))
+                                    .dropdown_menu_with_anchor(
+                                        Anchor::BottomRight,
+                                        move |menu, _, _| {
+                                            menu.item(card_menu_action_item(
+                                                owner.clone(),
+                                                if is_exemplar {
+                                                    ui.text(
+                                                        "取消风格范例",
+                                                        "Quitar ejemplo de estilo",
+                                                    )
+                                                } else {
+                                                    ui.text(
+                                                        "设为风格范例",
+                                                        "Usar como ejemplo de estilo",
+                                                    )
+                                                },
+                                                Action::Skill(Command::ToggleExemplar),
+                                                is_exemplar,
+                                            ))
+                                            .item(
+                                                card_menu_action_item(
+                                                    owner.clone(),
+                                                    ui.text("删除 Skill", "Eliminar Skill"),
+                                                    Action::Skill(Command::DeletePrompt),
+                                                    false,
+                                                ),
+                                            )
+                                        },
+                                    ),
+                            ),
                     ),
             )
+            .child(
+                div()
+                    .text_3xl()
+                    .font_semibold()
+                    .child(selectable_plain_text(
+                        format!("skill-detail-{skill_id}-expression"),
+                        expression,
+                    )),
+            )
+            .when(expression != skill.title, |view| {
+                view.child(div().text_color(cx.theme().muted_foreground).child(
+                    selectable_plain_text(format!("skill-detail-{skill_id}-title"), &skill.title),
+                ))
+            })
+            .when(confirm_delete, |view| {
+                view.child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .gap_2()
+                        .child(self.button(
+                            "skill-delete",
+                            ui.text("确认删除", "Confirmar eliminación"),
+                            Action::Skill(Command::DeleteConfirm),
+                            cx,
+                        ))
+                        .child(self.button(
+                            "skill-delete-cancel",
+                            ui.text("取消", "Cancelar"),
+                            Action::Skill(Command::CancelEdit),
+                            cx,
+                        )),
+                )
+            })
             .when_some(optimization_result, |view, proposed| {
                 view.child(self.learning_skill_optimization_card(skill, proposed, cx))
             })
@@ -2205,11 +2390,6 @@ impl AppView {
                             .into_any_element()
                     }),
             )
-            .child(list(
-                "examples",
-                ui.text("例句", "Ejemplos"),
-                &skill.examples,
-            ))
             .child(
                 div()
                     .flex()
@@ -2249,8 +2429,23 @@ impl AppView {
                             .into_any_element()
                     }),
             )
-            .child(self.learning_skill_occurrences_section(skill, cx))
-            .child(list("sources", ui.text("来源", "Fuentes"), &skill.sources))
+            .child(
+                div()
+                    .border_t_1()
+                    .border_color(cx.theme().border)
+                    .pt_4()
+                    .child(self.learning_skill_occurrences_section(skill, cx)),
+            )
+            .when(!skill.examples.is_empty(), |view| {
+                view.child(list(
+                    "examples",
+                    ui.text("例句", "Ejemplos"),
+                    &skill.examples,
+                ))
+            })
+            .when(!skill.sources.is_empty(), |view| {
+                view.child(list("sources", ui.text("来源", "Fuentes"), &skill.sources))
+            })
             .into_any_element()
     }
 
@@ -2269,58 +2464,27 @@ impl AppView {
             self.learning_skills.book.skills(),
             None,
         );
-        panel(cx)
+        let owner = cx.entity().downgrade();
+        let candidates = self
+            .learning_skills
+            .book
+            .skills()
+            .iter()
+            .filter(|skill| !self.learning_skills.is_exemplar(&skill.id))
+            .map(|skill| (skill.id.clone(), skill.title.clone()))
+            .collect::<Vec<_>>();
+        div()
+            .flex()
+            .flex_col()
             .gap_3()
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap_2()
-                    .flex_wrap()
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap_2()
-                            .flex_wrap()
-                            .child(div().text_sm().font_semibold().child(ui.text(
-                                "Skill 生成与优化规则",
-                                "Reglas de generación y optimización de Skills",
-                            )))
-                            .child(
-                                div()
-                                    .px_2()
-                                    .py_0p5()
-                                    .rounded_full()
-                                    .bg(if is_custom {
-                                        accent.opacity(0.14)
-                                    } else {
-                                        cx.theme().muted
-                                    })
-                                    .text_xs()
-                                    .text_color(if is_custom { accent } else { muted })
-                                    .child(if is_custom {
-                                        ui.text("当前：自定义规则", "Activo: reglas personalizadas")
-                                    } else {
-                                        ui.text("当前：默认规则", "Activo: reglas predeterminadas")
-                                    }),
-                            ),
-                    )
-                    .child(
-                        self.button(
-                            "knowledge-rules-close",
-                            ui.text("收起", "Ocultar"),
-                            Action::Skill(crate::domains::skills::Command::ToggleKnowledgeRules),
-                            cx,
-                        )
-                        .ghost()
-                        .small(),
-                    ),
-            )
+            .child(div().text_sm().font_semibold().child(if is_custom {
+                ui.text("自定义生成规则", "Reglas personalizadas")
+            } else {
+                ui.text("默认生成规则", "Reglas predeterminadas")
+            }))
             .child(div().text_xs().text_color(muted).child(ui.text(
-                "固定输出模板：标题（title）/ 用法（summary）/ 例句（examples）/ 匹配写法（patterns）。「从资料提炼」和「✨ 优化」均遵循下方规则与风格范例。",
-                "Plantilla fija: título (title), uso (summary), ejemplos (examples) y formas (patterns). Tanto la extracción como la optimización siguen estas reglas y ejemplos.",
+                "提炼和优化 Skill 时都会参考这里的规则与范例。",
+                "La extracción y la optimización usan estas reglas y ejemplos.",
             )))
             .child(self.inputs.render(crate::InputKey::SkillPromptConstraints))
             .child(
@@ -2375,27 +2539,50 @@ impl AppView {
                     .pt_2()
                     .border_t_1()
                     .border_color(cx.theme().border)
-                    .child(div().text_xs().font_semibold().text_color(muted).child(
-                        match ui {
-                            UiLang::Zh => format!(
-                                "当前风格范例（{} / {}）——优化与提炼时会参考这些 Skill 的写法风格",
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .flex_wrap()
+                            .gap_2()
+                            .child(div().text_sm().font_semibold().child(format!(
+                                "{} {} / {}",
+                                ui.text("风格范例", "Ejemplos de estilo"),
                                 exemplars.len(),
                                 learning_skill_extract::MAX_EXEMPLARS
+                            )))
+                            .child(
+                                Button::new("knowledge-exemplar-picker")
+                                    .label(ui.text("＋ 选择范例", "＋ Elegir ejemplo"))
+                                    .small()
+                                    .disabled(
+                                        candidates.is_empty()
+                                            || exemplars.len()
+                                                >= learning_skill_extract::MAX_EXEMPLARS,
+                                    )
+                                    .dropdown_menu_with_anchor(
+                                        Anchor::BottomRight,
+                                        move |menu, _, _| {
+                                            candidates.iter().fold(menu, |menu, (id, title)| {
+                                                menu.item(card_menu_action_item(
+                                                    owner.clone(),
+                                                    title.clone(),
+                                                    Action::Skill(Command::AddExemplar(id.clone())),
+                                                    false,
+                                                ))
+                                            })
+                                        },
+                                    ),
                             ),
-                            UiLang::Es => format!(
-                                "Ejemplos de estilo activos ({} / {})",
-                                exemplars.len(),
-                                learning_skill_extract::MAX_EXEMPLARS
-                            ),
-                        },
-                    ))
+                    )
                     .child(if exemplars.is_empty() {
                         div()
                             .text_xs()
                             .text_color(muted)
                             .child(ui.text(
-                                "暂未设置范例。在任意满意的 Skill 详情页点击「☆ 设为范例」即可加入。",
-                                "Sin ejemplos aún. Pulsa «☆ Usar como ejemplo» en cualquier Skill.",
+                                "选择你满意的 Skill 作为写作参考。",
+                                "Elige las Skills que quieras usar como referencia.",
                             ))
                             .into_any_element()
                     } else {
@@ -2759,7 +2946,7 @@ impl AppView {
                             .text_xs()
                             .font_semibold()
                             .text_color(cx.theme().muted_foreground)
-                            .child(ui.text("在你的资料中出现", "Apariciones en tus materiales")),
+                            .child(ui.text("我的资料", "Mis materiales")),
                     )
                     .when(!patterns_empty, |row| {
                         let count = state.detail_count_text(ui);
@@ -3157,7 +3344,7 @@ fn occurrence_kind_label(kind: OccurrenceKind, ui: UiLang) -> &'static str {
     }
 }
 
-fn highlighted_occurrence_text(
+pub(super) fn highlighted_occurrence_text(
     text: &str,
     ranges: &[std::ops::Range<usize>],
     accent: Hsla,

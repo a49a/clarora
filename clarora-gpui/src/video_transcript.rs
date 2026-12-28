@@ -9,6 +9,8 @@ pub struct Transcript {
     pub paragraphs: Vec<String>,
     /// Cue start time for each English paragraph, used to restore the reading
     /// position when the subtitle revision changes.
+    /// English-only filtering can skip cues. Use the original index for seeking and translations.
+    pub cue_indices: Vec<usize>,
     pub paragraph_cues: Vec<f64>,
     pub paragraph_ends: Vec<f64>,
     pub cue_count: usize,
@@ -20,7 +22,8 @@ impl Transcript {
     pub fn from_cues(cues: &[Cue]) -> Self {
         let paragraphs = cues
             .iter()
-            .filter_map(|cue| {
+            .enumerate()
+            .filter_map(|(index, cue)| {
                 let paragraph = cue
                     .parts()
                     .0
@@ -34,20 +37,21 @@ impl Transcript {
                     })
                     .collect::<Vec<_>>()
                     .join(" ");
-                (!paragraph.is_empty()).then_some((paragraph, cue.start, cue.end))
+                (!paragraph.is_empty()).then_some((paragraph, index, cue.start, cue.end))
             })
             .collect::<Vec<_>>();
         let cue_count = paragraphs.len();
         let text = paragraphs
             .iter()
-            .map(|(paragraph, _, _)| paragraph.as_str())
+            .map(|(paragraph, ..)| paragraph.as_str())
             .collect::<Vec<_>>()
             .join("\n\n");
         let (paragraphs, rest): (Vec<_>, Vec<_>) = paragraphs
             .into_iter()
-            .map(|(paragraph, start, end)| (paragraph, (start, end)))
+            .map(|(paragraph, index, start, end)| (paragraph, (index, (start, end))))
             .unzip();
-        let (paragraph_cues, paragraph_ends): (Vec<_>, Vec<_>) = rest.into_iter().unzip();
+        let (cue_indices, times): (Vec<_>, Vec<_>) = rest.into_iter().unzip();
+        let (paragraph_cues, paragraph_ends): (Vec<_>, Vec<_>) = times.into_iter().unzip();
         let word_count = text.split_whitespace().count();
         let character_count = text.chars().count();
         let html = if text.is_empty() {
@@ -65,6 +69,7 @@ impl Transcript {
             text,
             html,
             paragraphs,
+            cue_indices,
             paragraph_cues,
             paragraph_ends,
             cue_count,

@@ -3,7 +3,7 @@ use super::*;
 use crate::app_state::PART_ROW_HEIGHT;
 use clarora_gpui::{
     playback_session::Mode as PlaybackMode,
-    video_progress::{self, Item, PartsAnchor, Reading, Resume},
+    video_progress::{self, Item, PartsAnchor, Reading},
 };
 
 impl AppView {
@@ -128,7 +128,7 @@ impl AppView {
     }
 
     /// Probe/self-check helper: place the part list at a manual position.
-    #[cfg(debug_assertions)]
+    #[cfg(feature = "probes")]
     pub(super) fn scroll_parts_to(&self, index: usize, offset: f32) {
         let Some(series) = &self.video.series else {
             return;
@@ -146,7 +146,7 @@ impl AppView {
         ));
     }
 
-    #[cfg(debug_assertions)]
+    #[cfg(feature = "probes")]
     pub(super) fn parts_top(&self) -> Option<(usize, f32)> {
         let series = self.video.series.as_ref()?;
         if series.parts.is_empty() {
@@ -194,7 +194,11 @@ impl AppView {
         };
         let transcript = self.video.transcript_scroll.logical_scroll_top();
         Reading {
-            tab: self.video.tab,
+            tab: if self.video.tab == 4 {
+                0
+            } else {
+                self.video.tab
+            },
             transcript_open: self.video.transcript_open,
             follow: self.video.follow,
             cue_start,
@@ -388,7 +392,11 @@ impl AppView {
         self.video.completion_marked = true;
     }
 
-    pub(super) fn resume_state(&self, video: &video_library::Video) -> Resume {
+    #[cfg(feature = "probes")]
+    pub(super) fn resume_state(&self, video: &video_library::Video) -> video_progress::Resume {
+        video_progress::resume(self.directory_progress(video).as_ref())
+    }
+    pub(super) fn directory_progress(&self, video: &video_library::Video) -> Option<Item> {
         let path = video
             .series
             .as_ref()
@@ -403,7 +411,7 @@ impl AppView {
             .as_ref()
             .and_then(|key| self.video_progress.get_compatible(key));
         let old_item = self.video_progress.get_compatible(&key);
-        let item = match (v2_item, old_item) {
+        match (v2_item, old_item) {
             (Some(v2), Some(old)) if old.updated_ms > v2.updated_ms => Some(old),
             (Some(v2), _) => Some(v2),
             (None, old) => old,
@@ -417,8 +425,7 @@ impl AppView {
                 reading: Reading::default(),
                 updated_ms: 0,
             })
-        });
-        video_progress::resume(item.as_ref())
+        })
     }
 
     fn part_key(&self, series: &clarora_gpui::bilibili::Series, index: usize) -> Option<String> {

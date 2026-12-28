@@ -286,6 +286,7 @@ impl AppView {
     pub(super) fn open(&mut self, path: PathBuf) -> bool {
         self.open_at(path, 0., false)
     }
+    #[cfg(feature = "probes")]
     pub(super) fn open_downloaded_video(&mut self, path: PathBuf, group: &str) -> bool {
         self.open_downloaded_video_with_origin(path, group, None)
     }
@@ -300,6 +301,7 @@ impl AppView {
     pub(super) fn open_at(&mut self, path: PathBuf, position: f64, paused: bool) -> bool {
         self.open_at_start(path, position, paused, false, None, None, false)
     }
+    #[cfg(feature = "probes")]
     pub(super) fn open_part_video(&mut self, path: PathBuf, from_end: bool) -> bool {
         self.open_at_start(path, 0., false, from_end, None, None, false)
     }
@@ -342,6 +344,7 @@ impl AppView {
         fresh_download: bool,
     ) -> bool {
         self.save_parts_anchor();
+        self.stop_video_discover_preview();
         self.video.picture_click = None;
         self.video.seek_dragging = false;
         self.audio.clip_draft_source = None;
@@ -882,22 +885,24 @@ impl AppView {
         }
         Ok(())
     }
-    pub(super) fn follow_video_repeat(&mut self) {
+    pub(super) fn follow_video_repeat(&mut self, announce: bool) {
         if let Some(session) = self.media.session.video_sentence() {
             self.video.active = Some(session.index);
             if self.video.follow {
                 self.video.center.request(session.index);
             }
-            self.report_status(
-                FeedbackKind::Info,
-                format!(
-                    "{}，播完自动下一句；← / → 切句后从第一遍开始",
-                    session
-                        .total
-                        .map(clarora_gpui::video_repeat::label)
-                        .unwrap_or_else(|| "逐句重复".into())
-                ),
-            );
+            if announce {
+                self.report_status(
+                    FeedbackKind::Info,
+                    format!(
+                        "{}，播完自动下一句；← / → 切句后从第一遍开始",
+                        session
+                            .total
+                            .map(clarora_gpui::video_repeat::label)
+                            .unwrap_or_else(|| "逐句重复".into())
+                    ),
+                );
+            }
         }
     }
     pub(super) fn poll_video_sentence_repeat(&mut self) -> bool {
@@ -919,7 +924,7 @@ impl AppView {
                     // Watching continues in the next sentence, so the video is
                     // no longer finished.
                     self.video.completion_marked = false;
-                    self.follow_video_repeat();
+                    self.follow_video_repeat(false);
                 } else {
                     // `poll` only yields Completed when the final sentence has
                     // played its last repetition. Mark the video finished while
@@ -988,6 +993,15 @@ impl AppView {
             })
         {
             return false;
+        }
+        if self.video_preview_active() {
+            let action = match event.keystroke.key.as_str() {
+                "left" => Action::Seek(-SEEK_STEP),
+                "right" => Action::Seek(SEEK_STEP),
+                _ => return false,
+            };
+            self.handle(action, window, cx);
+            return true;
         }
         let repeat_active = self.video.sentence_repeat.is_some()
             || self
@@ -1276,32 +1290,74 @@ impl AppView {
             .or_else(|| self.video.active_at(self.media.snapshot.position))
             .filter(|index| self.video.cues.get(*index).is_some())
     }
-    /// True while a 4/6-play sentence request is in its no-subtitle half.
-    pub(super) fn video_repeat_blind(&self) -> bool {
+    pub(super) fn video_effective_lead_mode(
+        &self,
+        total: Option<u32>,
+    ) -> clarora_gpui::video_repeat::RepeatLeadMode {
+        clarora_gpui::video_repeat::RepeatLeadMode::effective(
+            total.unwrap_or(4),
+            self.video.repeat_lead_mode,
+            true,
+        )
+    }
+
+    pub(super) fn video_repeat_phase(&self) -> clarora_gpui::video_repeat::RepeatPhase {
         let Some(session) = self.media.session.video_sentence() else {
-            return false;
+            return clarora_gpui::video_repeat::RepeatPhase::Normal;
         };
         let Some(total) = session.total else {
-            return false;
+            return clarora_gpui::video_repeat::RepeatPhase::Normal;
         };
-        let blind = clarora_gpui::video_repeat::blind_plays(total);
-        if blind == 0 {
-            return false;
-        }
-        self.media
+        let mode = self.video_effective_lead_mode(Some(total));
+        let state = self
+            .media
             .snapshot
             .sentence_repeat
             .as_ref()
-            .filter(|state| state.request_id == session.request_id)
-            .is_none_or(|state| !state.finished && state.current_play <= blind)
+            .filter(|state| state.request_id == session.request_id);
+        let finished = state.is_some_and(|state| state.finished);
+        let current_play = state.map(|state| state.current_play);
+        clarora_gpui::video_repeat::repeat_phase(total, current_play, finished, mode)
+    }
+
+    /// True while a finite video sentence request is in its no-subtitle half.
+    pub(super) fn video_repeat_blind(&self) -> bool {
+        self.video_repeat_phase().is_blind()
+    }
+
+    /// True while a finite video sentence request hides English (either blind
+    /// or translation-only lead passes).
+    pub(super) fn video_repeat_masks_english(&self) -> bool {
+        self.video_repeat_phase().masks_english()
+    }
+
+    pub(super) fn set_video_repeat_lead_mode(
+        &mut self,
+        mode: clarora_gpui::video_repeat::RepeatLeadMode,
+    ) -> Result<()> {
+        self.lib
+            .set_setting("video_repeat_lead_mode", mode.serialize())?;
+        self.video.repeat_lead_mode = Some(mode);
+        if mode != clarora_gpui::video_repeat::RepeatLeadMode::ShowAll {
+            if self.video.sentence_repeat.is_none()
+                && self.video.path.is_some()
+                && self.media.session.is_video()
+            {
+                self.start_video_sentence_repeat(None, Some(4))?;
+            } else {
+                self.ensure_captions_for_blind_repeat(self.video.sentence_repeat);
+            }
+        }
+        Ok(())
     }
 
     fn ensure_captions_for_blind_repeat(&mut self, total: Option<u32>) {
         let Some(total) = total else {
             return;
         };
-        let blind = clarora_gpui::video_repeat::blind_plays(total);
-        if blind == 0 {
+        let mode = self.video_effective_lead_mode(Some(total));
+        let lead = clarora_gpui::video_repeat::lead_plays(total, mode);
+        if lead == 0 {
             return;
         }
         let hidden =
@@ -1310,6 +1366,7 @@ impl AppView {
             return;
         }
         self.video.captions_enabled = true;
+        self.video.captions_explicit = true;
         let _ = self.lib.set_setting("video_captions_enabled", "true");
         if self.video.caption_source == VideoCaptionSource::Hidden {
             self.video.caption_source = if self.video.cues.is_empty() {
@@ -1319,12 +1376,20 @@ impl AppView {
             };
             self.media.player.set("sid", "auto");
         }
-        self.media.player.set_subtitles_visible(true);
-        let revealed = total.saturating_sub(blind);
-        let msg = match self.ui_lang {
-            UiLang::Zh => format!("已开启字幕（前 {blind} 遍盲听，后 {revealed} 遍显示）"),
-            UiLang::Es => format!(
-                "Subtítulos activados ({blind} vueltas sin subtítulos y {revealed} con subtítulos)"
+        self.media.player.set_subtitles_visible(
+            self.video.text_mode == crate::app_state::VideoTextMode::Bilingual,
+        );
+        let revealed = total.saturating_sub(lead);
+        let msg = match (self.ui_lang, mode) {
+            (UiLang::Zh, clarora_gpui::video_repeat::RepeatLeadMode::ChineseFirst) => {
+                format!("已开启字幕（前 {lead} 遍仅中文，后 {revealed} 遍英中）")
+            }
+            (UiLang::Zh, _) => format!("已开启字幕（前 {lead} 遍盲听，后 {revealed} 遍显示）"),
+            (UiLang::Es, clarora_gpui::video_repeat::RepeatLeadMode::ChineseFirst) => format!(
+                "Subtítulos activados ({lead} vueltas solo traducción y {revealed} bilingües)"
+            ),
+            (UiLang::Es, _) => format!(
+                "Subtítulos activados ({lead} vueltas sin subtítulos y {revealed} con subtítulos)"
             ),
         };
         self.report_status(FeedbackKind::Info, msg);
@@ -1424,7 +1489,7 @@ impl AppView {
         self.media.session.loop_b = None;
         self.media.session.end_handled = true;
         if total.is_some() {
-            self.follow_video_repeat();
+            self.follow_video_repeat(true);
         } else {
             self.report_status(
                 FeedbackKind::Info,

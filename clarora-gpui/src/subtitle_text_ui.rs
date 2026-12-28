@@ -7,6 +7,7 @@ pub(super) enum Surface {
     Audio,
     Focus,
     Video,
+    VideoCaption,
     Card,
 }
 #[derive(Clone)]
@@ -26,7 +27,7 @@ pub(super) struct State {
     surface: Surface,
     press: Point<Pixels>,
     layouts: Vec<Fragment>,
-    #[cfg(debug_assertions)]
+    #[cfg(feature = "probes")]
     pub(super) probe_audio_copy: Option<Bounds<Pixels>>,
 }
 impl State {
@@ -41,15 +42,15 @@ impl State {
             surface: Surface::Audio,
             press: Point::default(),
             layouts: vec![],
-            #[cfg(debug_assertions)]
+            #[cfg(feature = "probes")]
             probe_audio_copy: None,
         }
     }
     pub fn documents(&mut self, audio: Document, video: Document) {
         let changed_audio = *self.audio != audio;
         let changed_video = *self.video != video;
-        if (changed_audio && self.surface != Surface::Video)
-            || (changed_video && self.surface == Surface::Video)
+        if (changed_audio && matches!(self.surface, Surface::Audio | Surface::Focus))
+            || (changed_video && matches!(self.surface, Surface::Video | Surface::VideoCaption))
         {
             self.clear();
         }
@@ -172,10 +173,12 @@ impl State {
     /// phrase starts from exactly what the user highlighted. The audio and
     /// video documents are separate, so the surface must be checked first.
     pub(super) fn annotation_selection_video(&self) -> Option<(usize, usize, String, String)> {
-        if self.surface != Surface::Video || !self.selection.has_selection() {
+        if !matches!(self.surface, Surface::Video | Surface::VideoCaption)
+            || !self.selection.has_selection()
+        {
             return None;
         }
-        self.annotation_selection_in(Surface::Video)
+        self.annotation_selection_in(self.surface)
     }
 
     fn annotation_selection_in(&self, surface: Surface) -> Option<(usize, usize, String, String)> {
@@ -214,7 +217,15 @@ impl State {
         let cue_text = cue_parts.join(" ");
         (!quote.is_empty()).then_some((first_idx, last_idx, quote, cue_text))
     }
-    #[cfg(debug_assertions)]
+    pub(super) fn selecting_video(&self) -> bool {
+        self.selection.selecting && matches!(self.surface, Surface::Video | Surface::VideoCaption)
+    }
+
+    pub(super) fn selecting_audio(&self) -> bool {
+        self.selection.selecting && self.surface == Surface::Audio
+    }
+
+    #[cfg(feature = "probes")]
     pub(super) fn select_doc_range(&mut self, surface: Surface, start: usize, end: usize) {
         let document = self.doc(surface);
         self.selection.begin(document, start);
@@ -223,7 +234,7 @@ impl State {
         self.surface = surface;
     }
 
-    #[cfg(debug_assertions)]
+    #[cfg(feature = "probes")]
     pub(super) fn set_probe_selection(
         &mut self,
         surface: Surface,
@@ -250,7 +261,7 @@ impl State {
 
     pub fn begin_frame(&mut self) {
         self.layouts.clear();
-        #[cfg(debug_assertions)]
+        #[cfg(feature = "probes")]
         {
             self.probe_audio_copy = None;
         }
@@ -258,7 +269,7 @@ impl State {
     pub fn begin_non_video_frame(&mut self) {
         self.layouts
             .retain(|fragment| fragment.surface == Surface::Video);
-        #[cfg(debug_assertions)]
+        #[cfg(feature = "probes")]
         {
             self.probe_audio_copy = None;
         }
@@ -266,7 +277,7 @@ impl State {
     pub fn begin_surface(&mut self, surface: Surface) {
         self.layouts.retain(|fragment| fragment.surface != surface);
     }
-    #[cfg(debug_assertions)]
+    #[cfg(feature = "probes")]
     pub(super) fn probe_audio_bounds(&self) -> Vec<Bounds<Pixels>> {
         self.layouts
             .iter()
@@ -274,7 +285,7 @@ impl State {
             .map(|fragment| fragment.bounds)
             .collect()
     }
-    #[cfg(debug_assertions)]
+    #[cfg(feature = "probes")]
     pub(super) fn probe_fragments(&self, surface: Surface) -> Vec<(Range<usize>, Bounds<Pixels>)> {
         self.layouts
             .iter()
@@ -282,7 +293,7 @@ impl State {
             .map(|f| (f.range.clone(), f.bounds))
             .collect()
     }
-    #[cfg(debug_assertions)]
+    #[cfg(feature = "probes")]
     pub(super) fn probe_point(
         &self,
         surface: Surface,
@@ -336,7 +347,7 @@ impl State {
     }
     fn doc(&self, surface: Surface) -> Arc<Document> {
         match surface {
-            Surface::Video => self.video.clone(),
+            Surface::Video | Surface::VideoCaption => self.video.clone(),
             Surface::Card => self.card.clone(),
             Surface::Audio | Surface::Focus => self.audio.clone(),
         }
@@ -507,7 +518,7 @@ impl Element for SelectableText {
             }
             let allowed = view
                 .update(cx, |this, _| match surface {
-                    Surface::Video => this.page == "video",
+                    Surface::Video | Surface::VideoCaption => this.page == "video",
                     Surface::Card => matches!(this.page.as_str(), "flashcard" | "discover"),
                     Surface::Audio | Surface::Focus => {
                         this.page == "listening" && !this.audio.blind.enabled
@@ -521,7 +532,7 @@ impl Element for SelectableText {
                 .index_for_position(event.position)
                 .unwrap_or_else(|i| i)
                 .min(range.len());
-            let word = (surface != Surface::Video && event.click_count == 2)
+            let word = (event.click_count == 2)
                 .then(|| document.word_at(range.clone(), range.start + index))
                 .flatten();
             let selected_word = word.is_some();
@@ -588,6 +599,20 @@ impl AppView {
         let anchor = state.selection.anchor;
         state
             .audio
+            .cues
+            .iter()
+            .position(|cue| cue.original.start <= anchor && anchor <= cue.translation.end)
+    }
+    pub(super) fn selected_video_caption_cue(&self) -> Option<usize> {
+        let state = self.subtitle_text.borrow();
+        if state.surface != Surface::VideoCaption
+            || (!state.selection.selecting && !state.selection.has_selection())
+        {
+            return None;
+        }
+        let anchor = state.selection.anchor;
+        state
+            .video
             .cues
             .iter()
             .position(|cue| cue.original.start <= anchor && anchor <= cue.translation.end)

@@ -20,7 +20,7 @@ impl AppView {
         if self.poll_speaking_waveform() {
             cx.notify();
         }
-        #[cfg(debug_assertions)]
+        #[cfg(feature = "probes")]
         if self.poll_diagnostic(window, cx) {
             return;
         }
@@ -36,6 +36,15 @@ impl AppView {
             self.audio.waveform_rx = None;
             cx.notify();
         }
+        if self.poll_short_merge_scan(cx) {
+            cx.notify();
+        }
+        if self.poll_audio_discover(cx) {
+            cx.notify();
+        }
+        if self.poll_video_discover(cx) {
+            cx.notify();
+        }
         let poll_delta = self.media.poll();
         let sleep_changed = self.poll_sleep_timer();
         let card_playback_changed = !self.media.sleep.hold && self.poll_card_playback();
@@ -49,7 +58,9 @@ impl AppView {
             }
         }
         let mut audio_active_changed = false;
-        if self.page == "listening" {
+        if self.page == "listening"
+            && matches!(self.media.session.owner(), Some(PlaybackOwner::Audio(_)))
+        {
             let active = video_subtitles::active(&self.audio.cues, self.media.snapshot.position);
             if active != self.audio.active {
                 self.audio.active = active;
@@ -59,12 +70,41 @@ impl AppView {
                     && !self.has_subtitle_selection()
                     && let Some(i) = active
                 {
-                    self.audio.center.request(i);
+                    if self.media.snapshot.paused
+                        || self.audio.reading_layout
+                        || self.audio.clip_mode
+                        || self.audio.blind.enabled
+                    {
+                        self.audio.center.request(i);
+                    } else {
+                        self.audio.center.advance(i);
+                    }
+                }
+            }
+        } else if self.page == "listening"
+            && self.audio_preview_active()
+            && !self.audio.discover.preview_cues.is_empty()
+        {
+            let active = video_subtitles::active(
+                &self.audio.discover.preview_cues,
+                self.media.snapshot.position,
+            );
+            if active != self.audio.discover.preview_active_cue {
+                self.audio.discover.preview_active_cue = active;
+                audio_active_changed = true;
+                if self.audio.discover.preview_follow
+                    && let Some(i) = active
+                {
+                    if self.media.snapshot.paused || self.audio.reading_layout {
+                        self.audio.discover.preview_center.request(i);
+                    } else {
+                        self.audio.discover.preview_center.advance(i);
+                    }
                 }
             }
         }
         let mut video_active_changed = false;
-        if self.page == "video" {
+        if self.page == "video" && self.media.session.owner() == Some(&PlaybackOwner::Video) {
             let active = self.video.active_at(self.media.snapshot.position);
             if active != self.video.active {
                 self.video.active = active;
@@ -73,8 +113,30 @@ impl AppView {
                     && !self.has_subtitle_selection()
                     && let Some(i) = active
                 {
-                    self.video.center.request(i);
+                    if self.media.snapshot.paused
+                        || self.video.side_by_side
+                        || self.video.transcript_open
+                    {
+                        self.video.center.request(i);
+                    } else {
+                        self.video.center.advance(i);
+                    }
                 }
+            }
+        } else if self.page == "video"
+            && self.video_preview_active()
+            && !self.video.discover.preview_cues.is_empty()
+        {
+            let active = video_subtitles::active(
+                &self.video.discover.preview_cues,
+                self.media.snapshot.position,
+            );
+            if active != self.video.discover.preview_active_cue {
+                self.video.discover.preview_active_cue = active;
+                if let Some(i) = active {
+                    self.video.discover.preview_center.request(i);
+                }
+                video_active_changed = true;
             }
         }
         let full_playback_change = matches!(poll_delta, app_state::PollDelta::Full);
@@ -330,6 +392,12 @@ impl AppView {
             }
         }
         changed |= self.tick_feedback();
+        let video_animating = self.page == "video"
+            && (self.video.center.animating() || self.video.discover.preview_center.animating());
+        let audio_animating = self.page == "listening"
+            && (self.audio.center.animating() || self.audio.discover.preview_center.animating());
+        panel_changed |= video_animating;
+        changed |= video_animating || audio_animating;
         if panel_changed && self.page == "video" {
             self.refresh_video_study_panel(cx);
             changed = true;

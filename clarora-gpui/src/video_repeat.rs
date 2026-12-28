@@ -38,6 +38,167 @@ pub fn blind_plays(total: u32) -> u32 {
     }
 }
 
+/// How subtitles behave during the leading half of a finite multi-pass
+/// sentence repetition (3 / 4 / 5 / 6 passes).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum RepeatLeadMode {
+    /// Show full subtitles on every pass.
+    #[default]
+    ShowAll,
+    /// Hide subtitles for the leading half of each sentence, then reveal.
+    BlindFirst,
+    /// Show only the translation (e.g. Chinese) for the leading half, then
+    /// reveal English + translation.
+    ChineseFirst,
+}
+
+impl RepeatLeadMode {
+    pub fn parse(value: &str) -> Option<Self> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "show_all" | "show" => Some(Self::ShowAll),
+            "blind_first" | "blind" => Some(Self::BlindFirst),
+            "zh_first" | "chinese_first" => Some(Self::ChineseFirst),
+            _ => None,
+        }
+    }
+
+    pub fn serialize(self) -> &'static str {
+        match self {
+            Self::ShowAll => "show_all",
+            Self::BlindFirst => "blind_first",
+            Self::ChineseFirst => "zh_first",
+        }
+    }
+
+    /// Resolve the active lead mode for a finite pass count. When the user has
+    /// not chosen an explicit mode yet, video keeps its historical default
+    /// (4/6 passes lead with blind listening; 3/5 show all), while audio
+    /// defaults to `ShowAll`.
+    pub fn effective(total: u32, configured: Option<Self>, legacy_blind_4_6: bool) -> Self {
+        if let Some(mode) = configured {
+            return mode;
+        }
+        if legacy_blind_4_6 && blind_plays(total) > 0 {
+            Self::BlindFirst
+        } else {
+            Self::ShowAll
+        }
+    }
+}
+
+/// Number of leading passes that mask English under `mode` for `total` passes.
+/// Returns 0 for single-pass or `ShowAll`.
+pub fn lead_plays(total: u32, mode: RepeatLeadMode) -> u32 {
+    match mode {
+        RepeatLeadMode::ShowAll => 0,
+        RepeatLeadMode::BlindFirst | RepeatLeadMode::ChineseFirst => {
+            if total <= 1 {
+                0
+            } else {
+                total / 2
+            }
+        }
+    }
+}
+
+/// Active display phase for a finite multi-pass sentence repetition.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum RepeatPhase {
+    #[default]
+    Normal,
+    LeadBlind {
+        current: u32,
+        lead: u32,
+    },
+    LeadChinese {
+        current: u32,
+        lead: u32,
+    },
+    Reveal {
+        current: u32,
+        total: u32,
+        mode: RepeatLeadMode,
+    },
+}
+
+impl RepeatPhase {
+    pub fn is_blind(self) -> bool {
+        matches!(self, Self::LeadBlind { .. })
+    }
+
+    pub fn is_chinese_only(self) -> bool {
+        matches!(self, Self::LeadChinese { .. })
+    }
+
+    pub fn masks_english(self) -> bool {
+        matches!(self, Self::LeadBlind { .. } | Self::LeadChinese { .. })
+    }
+}
+
+/// Compute the subtitle display phase for a finite repetition session.
+///
+/// When `current_play` is `None` (fresh sentence request whose first player
+/// snapshot has not arrived yet), leading modes mask pass `1` immediately so
+/// English never flashes for one frame between sentences.
+pub fn repeat_phase(
+    total: u32,
+    current_play: Option<u32>,
+    finished: bool,
+    mode: RepeatLeadMode,
+) -> RepeatPhase {
+    let lead = lead_plays(total, mode);
+    if lead == 0 || finished {
+        return RepeatPhase::Normal;
+    }
+    let play = current_play.unwrap_or(1).max(1);
+    if play <= lead {
+        match mode {
+            RepeatLeadMode::ShowAll => RepeatPhase::Normal,
+            RepeatLeadMode::BlindFirst => RepeatPhase::LeadBlind {
+                current: play,
+                lead,
+            },
+            RepeatLeadMode::ChineseFirst => RepeatPhase::LeadChinese {
+                current: play,
+                lead,
+            },
+        }
+    } else {
+        RepeatPhase::Reveal {
+            current: play.min(total),
+            total,
+            mode,
+        }
+    }
+}
+
+/// Text shown in a video caption overlay during a masked leading phase.
+/// Returns `None` outside masked phases so normal bilingual captions render.
+pub fn lead_caption_hint(cue: Option<&Cue>, phase: RepeatPhase, zh: bool) -> Option<String> {
+    match phase {
+        RepeatPhase::LeadBlind { current, lead } => Some(if zh {
+            format!("盲听 {current}/{lead}")
+        } else {
+            format!("Escucha sin subtítulos {current}/{lead}")
+        }),
+        RepeatPhase::LeadChinese { current, lead } => {
+            let translation = cue
+                .map(crate::blind_listening::translation_hint)
+                .unwrap_or_default();
+            if !translation.trim().is_empty() {
+                Some(translation)
+            } else if zh {
+                Some(format!("先中后英 {current}/{lead} · 本句暂无中文"))
+            } else {
+                Some(format!(
+                    "Traducción primero {current}/{lead} · Sin traducción"
+                ))
+            }
+        }
+        RepeatPhase::Normal | RepeatPhase::Reveal { .. } => None,
+    }
+}
+
 /// Whether selecting this video loop mode must leave per-sentence repetition.
 ///
 /// Single-track (`1`) and A–B (`2`) looping own the playback range, so they are

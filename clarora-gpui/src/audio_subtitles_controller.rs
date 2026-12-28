@@ -14,6 +14,7 @@ pub(super) struct State {
     target: Option<Target>,
 }
 impl State {
+    #[cfg(feature = "probes")]
     pub(super) fn working(&self, audio: &str, mode: Mode) -> bool {
         self.lane.is_running()
             && self

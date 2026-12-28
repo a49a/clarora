@@ -319,9 +319,14 @@ impl Progress {
                     if key.is_empty() {
                         continue;
                     }
-                    let Ok(parsed) = serde_json::from_value::<Item>(item.clone()) else {
+                    let Ok(mut parsed) = serde_json::from_value::<Item>(item.clone()) else {
                         continue;
                     };
+                    // Discovery used to leak into saved reading state. Keep the
+                    // bookmark and restore the transcript, not the resource panel.
+                    if parsed.reading.tab == 4 {
+                        parsed.reading.tab = 0;
+                    }
                     if item_usable(&parsed) {
                         items.insert(key.clone(), parsed);
                     }

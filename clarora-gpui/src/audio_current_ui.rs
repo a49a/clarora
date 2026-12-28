@@ -11,6 +11,9 @@ impl AppView {
         let ui = self.ui_lang;
         let active = self.selected_focus_cue().or(active);
         let cue = active.and_then(|index| self.audio.cues.get(index));
+        let repeat_phase = active
+            .map(|index| self.audio_repeat_phase_for_cue(index))
+            .unwrap_or(clarora_gpui::video_repeat::RepeatPhase::Normal);
         let (original, translation) = cue
             .map(|cue| subtitles::languages(std::slice::from_ref(cue)))
             .unwrap_or_else(|| ("·  ·  ·".into(), String::new()));
@@ -122,51 +125,97 @@ impl AppView {
                                                 cx.theme().muted_foreground
                                             })
                                             .child(if let Some((cue, index)) = cue.zip(active) {
-                                                let line = self.marked_cue(
-                                                    true,
-                                                    index,
-                                                    cue,
-                                                    (font + 8.).clamp(24., 36.),
-                                                    true,
-                                                    cx,
-                                                );
-                                                if let Some(hint) =
-                                                    self.audio_cue_skill_hint(cue, cx)
-                                                {
-                                                    div()
-                                                        .w_full()
-                                                        .flex()
-                                                        .flex_col()
-                                                        .items_center()
-                                                        .gap_1()
-                                                        .child(line)
-                                                        .child(hint)
-                                                        .into_any_element()
-                                                } else {
-                                                    line
+                                                match repeat_phase {
+                                                    clarora_gpui::video_repeat::RepeatPhase::LeadBlind { current, lead } => {
+                                                        div()
+                                                            .text_size(px((font + 2.).clamp(18., 24.)))
+                                                            .text_color(cx.theme().muted_foreground)
+                                                            .child(match ui {
+                                                                UiLang::Zh => format!("盲听 {current}/{lead} · 听完前半程后显示字幕"),
+                                                                UiLang::Es => format!("Sin subtítulos {current}/{lead}"),
+                                                            })
+                                                            .into_any_element()
+                                                    }
+                                                    clarora_gpui::video_repeat::RepeatPhase::LeadChinese { current, lead } => {
+                                                        let hint = clarora_gpui::blind_listening::translation_hint(cue);
+                                                        div()
+                                                            .flex()
+                                                            .flex_col()
+                                                            .items_center()
+                                                            .gap_1()
+                                                            .child(
+                                                                div()
+                                                                    .text_xs()
+                                                                    .text_color(cx.theme().primary)
+                                                                    .child(match ui {
+                                                                        UiLang::Zh => format!("先中后英 {current}/{lead}"),
+                                                                        UiLang::Es => format!("Traducción primero {current}/{lead}"),
+                                                                    }),
+                                                            )
+                                                            .child(if hint.is_empty() {
+                                                                ui.text(
+                                                                    "本句暂无中文，后半程将显示英文",
+                                                                    "Sin traducción; se mostrará el original después",
+                                                                )
+                                                                .to_string()
+                                                            } else {
+                                                                hint
+                                                            })
+                                                            .into_any_element()
+                                                    }
+                                                    _ => {
+                                                        let line = self.marked_cue(
+                                                            true,
+                                                            index,
+                                                            cue,
+                                                            (font + 8.).clamp(24., 36.),
+                                                            true,
+                                                            cx,
+                                                        );
+                                                        if let Some(hint) =
+                                                            self.audio_cue_skill_hint(cue, cx)
+                                                        {
+                                                            div()
+                                                                .w_full()
+                                                                .flex()
+                                                                .flex_col()
+                                                                .items_center()
+                                                                .gap_1()
+                                                                .child(line)
+                                                                .child(hint)
+                                                                .into_any_element()
+                                                        } else {
+                                                            line
+                                                        }
+                                                    }
                                                 }
                                             } else {
                                                 div().child(original).into_any_element()
                                             }),
                                     )
-                                    .when(!translation.is_empty(), |v| {
-                                        v.child(
-                                            div()
-                                                .w_full()
-                                                .flex_shrink_0()
-                                                .max_w(px(1000.))
-                                                .min_w_0()
-                                                .text_center()
-                                                .text_size(px((font + 2.).clamp(18., 24.)))
-                                                .text_color(cx.theme().muted_foreground)
-                                                .child(self.subtitle_fragment(
-                                                    subtitle_text_ui::Surface::Focus,
-                                                    active.unwrap_or(0),
-                                                    None,
-                                                    cx,
-                                                )),
-                                        )
-                                    }),
+                                    .when(
+                                        !repeat_phase.masks_english()
+                                            && !self.audio.original_subtitles_only
+                                            && !translation.is_empty(),
+                                        |v| {
+                                            v.child(
+                                                div()
+                                                    .w_full()
+                                                    .flex_shrink_0()
+                                                    .max_w(px(1000.))
+                                                    .min_w_0()
+                                                    .text_center()
+                                                    .text_size(px((font + 2.).clamp(18., 24.)))
+                                                    .text_color(cx.theme().muted_foreground)
+                                                    .child(self.subtitle_fragment(
+                                                        subtitle_text_ui::Surface::Focus,
+                                                        active.unwrap_or(0),
+                                                        None,
+                                                        cx,
+                                                    )),
+                                            )
+                                        },
+                                    ),
                             ),
                     )
                     .child(div().absolute().top_0().left_0().size_full().child(

@@ -2,7 +2,7 @@
 use super::*;
 use clarora_gpui::media::SEEK_STEP;
 
-fn card_menu_action_item(
+pub(super) fn card_menu_action_item(
     view: WeakEntity<AppView>,
     label: impl Into<SharedString>,
     action: Action,
@@ -408,10 +408,8 @@ impl AppView {
     }
     fn audio_empty_state(&self, cx: &Context<Self>) -> AnyElement {
         let ui = self.ui_lang;
-        panel(cx)
-            .flex_1()
-            .justify_center()
-            .child(div().text_lg().child(ui.text("这个练习组还没有可学习的音频", "Este grupo todavía no tiene audios")))
+        div().flex().flex_col().items_center().gap_4().text_center().p_6().flex_1().justify_center()
+            .child(div().text_2xl().font_weight(FontWeight::SEMIBOLD).child(ui.text("这个练习组还没有可学习的音频", "Este grupo todavía no tiene audios")))
             .child(
                 div()
                     .text_sm()
@@ -421,7 +419,7 @@ impl AppView {
             .child(
                 div()
                     .flex()
-                    .gap_2()
+                    .gap_2().items_center().justify_center()
                     .flex_wrap()
                     .child(
                         self.button(
@@ -430,7 +428,17 @@ impl AppView {
                             Action::Pick("audio".into()),
                             cx,
                         )
-                        .primary(),
+                        .h(px(42.)).px_5().primary(),
+                    )
+                    .child(
+                        self.button(
+                            "empty-discover-audio",
+                            ui.text("发现公开英语音频", "Explorar pódcasts en inglés"),
+                            Action::AudioDiscoverOpen,
+                            cx,
+                        )
+                        .outline()
+                        .h(px(42.)),
                     )
                     .child(
                         self.button(
@@ -439,7 +447,7 @@ impl AppView {
                             Action::Pick("audio-directory".into()),
                             cx,
                         )
-                        .outline()
+                        .ghost().h(px(42.))
                         .tooltip(ui.text("选择文件夹后可导入当前组或新建练习组，文件名作为音频名", "Importa la carpeta en este grupo o en uno nuevo. Los archivos conservan su nombre.")),
                     )
                     .child(
@@ -449,13 +457,87 @@ impl AppView {
                             Action::Page("library".into()),
                             cx,
                         )
-                        .outline(),
+                        .ghost().h(px(42.)),
                     ),
             )
             .into_any_element()
     }
 
-    pub(super) fn audio_group_header_menu(&self, cx: &Context<Self>) -> AnyElement {
+    fn audio_selector(
+        &self,
+        track: bool,
+        width: f32,
+        title: String,
+        options: Vec<MenuOption>,
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        let ui = self.ui_lang;
+        let (id, hint) = if track {
+            ("audio-header-current", ui.text("切换音频", "Cambiar audio"))
+        } else {
+            ("audio-header-group", ui.text("切换练习组", "Cambiar grupo"))
+        };
+        let button = Button::new(id)
+            .ghost()
+            .h(px(32.))
+            .px_1()
+            .accessibility_label(format!("{hint} · {title}"))
+            .when(title.chars().count() as f32 * 13. > width - 26., |btn| {
+                btn.tooltip(title.clone())
+            })
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .max_w(px(width))
+                    .child(
+                        div()
+                            .min_w_0()
+                            .truncate()
+                            .when(track, |v| {
+                                v.font_weight(FontWeight::SEMIBOLD).text_size(px(16.))
+                            })
+                            .when(!track, |v| v.text_color(cx.theme().muted_foreground))
+                            .child(title),
+                    )
+                    .child(Icon::default().path("ui/chevron-down.svg").size(px(13.))),
+            );
+        let options = options
+            .into_iter()
+            .map(|(mut name, action, checked, disabled)| {
+                if checked {
+                    name.push_str(ui.text("  · 当前", "  · Actual"));
+                }
+                (name, action, checked, disabled)
+            })
+            .collect();
+        self.selection_menu(button, options, Some(width), cx)
+            .into_any_element()
+    }
+
+    pub(super) fn audio_breadcrumbs(&self, cx: &Context<Self>) -> Div {
+        let audios = self.learning_audios();
+        let index = audios
+            .iter()
+            .position(|r| text(r, "id") == self.audio.current_id);
+        let slash = || {
+            div()
+                .text_color(cx.theme().muted_foreground.opacity(0.6))
+                .child("/")
+        };
+        div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap_1()
+            .child(slash())
+            .child(self.audio_group_header_menu(132., cx))
+            .child(slash())
+            .child(self.audio_current_header_menu(186., &audios, index, cx))
+    }
+
+    fn audio_group_header_menu(&self, width: f32, cx: &Context<Self>) -> AnyElement {
         let ui = self.ui_lang;
         let group = self
             .audio
@@ -478,30 +560,17 @@ impl AppView {
                 )
             })
             .collect();
-        let label = if self.audio.practice_id.is_empty() {
-            ui.text("选择练习组 ▾", "Elegir grupo ▾").to_string()
-        } else {
-            match ui {
-                UiLang::Zh => format!("练习组：{} ▾", group.chars().take(24).collect::<String>()),
-                UiLang::Es => format!("Grupo: {} ▾", group.chars().take(24).collect::<String>()),
-            }
-        };
-        self.group_menu(
-            "audio-header-group",
-            label,
-            options,
-            ui.text("切换当前音频练习组", "Cambiar el grupo de audio"),
-            cx,
-        )
-        .into_any_element()
+        self.audio_selector(false, width, group, options, cx)
     }
 
-    pub(super) fn audio_current_header_menu(&self, cx: &Context<Self>) -> AnyElement {
+    fn audio_current_header_menu(
+        &self,
+        width: f32,
+        audios: &[&Row],
+        index: Option<usize>,
+        cx: &Context<Self>,
+    ) -> AnyElement {
         let ui = self.ui_lang;
-        let audios = self.learning_audios();
-        let index = audios
-            .iter()
-            .position(|r| text(r, "id") == self.audio.current_id);
         let title = index
             .map(|i| text(audios[i], "name"))
             .unwrap_or_else(|| ui.text("选择音频", "Elegir audio").into());
@@ -517,25 +586,7 @@ impl AppView {
                 )
             })
             .collect();
-        let label = if index.is_none() {
-            ui.text("选择音频 ▾", "Elegir audio ▾").to_string()
-        } else {
-            match ui {
-                UiLang::Zh => format!("当前音频：{} ▾", title.chars().take(20).collect::<String>()),
-                UiLang::Es => format!(
-                    "Audio actual: {} ▾",
-                    title.chars().take(20).collect::<String>()
-                ),
-            }
-        };
-        self.group_menu(
-            "audio-header-current",
-            label,
-            options,
-            ui.text("切换当前音频", "Cambiar audio"),
-            cx,
-        )
-        .into_any_element()
+        self.audio_selector(true, width, title, options, cx)
     }
 
     pub(super) fn audio_note_panel(&self, window: &Window, cx: &Context<Self>) -> AnyElement {
@@ -691,15 +742,44 @@ impl AppView {
         let ui = self.ui_lang;
         let audios = self.learning_audios();
         let available = !self.audio.current_id.is_empty();
-        let header = self.audio_study_header(ui, &audios, available, cx);
+        let previewing = self.audio_preview_active();
+        let discover_open = self.audio.discover.open;
+        if audios.is_empty()
+            && !self.sense_active()
+            && self.audio.cues.is_empty()
+            && !available
+            && !discover_open
+            && !previewing
+        {
+            return div()
+                .size_full()
+                .flex()
+                .flex_col()
+                .bg(cx.theme().background)
+                .child(self.audio_empty_state(cx))
+                .into_any_element();
+        }
+        let avail_w = (f32::from(window.viewport_size().width)
+            - if self.navigation_open { 224. } else { 0. }
+            - if self.assistant_embedded {
+                self.assistant_width
+            } else {
+                0.
+            })
+        .max(320.);
+        let stacked = avail_w < 860.;
+        let study_width = avail_w - if discover_open && !stacked { 410. } else { 0. };
+        let header = self.audio_study_header(ui, &audios, available, study_width, cx);
         let active = video_subtitles::active(&self.audio.cues, self.media.snapshot.position);
         let practice = self.sense_active();
-        let transcript = if !practice && !self.audio.cues.is_empty() {
+        let transcript = if !previewing && !practice && !self.audio.cues.is_empty() {
             Some(self.audio_study_transcript(ui, cx))
         } else {
             None
         };
-        let reading = {
+        let reading = if previewing {
+            self.audio_preview_stage(cx)
+        } else {
             div()
                 .flex_1()
                 .min_h_0()
@@ -718,7 +798,36 @@ impl AppView {
                     )
                 })
                 .when(practice, |v| v.child(self.audio_sense_group_list(ui, cx)))
-                .when(audios.is_empty(), |v| v.child(self.audio_empty_state(cx)))
+                .when(audios.is_empty() && !discover_open, |v| {
+                    v.child(self.audio_empty_state(cx))
+                })
+                .when(audios.is_empty() && discover_open, |v| {
+                    v.child(
+                        div()
+                            .flex_1()
+                            .p_8()
+                            .flex()
+                            .flex_col()
+                            .items_center()
+                            .justify_center()
+                            .gap_3()
+                            .text_center()
+                            .child(
+                                div()
+                                    .text_base()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .child("在右侧挑选播客并在播放器试听"),
+                            )
+                            .child(
+                                div()
+                                    .max_w(px(420.))
+                                    .text_sm()
+                                    .text_color(cx.theme().muted_foreground)
+                                    .whitespace_normal()
+                                    .child("点击任意节目单集的「试听」，即可直接用下方播放器流式播放与拖动进度条；喜欢的点「导入到组」开始精听。"),
+                            ),
+                    )
+                })
                 .when(!practice && !audios.is_empty() && self.audio.cues.is_empty(), |v| {
                     v.child(
                         div()
@@ -727,7 +836,7 @@ impl AppView {
                             .text_sm()
                             .text_color(cx.theme().muted_foreground)
                             .child(if available && self.audio.blind.enabled {
-                                ui.text("暂无字幕；可继续盲听，或点击“管理字幕”退出盲听后生成字幕。", "Puedes seguir escuchando o generar subtítulos desde «Gestionar subtítulos».")
+                                ui.text("暂无字幕。可以继续盲听，或切到「仅英文」后生成字幕。", "Puedes seguir escuchando o pasar a «Solo inglés» para generar subtítulos.")
                             } else if available {
                                 ui.text("点击上方“生成字幕”开始逐句学习，再点“翻译成中文”添加译文。已有字幕可从“更多”导入。", "Genera subtítulos para estudiar por frases o impórtalos desde «Más». Luego puedes traducirlos.")
                             } else {
@@ -740,20 +849,51 @@ impl AppView {
                 .into_any_element()
         };
         let footer = self.audio_study_footer(ui, available, cx);
-        div()
-            .w_full()
+        let main_column = div()
             .flex_1()
-            .min_h(px(360.))
+            .min_w_0()
+            .min_h_0()
             .flex()
             .flex_col()
             .overflow_hidden()
-            .rounded_2xl()
-            .border_1()
-            .border_color(cx.theme().border)
             .bg(cx.theme().background)
             .child(header)
             .child(reading)
-            .child(footer)
+            .child(footer);
+        if !discover_open {
+            return main_column.w_full().into_any_element();
+        }
+        let side = div()
+            .id("audio-discover-sidebar")
+            .when(!stacked, |v| {
+                v.w(px(410.))
+                    .h_full()
+                    .flex_shrink_0()
+                    .border_l_1()
+                    .border_color(cx.theme().border)
+            })
+            .when(stacked, |v| {
+                v.w_full()
+                    .h(px(320.))
+                    .flex_shrink_0()
+                    .border_t_1()
+                    .border_color(cx.theme().border)
+            })
+            .overflow_y_scroll()
+            .p_4()
+            .bg(cx.theme().background)
+            .child(self.audio_discover_panel(cx));
+        div()
+            .w_full()
+            .flex_1()
+            .min_h_0()
+            .flex()
+            .when(!stacked, |v| v.flex_row())
+            .when(stacked, |v| v.flex_col())
+            .overflow_hidden()
+            .bg(cx.theme().background)
+            .child(main_column)
+            .child(side)
             .into_any_element()
     }
 
@@ -762,103 +902,75 @@ impl AppView {
         ui: UiLang,
         audios: &[&Row],
         available: bool,
+        width: f32,
         cx: &mut Context<Self>,
     ) -> Div {
+        let discover_btn = self
+            .button(
+                "audio-discover-toggle",
+                ui.text("发现播客", "Explorar pódcasts"),
+                Action::AudioDiscoverToggle,
+                cx,
+            )
+            .icon(Icon::default().path("ui/discover.svg").size(px(14.)))
+            .outline()
+            .selected(self.audio.discover.open)
+            .tooltip(ui.text(
+                "发现精选英语播客并在播放器中试听，喜欢的再导入精听",
+                "Explorar pódcasts en inglés y previsualizarlos en el reproductor",
+            ));
+        if self.audio_preview_active() {
+            return div()
+                .w_full()
+                .flex()
+                .items_center()
+                .justify_between()
+                .px_3()
+                .py_2()
+                .border_b_1()
+                .border_color(cx.theme().border)
+                .child(ui.text("正在试听播客", "Vista previa del pódcast"))
+                .child(discover_btn);
+        }
         let busy = self.tasks.audio_subtitles.lane.is_running();
-        let group_starred = self
-            .audio
-            .audios
-            .iter()
-            .filter(|r| {
-                text(r, "practice_id") == self.audio.practice_id
-                    && self.audio.library.starred.contains(&text(r, "id"))
-            })
-            .count();
         let current_starred = self.audio.library.starred.contains(&self.audio.current_id);
         let star = design::star_accent(cx);
-        let review_label: SharedString = match ui {
-            UiLang::Zh => match (self.audio.starred_review, group_starred) {
-                (true, 0) => "只看星标 ✓".into(),
-                (true, n) => format!("只看星标 · {n} ✓").into(),
-                (false, 0) => "只看星标".into(),
-                (false, n) => format!("只看星标 ({n})").into(),
-            },
-            UiLang::Es => match (self.audio.starred_review, group_starred) {
-                (true, 0) => "Solo favoritas ✓".into(),
-                (true, n) => format!("Solo favoritas · {n} ✓").into(),
-                (false, 0) => "Solo favoritas".into(),
-                (false, n) => format!("Solo favoritas ({n})").into(),
-            },
-        };
         let index = audios
             .iter()
-            .position(|r| text(r, "id") == self.audio.current_id);
-        let previous = index
-            .and_then(|i| i.checked_sub(1))
-            .map(|i| text(audios[i], "id"));
-        let next = index
-            .filter(|i| i + 1 < audios.len())
-            .map(|i| text(audios[i + 1], "id"));
-        let page = index
-            .map(|i| format!("{} / {}", i + 1, audios.len()))
-            .unwrap_or_else(|| format!("0 / {}", audios.len()));
-        let previous_shortcut = if cfg!(target_os = "macos") {
-            "⌘←"
-        } else {
-            "Ctrl+←"
-        };
-        let next_shortcut = if cfg!(target_os = "macos") {
-            "⌘→"
-        } else {
-            "Ctrl+→"
-        };
-        let navigation = div()
+            .position(|row| text(row, "id") == self.audio.current_id);
+        let wide = width >= if matches!(ui, UiLang::Zh) { 730. } else { 925. };
+        let title = div()
             .flex()
             .items_center()
-            .gap_2()
-            .flex_wrap()
-            .px_4()
-            .py_3()
+            .justify_center()
+            .gap_1()
+            .child(
+                Button::new("audio-prev-track")
+                    .icon(Icon::default().path("ui/chevron-left.svg").size(px(18.)))
+                    .ghost()
+                    .size(px(30.))
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.handle(Action::AudioAdjacent(-1), window, cx)
+                    }))
+                    .tooltip(ui.text("上一条音频", "Audio anterior"))
+                    .disabled(index.is_none_or(|i| i == 0)),
+            )
             .child(
                 div()
-                    .flex()
-                    .items_center()
-                    .gap_1()
-                    .p_1()
-                    .rounded_lg()
-                    .bg(cx.theme().muted)
-                    .child(
-                        self.button(
-                            "audio-subtitle-mode",
-                            ui.text("字幕", "Subtítulos"),
-                            Action::AudioBlind(false),
-                            cx,
-                        )
-                        .large()
-                        .h_10()
-                        .px_5()
-                        .selected(!self.audio.blind.enabled)
-                        .tooltip(ui.text(
-                            "显示字幕并保持当前播放位置（显示模式）",
-                            "Mostrar subtítulos desde la posición actual",
-                        )),
-                    )
-                    .child(
-                        self.button(
-                            "audio-blind-mode",
-                            ui.text("盲听", "Escucha sin subtítulos"),
-                            Action::AudioBlind(true),
-                            cx,
-                        )
-                        .large()
-                        .h_10()
-                        .px_5()
-                        .selected(self.audio.blind.enabled)
-                        .tooltip(ui.text(
-                            "隐藏字幕，先听后按需核对（盲听模式）",
-                            "Ocultar subtítulos y mostrar las frases a petición",
-                        )),
-                    ),
+                    .text_sm()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(format!("{} / {}", index.map_or(0, |i| i + 1), audios.len())),
+            )
+            .child(
+                Button::new("audio-next-track")
+                    .icon(Icon::default().path("ui/chevron-right.svg").size(px(18.)))
+                    .ghost()
+                    .size(px(30.))
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.handle(Action::AudioAdjacent(1), window, cx)
+                    }))
+                    .tooltip(ui.text("下一条音频", "Audio siguiente"))
+                    .disabled(index.is_none_or(|i| i + 1 >= audios.len())),
             )
             .child(
                 self.button(
@@ -883,103 +995,13 @@ impl AppView {
                     )
                 })
                 .disabled(!available),
-            )
-            .child(div().w(px(1.)).h(px(16.)).bg(cx.theme().border))
-            .child(
-                self.button(
-                    "audio-starred-review",
-                    review_label,
-                    Action::AudioStarredReview,
-                    cx,
-                )
-                .small()
-                .when(self.audio.starred_review, |b| b.primary())
-                .when(!self.audio.starred_review, |b| b.outline())
-                .tooltip(if self.audio.starred_review {
-                    ui.text(
-                        "退出星标筛选，恢复本练习组的全部音频",
-                        "Salir del filtro y ver todo el grupo",
-                    )
-                } else {
-                    ui.text(
-                        "只显示并切换本练习组的已星标音频",
-                        "Ver y cambiar solo los audios destacados de este grupo",
-                    )
-                })
-                .disabled(!self.audio.starred_review && group_starred == 0),
-            )
-            .child(
-                div()
-                    .text_xs()
-                    .text_color(cx.theme().muted_foreground)
-                    .child(page),
-            )
-            .child(
-                self.button(
-                    "audio-previous",
-                    "‹",
-                    Action::Audio(previous.clone().unwrap_or_default()),
-                    cx,
-                )
-                .disabled(previous.is_none())
-                .tooltip(if ui == UiLang::Zh {
-                    format!("上一条音频 · {previous_shortcut}")
-                } else {
-                    format!("Audio anterior · {previous_shortcut}")
-                }),
-            )
-            .child(
-                self.button(
-                    "audio-next",
-                    "›",
-                    Action::Audio(next.clone().unwrap_or_default()),
-                    cx,
-                )
-                .disabled(next.is_none())
-                .tooltip(if ui == UiLang::Zh {
-                    format!("下一条音频 · {next_shortcut}")
-                } else {
-                    format!("Audio siguiente · {next_shortcut}")
-                }),
-            )
-            .child(div().flex_1())
-            .child(
-                self.button(
-                    "audio-follow",
-                    if self.audio.follow {
-                        ui.text("跟随播放 ✓", "Seguir reproducción ✓")
-                    } else {
-                        ui.text("跟随播放", "Seguir reproducción")
-                    },
-                    Action::AudioFollow,
-                    cx,
-                )
-                .outline()
-                .selected(self.audio.follow)
-                .tooltip(if self.audio.follow {
-                    ui.text(
-                        "字幕会随播放自动滚动；点击关闭",
-                        "Los subtítulos se desplazan al reproducir. Haz clic para desactivar.",
-                    )
-                } else {
-                    ui.text(
-                        "开启后字幕随播放自动滚动",
-                        "Desplaza los subtítulos automáticamente al reproducir",
-                    )
-                }),
-            )
-            .when(self.audio.blind.enabled, |v| {
-                v.child(
-                    self.button(
-                        "audio-manage-subtitles",
-                        ui.text("管理字幕", "Gestionar subtítulos"),
-                        Action::AudioBlind(false),
-                        cx,
-                    )
-                    .outline(),
-                )
-                .child(self.audio_subtitle_more(available, busy, audios.len(), cx))
-            })
+            );
+        let tools = div()
+            .flex()
+            .items_center()
+            .justify_center()
+            .gap_1()
+            .flex_wrap()
             .child(
                 self.button(
                     "audio-note",
@@ -1005,18 +1027,134 @@ impl AppView {
                     Action::AudioNote,
                     cx,
                 )
-                .outline()
+                .ghost()
                 .selected(self.audio.note_open)
                 .disabled(self.audio.current_id.is_empty()),
             )
+            .when(
+                available && !self.audio.blind.enabled && self.audio.cues.is_empty(),
+                |row| {
+                    row.child(
+                        self.button(
+                            "audio-generate-subtitles",
+                            ui.text("生成字幕", "Generar subtítulos"),
+                            Action::Transcribe,
+                            cx,
+                        )
+                        .primary(),
+                    )
+                },
+            )
+            .when(
+                available
+                    && !self.audio.cues.is_empty()
+                    && !self.audio.blind.enabled
+                    && !self.sense_active(),
+                |row| row.child(self.audio_copy_full_button(cx)),
+            )
+            .child(self.audio_subtitle_more(available, busy, audios.len(), cx));
+
+        let blind = self.audio.blind.enabled;
+        let english_only = self.audio.original_subtitles_only;
+        let mode_button = |id: &'static str, label: &'static str, active: bool| {
+            let button = Button::new(id)
+                .small()
+                .h(px(28.))
+                .when(matches!(ui, UiLang::Zh), |b| b.w(px(76.)));
+            if active {
+                button.primary().label(format!("✓ {label}"))
+            } else {
+                button.ghost().label(label)
+            }
+        };
+        let navigation = div()
+            .w_full()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .justify_center()
+            .gap_2()
+            .px_3()
+            .py_2()
             .child(
-                self.button(
-                    "audio-manage",
-                    ui.text("管理音频", "Gestionar audio"),
-                    Action::Page("library".into()),
-                    cx,
-                )
-                .outline(),
+                div()
+                    .flex()
+                    .when(wide, |v| v.flex_1().min_w_0())
+                    .child(title),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .p_1()
+                    .rounded_lg()
+                    .bg(cx.theme().muted)
+                    .child(
+                        mode_button(
+                            "audio-subtitle-mode",
+                            ui.text("双语", "Bilingüe"),
+                            !blind && !english_only,
+                        )
+                        .tooltip(ui.text(
+                            "显示英文和已有译文",
+                            "Mostrar inglés y traducciones disponibles",
+                        ))
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.audio.original_subtitles_only = false;
+                            if this.audio.blind.enabled {
+                                this.handle(Action::AudioBlind(false), window, cx);
+                            } else {
+                                this.subtitle_text.borrow_mut().clear();
+                                this.assistant.offer = None;
+                                cx.notify();
+                            }
+                        })),
+                    )
+                    .child(
+                        mode_button(
+                            "audio-original-mode",
+                            ui.text("仅英文", "Solo inglés"),
+                            !blind && english_only,
+                        )
+                        .tooltip(ui.text(
+                            "只显示英文，隐藏已有译文",
+                            "Mostrar solo inglés y ocultar traducciones",
+                        ))
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.audio.original_subtitles_only = true;
+                            if this.audio.blind.enabled {
+                                this.handle(Action::AudioBlind(false), window, cx);
+                            } else {
+                                this.subtitle_text.borrow_mut().clear();
+                                this.assistant.offer = None;
+                                cx.notify();
+                            }
+                        })),
+                    )
+                    .child(
+                        mode_button(
+                            "audio-blind-mode",
+                            ui.text("盲听", "Escucha sin subtítulos"),
+                            blind,
+                        )
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.handle(Action::AudioBlind(true), window, cx);
+                        }))
+                        .tooltip(ui.text(
+                            "隐藏字幕，先听后按需核对（盲听模式）",
+                            "Ocultar subtítulos y mostrar las frases a petición",
+                        )),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_end()
+                    .when(wide, |v| v.flex_1().min_w_0())
+                    .child(tools)
+                    .when(self.audio.discover.open, |v| v.child(discover_btn)),
             );
         let mut header = div()
             .flex()
@@ -1025,15 +1163,11 @@ impl AppView {
             .border_b_1()
             .border_color(cx.theme().border)
             .child(navigation);
-        header = header
-            .when(!self.audio.blind.enabled && !self.sense_active(), |v| {
-                v.child(self.audio_subtitle_toolbar(audios.len(), cx))
+        header = header.when(!self.sense_active(), |v| {
+            v.when_some(self.audio_scene_art_card(cx), |v, card| {
+                v.child(div().px_4().pb_3().child(card))
             })
-            .when(!self.sense_active(), |v| {
-                v.when_some(self.audio_scene_art_card(cx), |v, card| {
-                    v.child(div().px_4().pb_3().child(card))
-                })
-            });
+        });
         header
     }
 
@@ -1174,19 +1308,126 @@ impl AppView {
         )
     }
 
+    fn audio_sentence_tools(
+        &self,
+        i: usize,
+        immersive: bool,
+        active: bool,
+        cx: &Context<Self>,
+    ) -> Div {
+        let ui = self.ui_lang;
+        let cue = &self.audio.cues[i];
+        let muted = cx.theme().muted_foreground;
+        div()
+            .flex()
+            .items_center()
+            .justify_center()
+            .h(px(24.))
+            .gap_2()
+            .when(immersive, |v| {
+                v.child(div().text_xs().text_color(muted).child(clock(cue.start)))
+            })
+            .when(!self.audio.clip_mode, |v| {
+                let saved = self
+                    .audio_saved
+                    .iter()
+                    .filter(|r| {
+                        (r.start - cue.start).abs() < 0.05 && (r.end - cue.end).abs() < 0.05
+                    })
+                    .map(|r| r.saved.clone())
+                    .collect::<Vec<_>>();
+                let starred = !saved.is_empty();
+                v.child(
+                    self.button(
+                        format!("cue-replay-{i}"),
+                        "↻",
+                        Action::Word(cue.start, cue.end, String::new(), false),
+                        cx,
+                    )
+                    .ghost()
+                    .tooltip(ui.text("重听本句", "Repetir frase")),
+                )
+                .child(
+                    self.button(
+                        format!("cue-save-{i}"),
+                        if starred { "★" } else { "☆" },
+                        if starred {
+                            Action::SavedClips(saved)
+                        } else {
+                            Action::AudioSaveCue(i)
+                        },
+                        cx,
+                    )
+                    .ghost()
+                    .when(starred, |v| v.text_color(design::star_accent(cx)))
+                    .tooltip(if starred {
+                        ui.text("管理收藏", "Gestionar guardados")
+                    } else {
+                        ui.text("收藏本句为闪卡", "Guardar frase como tarjeta")
+                    })
+                    .disabled(self.tasks.foreground.is_running()),
+                )
+                .child(
+                    Button::new(("cue-note", i))
+                        .small()
+                        .ghost()
+                        .label(ui.text("批注", "Nota"))
+                        .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
+                            if let Some(cue) = this.audio.cues.get(i) {
+                                let quote = clarora_gpui::annotations::cue_original(cue);
+                                if !quote.trim().is_empty() {
+                                    let anchor = clarora_gpui::annotations::Anchor {
+                                        start: cue.start,
+                                        end: cue.end,
+                                        cue_text: quote.clone(),
+                                        quote,
+                                    };
+                                    this.start_annotation_editor(
+                                        None,
+                                        anchor,
+                                        Some(event.position()),
+                                        window,
+                                        cx,
+                                    );
+                                }
+                            }
+                        })),
+                )
+            })
+            .when(!active, |v| {
+                v.invisible().group_hover("audio-row", |v| v.visible())
+            })
+    }
+
     fn audio_study_transcript(&self, ui: UiLang, cx: &mut Context<Self>) -> AnyElement {
-        let transcript = centered_list(
+        let app = cx.weak_entity();
+        self.audio.scroll.set_scroll_handler(move |_, _, cx| {
+            let _ = app.update(cx, |this, cx| {
+                if this.audio.follow && !this.audio.blind.enabled {
+                    this.audio.follow = false;
+                    cx.notify();
+                }
+            });
+        });
+        let immersive =
+            !self.audio.reading_layout && !self.audio.blind.enabled && !self.audio.clip_mode;
+        let selecting =
+            self.has_subtitle_selection() || self.subtitle_text.borrow().selecting_audio();
+        let follow = self.audio.follow && !selecting;
+        // Keep row metrics frozen only while selecting text or during silent
+        // gaps; manual scrolling (`!audio.follow`) should still enlarge the
+        // currently playing English sentence.
+        let focused = self.audio.center.focused(self.audio.active, !selecting);
+        let transcript=centered_list(
             &self.audio.center,
             self.audio.scroll.clone(),
-            self.audio.follow && !self.has_subtitle_selection(),
+            follow,
             self.audio.active,
             cx.processor(move |this, i: usize, _, cx| {
                 let Some(cue) = this.audio.cues.get(i) else {
                     return div().into_any_element();
                 };
-                let active =
-                    video_subtitles::active(&this.audio.cues, this.media.snapshot.position)
-                        == Some(i);
+                let active = this.audio.active == Some(i);
                 if this.audio.blind.enabled {
                     let revealed = this.audio.blind.revealed.as_ref().filter(|r| {
                         r.cue.start == cue.start && r.cue.end == cue.end && r.cue.text == cue.text
@@ -1392,6 +1633,103 @@ impl AppView {
                         })
                         .into_any_element();
                 }
+                let repeat_phase = this.audio_repeat_phase_for_cue(i);
+                if repeat_phase.masks_english() {
+                    let cue_start = cue.start;
+                    let body = match repeat_phase {
+                        clarora_gpui::video_repeat::RepeatPhase::LeadBlind { current, lead } => {
+                            div()
+                                .flex()
+                                .flex_col()
+                                .gap_1()
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(cx.theme().primary)
+                                        .child(match ui {
+                                            UiLang::Zh => format!("盲听 {current}/{lead}"),
+                                            UiLang::Es => {
+                                                format!("Sin subtítulos {current}/{lead}")
+                                            }
+                                        }),
+                                )
+                                .child(
+                                    div()
+                                        .text_size(px((this.audio.font_size as f32 - 2.).max(13.)))
+                                        .text_color(cx.theme().muted_foreground)
+                                        .child(ui.text(
+                                            "本句字幕暂时隐藏，听完前半程后自动显示",
+                                            "Subtítulos ocultos; se mostrarán automáticamente después",
+                                        )),
+                                )
+                                .into_any_element()
+                        }
+                        clarora_gpui::video_repeat::RepeatPhase::LeadChinese { current, lead } => {
+                            let hint = clarora_gpui::blind_listening::translation_hint(cue);
+                            div()
+                                .flex()
+                                .flex_col()
+                                .gap_1()
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(cx.theme().primary)
+                                        .child(match ui {
+                                            UiLang::Zh => format!("先中后英 {current}/{lead}"),
+                                            UiLang::Es => {
+                                                format!("Traducción primero {current}/{lead}")
+                                            }
+                                        }),
+                                )
+                                .child(
+                                    div()
+                                        .text_size(px(this.audio.font_size as f32))
+                                        .text_color(if hint.is_empty() {
+                                            cx.theme().muted_foreground
+                                        } else {
+                                            cx.theme().foreground
+                                        })
+                                        .whitespace_normal()
+                                        .child(if hint.is_empty() {
+                                            ui.text(
+                                                "本句暂无中文，后半程将显示英文",
+                                                "Sin traducción; se mostrará el original después",
+                                            )
+                                            .to_string()
+                                        } else {
+                                            hint
+                                        }),
+                                )
+                                .into_any_element()
+                        }
+                        _ => div().into_any_element(),
+                    };
+                    return div()
+                        .id(("audio-cue", i))
+                        .w_full()
+                        .flex()
+                        .gap_3()
+                        .px_5()
+                        .py_3()
+                        .cursor_pointer()
+                        .bg(cx.theme().primary.opacity(0.09))
+                        .border_l_2()
+                        .border_color(cx.theme().primary)
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.handle(Action::SeekTo(cue_start), window, cx);
+                        }))
+                        .child(
+                            div()
+                                .w(px(40.))
+                                .flex_shrink_0()
+                                .pt_1()
+                                .text_xs()
+                                .text_color(cx.theme().muted_foreground)
+                                .child(clock(cue.start)),
+                        )
+                        .child(div().flex_1().min_w_0().child(body))
+                        .into_any_element();
+                }
                 let (_, translation) = subtitles::languages(std::slice::from_ref(cue));
                 let edges = this
                     .audio
@@ -1411,6 +1749,11 @@ impl AppView {
                 } else {
                     this.skill_word_matches(&original)
                 };
+                let skill_word_spans = if !skill_flags.is_empty() {
+                    clarora_gpui::annotations::word_byte_spans(&original)
+                } else {
+                    Vec::new()
+                };
                 let skill_accent = design::skill_accent(cx);
                 let cue_marks = this
                     .audio
@@ -1418,7 +1761,14 @@ impl AppView {
                     .get(&i)
                     .map(Vec::as_slice)
                     .unwrap_or_default();
-                let mut line = div().flex().flex_wrap().gap_x_1().gap_y_1().items_center();
+                let emphasis = immersive && focused == Some(i);
+                let font = this.audio.font_size as f32;
+                let distant = immersive && focused.is_some_and(|n| n.abs_diff(i) > 1);
+                let ink = cx.theme().foreground;
+                let muted = cx.theme().muted_foreground;
+                let mut line = div().flex().flex_wrap().gap_x_1().gap_y_1().items_center()
+                    .when(immersive, |v| v.justify_center())
+                    .when(emphasis, |v| v.font_weight(FontWeight::SEMIBOLD));
                 for (j, word) in subtitles::words(cue).into_iter().enumerate() {
                     let current = active
                         && word.start <= this.media.snapshot.position
@@ -1461,18 +1811,38 @@ impl AppView {
                             .zip(this.media.session.loop_b)
                             .is_some_and(|(a, b)| word.start < b && word.end > a);
                     let skill_matched = skill_flags.get(j).copied().unwrap_or(false);
+                    let skill_word_range = (skill_matched && !this.audio.clip_mode)
+                        .then(|| skill_word_spans.get(j).cloned())
+                        .flatten();
+                    let skill_popover_active = skill_word_range.is_some();
+                    let skill_popover_annotation = annotation.map(|ann| {
+                        learning_skill_ui::PopoverAnnotation {
+                            quote: ann.quote.clone(),
+                            note: ann.note.clone(),
+                            edit_action: Action::AudioAnnotationEdit(ann.id.clone(), None),
+                        }
+                    });
+                    let hover_bg = if skill_popover_active {
+                        skill_accent.opacity(0.18)
+                    } else {
+                        cx.theme().accent
+                    };
                     let word_el = div()
                         .id(("audio-word", i * 100000 + j))
                         .relative()
                         .when(this.audio.clip_mode, |v| v.py(px(14.)))
-                        .text_size(px(this.audio.font_size as f32))
+                        .text_size(px(if emphasis { font + 6. } else { font }))
                         .px_0p5()
                         .rounded_sm()
                         .cursor_pointer()
                         .text_color(if current {
                             cx.theme().primary
+                        } else if distant {
+                            muted
+                        } else if immersive && !active {
+                            ink.blend(muted.opacity(0.42))
                         } else {
-                            cx.theme().foreground
+                            ink
                         })
                         .when(current || selected, |v| v.bg(cx.theme().accent))
                         .when(is_saved, |v| v.underline().text_color(cx.theme().primary))
@@ -1480,6 +1850,7 @@ impl AppView {
                             v.underline()
                                 .text_decoration_2()
                                 .text_decoration_color(skill_accent)
+                                .when(!is_saved && !current, |word| word.text_color(skill_accent))
                         })
                         .border_b_2()
                         .border_color(gpui::transparent_black())
@@ -1490,7 +1861,7 @@ impl AppView {
                         .when_some(tip, |v, tip| {
                             v.tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
                         })
-                        .hover(|v| v.bg(cx.theme().accent))
+                        .hover(move |v| v.bg(hover_bg))
                         .child(this.subtitle_fragment(
                             subtitle_text_ui::Surface::Audio,
                             i,
@@ -1514,78 +1885,90 @@ impl AppView {
                                 }),
                             )
                         })
-                        .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
-                            if this.subtitle_dragged() {
-                                cx.stop_propagation();
-                                return;
-                            }
-                            let action = annotation_id
-                                .clone()
-                                .filter(|_| !this.audio.clip_mode && !event.modifiers().shift)
-                                .map(|id| Action::AudioAnnotationView(id, event.position()))
-                                .unwrap_or_else(|| {
-                                    Action::Word(
-                                        word.start,
-                                        word.end,
-                                        word.text.clone(),
-                                        event.modifiers().shift,
-                                    )
-                                });
-                            this.handle(action, window, cx);
-                        }));
-                    line = line.child(word_el);
+                        .when(!skill_popover_active, |v| {
+                            v.on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
+                                if this.subtitle_dragged() {
+                                    cx.stop_propagation();
+                                    return;
+                                }
+                                let action = annotation_id
+                                    .clone()
+                                    .filter(|_| !this.audio.clip_mode && !event.modifiers().shift)
+                                    .map(|id| Action::AudioAnnotationView(id, event.position()))
+                                    .unwrap_or_else(|| {
+                                        Action::Word(
+                                            word.start,
+                                            word.end,
+                                            word.text.clone(),
+                                            event.modifiers().shift,
+                                        )
+                                    });
+                                this.handle(action, window, cx);
+                            }))
+                        });
+                    if let Some(word_range) = skill_word_range {
+                        line = line.child(this.learning_skill_word_popover_with_annotation(
+                            format!("audio-list-skill-word-{i}-{j}"),
+                            &original,
+                            word_range,
+                            skill_popover_annotation,
+                            word_el,
+                            true,
+                            cx,
+                        ));
+                    } else {
+                        line = line.child(word_el);
+                    }
                 }
+                let body = div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .child(line)
+                    .when(!this.audio.original_subtitles_only && !translation.is_empty(), |v| {
+                        v.child(
+                            div()
+                                .when(immersive, |v| v.text_center())
+                                .text_size(px(if emphasis { font } else { (font - 2.).max(12.) }))
+                                .text_color(if emphasis { ink.blend(muted.opacity(0.65)) } else { muted })
+                                .child(this.subtitle_fragment(subtitle_text_ui::Surface::Audio, i, None, cx)),
+                        )
+                    })
+                    .when(!this.audio.clip_mode, |v| {
+                        v.child(this.audio_sentence_tools(i, immersive, active, cx))
+                    });
                 div()
                     .id(("audio-cue", i))
+                    .group("audio-row")
                     .w_full()
                     .flex()
                     .gap_3()
-                    .px_5()
-                    .py_3()
-                    .border_l_2()
-                    .border_color(if active {
-                        cx.theme().primary
-                    } else {
-                        cx.theme().background
+                    .px_4()
+                    .py_2()
+                    .rounded_xl()
+                    .when(!immersive && active, |row| row.bg(cx.theme().primary.opacity(0.09)))
+                    .when(!immersive, |v| {
+                        v.child(div().w(px(40.)).flex_shrink_0().pt_1().text_xs()
+                            .text_color(muted).child(clock(cue.start)))
                     })
-                    .child(
-                        div()
-                            .w(px(40.))
-                            .flex_shrink_0()
-                            .pt_1()
-                            .text_xs()
-                            .text_color(cx.theme().muted_foreground)
-                            .child(clock(cue.start)),
-                    )
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .flex()
-                            .flex_col()
-                            .gap_2()
-                            .child(line)
-                            .when(!translation.is_empty(), |v| {
-                                v.child(
-                                    div()
-                                        .text_size(px((this.audio.font_size as f32 - 2.).max(12.)))
-                                        .text_color(cx.theme().muted_foreground)
-                                        .child(this.subtitle_fragment(
-                                            subtitle_text_ui::Surface::Audio,
-                                            i,
-                                            None,
-                                            cx,
-                                        )),
-                                )
-                            }),
-                    )
+                    .child(body)
                     .into_any_element()
             }),
         )
         .flex_1()
         .min_h_0()
-        .w_full();
-        transcript.into_any_element()
+        .w_full()
+        .max_w(px(760.));
+        div()
+            .flex_1()
+            .min_h_0()
+            .flex()
+            .flex_col()
+            .items_center()
+            .child(transcript)
+            .into_any_element()
     }
 
     fn audio_study_footer(&self, ui: UiLang, available: bool, cx: &mut Context<Self>) -> Div {
@@ -1593,19 +1976,92 @@ impl AppView {
             return self.audio_sense_groups_footer(ui, available, cx);
         }
         let valid = self.clip_range().is_some();
-        let repeat = audio_repeat_controller::MODES
-            .into_iter()
-            .enumerate()
-            .map(|(i, n)| {
-                (
-                    n.into(),
-                    Action::AudioRepeat(i),
-                    self.audio.repeat_mode.index() == i,
-                    (i == 2 && !valid) || (i >= 5 && self.audio.cues.is_empty()),
+        let no_cues = self.audio.cues.is_empty();
+        let effective_lead = self.audio_effective_lead_mode();
+        let mut repeat_groups = vec![
+            (
+                ui.text("播放循环", "Repetición").into(),
+                [
+                    (0, ui.text("不循环", "Sin repetición"), false),
+                    (1, ui.text("单曲循环", "Repetir audio"), false),
+                    (2, ui.text("A–B 循环", "Repetir A–B"), !valid),
+                    (3, ui.text("组循环", "Repetir grupo"), false),
+                    (4, ui.text("单次连播", "Continuo una vez"), false),
+                ]
+                .into_iter()
+                .map(|(i, label, disabled)| {
+                    (
+                        label.into(),
+                        Action::AudioRepeat(i),
+                        self.audio.repeat_mode.index() == i,
+                        disabled,
+                    )
+                })
+                .collect(),
+            ),
+            (
+                ui.text("逐句重复", "Repetición por frase").into(),
+                [
+                    (5, ui.text("单句循环", "Repetir frase actual")),
+                    (6, ui.text("每句 3 遍", "3 vueltas por frase")),
+                    (8, ui.text("每句 4 遍", "4 vueltas por frase")),
+                    (7, ui.text("每句 5 遍", "5 vueltas por frase")),
+                    (9, ui.text("每句 6 遍", "6 vueltas por frase")),
+                ]
+                .into_iter()
+                .map(|(i, label)| {
+                    (
+                        label.into(),
+                        Action::AudioRepeat(i),
+                        self.audio.repeat_mode.index() == i,
+                        no_cues,
+                    )
+                })
+                .collect(),
+            ),
+            (
+                ui.text(
+                    "前半程字幕 · 后半程跟随顶部",
+                    "Primera mitad (en varias vueltas)",
                 )
-            })
-            .collect();
+                .into(),
+                vec![
+                    (
+                        ui.text("跟随顶部设置", "Mostrar siempre").into(),
+                        Action::AudioRepeatLeadMode(
+                            clarora_gpui::video_repeat::RepeatLeadMode::ShowAll,
+                        ),
+                        effective_lead == clarora_gpui::video_repeat::RepeatLeadMode::ShowAll,
+                        false,
+                    ),
+                    (
+                        ui.text("前半程隐藏字幕", "Sin subtítulos → texto").into(),
+                        Action::AudioRepeatLeadMode(
+                            clarora_gpui::video_repeat::RepeatLeadMode::BlindFirst,
+                        ),
+                        effective_lead == clarora_gpui::video_repeat::RepeatLeadMode::BlindFirst,
+                        false,
+                    ),
+                    (
+                        ui.text("前半程只看译文", "Solo traducción al inicio")
+                            .into(),
+                        Action::AudioRepeatLeadMode(
+                            clarora_gpui::video_repeat::RepeatLeadMode::ChineseFirst,
+                        ),
+                        effective_lead == clarora_gpui::video_repeat::RepeatLeadMode::ChineseFirst,
+                        false,
+                    ),
+                ],
+            ),
+        ];
+        if self.audio.blind.enabled || self.audio.repeat_mode.sentence_total().is_none() {
+            repeat_groups.pop();
+        }
+        let previewing = self.audio_preview_active();
+        let player_ready = available || previewing;
         let mut footer = div()
+            .w_full()
+            .max_w(px(820.))
             .flex()
             .flex_col()
             .gap_1()
@@ -1615,22 +2071,49 @@ impl AppView {
             .border_color(cx.theme().border)
             .bg(cx.theme().muted)
             .flex_shrink_0()
-            .when(available, |v| {
+            .when(available && !previewing, |v| {
                 v.child(self.waveform_view(cx))
-                    .child(self.video_timeline(cx))
             })
+            .when(player_ready, |v| v.child(self.video_timeline(cx)))
             .child(
                 div()
                     .flex()
-                    .flex_wrap()
                     .items_center()
-                    .justify_between()
+                    .justify_center()
                     .gap_2()
+                    .flex_wrap()
                     .child(
                         div()
                             .flex()
                             .items_center()
+                            .justify_end()
                             .gap_2()
+                            .flex_1()
+                            .min_w(px(162.))
+                            .flex_wrap()
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .font_family("ui-monospace")
+                                    .text_color(cx.theme().muted_foreground)
+                                    .child(if player_ready {
+                                        format!(
+                                            "{} / {}",
+                                            clock(self.media.snapshot.position),
+                                            clock(self.media.snapshot.duration)
+                                        )
+                                    } else {
+                                        "00:00 / 00:00".into()
+                                    }),
+                            )
+                            .child(self.study_speed_menu("audio-speed", cx)),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .gap_1()
                             .flex_shrink_0()
                             .child(
                                 self.player_icon(
@@ -1643,8 +2126,22 @@ impl AppView {
                                     Action::Seek(-SEEK_STEP),
                                     cx,
                                 )
-                                .disabled(!available),
+                                .disabled(!player_ready),
                             )
+                            .when(!previewing && !no_cues, |v| {
+                                v.child(
+                                    self.transport_button(
+                                        "audio-previous-sentence",
+                                        "◀︎",
+                                        Action::AudioSentence(-1),
+                                        cx,
+                                    )
+                                    .w(px(32.))
+                                    .ghost()
+                                    .disabled(!self.audio_seek_step_enabled())
+                                    .tooltip(ui.text("上一句字幕 · ←", "Subtítulo anterior · ←")),
+                                )
+                            })
                             .child(
                                 self.player_icon(
                                     "audio-play",
@@ -1670,8 +2167,22 @@ impl AppView {
                                 .h(px(40.))
                                 .rounded_full()
                                 .primary()
-                                .disabled(!available),
+                                .disabled(!player_ready),
                             )
+                            .when(!previewing && !no_cues, |v| {
+                                v.child(
+                                    self.transport_button(
+                                        "audio-next-sentence",
+                                        "▶︎",
+                                        Action::AudioSentence(1),
+                                        cx,
+                                    )
+                                    .w(px(32.))
+                                    .ghost()
+                                    .disabled(!self.audio_seek_step_enabled())
+                                    .tooltip(ui.text("下一句字幕 · →", "Subtítulo siguiente · →")),
+                                )
+                            })
                             .child(
                                 self.player_icon(
                                     "audio-forward5",
@@ -1683,61 +2194,25 @@ impl AppView {
                                     Action::Seek(SEEK_STEP),
                                     cx,
                                 )
-                                .disabled(!available),
-                            )
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .font_family("ui-monospace")
-                                    .text_color(cx.theme().muted_foreground)
-                                    .child(if available {
-                                        format!(
-                                            "{} / {}",
-                                            clock(self.media.snapshot.position),
-                                            clock(self.media.snapshot.duration)
-                                        )
-                                    } else {
-                                        "00:00 / 00:00".into()
-                                    }),
-                            )
-                            .child(self.study_speed_menu("audio-speed", cx))
-                            .child(self.sleep_timer_menu("audio-sleep-timer", cx)),
+                                .disabled(!player_ready),
+                            ),
                     )
                     .child(
                         div()
                             .flex()
-                            .flex_wrap()
                             .items_center()
-                            .justify_end()
-                            .gap_2()
-                            .when(self.audio.repeat_mode.is_sentence(), |v| {
-                                v.child(
-                                    self.transport_button(
-                                        "audio-previous-sentence",
-                                        ui.text("上一句", "Frase anterior"),
-                                        Action::AudioSentence(-1),
-                                        cx,
-                                    )
-                                    .disabled(!self.audio_seek_step_enabled())
-                                    .tooltip(ui.text("上一句字幕 · ←", "Subtítulo anterior · ←")),
-                                )
-                                .child(
-                                    self.transport_button(
-                                        "audio-next-sentence",
-                                        ui.text("下一句", "Frase siguiente"),
-                                        Action::AudioSentence(1),
-                                        cx,
-                                    )
-                                    .disabled(!self.audio_seek_step_enabled())
-                                    .tooltip(ui.text("下一句字幕 · →", "Subtítulo siguiente · →")),
-                                )
+                            .gap_1()
+                            .flex_1()
+                            .min_w(px(162.))
+                            .flex_wrap()
+                            .when(!previewing, |v| {
+                                v.child(self.player_grouped_menu(
+                                    "audio-repeat",
+                                    format!("{} ▾", self.audio_repeat_label()),
+                                    repeat_groups,
+                                    cx,
+                                ))
                             })
-                            .child(self.player_menu(
-                                "audio-repeat",
-                                format!("{} ▾", self.audio_repeat_label()),
-                                repeat,
-                                cx,
-                            ))
                             .child(self.study_volume_control(
                                 "audio-mute",
                                 ui.text("静音 / 恢复音量", "Silenciar o activar sonido"),
@@ -1752,23 +2227,52 @@ impl AppView {
                     .flex_wrap()
                     .items_center()
                     .gap_2()
-                    .child(
-                        self.button(
-                            "audio-clip-mode",
-                            if self.audio.clip_mode && !self.audio.blind.enabled {
-                                ui.text("截取片段 ✓", "Seleccionar fragmento ✓")
-                            } else {
-                                ui.text("截取片段", "Seleccionar fragmento")
-                            },
-                            Action::AudioClipMode,
-                            cx,
-                        )
-                        .small()
-                        .selected(self.audio.clip_mode)
-                        .disabled(!available || self.audio.blind.enabled),
-                    )
+                    .justify_center()
                     .when(
-                        !self.audio_saved.is_empty() && !self.audio.blind.enabled,
+                        (!previewing && !self.audio.blind.enabled && !self.audio.cues.is_empty())
+                            || (previewing && !self.audio.discover.preview_cues.is_empty()),
+                        |row| {
+                            let following = if previewing {
+                                self.audio.discover.preview_follow
+                            } else {
+                                self.audio.follow
+                            };
+                            row.child(
+                                self.button(
+                                    "audio-follow",
+                                    if following {
+                                        ui.text("跟随中", "Siguiendo")
+                                    } else {
+                                        ui.text("回到当前句", "Volver a la frase")
+                                    },
+                                    Action::AudioFollow,
+                                    cx,
+                                )
+                                .ghost()
+                                .selected(following),
+                            )
+                        },
+                    )
+                    .when(!previewing, |row| {
+                        row.child(self.sleep_timer_menu("audio-sleep-timer", cx))
+                            .child(
+                                self.button(
+                                    "audio-clip-mode",
+                                    if self.audio.clip_mode && !self.audio.blind.enabled {
+                                        ui.text("截取片段 ✓", "Seleccionar fragmento ✓")
+                                    } else {
+                                        ui.text("截取片段", "Seleccionar fragmento")
+                                    },
+                                    Action::AudioClipMode,
+                                    cx,
+                                )
+                                .small()
+                                .selected(self.audio.clip_mode)
+                                .disabled(!available || self.audio.blind.enabled),
+                            )
+                    })
+                    .when(
+                        !previewing && !self.audio_saved.is_empty() && !self.audio.blind.enabled,
                         |v| {
                             v.child(
                                 self.button(
@@ -1931,9 +2435,14 @@ impl AppView {
                 footer = footer.child(self.study_clip_editor_fields(true, "Texto original"));
             }
         }
-        footer
+        div()
+            .flex()
+            .justify_center()
+            .flex_shrink_0()
+            .bg(cx.theme().muted)
+            .child(footer)
     }
-    fn card_play_mode_menu(&self, cx: &Context<Self>) -> impl IntoElement {
+    pub(super) fn card_play_mode_menu(&self, cx: &Context<Self>) -> impl IntoElement {
         use clarora_gpui::flashcard_play_mode::{
             FlashcardPlayMode, MAX_CUSTOM_PASSES, PlaybackChoice,
         };
@@ -2338,7 +2847,9 @@ impl AppView {
                     .text_color(cx.theme().muted_foreground)
                     .child(format!("{} / {}", clock(rel_pos), clock(span))),
             )
-            .child(self.card_play_mode_menu(cx))
+            .when(self.page != "flashcard", |row| {
+                row.child(self.card_play_mode_menu(cx))
+            })
             .child(self.study_speed_menu("card-speed", cx))
             .child(self.study_volume_control(
                 "card-mute",

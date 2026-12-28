@@ -32,6 +32,7 @@ pub(super) enum Command {
     AudioSceneArtToggle,
     AudioSceneArtCopy,
     AudioSceneArtDelete,
+    AudioReading(bool),
     AudioFont(u8),
     AudioCurrent,
     AudioStar(String),
@@ -41,6 +42,7 @@ pub(super) enum Command {
     AudioFollow,
     AudioCopySubtitle(String, Option<Cue>),
     AudioRepeat(usize),
+    AudioRepeatLeadMode(clarora_gpui::video_repeat::RepeatLeadMode),
     AudioSentence(i8),
     Transcribe,
     TranscribeStronger,
@@ -68,6 +70,7 @@ impl Command {
                         | Command::AudioPractice(..)
                         | Command::AudioBlind(..)
                         | Command::AudioRepeat(..)
+                        | Command::AudioRepeatLeadMode(..)
                         | Command::AudioSentence(..)
                         | Command::AudioSenseGroupsOpen
                         | Command::AudioSenseGroupsGenerate(..)
@@ -184,6 +187,7 @@ impl Command {
             }
 
             Command::AudioPractice(key) => {
+                app.stop_discover_preview();
                 let _ = app.exit_audio_sense_groups(false);
                 app.reset_audio_sentence_request();
                 app.invalidate_blind();
@@ -212,6 +216,7 @@ impl Command {
                     app.audio.cues.clear();
                     app.audio.scroll.reset(0);
                     app.audio.active = None;
+                    app.audio.center.reset();
                     app.audio.waveform = None;
                     app.audio.key_points.clear();
                     if let Some(cancel) = app.audio.waveform_cancel.take() {
@@ -274,6 +279,7 @@ impl Command {
             }
 
             Command::AudioBlind(enabled) => {
+                app.stop_discover_preview();
                 if enabled {
                     if app.sense_active() {
                         app.exit_audio_sense_groups(true)?;
@@ -524,6 +530,7 @@ impl Command {
                     app.set_audio_repeat_mode(0)?;
                 }
                 app.audio.clip_mode = !app.audio.clip_mode;
+                app.learning_skills.open_word_popover = None;
                 if app.audio.clip_mode {
                     if let Some((a, b)) = app.clip_range() {
                         let has_range = app
@@ -584,6 +591,7 @@ impl Command {
                     app.set_audio_repeat_mode(0)?;
                 }
                 app.audio.clip_mode = true;
+                app.learning_skills.open_word_popover = None;
                 let paused = app.media.snapshot.paused;
                 app.media.session.loop_a = Some(a);
                 app.media.session.loop_b = Some(b);
@@ -605,6 +613,7 @@ impl Command {
             }
 
             Command::AudioReview => {
+                app.stop_discover_preview();
                 ensure!(app.page == "listening", "请先进入音频学习");
                 if app.sense_active() {
                     app.exit_audio_sense_groups(true)?;
@@ -843,16 +852,40 @@ impl Command {
             Command::AudioCurrent => app.audio.show_current = !app.audio.show_current,
 
             Command::AudioFollow => {
-                app.audio.follow = !app.audio.follow;
-                if app.audio.follow {
-                    app.subtitle_text.borrow_mut().clear();
-                    app.assistant.offer = None;
-                    if let Some(i) = app.audio.active {
-                        app.audio.center.request(i);
+                if app.audio_preview_active() {
+                    app.audio.discover.preview_follow = !app.audio.discover.preview_follow;
+                    if app.audio.discover.preview_follow
+                        && let Some(i) = app.audio.discover.preview_active_cue
+                    {
+                        app.audio.discover.preview_center.request(i);
+                    }
+                } else {
+                    app.audio.follow = !app.audio.follow;
+                    if app.audio.follow {
+                        app.subtitle_text.borrow_mut().clear();
+                        app.assistant.offer = None;
+                        if let Some(i) = app.audio.active {
+                            app.audio.center.request(i);
+                        }
                     }
                 }
             }
 
+            Command::AudioReading(on) => {
+                app.lib.set_setting(
+                    "audio_subtitle_layout",
+                    if on { "reading" } else { "immersive" },
+                )?;
+                app.audio.reading_layout = on;
+                let top = app.audio.scroll.logical_scroll_top();
+                app.audio.scroll.reset(app.audio.cues.len());
+                app.audio.scroll.scroll_to(top);
+                if app.audio.follow
+                    && let Some(i) = app.audio.active
+                {
+                    app.audio.center.request(i);
+                }
+            }
             Command::AudioFont(size) => {
                 ensure!([14, 16, 18, 20, 24, 28, 32].contains(&size), "无效字幕字号");
                 app.audio.font_size = size;
@@ -866,6 +899,8 @@ impl Command {
             }
 
             Command::AudioRepeat(mode) => app.set_audio_repeat_mode(mode)?,
+
+            Command::AudioRepeatLeadMode(mode) => app.set_audio_repeat_lead_mode(mode)?,
 
             Command::AudioSentence(direction) => app.audio_sentence(direction)?,
 
@@ -884,15 +919,19 @@ impl Command {
                 )
                 .context("暂无可复制的字幕；盲听时请先翻开对应句子")?;
                 cx.write_to_clipboard(ClipboardItem::new_string(body));
-                app.report_status(
-                    FeedbackKind::Info,
-                    if cue.is_some() {
-                        "已复制这句字幕"
-                    } else {
-                        "已复制全部字幕（不含时间戳）"
-                    }
-                    .into(),
-                );
+                if cue.is_some() {
+                    app.report_status(FeedbackKind::Info, "已复制这句字幕".into());
+                } else {
+                    app.audio.copied_at =
+                        Some((app.audio.current_id.clone(), std::time::Instant::now()));
+                    cx.spawn(async move |view, cx| {
+                        cx.background_executor()
+                            .timer(std::time::Duration::from_millis(1600))
+                            .await;
+                        let _ = view.update(cx, |_, cx| cx.notify());
+                    })
+                    .detach();
+                }
             }
 
             Command::Transcribe => {
@@ -976,6 +1015,7 @@ impl Command {
                 app.begin_audio_subtitles(plan, target)?;
             }
             Command::AudioSenseGroupsOpen => {
+                app.stop_discover_preview();
                 app.open_audio_sense_groups_entry(window, cx)?;
             }
             Command::AudioSenseGroupsGenerate(source) => {
@@ -1039,6 +1079,7 @@ pub(super) enum Completed {
     TtsReady(Row),
     AudioMerged(clarora_gpui::audio_tools::Merged),
     AudioDirectoryImported(clarora_gpui::data::AudioDirectoryImport),
+    PodcastEpisodeImported(clarora_gpui::audio_discover::ImportedEpisode),
     AudioSceneArt(Box<clarora_gpui::audio_scene_art::SceneArt>),
 }
 impl Completed {
@@ -1082,6 +1123,8 @@ impl Completed {
                     );
                     return;
                 }
+                let imported_group = report.group.clone();
+                let imported_count = report.imported;
                 app.audio.practice_id = report.group;
                 let _ = app.lib.set_setting("library_group", &app.audio.practice_id);
                 app.audio.library.cancel_rename();
@@ -1090,8 +1133,12 @@ impl Completed {
                 app.audio.library.filter = 0;
                 app.audio.library.tool.clear();
                 app.audio.library.pending_delete.clear();
+                app.audio.library.short_merge = None;
                 app.set(crate::InputKey::LibrarySearch, "", window, cx);
                 app.refresh_view_data();
+                if imported_count >= 2 {
+                    app.start_short_merge_scan(&imported_group, false);
+                }
                 let mut message = format!(
                     "已从文件夹导入 {} 条音频到「{}」",
                     report.imported, report.name
@@ -1113,6 +1160,34 @@ impl Completed {
                     app.report_status(FeedbackKind::Error, message);
                 }
             }
+            Completed::PodcastEpisodeImported(imported) => {
+                if context.cancelled {
+                    app.refresh_view_data();
+                    app.report_status(FeedbackKind::Info, "已取消下载播客单集".into());
+                    return;
+                }
+                app.audio.practice_id = imported.group_id.clone();
+                let _ = app.lib.set_setting("library_group", &app.audio.practice_id);
+                app.audio.library.selected = imported.audio_id.clone();
+                app.audio
+                    .discover
+                    .imported_urls
+                    .insert(imported.audio_url.clone());
+                app.audio.discover.last_imported_audio =
+                    Some((imported.group_id.clone(), imported.audio_id.clone()));
+                app.refresh_view_data();
+                let mut msg = format!(
+                    "已导入「{}」到练习组「{}」",
+                    imported.audio_name, imported.group_name
+                );
+                if imported.subtitle_imported {
+                    msg.push_str("（已自动导入官方字幕）");
+                } else if let Some(note) = imported.subtitle_note {
+                    msg.push_str(&format!("（{note}）"));
+                }
+                app.report_status(FeedbackKind::Info, msg);
+            }
+
             Completed::ClipSaved => {
                 let start = app.media.session.loop_a;
                 app.audio.clip_mode = false;
@@ -1139,6 +1214,10 @@ impl Completed {
                     app.audio.library.batch = false;
                     app.audio.library.filter = 0;
                     app.audio.library.show_sources = false;
+                    app.audio.library.short_merge = None;
+                    if app.audio.library.tool == "merge-suggest" {
+                        app.audio.library.tool.clear();
+                    }
                     app.set(crate::InputKey::LibrarySearch, "", window, cx);
                     if app.page == "listening" {
                         app.open_audio(&merged.row);
@@ -1204,6 +1283,7 @@ pub(super) fn prepare_leave(app: &mut AppView) {
 }
 pub(super) fn leave(app: &mut AppView, next: &str) {
     if app.page == "listening" && next != "listening" {
+        app.stop_discover_preview();
         let _ = app.exit_audio_sense_groups(false);
         app.audio.starred_review = false;
         app.reset_audio_sentence_request();

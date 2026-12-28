@@ -225,6 +225,7 @@ impl AppView {
         let path = self.media.session.path.as_ref()?;
         let visible = match (self.page.as_str(), self.media.session.owner()?) {
             ("video", PlaybackOwner::Video) => self.video.path.as_ref() == Some(path),
+            ("video", PlaybackOwner::VideoPreview) => self.video.discover.preview_active.is_some(),
             ("flashcard" | "discover", PlaybackOwner::Card { kind, id }) => {
                 kind == "video"
                     && self.current_card().is_some_and(|card| {
@@ -269,37 +270,22 @@ impl AppView {
     }
     pub(super) fn video_active_caption(&self, active: bool) -> String {
         let ui = self.ui_lang;
-        let blind_caption = if !active
+        let lead_caption = if !active
             || !self.video.captions_enabled
             || self.video.caption_source == VideoCaptionSource::Hidden
         {
             None
-        } else if let Some(session) = self.media.session.video_sentence()
-            && let Some(total) = session.total
-        {
-            let blind = clarora_gpui::video_repeat::blind_plays(total);
-            if blind == 0 {
-                None
-            } else if let Some(state) = self
-                .media
-                .snapshot
-                .sentence_repeat
-                .as_ref()
-                .filter(|state| state.request_id == session.request_id && !state.finished)
-            {
-                (state.current_play <= blind).then(|| match ui {
-                    UiLang::Zh => format!("盲听 {}/{}", state.current_play, blind),
-                    UiLang::Es => {
-                        format!("Escucha sin subtítulos {}/{}", state.current_play, blind)
-                    }
-                })
-            } else {
-                Some(ui.text("盲听", "Escucha sin subtítulos").into())
-            }
         } else {
-            None
+            let phase = self.video_repeat_phase();
+            let active_cue = self
+                .media
+                .session
+                .video_sentence()
+                .and_then(|session| self.video.cues.get(session.index))
+                .or_else(|| self.video.active.and_then(|i| self.video.cues.get(i)));
+            clarora_gpui::video_repeat::lead_caption_hint(active_cue, phase, ui == UiLang::Zh)
         };
-        if let Some(caption) = blind_caption {
+        if let Some(caption) = lead_caption {
             caption
         } else if !active
             || !self.video.captions_enabled
@@ -310,26 +296,40 @@ impl AppView {
         } else if self.video.caption_source == VideoCaptionSource::Track {
             self.media.snapshot.subtitle.clone()
         } else {
-            self.video
-                .active
+            self.selected_video_caption_cue()
+                .or(self.video.active)
                 .and_then(|i| self.video.cues.get(i))
                 .map(|cue| cue.text.clone())
                 .filter(|text| !text.is_empty())
                 .unwrap_or_else(|| self.media.snapshot.subtitle.clone())
         }
     }
-    fn video_current_original_cue(&self, active: bool) -> Option<&Cue> {
+    fn video_current_original_cue_index(&self, active: bool) -> Option<usize> {
         if !active
             || !self.video.captions_enabled
             || self.media.snapshot.subtitle_is_bitmap
             || self.video.caption_source != VideoCaptionSource::Transcript
-            || self.video_repeat_blind()
+            || self.video_repeat_masks_english()
         {
             return None;
         }
-        self.video
-            .active
+        self.selected_video_caption_cue()
+            .or(self.video.active)
+            .filter(|index| *index < self.video.cues.len())
+    }
+    fn video_current_original_cue(&self, active: bool) -> Option<&Cue> {
+        self.video_current_original_cue_index(active)
             .and_then(|index| self.video.cues.get(index))
+    }
+    // Without an explicit CC preference the study pane already shows the
+    // transcript. Keep external tracks and fullscreen captions available.
+    pub(super) fn video_overlay_enabled(&self) -> bool {
+        self.video.captions_enabled
+            && self.video.caption_source != VideoCaptionSource::Hidden
+            && (self.video.captions_explicit
+                || self.video.fullscreen
+                || self.video.cues.is_empty()
+                || self.video.caption_source != VideoCaptionSource::Transcript)
     }
     pub(super) fn video_picture(
         &self,
@@ -337,7 +337,8 @@ impl AppView {
         cx: &Context<Self>,
     ) -> impl IntoElement {
         let ui = self.ui_lang;
-        let active = self.video_is_active();
+        let previewing = self.video_preview_active();
+        let active = self.video_is_active() || previewing;
         let state = &self.media.snapshot;
         let audio_only = active
             && state.tracks.iter().any(|track| track["type"] == "audio")
@@ -363,10 +364,29 @@ impl AppView {
             )
         } else if state.eof {
             ui.text("播放已结束", "Reproducción finalizada")
+        } else if previewing {
+            ui.text("正在缓冲试看视频流…", "Cargando vista previa…")
         } else {
             ui.text("正在等待视频画面…", "Esperando la imagen del vídeo…")
         };
-        let active_caption = self.video_active_caption(active);
+        let active_caption = if previewing || !self.video_overlay_enabled() {
+            String::new()
+        } else {
+            match self.video.text_mode {
+                app_state::VideoTextMode::Blind => String::new(),
+                app_state::VideoTextMode::Original if !self.video_repeat_masks_english() => self
+                    .video_current_original_cue(active)
+                    .map(clarora_gpui::annotations::cue_original)
+                    .unwrap_or_else(|| {
+                        self.video_active_caption(active)
+                            .lines()
+                            .next()
+                            .unwrap_or_default()
+                            .to_owned()
+                    }),
+                _ => self.video_active_caption(active),
+            }
+        };
         let caption_skill_hint = if active_caption.is_empty() {
             None
         } else {
@@ -383,99 +403,74 @@ impl AppView {
                 }
             })
         };
-        let caption_skill_context = if active_caption.is_empty() {
-            None
-        } else {
-            self.video_current_original_cue(active).and_then(|cue| {
-                let original = clarora_gpui::annotations::cue_original(cue);
-                let offset = active_caption.find(&original)?;
-                let ranges = self
-                    .skill_match_ranges(&original)
-                    .into_iter()
-                    .filter(|range| {
-                        let start = offset.checked_add(range.start);
-                        let end = offset.checked_add(range.end);
-                        match (start, end) {
-                            (Some(start), Some(end)) => {
-                                start < end
-                                    && end <= active_caption.len()
-                                    && active_caption.is_char_boundary(start)
-                                    && active_caption.is_char_boundary(end)
-                            }
-                            _ => false,
-                        }
-                    })
-                    .collect::<Vec<_>>();
-                (!ranges.is_empty()).then_some((cue.start.to_bits(), original, offset, ranges))
-            })
-        };
-        let caption_skill_color = design::skill_accent(cx);
-        let caption_element = if let Some((cue_bits, original, offset, orig_ranges)) =
-            caption_skill_context
+        let caption_skill_color = design::skill_on_dark();
+        let caption_element = if let Some(index) = self
+            .video_current_original_cue_index(active)
+            .filter(|_| !active_caption.is_empty())
+            && let Some(cue) = self.video.cues.get(index)
         {
-            let mut lines_el = div().flex().flex_col().items_center().gap_0p5().w_full();
-            let mut line_offset = 0usize;
-            for (line_idx, line_str) in active_caption.split('\n').enumerate() {
-                let line_start = line_offset;
-                let line_end = line_start + line_str.len();
-                line_offset = line_end + 1;
-                let line_hits: Vec<(usize, usize, std::ops::Range<usize>)> = orig_ranges
-                    .iter()
-                    .filter_map(|orig_range| {
-                        let abs_start = (offset + orig_range.start).max(line_start);
-                        let abs_end = (offset + orig_range.end).min(line_end);
-                        let rel_start = abs_start.saturating_sub(line_start);
-                        let rel_end = abs_end.saturating_sub(line_start);
-                        if rel_start < rel_end
-                            && line_str.is_char_boundary(rel_start)
-                            && line_str.is_char_boundary(rel_end)
-                        {
-                            Some((rel_start, rel_end, orig_range.clone()))
-                        } else {
-                            None
-                        }
-                    })
-                    .collect();
-                if line_hits.is_empty() {
-                    lines_el = lines_el.child(div().child(line_str.to_string()));
-                    continue;
-                }
+            let original = clarora_gpui::annotations::cue_original(cue);
+            let (_, translation) = subtitles::languages(std::slice::from_ref(cue));
+            let words = subtitles::words(cue);
+            let skill_flags = self.skill_word_matches(&original);
+            let word_byte_spans = clarora_gpui::annotations::word_byte_spans(&original);
+            let cue_bits = cue.start.to_bits();
+            let mut lines_el = div().flex().flex_col().items_center().gap_1().w_full();
+            if !words.is_empty() {
                 let mut row = div()
                     .flex()
                     .flex_wrap()
                     .justify_center()
                     .items_baseline()
+                    .gap_x_1()
+                    .gap_y_0p5()
                     .w_full();
-                let mut cursor = 0usize;
-                for (hit_idx, (rel_start, rel_end, orig_range)) in line_hits.into_iter().enumerate()
-                {
-                    if rel_start > cursor {
-                        row = row.child(line_str[cursor..rel_start].to_string());
-                    }
-                    let phrase_trigger = div()
-                        .cursor_pointer()
-                        .underline()
-                        .text_decoration_2()
-                        .text_decoration_color(caption_skill_color)
-                        .hover(move |style| {
-                            style.bg(caption_skill_color.opacity(0.24)).rounded_sm()
-                        })
-                        .child(line_str[rel_start..rel_end].to_string());
-                    let popover_id = format!("video-caption-skill-{cue_bits}-{line_idx}-{hit_idx}");
-                    row = row.child(self.learning_skill_word_popover(
-                        popover_id,
-                        &original,
-                        orig_range,
-                        phrase_trigger,
-                        true,
+                for (word_idx, _) in words.iter().enumerate() {
+                    let matched = skill_flags.get(word_idx).copied().unwrap_or(false);
+                    let fragment = self.subtitle_fragment(
+                        subtitle_text_ui::Surface::VideoCaption,
+                        index,
+                        Some(word_idx),
                         cx,
-                    ));
-                    cursor = rel_end;
-                }
-                if cursor < line_str.len() {
-                    row = row.child(line_str[cursor..].to_string());
+                    );
+                    if matched && let Some(word_range) = word_byte_spans.get(word_idx).cloned() {
+                        let phrase_trigger = div()
+                            .cursor_pointer()
+                            .underline()
+                            .text_decoration_2()
+                            .text_color(caption_skill_color)
+                            .text_decoration_color(caption_skill_color)
+                            .hover(move |style| {
+                                style.bg(caption_skill_color.opacity(0.24)).rounded_sm()
+                            })
+                            .child(fragment);
+                        let popover_id = format!("video-caption-skill-{cue_bits}-{word_idx}");
+                        row = row.child(self.learning_skill_word_popover(
+                            popover_id,
+                            &original,
+                            word_range,
+                            phrase_trigger,
+                            true,
+                            cx,
+                        ));
+                    } else {
+                        row = row.child(div().child(fragment));
+                    }
                 }
                 lines_el = lines_el.child(row);
+            } else if !original.trim().is_empty() {
+                lines_el = lines_el.child(div().child(original));
+            }
+            if !translation.is_empty()
+                && self.video.text_mode == app_state::VideoTextMode::Bilingual
+            {
+                lines_el =
+                    lines_el.child(div().w_full().text_center().child(self.subtitle_fragment(
+                        subtitle_text_ui::Surface::VideoCaption,
+                        index,
+                        None,
+                        cx,
+                    )));
             }
             lines_el.into_any_element()
         } else {
@@ -512,14 +507,30 @@ impl AppView {
                         .child(message)
                         .when(!active, |notice| {
                             notice.child(
-                                self.button(
-                                    "video-picture-import",
-                                    ui.text("＋ 导入视频", "＋ Importar vídeo"),
-                                    Action::VideoImport,
-                                    cx,
-                                )
-                                .primary()
-                                .disabled(self.tasks.foreground.is_running()),
+                                div()
+                                    .flex()
+                                    .flex_wrap()
+                                    .justify_center()
+                                    .gap_2()
+                                    .child(
+                                        self.button(
+                                            "video-picture-import",
+                                            ui.text("＋ 导入视频", "＋ Importar vídeo"),
+                                            Action::VideoImport,
+                                            cx,
+                                        )
+                                        .primary()
+                                        .disabled(self.tasks.foreground.is_running()),
+                                    )
+                                    .child(
+                                        self.button(
+                                            "video-picture-discover",
+                                            ui.text("发现英语视频", "Explorar vídeos"),
+                                            Action::VideoPanel(4),
+                                            cx,
+                                        )
+                                        .outline(),
+                                    ),
                             )
                         }),
                 )
@@ -549,6 +560,8 @@ impl AppView {
                         .text_size(px(caption_size))
                         .line_height(px(caption_line))
                         .text_center()
+                        .cursor_default()
+                        .on_click(|_, _, cx| cx.stop_propagation())
                         .child(caption_element)
                         .when_some(caption_skill_hint, |v, hint| {
                             v.child(div().mt_1().flex().justify_center().child(hint))
@@ -560,10 +573,14 @@ impl AppView {
                     this.video.picture_click = None;
                     return;
                 }
-                let Some(path) = this.video.path.clone().filter(|path| {
-                    this.media.session.owner() == Some(&PlaybackOwner::Video)
-                        && this.media.session.path.as_ref() == Some(path)
-                        && this.media.player.snapshot().path == path.to_string_lossy()
+                let Some(path) = (if this.video_preview_active() {
+                    this.media.session.path.clone()
+                } else {
+                    this.video.path.clone().filter(|path| {
+                        this.media.session.owner() == Some(&PlaybackOwner::Video)
+                            && this.media.session.path.as_ref() == Some(path)
+                            && this.media.player.snapshot().path == path.to_string_lossy()
+                    })
                 }) else {
                     this.video.picture_click = None;
                     return;
@@ -681,47 +698,53 @@ impl AppView {
                     this.handle(Action::Play, window, cx)
                 }
             }))
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_3()
-                    .px_4()
-                    .py_1()
-                    .flex_shrink_0()
-                    .text_color(rgb(0xb9c9c1))
-                    .child(
-                        div().flex_1().min_w_0().text_xs().truncate().child(
-                            self.media
-                                .session
-                                .path
-                                .as_ref()
-                                .and_then(|p| p.file_name())
-                                .map(|n| n.to_string_lossy().to_string())
-                                .unwrap_or_default(),
-                        ),
-                    )
-                    .child(self.computer_focus_control(cx))
-                    .child(self.transport_button(
-                        "fullscreen-assistant",
-                        ui.text("✦ 学习助手", "✦ Asistente de estudio"),
-                        Action::Assistant,
-                        cx,
-                    ))
-                    .child(self.transport_button(
-                        "exit-video-fullscreen",
-                        ui.text("退出全屏 · Esc", "Salir de pantalla completa · Esc"),
-                        Action::VideoExitFullscreen,
-                        cx,
-                    )),
-            )
-            .child(self.focus_timer_bar(window, cx))
+            .when(self.video.precision, |v| {
+                v.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_3()
+                        .px_4()
+                        .py_1()
+                        .flex_shrink_0()
+                        .text_color(rgb(0xb9c9c1))
+                        .child(
+                            div().flex_1().min_w_0().text_xs().truncate().child(
+                                self.media
+                                    .session
+                                    .path
+                                    .as_ref()
+                                    .and_then(|p| p.file_name())
+                                    .map(|n| n.to_string_lossy().to_string())
+                                    .unwrap_or_default(),
+                            ),
+                        )
+                        .child(self.computer_focus_control(cx))
+                        .child(self.transport_button(
+                            "fullscreen-assistant",
+                            ui.text("✦ 学习助手", "✦ Asistente de estudio"),
+                            Action::Assistant,
+                            cx,
+                        ))
+                        .child(self.transport_button(
+                            "exit-video-fullscreen",
+                            ui.text("退出全屏 · Esc", "Salir de pantalla completa · Esc"),
+                            Action::VideoExitFullscreen,
+                            cx,
+                        )),
+                )
+                .child(self.focus_timer_bar(window, cx))
+            })
             .children(self.subtitle_task_banner(cx))
             .child(self.video_picture(None, cx))
             .child(self.video_controls(cx))
             .into_any_element()
     }
     pub(super) fn video_controls(&self, cx: &Context<Self>) -> AnyElement {
+        self.video_controls_layout(false, cx)
+    }
+
+    pub(super) fn video_controls_layout(&self, centered: bool, cx: &Context<Self>) -> AnyElement {
         let ui = self.ui_lang;
         let valid_loop = self.study_loop_valid();
         let current_cue = self.video_repeat_cue();
@@ -743,11 +766,11 @@ impl AppView {
                         UiLang::Es => format!("{mode} · Frase completada ▾"),
                     },
                     Some(state) => {
-                        let blind = clarora_gpui::video_repeat::blind_plays(total);
+                        use clarora_gpui::video_repeat::{RepeatLeadMode, RepeatPhase};
                         let captions_off = !self.video.captions_enabled
                             || self.video.caption_source == VideoCaptionSource::Hidden;
-                        if blind > 0 && captions_off {
-                            match ui {
+                        match self.video_repeat_phase() {
+                            RepeatPhase::LeadBlind { .. } if captions_off => match ui {
                                 UiLang::Zh => {
                                     format!("{mode} · 第 {} 遍 · 字幕已关 ▾", state.current_play)
                                 }
@@ -755,9 +778,8 @@ impl AppView {
                                     "{mode} · Vuelta {} · Subtítulos desactivados ▾",
                                     state.current_play
                                 ),
-                            }
-                        } else if blind > 0 && state.current_play <= blind {
-                            match ui {
+                            },
+                            RepeatPhase::LeadBlind { .. } => match ui {
                                 UiLang::Zh => {
                                     format!("{mode} · 第 {} 遍 · 无字幕 ▾", state.current_play)
                                 }
@@ -765,9 +787,36 @@ impl AppView {
                                     "{mode} · Vuelta {} · Sin subtítulos ▾",
                                     state.current_play
                                 ),
-                            }
-                        } else if blind > 0 {
-                            match ui {
+                            },
+                            RepeatPhase::LeadChinese { .. } if captions_off => match ui {
+                                UiLang::Zh => {
+                                    format!("{mode} · 第 {} 遍 · 字幕已关 ▾", state.current_play)
+                                }
+                                UiLang::Es => format!(
+                                    "{mode} · Vuelta {} · Subtítulos desactivados ▾",
+                                    state.current_play
+                                ),
+                            },
+                            RepeatPhase::LeadChinese { .. } => match ui {
+                                UiLang::Zh => {
+                                    format!("{mode} · 第 {} 遍 · 仅中文 ▾", state.current_play)
+                                }
+                                UiLang::Es => {
+                                    format!("{mode} · Vuelta {} · Solo trad. ▾", state.current_play)
+                                }
+                            },
+                            RepeatPhase::Reveal {
+                                mode: RepeatLeadMode::ChineseFirst,
+                                ..
+                            } => match ui {
+                                UiLang::Zh => {
+                                    format!("{mode} · 第 {} 遍 · 英中 ▾", state.current_play)
+                                }
+                                UiLang::Es => {
+                                    format!("{mode} · Vuelta {} · Bilingüe ▾", state.current_play)
+                                }
+                            },
+                            RepeatPhase::Reveal { .. } => match ui {
                                 UiLang::Zh => {
                                     format!("{mode} · 第 {} 遍 · 字幕 ▾", state.current_play)
                                 }
@@ -775,12 +824,11 @@ impl AppView {
                                     "{mode} · Vuelta {} · Con subtítulos ▾",
                                     state.current_play
                                 ),
-                            }
-                        } else {
-                            match ui {
+                            },
+                            RepeatPhase::Normal => match ui {
                                 UiLang::Zh => format!("{mode} · 第 {} 遍 ▾", state.current_play),
                                 UiLang::Es => format!("{mode} · Vuelta {} ▾", state.current_play),
-                            }
+                            },
                         }
                     }
                     None => match ui {
@@ -822,61 +870,113 @@ impl AppView {
                 format!("{mode} ▾")
             }
         };
-        let sentence_options = vec![
+        let effective_lead = self.video_effective_lead_mode(self.video.sentence_repeat);
+        let mut sentence_groups = vec![
             (
-                ui.text("单句循环 · 重播当前句", "Repetir la frase actual")
-                    .into(),
-                Action::VideoSentenceRepeat(None, None),
-                self.media
-                    .session
-                    .video_sentence()
-                    .is_some_and(|s| s.total.is_none()),
-                current_cue.is_none(),
-            ),
-            (
-                ui.text("每句三遍 · 自动下一句", "Tres vueltas por frase")
-                    .into(),
-                Action::VideoSentenceRepeat(None, Some(3)),
-                self.video.sentence_repeat == Some(3),
-                self.video.path.is_none(),
+                ui.text("逐句重复", "Repetición por frase").into(),
+                vec![
+                    (
+                        ui.text("单句循环 · 重播当前句", "Repetir la frase actual")
+                            .into(),
+                        Action::VideoSentenceRepeat(None, None),
+                        self.media
+                            .session
+                            .video_sentence()
+                            .is_some_and(|s| s.total.is_none()),
+                        current_cue.is_none(),
+                    ),
+                    (
+                        ui.text("每句 3 遍 · 自动下一句", "3 vueltas por frase")
+                            .into(),
+                        Action::VideoSentenceRepeat(None, Some(3)),
+                        self.video.sentence_repeat == Some(3),
+                        self.video.path.is_none(),
+                    ),
+                    (
+                        ui.text("每句 4 遍 · 自动下一句", "4 vueltas por frase")
+                            .into(),
+                        Action::VideoSentenceRepeat(None, Some(4)),
+                        self.video.sentence_repeat == Some(4),
+                        self.video.path.is_none(),
+                    ),
+                    (
+                        ui.text("每句 5 遍 · 自动下一句", "5 vueltas por frase")
+                            .into(),
+                        Action::VideoSentenceRepeat(None, Some(5)),
+                        self.video.sentence_repeat == Some(5),
+                        self.video.path.is_none(),
+                    ),
+                    (
+                        ui.text("每句 6 遍 · 自动下一句", "6 vueltas por frase")
+                            .into(),
+                        Action::VideoSentenceRepeat(None, Some(6)),
+                        self.video.sentence_repeat == Some(6),
+                        self.video.path.is_none(),
+                    ),
+                    (
+                        ui.text("退出逐句循环", "Desactivar repetición por frase")
+                            .into(),
+                        Action::VideoStopSentenceRepeat,
+                        false,
+                        self.media.session.video_sentence().is_none()
+                            && self.video.sentence_repeat.is_none()
+                            && self.video.pending_start.is_none(),
+                    ),
+                ],
             ),
             (
                 ui.text(
-                    "每句四遍 · 前两遍无字幕",
-                    "Cuatro vueltas · Primeras dos sin subtítulos",
+                    "前半程字幕（多遍时生效）",
+                    "Primera mitad (en varias vueltas)",
                 )
                 .into(),
-                Action::VideoSentenceRepeat(None, Some(4)),
-                self.video.sentence_repeat == Some(4),
-                self.video.path.is_none(),
-            ),
-            (
-                ui.text("每句五遍 · 自动下一句", "Cinco vueltas por frase")
-                    .into(),
-                Action::VideoSentenceRepeat(None, Some(5)),
-                self.video.sentence_repeat == Some(5),
-                self.video.path.is_none(),
-            ),
-            (
-                ui.text(
-                    "每句六遍 · 前三遍无字幕",
-                    "Seis vueltas · Primeras tres sin subtítulos",
-                )
-                .into(),
-                Action::VideoSentenceRepeat(None, Some(6)),
-                self.video.sentence_repeat == Some(6),
-                self.video.path.is_none(),
-            ),
-            (
-                ui.text("退出逐句循环", "Desactivar repetición por frase")
-                    .into(),
-                Action::VideoStopSentenceRepeat,
-                false,
-                self.media.session.video_sentence().is_none()
-                    && self.video.sentence_repeat.is_none()
-                    && self.video.pending_start.is_none(),
+                vec![
+                    (
+                        ui.text("始终显示字幕", "Mostrar siempre").into(),
+                        Action::VideoRepeatLeadMode(
+                            clarora_gpui::video_repeat::RepeatLeadMode::ShowAll,
+                        ),
+                        effective_lead == clarora_gpui::video_repeat::RepeatLeadMode::ShowAll,
+                        false,
+                    ),
+                    (
+                        ui.text("先盲听，再显字", "Sin subtítulos → texto").into(),
+                        Action::VideoRepeatLeadMode(
+                            clarora_gpui::video_repeat::RepeatLeadMode::BlindFirst,
+                        ),
+                        effective_lead == clarora_gpui::video_repeat::RepeatLeadMode::BlindFirst,
+                        false,
+                    ),
+                    (
+                        ui.text("先中文，再英中", "Traducción → bilingüe").into(),
+                        Action::VideoRepeatLeadMode(
+                            clarora_gpui::video_repeat::RepeatLeadMode::ChineseFirst,
+                        ),
+                        effective_lead == clarora_gpui::video_repeat::RepeatLeadMode::ChineseFirst,
+                        false,
+                    ),
+                ],
             ),
         ];
+        if self.media.session.video_sentence().is_some() || self.video.sentence_repeat.is_some() {
+            sentence_groups.push((
+                ui.text("逐句尾音", "Margen de frase").into(),
+                [200, 350, 500, 650]
+                    .into_iter()
+                    .map(|ms| {
+                        (
+                            match ui {
+                                UiLang::Zh => format!("逐句尾音 {:.2}s", ms as f64 / 1000.),
+                                UiLang::Es => format!("Margen de frase {:.2} s", ms as f64 / 1000.),
+                            },
+                            Action::VideoRepeatTail(ms),
+                            self.video.repeat_tail_ms == ms,
+                            false,
+                        )
+                    })
+                    .collect(),
+            ));
+        }
         let mut options = [14, 16, 20, 24, 28, 32]
             .into_iter()
             .map(|size| {
@@ -921,9 +1021,172 @@ impl AppView {
             self.video.precision,
             false,
         ));
+        if self.video.fullscreen && !self.video.precision {
+            options.push((
+                ui.text("学习助手", "Asistente").into(),
+                Action::Assistant,
+                false,
+                false,
+            ));
+        }
+        let previewing = self.video_preview_active();
+        let by_sentence = !previewing && !self.video.cues.is_empty();
+        let playback = div()
+            .flex()
+            .items_center()
+            .gap_1()
+            .flex_shrink_0()
+            .child(self.player_icon(
+                "video-back",
+                "rewind",
+                if by_sentence {
+                    ui.text("上一句 · Shift+←", "Frase anterior").into()
+                } else {
+                    match ui {
+                        UiLang::Zh => format!("后退 {SEEK_STEP} 秒 · ←"),
+                        UiLang::Es => format!("Retroceder {SEEK_STEP} s · ←"),
+                    }
+                },
+                if by_sentence {
+                    Action::VideoSentence(false)
+                } else {
+                    Action::Seek(-SEEK_STEP)
+                },
+                cx,
+            ))
+            .child(
+                self.player_icon(
+                    "video-play",
+                    if self.video_playback_paused() {
+                        "play"
+                    } else {
+                        "pause"
+                    },
+                    if self.video_playback_paused() {
+                        ui.text("播放 · 空格", "Reproducir · Espacio")
+                    } else {
+                        ui.text("暂停 · 空格", "Pausar · Espacio")
+                    },
+                    Action::Play,
+                    cx,
+                )
+                .w(px(40.))
+                .h(px(40.))
+                .rounded_full()
+                .when(centered, |b| b.primary()),
+            )
+            .child(self.player_icon(
+                "video-forward",
+                "forward",
+                if by_sentence {
+                    ui.text("下一句 · Shift+→", "Frase siguiente").into()
+                } else {
+                    match ui {
+                        UiLang::Zh => format!("前进 {SEEK_STEP} 秒 · →"),
+                        UiLang::Es => format!("Avanzar {SEEK_STEP} s · →"),
+                    }
+                },
+                if by_sentence {
+                    Action::VideoSentence(true)
+                } else {
+                    Action::Seek(SEEK_STEP)
+                },
+                cx,
+            ));
+        let timing = div()
+            .flex()
+            .items_center()
+            .gap_1()
+            .flex_wrap()
+            .when(centered, |v| v.flex_1().min_w_0())
+            .child(div().text_xs().text_color(rgb(0xb9c9c1)).child(format!(
+                "{} / {}",
+                clock(self.media.snapshot.position),
+                clock(self.media.snapshot.duration)
+            )))
+            .when(!previewing, |bar| {
+                bar.child(self.player_grouped_menu(
+                    "video-sentence-repeat",
+                    repeat_label,
+                    sentence_groups,
+                    cx,
+                ))
+            })
+            .child(self.study_speed_menu("video-speed", cx))
+            .when(centered && !previewing, |bar| {
+                bar.child(self.sleep_timer_menu("video-sleep-timer", cx))
+            });
+        let options_bar = div()
+            .flex()
+            .items_center()
+            .gap_1()
+            .flex_wrap()
+            .justify_end()
+            .when(centered, |v| v.flex_1().min_w_0())
+            .when(!centered && !previewing, |bar| {
+                bar.child(self.sleep_timer_menu("video-sleep-timer", cx))
+            })
+            .child(self.study_volume_control(
+                "video-mute",
+                match ui {
+                    UiLang::Zh => {
+                        format!("音量 {:.0}% · 点击静音 / 恢复", self.media.volume)
+                    }
+                    UiLang::Es => {
+                        format!("Volumen {:.0}% · Alternar silencio", self.media.volume)
+                    }
+                },
+                true,
+                cx,
+            ))
+            .when(!previewing, |bar| {
+                bar.child(
+                    self.transport_button("video-captions-toggle", "CC", Action::VideoCaptions, cx)
+                        .selected(
+                            self.video_overlay_enabled()
+                                && self.video.text_mode != app_state::VideoTextMode::Blind,
+                        )
+                        .tooltip(ui.text("画面字幕", "Subtítulos"))
+                        .disabled(self.video.text_mode == app_state::VideoTextMode::Blind),
+                )
+                .child(self.player_menu("video-options", "⚙".into(), options, cx))
+            })
+            .child(
+                self.player_icon(
+                    "video-fullscreen-toggle",
+                    if self.video.fullscreen {
+                        "fullscreen-exit"
+                    } else {
+                        "fullscreen"
+                    },
+                    ui.text(
+                        "全屏 / 退出全屏 · F11；双击画面也可全屏",
+                        "Alternar pantalla completa · F11 o doble clic en el vídeo",
+                    ),
+                    Action::VideoFullscreen,
+                    cx,
+                )
+                .disabled(self.media.session.path.is_none()),
+            );
+        let bar = div().flex().items_center().gap_1().flex_wrap();
+        let bar = if centered {
+            bar.child(timing).child(playback).child(options_bar)
+        } else {
+            bar.child(playback).child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .flex_wrap()
+                    .child(timing)
+                    .child(options_bar),
+            )
+        };
         div()
             .flex_shrink_0()
-            .px_4()
+            .px_3()
             .pt_1()
             .pb_3()
             .flex()
@@ -932,131 +1195,8 @@ impl AppView {
             .bg(rgb(0x171f1c))
             .text_color(rgb(0xe8f0eb))
             .child(self.video_timeline(cx))
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .flex_wrap()
-                    .child(self.player_icon(
-                        "video-back",
-                        "rewind",
-                        match ui { UiLang::Zh => format!("后退 {SEEK_STEP} 秒 · ←"), UiLang::Es => format!("Retroceder {SEEK_STEP} s · ←") },
-                        Action::Seek(-SEEK_STEP),
-                        cx,
-                    ))
-                    .child(
-                        self.player_icon(
-                            "video-play",
-                            if self.video_playback_paused() {
-                                "play"
-                            } else {
-                                "pause"
-                            },
-                            if self.video_playback_paused() {
-                                ui.text("播放 · 空格", "Reproducir · Espacio")
-                            } else {
-                                ui.text("暂停 · 空格", "Pausar · Espacio")
-                            },
-                            Action::Play,
-                            cx,
-                        )
-                        .w(px(40.))
-                        .h(px(40.))
-                        .rounded_full(),
-                    )
-                    .child(self.player_icon(
-                        "video-forward",
-                        "forward",
-                        match ui { UiLang::Zh => format!("前进 {SEEK_STEP} 秒 · →"), UiLang::Es => format!("Avanzar {SEEK_STEP} s · →") },
-                        Action::Seek(SEEK_STEP),
-                        cx,
-                    ))
-                    .child(div().text_xs().text_color(rgb(0xb9c9c1)).child(format!(
-                        "{} / {}",
-                        clock(self.media.snapshot.position),
-                        clock(self.media.snapshot.duration)
-                    )))
-                    .child(div().flex_1())
-                    .child(self.player_menu(
-                        "video-sentence-repeat",
-                        repeat_label,
-                        sentence_options,
-                        cx,
-                    ))
-                    .when(
-                        self.media.session.video_sentence().is_some()
-                            || self.video.sentence_repeat.is_some(),
-                        |row| {
-                            row.child(
-                                self.player_menu(
-                                    "video-repeat-tail",
-                                    match ui { UiLang::Zh => format!("尾音 {:.2}s ▾",
-                                        self.video.repeat_tail_ms as f64 / 1000.
-                                    ), UiLang::Es => format!("Margen {:.2} s ▾",
-                                        self.video.repeat_tail_ms as f64 / 1000.
-                                    ) },
-                                    [200, 350, 500, 650]
-                                        .into_iter()
-                                        .map(|ms| {
-                                            (
-                                                match ui { UiLang::Zh => format!("逐句尾音 {:.2}s", ms as f64 / 1000.), UiLang::Es => format!("Margen de frase {:.2} s", ms as f64 / 1000.) },
-                                                Action::VideoRepeatTail(ms),
-                                                self.video.repeat_tail_ms == ms,
-                                                false,
-                                            )
-                                        })
-                                        .collect(),
-                                    cx,
-                                ),
-                            )
-                        },
-                    )
-                    .child(self.study_speed_menu("video-speed", cx))
-                    .child(self.sleep_timer_menu("video-sleep-timer", cx))
-                    .child(self.study_volume_control(
-                        "video-mute",
-                        match ui {
-                            UiLang::Zh => {
-                                format!("音量 {:.0}% · 点击静音 / 恢复", self.media.volume)
-                            }
-                            UiLang::Es => {
-                                format!("Volumen {:.0}% · Alternar silencio", self.media.volume)
-                            }
-                        },
-                        true,
-                        cx,
-                    ))
-                    .child(
-                        self.transport_button(
-                            "video-captions-toggle",
-                            if self.video.captions_enabled {
-                                ui.text("字幕：开", "Mostrar subtítulos")
-                            } else {
-                                ui.text("字幕：关", "Ocultar subtítulos")
-                            },
-                            Action::VideoCaptions,
-                            cx,
-                        )
-                        .selected(self.video.captions_enabled),
-                    )
-                    .child(self.player_menu("video-options", ui.text("设置 ▾", "Ajustes ▾").into(), options, cx))
-                    .child(
-                        self.player_icon(
-                            "video-fullscreen-toggle",
-                            if self.video.fullscreen {
-                                "fullscreen-exit"
-                            } else {
-                                "fullscreen"
-                            },
-                            ui.text("全屏 / 退出全屏 · F11；双击画面也可全屏", "Alternar pantalla completa · F11 o doble clic en el vídeo"),
-                            Action::VideoFullscreen,
-                            cx,
-                        )
-                        .disabled(self.media.session.path.is_none()),
-                    ),
-            )
-            .when(self.video.precision, |v| {
+            .child(bar)
+            .when(!previewing && self.video.precision, |v| {
                 v.child(
                     div()
                         .mt_2()

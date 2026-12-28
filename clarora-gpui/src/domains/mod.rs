@@ -62,6 +62,7 @@ pub(super) enum Action {
     AudioSceneArtToggle,
     AudioSceneArtCopy,
     AudioSceneArtDelete,
+    AudioReading(bool),
     AudioFont(u8),
     AudioCurrent,
     AudioFollow,
@@ -75,6 +76,7 @@ pub(super) enum Action {
     DictionaryClose,
     DictionaryRemove,
     AudioRepeat(usize),
+    AudioRepeatLeadMode(clarora_gpui::video_repeat::RepeatLeadMode),
     AudioSentence(i8),
     LibrarySelect {
         id: String,
@@ -149,6 +151,7 @@ pub(super) enum Action {
     Rate(f64),
     Volume(f64),
     Mark(bool),
+    #[cfg(feature = "probes")]
     Repeat,
     VideoFullscreen,
     VideoExitFullscreen,
@@ -160,12 +163,14 @@ pub(super) enum Action {
     VideoClearLoop,
     VideoRepeatCue,
     VideoSentenceRepeat(Option<usize>, Option<u32>),
+    VideoRepeatLeadMode(clarora_gpui::video_repeat::RepeatLeadMode),
     VideoStopSentenceRepeat,
     VideoSentence(bool),
     VideoArrow(bool, bool),
     VideoCancelPart,
     VideoPlayCue(usize),
     VideoCopySubtitle(Option<usize>),
+    AudioSaveCue(usize),
     VideoSaveCue(usize),
     LoopMode(usize),
     Mute,
@@ -240,7 +245,9 @@ pub(super) enum Action {
     CancelVideoSubtitles,
     DismissVideoSubtitles,
     VideoAsk(video_qa::Scope),
+    VideoText(crate::app_state::VideoTextMode),
     VideoFollow,
+    VideoSideBySide(bool),
     VideoPanel(usize),
     VideoTools,
     VideoTranscriptMode(bool),
@@ -272,6 +279,7 @@ pub(super) enum Action {
     TimerPause,
     TimerReset,
     StatsRange(u8),
+    StatsTrend(u8),
     StatsDay(String),
     StatsSection(u8),
     FocusStart(u64),
@@ -348,6 +356,44 @@ pub(super) enum Action {
     SpeakingDelete,
     MergeAudios,
     CheckAudio(String),
+    ScanShortAudioMerge,
+    ToggleShortAudioCandidate(String),
+    SelectAllShortAudioCandidates(bool),
+    DismissShortAudioMerge,
+    ConfirmShortAudioMerge,
+    AudioDiscoverOpen,
+    AudioDiscoverToggle,
+    DiscoverCategory(clarora_gpui::audio_discover::Category),
+    DiscoverSearch,
+    DiscoverClearSearch,
+    DiscoverOpenFeed(String),
+    DiscoverBackToShows,
+    DiscoverToggleTargetGroup,
+    DiscoverPreview {
+        show_title: String,
+        episode: Box<clarora_gpui::audio_discover::PodcastEpisode>,
+    },
+    DiscoverStopPreview,
+    DiscoverImportEpisode {
+        show_title: String,
+        episode: Box<clarora_gpui::audio_discover::PodcastEpisode>,
+    },
+    DiscoverStudyImported,
+    VideoDiscoverCategory(clarora_gpui::video_discover::Category),
+    VideoDiscoverSearch,
+    VideoDiscoverClearSearch,
+    VideoDiscoverOpenChannel(clarora_gpui::video_discover::VideoChannel),
+    VideoDiscoverBackToChannels,
+    VideoDiscoverPreview {
+        watch_url: String,
+        title: String,
+        channel: String,
+    },
+    VideoDiscoverStopPreview,
+    VideoDiscoverDownload {
+        watch_url: String,
+        channel: String,
+    },
     Suspend(bool),
     AudioGroupSubtitles(clarora_gpui::audio_batch::Mode),
     AudioSenseGroupsOpen,
@@ -442,6 +488,7 @@ impl From<Action> for Command {
             Action::AudioSceneArtToggle => Routed::Audio(audio::Command::AudioSceneArtToggle),
             Action::AudioSceneArtCopy => Routed::Audio(audio::Command::AudioSceneArtCopy),
             Action::AudioSceneArtDelete => Routed::Audio(audio::Command::AudioSceneArtDelete),
+            Action::AudioReading(on) => Routed::Audio(audio::Command::AudioReading(on)),
             Action::AudioFont(v0) => Routed::Audio(audio::Command::AudioFont(v0)),
             Action::AudioCurrent => Routed::Audio(audio::Command::AudioCurrent),
             Action::AudioFollow => Routed::Audio(audio::Command::AudioFollow),
@@ -457,6 +504,9 @@ impl From<Action> for Command {
             Action::DictionaryClose => Routed::Dictionary(dictionary::Command::Close),
             Action::DictionaryRemove => Routed::Dictionary(dictionary::Command::Remove),
             Action::AudioRepeat(v0) => Routed::Audio(audio::Command::AudioRepeat(v0)),
+            Action::AudioRepeatLeadMode(v0) => {
+                Routed::Audio(audio::Command::AudioRepeatLeadMode(v0))
+            }
             Action::AudioSentence(v0) => Routed::Audio(audio::Command::AudioSentence(v0)),
             Action::LibrarySelect { id, reveal } => {
                 Routed::Library(library::Command::LibrarySelect { id, reveal })
@@ -539,6 +589,7 @@ impl From<Action> for Command {
             Action::SleepTimer(command) => Routed::Media(media::Command::SleepTimer(command)),
             Action::Volume(v0) => Routed::Media(media::Command::Volume(v0)),
             Action::Mark(v0) => Routed::Media(media::Command::Mark(v0)),
+            #[cfg(feature = "probes")]
             Action::Repeat => Routed::Media(media::Command::Repeat),
             Action::VideoFullscreen => Routed::Video(video::Command::VideoFullscreen),
             Action::VideoExitFullscreen => Routed::Video(video::Command::VideoExitFullscreen),
@@ -552,6 +603,9 @@ impl From<Action> for Command {
             Action::VideoSentenceRepeat(v0, v1) => {
                 Routed::Video(video::Command::VideoSentenceRepeat(v0, v1))
             }
+            Action::VideoRepeatLeadMode(v0) => {
+                Routed::Video(video::Command::VideoRepeatLeadMode(v0))
+            }
             Action::VideoStopSentenceRepeat => {
                 Routed::Video(video::Command::VideoStopSentenceRepeat)
             }
@@ -560,6 +614,7 @@ impl From<Action> for Command {
             Action::VideoCancelPart => Routed::Video(video::Command::VideoCancelPart),
             Action::VideoPlayCue(v0) => Routed::Video(video::Command::VideoPlayCue(v0)),
             Action::VideoCopySubtitle(v0) => Routed::Video(video::Command::VideoCopySubtitle(v0)),
+            Action::AudioSaveCue(i) => Routed::Media(media::Command::AudioSaveCue(i)),
             Action::VideoSaveCue(v0) => Routed::Media(media::Command::VideoSaveCue(v0)),
             Action::LoopMode(v0) => Routed::Media(media::Command::LoopMode(v0)),
             Action::Mute => Routed::Media(media::Command::Mute),
@@ -686,7 +741,9 @@ impl From<Action> for Command {
             Action::CancelVideoSubtitles => Routed::Video(video::Command::CancelVideoSubtitles),
             Action::DismissVideoSubtitles => Routed::Video(video::Command::DismissVideoSubtitles),
             Action::VideoAsk(v0) => Routed::Video(video::Command::VideoAsk(v0)),
+            Action::VideoText(mode) => Routed::Video(video::Command::VideoText(mode)),
             Action::VideoFollow => Routed::Video(video::Command::VideoFollow),
+            Action::VideoSideBySide(side) => Routed::Video(video::Command::VideoSideBySide(side)),
             Action::VideoPanel(v0) => Routed::Video(video::Command::VideoPanel(v0)),
             Action::VideoTools => Routed::Video(video::Command::VideoTools),
             Action::VideoTranscriptMode(v0) => {
@@ -726,6 +783,7 @@ impl From<Action> for Command {
             Action::TimerPause => Routed::Focus(focus::Command::TimerPause),
             Action::TimerReset => Routed::Focus(focus::Command::TimerReset),
             Action::StatsRange(v0) => Routed::Shell(shell::Command::StatsRange(v0)),
+            Action::StatsTrend(v0) => Routed::Shell(shell::Command::StatsTrend(v0)),
             Action::StatsDay(v0) => Routed::Shell(shell::Command::StatsDay(v0)),
             Action::StatsSection(v0) => Routed::Shell(shell::Command::StatsSection(v0)),
             Action::FocusStart(v0) => Routed::Focus(focus::Command::FocusStart(v0)),
@@ -832,6 +890,75 @@ impl From<Action> for Command {
             Action::SpeakingDelete => Routed::Speech(speech::Command::Delete),
             Action::MergeAudios => Routed::Library(library::Command::MergeAudios),
             Action::CheckAudio(v0) => Routed::Library(library::Command::CheckAudio(v0)),
+            Action::ScanShortAudioMerge => Routed::Library(library::Command::ScanShortAudioMerge),
+            Action::ToggleShortAudioCandidate(v0) => {
+                Routed::Library(library::Command::ToggleShortAudioCandidate(v0))
+            }
+            Action::SelectAllShortAudioCandidates(v0) => {
+                Routed::Library(library::Command::SelectAllShortAudioCandidates(v0))
+            }
+            Action::DismissShortAudioMerge => {
+                Routed::Library(library::Command::DismissShortAudioMerge)
+            }
+            Action::ConfirmShortAudioMerge => {
+                Routed::Library(library::Command::ConfirmShortAudioMerge)
+            }
+            Action::AudioDiscoverOpen => Routed::Library(library::Command::AudioDiscoverOpen),
+            Action::AudioDiscoverToggle => Routed::Library(library::Command::AudioDiscoverToggle),
+            Action::DiscoverCategory(v0) => Routed::Library(library::Command::DiscoverCategory(v0)),
+            Action::DiscoverSearch => Routed::Library(library::Command::DiscoverSearch),
+            Action::DiscoverClearSearch => Routed::Library(library::Command::DiscoverClearSearch),
+            Action::DiscoverOpenFeed(v0) => Routed::Library(library::Command::DiscoverOpenFeed(v0)),
+            Action::DiscoverBackToShows => Routed::Library(library::Command::DiscoverBackToShows),
+            Action::DiscoverToggleTargetGroup => {
+                Routed::Library(library::Command::DiscoverToggleTargetGroup)
+            }
+            Action::DiscoverPreview {
+                show_title,
+                episode,
+            } => Routed::Library(library::Command::DiscoverPreview {
+                show_title,
+                episode,
+            }),
+            Action::DiscoverStopPreview => Routed::Library(library::Command::DiscoverStopPreview),
+            Action::DiscoverImportEpisode {
+                show_title,
+                episode,
+            } => Routed::Library(library::Command::DiscoverImportEpisode {
+                show_title,
+                episode,
+            }),
+            Action::DiscoverStudyImported => {
+                Routed::Library(library::Command::DiscoverStudyImported)
+            }
+            Action::VideoDiscoverCategory(v0) => {
+                Routed::Video(video::Command::VideoDiscoverCategory(v0))
+            }
+            Action::VideoDiscoverSearch => Routed::Video(video::Command::VideoDiscoverSearch),
+            Action::VideoDiscoverClearSearch => {
+                Routed::Video(video::Command::VideoDiscoverClearSearch)
+            }
+            Action::VideoDiscoverOpenChannel(v0) => {
+                Routed::Video(video::Command::VideoDiscoverOpenChannel(v0))
+            }
+            Action::VideoDiscoverBackToChannels => {
+                Routed::Video(video::Command::VideoDiscoverBackToChannels)
+            }
+            Action::VideoDiscoverPreview {
+                watch_url,
+                title,
+                channel,
+            } => Routed::Video(video::Command::VideoDiscoverPreview {
+                watch_url,
+                title,
+                channel,
+            }),
+            Action::VideoDiscoverStopPreview => {
+                Routed::Video(video::Command::VideoDiscoverStopPreview)
+            }
+            Action::VideoDiscoverDownload { watch_url, channel } => {
+                Routed::Video(video::Command::VideoDiscoverDownload { watch_url, channel })
+            }
             Action::Suspend(v0) => Routed::Cards(cards::Command::Suspend(v0)),
             Action::AudioGroupSubtitles(v0) => {
                 Routed::Audio(audio::Command::AudioGroupSubtitles(v0))
@@ -1008,6 +1135,9 @@ pub(super) fn complete(
         Outcome::ClipSaved => audio::Completed::ClipSaved.apply(app, context, window, cx),
         Outcome::AudioDirectoryImported(v0) => {
             audio::Completed::AudioDirectoryImported(v0).apply(app, context, window, cx)
+        }
+        Outcome::PodcastEpisodeImported(v0) => {
+            audio::Completed::PodcastEpisodeImported(v0).apply(app, context, window, cx)
         }
         Outcome::VideoClipSaved => video::Completed::ClipSaved.apply(app, context, window, cx),
         Outcome::Issue(v0) => tasks::Completed::Issue(v0).apply(app, context, window, cx),

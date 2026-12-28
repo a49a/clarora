@@ -295,7 +295,7 @@ impl AppView {
         Ok(())
     }
 
-    fn begin_external_download(
+    pub(super) fn begin_external_download(
         &mut self,
         source: process::VideoSource,
         url: String,

@@ -85,6 +85,7 @@ impl State {
         }
     }
 
+    #[cfg(feature = "probes")]
     pub(super) fn rules_open(&self) -> bool {
         self.rules_open
     }
@@ -122,7 +123,7 @@ impl State {
         }
     }
 
-    #[cfg(debug_assertions)]
+    #[cfg(feature = "probes")]
     pub(super) fn pending_sources_selection(&self) -> Option<(usize, usize)> {
         match &self.mode {
             Mode::Sources {

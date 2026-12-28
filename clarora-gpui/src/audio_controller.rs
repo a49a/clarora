@@ -93,11 +93,16 @@ impl AppView {
         (end > position).then_some((position, end))
     }
     pub(super) fn open_audio(&mut self, row: &Row) {
+        self.open_audio_at(row, 0., false);
+    }
+
+    pub(super) fn open_audio_at(&mut self, row: &Row, start: f64, paused: bool) {
+        self.stop_discover_preview();
         let _ = self.exit_audio_sense_groups(false);
         self.loads.restore_pending = false;
         self.reset_audio_sentence_request();
-        self.audio.pending_repeat_pause = Some(false);
-        self.audio.pending_repeat_position = Some(0.);
+        self.audio.pending_repeat_pause = Some(paused);
+        self.audio.pending_repeat_position = Some(start);
         let replacement = self
             .audio
             .library
@@ -128,9 +133,9 @@ impl AppView {
         self.media.open(
             PlaybackOwner::Audio(self.audio.current_id.clone()),
             path,
+            start,
             0.,
-            0.,
-            false,
+            paused,
             self.audio.repeat_mode,
         );
         let _ = self
@@ -152,6 +157,8 @@ impl AppView {
         self.invalidate_blind();
         self.audio.scroll.reset(self.audio.cues.len());
         self.audio.active = None;
+        self.audio.center.reset();
+        self.audio.follow = true;
         self.audio.current_scroll.set_offset(Point::default());
         self.refresh_annotation_placements();
         self.audio.clip_mode = false;

@@ -39,20 +39,6 @@ fn transcript_selected_bytes(
     Some(0..len)
 }
 
-fn with_cue_skill_hint(text: AnyElement, hint: Option<AnyElement>) -> AnyElement {
-    let Some(hint) = hint else {
-        return text;
-    };
-    div()
-        .w_full()
-        .flex()
-        .items_end()
-        .gap_2()
-        .child(div().flex_1().min_w_0().child(text))
-        .child(div().flex_none().child(hint))
-        .into_any_element()
-}
-
 fn transcript_runs(
     text: &str,
     selection: Option<TranscriptSelection>,
@@ -105,7 +91,7 @@ fn transcript_runs(
         runs.push(TextRun {
             len: end - start,
             font: font.clone(),
-            color: style.color,
+            color: if underlined { skill_color } else { style.color },
             background_color: selected.then_some(selection_color),
             underline: underlined.then_some(UnderlineStyle {
                 thickness: px(2.),
@@ -119,6 +105,74 @@ fn transcript_runs(
 }
 
 impl AppView {
+    pub(super) fn video_preview_transcript(&self, cx: &mut Context<Self>) -> Div {
+        let preview = &self.video.discover;
+        if preview.preview_cues.is_empty() {
+            return div()
+                .flex_1()
+                .p_4()
+                .text_sm()
+                .text_color(cx.theme().muted_foreground)
+                .child(if preview.preview_subtitles.is_some() {
+                    "正在加载官方字幕…"
+                } else {
+                    "当前试看视频无官方字幕，点击上方「下载精听」后可生成双语字幕"
+                });
+        }
+        let full = self.video.transcript_open;
+        let seq = preview.preview_seq;
+        centered_list(
+            &preview.preview_center,
+            preview.preview_scroll.clone(),
+            true,
+            preview.preview_active_cue,
+            cx.processor(move |this, i: usize, _, cx| {
+                let d = &this.video.discover;
+                let Some(cue) = d.preview_cues.get(i) else {
+                    return div().into_any_element();
+                };
+                let start = cue.start;
+                let active = d.preview_active_cue == Some(i);
+                div()
+                    .id(("preview-cue", i))
+                    .w_full()
+                    .px_4()
+                    .cursor_pointer()
+                    .when(full, |v| v.py_1())
+                    .when(!full, |v| {
+                        v.py_3().flex().gap_3().child(
+                            div()
+                                .text_xs()
+                                .text_color(cx.theme().muted_foreground)
+                                .child(clock(start)),
+                        )
+                    })
+                    .hover(|v| v.bg(cx.theme().accent))
+                    .when(active, |v| {
+                        v.bg(cx.theme().primary.opacity(0.12))
+                            .text_color(cx.theme().primary)
+                            .font_weight(FontWeight::SEMIBOLD)
+                    })
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .whitespace_normal()
+                            .child(cue.text.clone()),
+                    )
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        if this.video_preview_active() && this.video.discover.preview_seq == seq {
+                            this.handle(Action::VideoTimelineSeek(start), window, cx);
+                        }
+                    }))
+                    .into_any_element()
+            }),
+        )
+        .flex_1()
+        .min_h_0()
+        .w_full()
+    }
+
     /// Inline note editor for one subtitle sentence. Rendered inside the video
     /// study column, so it never needs absolute positioning over the player.
     pub(super) fn video_annotation_editor(&self, cx: &Context<Self>) -> Option<AnyElement> {
@@ -284,49 +338,26 @@ impl AppView {
     /// annotated phrases. Cues without a matching annotation keep the shared
     /// saved-clip renderer byte-for-byte, so existing styles and selection
     /// probes never change.
-    fn video_cue_skill_hint(
-        &self,
-        index: usize,
-        cue: &Cue,
-        cx: &Context<Self>,
-    ) -> Option<AnyElement> {
-        let masked = self.video_repeat_blind()
-            && self
-                .media
-                .session
-                .video_sentence()
-                .is_some_and(|session| session.index == index);
-        if masked {
-            return None;
-        }
-        let original = clarora_gpui::annotations::cue_original(cue);
-        if original.trim().is_empty() {
-            return None;
-        }
-        self.learning_skill_hint(&format!("video-cue-{index}"), &original, cx)
-    }
-
     pub(super) fn video_cue_text(
         &self,
         index: usize,
         cue: &Cue,
         font: f32,
+        center: bool,
         cx: &Context<Self>,
     ) -> AnyElement {
-        let hint = self.video_cue_skill_hint(index, cue, cx);
         let Some(marks) = self
             .video
             .annotation_placements
             .get(&index)
             .filter(|marks| !marks.is_empty())
         else {
-            let text = self.marked_cue(false, index, cue, font, false, cx);
-            return with_cue_skill_hint(text, hint);
+            return self.marked_cue(false, index, cue, font, center, cx);
         };
         let original = clarora_gpui::annotations::cue_original(cue);
         let word_spans = clarora_gpui::annotations::word_char_spans(&original);
         let word_byte_spans = clarora_gpui::annotations::word_byte_spans(&original);
-        let masked = self.video_repeat_blind()
+        let masked = self.video_repeat_masks_english()
             && self
                 .media
                 .session
@@ -345,7 +376,8 @@ impl AppView {
             .flex()
             .flex_wrap()
             .gap_x_1()
-            .gap_y_1();
+            .gap_y_1()
+            .when(center, |v| v.justify_center());
         for (j, word) in subtitles::words(cue).into_iter().enumerate() {
             let annotation = word_spans
                 .get(j)
@@ -356,13 +388,22 @@ impl AppView {
                 })
                 .and_then(|(_, annotation_index)| self.video.annotations.get(*annotation_index));
             let annotation_id = annotation.map(|annotation| annotation.id.clone());
-            let has_annotation = annotation_id.is_some();
             let note = annotation
                 .map(|annotation| annotation.note.trim().to_string())
                 .filter(|note| !note.is_empty());
             let saved = self.saved_at(false, word.start, word.end);
             let is_saved = !saved.is_empty();
             let skill_matched = skill_flags.get(j).copied().unwrap_or(false);
+            let skill_word_range = skill_matched
+                .then(|| word_byte_spans.get(j).cloned())
+                .flatten();
+            let skill_popover_active = skill_word_range.is_some();
+            let skill_popover_annotation =
+                annotation.map(|ann| learning_skill_ui::PopoverAnnotation {
+                    quote: ann.quote.clone(),
+                    note: ann.note.clone(),
+                    edit_action: Action::VideoAnnotationEdit(ann.id.clone()),
+                });
             let saved_tip = is_saved.then(|| "已加入闪卡 · 右键管理收藏复习".to_string());
             let tip = match (note, saved_tip) {
                 (Some(note), Some(saved)) => Some(format!("{note}\n{saved}")),
@@ -383,15 +424,17 @@ impl AppView {
                 .when(annotation_id.is_some(), |cell| {
                     cell.border_color(accent)
                         .cursor_pointer()
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            cx.stop_propagation();
-                            if this.subtitle_dragged() {
-                                return;
-                            }
-                            if let Some(id) = annotation_id.clone() {
-                                this.handle(Action::VideoAnnotationEdit(id), window, cx);
-                            }
-                        }))
+                        .when(!skill_popover_active, |cell| {
+                            cell.on_click(cx.listener(move |this, _, window, cx| {
+                                cx.stop_propagation();
+                                if this.subtitle_dragged() {
+                                    return;
+                                }
+                                if let Some(id) = annotation_id.clone() {
+                                    this.handle(Action::VideoAnnotationEdit(id), window, cx);
+                                }
+                            }))
+                        })
                 })
                 .when(is_saved, |cell| {
                     cell.underline()
@@ -409,20 +452,16 @@ impl AppView {
                     cell.underline()
                         .text_decoration_2()
                         .text_decoration_color(skill_accent)
-                        .when(!has_annotation, |cell| {
-                            cell.cursor_pointer().hover(move |style| {
-                                style.bg(skill_accent.opacity(0.18)).rounded_sm()
-                            })
-                        })
+                        .when(!is_saved, |word| word.text_color(skill_accent))
+                        .cursor_pointer()
+                        .hover(move |style| style.bg(skill_accent.opacity(0.18)).rounded_sm())
                 });
-            if skill_matched
-                && !has_annotation
-                && let Some(word_range) = word_byte_spans.get(j).cloned()
-            {
-                line = line.child(self.learning_skill_word_popover(
+            if let Some(word_range) = skill_word_range {
+                line = line.child(self.learning_skill_word_popover_with_annotation(
                     format!("video-ann-skill-word-{index}-{j}"),
                     &original,
                     word_range,
+                    skill_popover_annotation,
                     cell,
                     true,
                     cx,
@@ -431,10 +470,14 @@ impl AppView {
                 line = line.child(cell);
             }
         }
-        with_cue_skill_hint(line.into_any_element(), hint)
+        line.into_any_element()
     }
 
     pub(super) fn video_subtitle_toolbar(&self, cx: &Context<Self>) -> AnyElement {
+        self.video_toolbar_layout(false, cx)
+    }
+
+    pub(super) fn video_toolbar_layout(&self, inline: bool, cx: &Context<Self>) -> AnyElement {
         let ui = self.ui_lang;
         let busy = self.tasks.foreground.is_running() || self.tasks.video_job.is_some();
         let no_media = !self.media.session.is_video() || self.media.session.path.is_none();
@@ -519,155 +562,120 @@ impl AppView {
                 self.video.series.is_none() || busy,
             ),
         ]);
-        div()
-            .id("video-subtitle-toolbar")
-            .flex_shrink_0()
-            .px_3()
-            .py_2()
+        use crate::app_state::VideoTextMode::*;
+        let display = self.video.text_mode;
+        let hidden = display == Blind || self.video_repeat_masks_english();
+        more.splice(
+            0..0,
+            [
+                (
+                    if no_cues {
+                        ui.text("生成字幕", "Generar subtítulos")
+                    } else {
+                        ui.text("重新生成字幕", "Regenerar subtítulos")
+                    }
+                    .into(),
+                    Action::VideoTranscribe,
+                    false,
+                    busy || no_media,
+                ),
+                (
+                    if has_translation {
+                        ui.text("重新翻译字幕", "Volver a traducir").to_string()
+                    } else {
+                        match ui {
+                            UiLang::Zh => format!("翻译{}", ui.translation_name(target)),
+                            UiLang::Es => format!("Traducir al {}", ui.translation_name(target)),
+                        }
+                    },
+                    Action::VideoTranslate,
+                    false,
+                    no_english || busy || no_media,
+                ),
+                (
+                    ui.text("更高精度重转写", "Transcribir con mayor precisión")
+                        .into(),
+                    Action::VideoTranscribeStronger,
+                    false,
+                    stronger.is_none() || busy || no_media,
+                ),
+            ],
+        );
+        more.splice(
+            0..0,
+            [
+                (
+                    ui.text("上下布局", "Vídeo arriba").into(),
+                    Action::VideoSideBySide(false),
+                    !self.video.side_by_side,
+                    false,
+                ),
+                (
+                    ui.text("左右布局", "Vídeo al lado").into(),
+                    Action::VideoSideBySide(true),
+                    self.video.side_by_side,
+                    false,
+                ),
+            ],
+        );
+        let languages = [
+            (Bilingual, ui.text("双语", "Bilingüe")),
+            (Original, ui.text("原文", "Original")),
+            (Blind, ui.text("盲听", "Sin texto")),
+        ];
+        let label = match display {
+            Bilingual => languages[0].1,
+            Original => languages[1].1,
+            Blind => languages[2].1,
+        };
+        let language_menu = self.surface_menu(
+            "video-language",
+            format!("{label} ▾"),
+            languages
+                .into_iter()
+                .map(|(m, label)| (label.into(), Action::VideoText(m), display == m, false))
+                .collect(),
+            cx,
+        );
+        let controls = div()
             .flex()
-            .flex_col()
-            .gap_2()
-            .border_b_1()
-            .border_color(cx.theme().border)
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .flex_wrap()
-                    .child(
-                        div()
-                            .flex()
-                            .flex_1()
-                            .min_w_0()
-                            .gap_1()
-                            .child(
-                                self.button(
-                                    "video-subtitles-mode-cues",
-                                    ui.text("逐句字幕", "Subtítulos por frase"),
-                                    Action::VideoTranscriptMode(false),
-                                    cx,
-                                )
-                                .outline()
-                                .selected(!self.video.transcript_open)
-                                .h(px(28.))
-                                .px_2(),
-                            )
-                            .child(
-                                self.button(
-                                    "video-subtitles-mode-english",
-                                    ui.text("英文全文", "Transcripción en inglés"),
-                                    Action::VideoTranscriptMode(true),
-                                    cx,
-                                )
-                                .outline()
-                                .selected(self.video.transcript_open)
-                                .h(px(28.))
-                                .px_2(),
-                            ),
+            .items_center()
+            .flex_wrap()
+            .gap_1()
+            .child(language_menu)
+            .child(div().flex_1())
+            .when(no_cues && !no_media, |v| {
+                v.child(
+                    self.button(
+                        "video-transcribe",
+                        ui.text("生成字幕", "Generar"),
+                        Action::VideoTranscribe,
+                        cx,
                     )
-                    .when(!self.video.transcript_open, |view| {
-                        view.child(
-                            self.button(
-                                "video-follow",
-                                if self.video.follow {
-                                    ui.text("跟随 ✓", "Seguir ✓")
-                                } else {
-                                    ui.text("跟随", "Seguir")
-                                },
-                                Action::VideoFollow,
-                                cx,
-                            )
-                            .outline()
-                            .selected(self.video.follow)
-                            .h(px(28.))
-                            .px_2()
-                            .tooltip(ui.text("播放时将当前字幕句保持在列表中间", "Centra el subtítulo actual durante la reproducción")),
-                        )
-                    }),
-            )
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .flex_wrap()
-                    .child(
-                        self.button(
-                            "video-transcribe",
-                            if no_cues {
-                                ui.text("生成字幕", "Generar subtítulos")
-                            } else {
-                                ui.text("重新生成", "Volver a generar")
-                            },
-                            Action::VideoTranscribe,
-                            cx,
-                        )
-                        .outline()
-                        .when(no_cues, |button| button.primary())
-                        .flex_1()
-                        .min_w_0()
-                        .h(px(32.))
-                        .px_2()
-                        .disabled(busy || no_media),
-                    )
-                    .child(
-                        self.button(
-                            "video-translate-zh",
-                            if has_translation {
-                                ui.text("重新翻译", "Volver a traducir").to_string()
-                            } else {
-                                match ui { UiLang::Zh => format!("翻译{}", ui.translation_name(target)), UiLang::Es => format!("Traducir al {}", ui.translation_name(target)) }
-                            },
-                            Action::VideoTranslate,
-                            cx,
-                        )
-                        .outline()
-                        .flex_1()
-                        .min_w_0()
-                        .h(px(32.))
-                        .px_2()
-                        .disabled(no_english || busy || no_media)
-                        .tooltip(if has_translation {
-                            match ui { UiLang::Zh => format!("已有{}字幕；重新翻译会覆盖现有译文", ui.translation_name(target)), UiLang::Es => format!("Ya hay subtítulos en {}. Si traduces de nuevo, se sustituirán.", ui.translation_name(target)) }
+                    .primary()
+                    .disabled(busy),
+                )
+            })
+            .when(!no_cues && !self.video.transcript_open, |v| {
+                v.child(
+                    self.button(
+                        "video-follow",
+                        if self.video.follow {
+                            ui.text("跟随播放", "Seguir")
                         } else {
-                            match ui { UiLang::Zh => format!("将英文字幕翻译为{}，保留原文与时间轴",
-                                ui.translation_name(target)
-                            ), UiLang::Es => format!("Traduce al {} y conserva el original y los tiempos",
-                                ui.translation_name(target)
-                            ) }
-                        }),
+                            ui.text("回到当前句", "Volver a la frase")
+                        },
+                        Action::VideoFollow,
+                        cx,
                     )
-                    .child(
-                        self.button(
-                            "video-transcribe-stronger",
-                            ui.text("更高精度重转写", "Transcribir con mayor precisión"),
-                            Action::VideoTranscribeStronger,
-                            cx,
-                        )
-                        .outline()
-                        .flex_none()
-                        .h(px(32.))
-                        .px_2()
-                        .disabled(stronger.is_none() || busy || no_media)
-                        .tooltip(
-                            stronger
-                                .as_ref()
-                                .map(|(model, _)| {
-                                    match ui { UiLang::Zh => format!("用 {} 重新识别当前视频，覆盖英文字幕和已有中文译文",
-                                        model.name
-                                    ), UiLang::Es => format!("Usa {} para volver a transcribir y sustituir los subtítulos actuales",
-                                        model.name
-                                    ) }
-                                })
-                                .unwrap_or_else(|| {
-                                    ui.text("仅当已下载更高精度的同语言本机模型时可用；可在设置 → 语音模型下载", "Descarga un modelo local más preciso para el mismo idioma en Ajustes → Modelos de voz.")
-                                        .into()
-                                }),
-                        ),
-                    )
-                    .child(self.surface_menu("video-subtitle-more", ui.text("更多 ▾", "Más ▾").into(), more, cx)),
-            )
+                    .ghost()
+                    .selected(self.video.follow)
+                    .h(px(28.)),
+                )
+            })
+            .child(self.surface_menu("video-subtitle-more", "···".into(), more, cx));
+        div().id("video-subtitle-toolbar").flex_shrink_0().when(!inline,|v|v.px_3().py_3().flex_col()).flex().when(inline,|v|v.items_center()).gap_2().child(controls)
+            .when(self.video.transcript_open && !hidden,|v| v
             .child(
                 div()
                     .flex()
@@ -686,8 +694,7 @@ impl AppView {
                         )
                         .outline()
                         .icon(Icon::default().path("ui/copy.svg").size(px(14.)))
-                        .flex_1()
-                        .min_w_0()
+                        .when(!inline,|b|b.flex_1().min_w_0())
                         .h(px(32.))
                         .px_2()
                         .disabled(no_english)
@@ -706,15 +713,14 @@ impl AppView {
                         )
                         .primary()
                         .icon(Icon::default().path("ui/discover.svg").size(px(14.)))
-                        .flex_1()
-                        .min_w_0()
+                        .when(!inline,|b|b.flex_1().min_w_0())
                         .h(px(32.))
                         .px_2()
                         .disabled(no_english)
                         .tooltip(ui.text("将当前英文全文放入学习助手，检查引用后再发送问题", "Adjunta la transcripción al asistente para revisarla antes de preguntar")),
                     ),
             )
-            .child(
+            .when(!inline,|v|v.child(
                 div()
                     .text_xs()
                     .text_color(cx.theme().muted_foreground)
@@ -727,6 +733,7 @@ impl AppView {
                             self.video.transcript.cue_count, self.video.transcript.word_count
                         ) }
                     }),
+            ))
             )
             .into_any_element()
     }
@@ -830,6 +837,31 @@ impl AppView {
         Some((paragraph, byte))
     }
 
+    fn lookup_transcript_word(
+        &mut self,
+        index: usize,
+        position: Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some((paragraph, byte)) = self.transcript_position_at(position, window) else {
+            return;
+        };
+        if paragraph != index {
+            return;
+        }
+        let text = &self.video.transcript.paragraphs[paragraph];
+        let doc = clarora_gpui::subtitle_selection::Document::from_plain(String::new(), text);
+        if let Some(range) = doc.word_at(0..text.len(), byte) {
+            cx.stop_propagation();
+            if let Err(error) =
+                self.dictionary_lookup(doc.text[range].to_string(), Some(position), window, cx)
+            {
+                self.report_status(FeedbackKind::Error, error.to_string());
+            }
+        }
+    }
+
     pub(super) fn video_transcript_view(
         &self,
         _window: &mut Window,
@@ -853,6 +885,12 @@ impl AppView {
                       window: &mut Window,
                       cx: &mut Context<AppView>| {
                     let paragraph = paragraphs.get(index).cloned().unwrap_or_default();
+                    let cue_index = this.video.transcript.cue_indices.get(index).copied();
+                    let translation = cue_index
+                        .and_then(|i| this.video.cues.get(i))
+                        .filter(|_| this.video.text_mode == app_state::VideoTextMode::Bilingual)
+                        .map(|cue| subtitles::languages(std::slice::from_ref(cue)).1)
+                        .filter(|text| !text.is_empty());
                     let skill_ranges = this.skill_match_ranges(&paragraph);
                     let runs = transcript_runs(
                         &paragraph,
@@ -873,7 +911,41 @@ impl AppView {
                         .pb_3()
                         .text_size(px(16.))
                         .line_height(px(24.))
-                        .child(StyledText::new(paragraph).with_runs(runs))
+                        .child(
+                            div()
+                                .id(("transcript-english", index))
+                                .cursor_pointer()
+                                .child(StyledText::new(paragraph).with_runs(runs))
+                                .on_click(cx.listener(
+                                    move |this, event: &ClickEvent, window, cx| {
+                                        if this.video.transcript_selection.is_none()
+                                            && let Some(i) = cue_index
+                                            && event.click_count() == 1
+                                        {
+                                            this.handle(Action::VideoPlayCue(i), window, cx);
+                                        }
+                                    },
+                                ))
+                                .on_mouse_down(
+                                    MouseButton::Right,
+                                    cx.listener(move |this, event: &MouseDownEvent, window, cx| {
+                                        this.lookup_transcript_word(
+                                            index,
+                                            event.position,
+                                            window,
+                                            cx,
+                                        );
+                                    }),
+                                ),
+                        )
+                        .when_some(translation, |v, text| {
+                            v.child(
+                                div()
+                                    .text_sm()
+                                    .text_color(cx.theme().muted_foreground)
+                                    .child(text),
+                            )
+                        })
                         .when_some(hint, |v, hint| {
                             v.child(div().pt_1().flex().justify_end().child(hint))
                         })

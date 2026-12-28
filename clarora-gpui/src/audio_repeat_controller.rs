@@ -1,9 +1,9 @@
 //! Audio sentence requests share the native, precisely counted player primitive.
 use super::*;
 use clarora_gpui::media::SEEK_STEP;
-use clarora_gpui::video_repeat::{self, Session, Transition};
+use clarora_gpui::video_repeat::{self, RepeatLeadMode, RepeatPhase, Session, Transition};
 
-pub(super) const MODES: [&str; 8] = [
+pub(super) const MODES: [&str; 10] = [
     "不循环",
     "单曲循环",
     "A–B 循环",
@@ -12,6 +12,8 @@ pub(super) const MODES: [&str; 8] = [
     "单句循环",
     "每句三遍",
     "每句五遍",
+    "每句四遍",
+    "每句六遍",
 ];
 impl AppView {
     pub(super) fn reset_audio_sentence_request(&mut self) {
@@ -53,11 +55,7 @@ impl AppView {
             &path,
             &self.audio.cues,
             index,
-            match self.audio.repeat_mode {
-                PlaybackMode::SentenceThree => Some(3),
-                PlaybackMode::SentenceFive => Some(5),
-                _ => None,
-            },
+            self.audio.repeat_mode.sentence_total(),
             state.duration,
         )?;
         ensure!(
@@ -187,7 +185,10 @@ impl AppView {
         Ok(())
     }
     pub(super) fn seek_audio_repeat(&mut self, time: f64, subtitle: bool) -> Result<bool> {
-        if self.page != "listening" || !self.audio.repeat_mode.is_sentence() {
+        if self.page != "listening"
+            || self.audio_preview_active()
+            || !self.audio.repeat_mode.is_sentence()
+        {
             return Ok(false);
         }
         ensure!(time.is_finite(), "播放位置无效");
@@ -230,6 +231,7 @@ impl AppView {
     }
     pub(super) fn restart_finished_audio_track(&mut self) -> Result<bool> {
         if self.page != "listening"
+            || self.audio_preview_active()
             || self.audio.repeat_mode.is_sentence()
             || !self.media.player.snapshot().eof
         {
@@ -262,7 +264,10 @@ impl AppView {
         Ok(true)
     }
     pub(super) fn restart_finished_audio_sentence(&mut self) -> Result<bool> {
-        if self.page != "listening" || !self.audio.repeat_mode.is_sentence() {
+        if self.page != "listening"
+            || self.audio_preview_active()
+            || !self.audio.repeat_mode.is_sentence()
+        {
             return Ok(false);
         }
         if let Some(session) = self.media.session.audio_sentence()
@@ -280,7 +285,10 @@ impl AppView {
         Ok(false)
     }
     pub(super) fn poll_audio_sentence_repeat(&mut self) -> bool {
-        if self.page != "listening" || !self.audio.repeat_mode.is_sentence() {
+        if self.page != "listening"
+            || self.audio_preview_active()
+            || !self.audio.repeat_mode.is_sentence()
+        {
             return false;
         }
         let Ok((path, state)) = self.audio_repeat_ready() else {
@@ -370,16 +378,79 @@ impl AppView {
             })
             .unwrap_or(position)
     }
-    pub(super) fn audio_repeat_label(&self) -> String {
-        if matches!(
-            self.audio.repeat_mode,
-            PlaybackMode::SentenceThree | PlaybackMode::SentenceFive
-        ) {
-            let total = if self.audio.repeat_mode == PlaybackMode::SentenceFive {
-                5
+    pub(super) fn audio_effective_lead_mode(&self) -> RepeatLeadMode {
+        let total = self.audio.repeat_mode.sentence_total().unwrap_or(4);
+        RepeatLeadMode::effective(total, self.audio.repeat_lead_mode, false)
+    }
+
+    pub(super) fn audio_repeat_phase(&self) -> RepeatPhase {
+        if self.audio.blind.enabled {
+            return RepeatPhase::Normal;
+        }
+        let Some(session) = self.media.session.audio_sentence() else {
+            return RepeatPhase::Normal;
+        };
+        let Some(total) = session.total else {
+            return RepeatPhase::Normal;
+        };
+        let mode = RepeatLeadMode::effective(total, self.audio.repeat_lead_mode, false);
+        let state = self
+            .media
+            .snapshot
+            .sentence_repeat
+            .as_ref()
+            .filter(|state| state.request_id == session.request_id);
+        let finished = state.is_some_and(|state| state.finished);
+        let current_play = state.map(|state| state.current_play);
+        video_repeat::repeat_phase(total, current_play, finished, mode)
+    }
+
+    pub(super) fn audio_repeat_phase_for_cue(&self, index: usize) -> RepeatPhase {
+        if self
+            .media
+            .session
+            .audio_sentence()
+            .is_some_and(|session| session.index == index)
+        {
+            self.audio_repeat_phase()
+        } else {
+            RepeatPhase::Normal
+        }
+    }
+
+    pub(super) fn set_audio_repeat_lead_mode(&mut self, mode: RepeatLeadMode) -> Result<()> {
+        self.lib
+            .set_setting("audio_repeat_lead_mode", mode.serialize())?;
+        self.audio.repeat_lead_mode = Some(mode);
+        if mode != RepeatLeadMode::ShowAll && self.audio.repeat_mode.sentence_total().is_none() {
+            if !self.audio.cues.is_empty() && self.audio_repeat_ready().is_ok() {
+                self.set_audio_repeat_mode(PlaybackMode::SentenceFour.index())?;
             } else {
-                3
-            };
+                let label = match (self.ui_lang, mode) {
+                    (UiLang::Zh, RepeatLeadMode::ChineseFirst) => {
+                        "已设为「先中文，再英中」，选择每句 3/4/5/6 遍后生效"
+                    }
+                    (UiLang::Zh, RepeatLeadMode::BlindFirst) => {
+                        "已设为「先盲听，再显字」，选择每句 3/4/5/6 遍后生效"
+                    }
+                    (UiLang::Es, RepeatLeadMode::ChineseFirst) => {
+                        "Configurado en «Traducción primero»; actívalo al elegir 3/4/5/6 vueltas"
+                    }
+                    (UiLang::Es, RepeatLeadMode::BlindFirst) => {
+                        "Configurado en «Sin subtítulos primero»; actívalo al elegir 3/4/5/6 vueltas"
+                    }
+                    (_, RepeatLeadMode::ShowAll) => "",
+                };
+                if !label.is_empty() {
+                    self.report_status(FeedbackKind::Info, label.into());
+                }
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) fn audio_repeat_label(&self) -> String {
+        if let Some(total) = self.audio.repeat_mode.sentence_total() {
             let play = self
                 .media
                 .session
@@ -392,13 +463,33 @@ impl AppView {
                         .filter(|r| r.request_id == s.request_id)
                 })
                 .map(|r| r.current_play)
-                .unwrap_or(1);
-            format!(
-                "{} · {}/{}",
-                clarora_gpui::video_repeat::label(total),
-                play.clamp(1, total),
-                total
-            )
+                .unwrap_or(1)
+                .clamp(1, total);
+            let mode_label = match self.ui_lang {
+                UiLang::Zh => video_repeat::label(total),
+                UiLang::Es => format!("{total} vueltas"),
+            };
+            match self.audio_repeat_phase() {
+                RepeatPhase::LeadBlind { current, lead } => match self.ui_lang {
+                    UiLang::Zh => format!("{mode_label} · 盲听 {current}/{lead}"),
+                    UiLang::Es => format!("{mode_label} · Ciego {current}/{lead}"),
+                },
+                RepeatPhase::LeadChinese { current, lead } => match self.ui_lang {
+                    UiLang::Zh => format!("{mode_label} · 仅中文 {current}/{lead}"),
+                    UiLang::Es => format!("{mode_label} · Trad. {current}/{lead}"),
+                },
+                RepeatPhase::Reveal { mode, .. } => match (self.ui_lang, mode) {
+                    (UiLang::Zh, RepeatLeadMode::ChineseFirst) => {
+                        format!("{mode_label} · 英中 {play}/{total}")
+                    }
+                    (UiLang::Zh, _) => format!("{mode_label} · 显字 {play}/{total}"),
+                    (UiLang::Es, RepeatLeadMode::ChineseFirst) => {
+                        format!("{mode_label} · Bilingüe {play}/{total}")
+                    }
+                    (UiLang::Es, _) => format!("{mode_label} · Texto {play}/{total}"),
+                },
+                RepeatPhase::Normal => format!("{mode_label} · {play}/{total}"),
+            }
         } else {
             MODES
                 .get(self.audio.repeat_mode.index())
@@ -430,7 +521,9 @@ impl AppView {
             "right" => 1,
             _ => return false,
         };
-        if self.sense_active() {
+        if self.audio_preview_active() {
+            self.handle(Action::Seek(f64::from(direction) * SEEK_STEP), window, cx);
+        } else if self.sense_active() {
             self.handle(Action::AudioSenseGroupsStep(direction), window, cx);
         } else if self.audio.repeat_mode.is_sentence() {
             self.handle(Action::AudioSentence(direction), window, cx);

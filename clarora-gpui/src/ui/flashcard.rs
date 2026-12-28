@@ -1,7 +1,7 @@
 //! Module pages consume view data; they do not refresh the repository.
 use crate::*;
 
-#[cfg(debug_assertions)]
+#[cfg(feature = "probes")]
 fn note_probe_wrap(name: &'static str, element: impl IntoElement + 'static) -> AnyElement {
     if !flashcard_shortcut_probe::note_probe_active() {
         return element.into_any_element();
@@ -436,47 +436,34 @@ impl AppView {
         let session = &self.review_session;
         let elapsed = clock(session.elapsed().as_secs_f64());
         let total = session.total();
+        let count = total as usize + self.cards.len();
         div()
             .id("review-session-bar")
             .flex()
             .items_center()
-            .justify_between()
             .gap_3()
             .flex_wrap()
-            .px_4()
-            .py_2()
-            .rounded_xl()
-            .border_1()
-            .border_color(cx.theme().border)
-            .bg(cx.theme().muted)
             .child(
                 div()
-                    .flex()
-                    .items_center()
-                    .gap_3()
-                    .flex_wrap()
+                    .text_sm()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(format!(
+                        "{}  {total} / {count}    ·    {elapsed}",
+                        ui.text("本轮已完成", "Completadas")
+                    )),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .h(px(4.))
+                    .rounded_full()
+                    .bg(cx.theme().border)
                     .child(
                         div()
-                            .text_xs()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child(ui.text("本轮计划复习", "Repaso planificado")),
-                    )
-                    .child(
-                        div()
-                            .text_xs()
-                            .font_family("ui-monospace")
-                            .text_color(cx.theme().muted_foreground)
-                            .child(format!(
-                                "{} {elapsed} · {} {total} · {} {} / {} {} / {} {}",
-                                ui.text("用时", "Tiempo"),
-                                ui.text("已评", "Evaluadas"),
-                                session.again,
-                                ui.text("忘了", "olvidé"),
-                                session.hard,
-                                ui.text("模糊", "dudé"),
-                                session.good,
-                                ui.text("认识", "sé"),
-                            )),
+                            .h_full()
+                            .rounded_full()
+                            .bg(cx.theme().primary)
+                            .w(relative(total as f32 / count.max(1) as f32)),
                     ),
             )
             .child(
@@ -699,7 +686,12 @@ impl AppView {
 
     fn card_grade_row(&self, cx: &Context<Self>) -> AnyElement {
         let ui = self.ui_lang;
-        let mut buttons = div().flex().items_center().gap_2().flex_wrap();
+        let mut buttons = div()
+            .flex()
+            .items_center()
+            .justify_center()
+            .gap_2()
+            .flex_wrap();
         for (index, grade, label) in [
             (1, "again", ui.text("忘了", "Olvidé")),
             (2, "hard", ui.text("模糊", "Dudé")),
@@ -967,7 +959,7 @@ impl AppView {
                             )
                             .ghost()
                             .xsmall();
-                        #[cfg(debug_assertions)]
+                        #[cfg(feature = "probes")]
                         let button = note_probe_wrap("preview-edit", button);
                         button
                     }),
@@ -1052,7 +1044,11 @@ impl AppView {
             self.skill_match_ranges(&card.front)
         };
         let accent = design::annotation_accent(cx);
-        let skill_accent = design::skill_accent(cx);
+        let skill_accent = if over_video {
+            design::skill_on_dark()
+        } else {
+            design::skill_accent(cx)
+        };
         let audio_playback = !card.media.is_empty() && card.kind != "video";
         let play_tip = audio_playback.then(|| {
             self.ui_lang
@@ -1063,6 +1059,10 @@ impl AppView {
                 .to_string()
         });
         let mut line = div()
+            .when(
+                !over_video && !self.revealed && card.front.chars().count() < 100,
+                |v| v.justify_center(),
+            )
             .w_full()
             .flex()
             .flex_wrap()
@@ -1098,7 +1098,9 @@ impl AppView {
                     Some(word_index),
                     cx,
                 ));
-            cell = if over_video {
+            cell = if skill_matched {
+                cell.text_color(skill_accent)
+            } else if over_video {
                 cell.text_color(rgb(0xffffff))
             } else {
                 cell.text_color(cx.theme().foreground)
@@ -1229,7 +1231,7 @@ impl AppView {
                                     )
                                     .ghost()
                                     .xsmall();
-                                #[cfg(debug_assertions)]
+                                #[cfg(feature = "probes")]
                                 let button = note_probe_wrap("annotation-edit", button);
                                 button
                             })
@@ -1243,7 +1245,7 @@ impl AppView {
                                     )
                                     .ghost()
                                     .xsmall();
-                                #[cfg(debug_assertions)]
+                                #[cfg(feature = "probes")]
                                 let button = note_probe_wrap("annotation-delete", button);
                                 button
                             }),
@@ -1396,7 +1398,7 @@ impl AppView {
                                         cx,
                                     )
                                     .primary();
-                                #[cfg(debug_assertions)]
+                                #[cfg(feature = "probes")]
                                 let button = note_probe_wrap("note-save", button);
                                 button
                             })
@@ -1410,7 +1412,7 @@ impl AppView {
                                             cx,
                                         )
                                         .ghost();
-                                    #[cfg(debug_assertions)]
+                                    #[cfg(feature = "probes")]
                                     let button = note_probe_wrap("note-delete", button);
                                     button
                                 })
@@ -1462,7 +1464,7 @@ impl AppView {
                                         self.card_notes.adding_annotation
                                             && self.card_notes.editing_annotation.is_none(),
                                     );
-                                #[cfg(debug_assertions)]
+                                #[cfg(feature = "probes")]
                                 let button = note_probe_wrap("annotation-add", button);
                                 button
                             }),
@@ -1516,7 +1518,7 @@ impl AppView {
                                                         )
                                                         .ghost()
                                                         .small();
-                                                    #[cfg(debug_assertions)]
+                                                    #[cfg(feature = "probes")]
                                                     let button = note_probe_wrap(
                                                         "annotation-form-delete",
                                                         button,
@@ -1549,7 +1551,7 @@ impl AppView {
                                                     quote.trim().is_empty()
                                                         || annotation_note.trim().is_empty(),
                                                 );
-                                            #[cfg(debug_assertions)]
+                                            #[cfg(feature = "probes")]
                                             let button = note_probe_wrap("annotation-save", button);
                                             button
                                         }),
@@ -2154,7 +2156,8 @@ impl AppView {
         } else {
             None
         };
-        content = content.child(
+        if discover {
+            content = content.child(
                     div()
                         .p_6()
                         .rounded_2xl()
@@ -2222,141 +2225,77 @@ impl AppView {
                                 ),
                         ),
                 );
-        if !discover {
-            content = content.child(
-                div().flex().flex_col().gap_2().child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .gap_3()
-                        .flex_wrap()
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap_3()
-                                .child(
-                                    div()
-                                        .text_sm()
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .child("复习范围"),
-                                )
-                                .child(
-                                    div()
-                                        .flex()
-                                        .items_center()
-                                        .gap_2()
-                                        .flex_wrap()
-                                        .child(
-                                            self.button(
-                                                "filter-all",
-                                                "全部",
-                                                Action::Filter("all".into()),
-                                                cx,
-                                            )
-                                            .large()
-                                            .h_9()
-                                            .px_3()
-                                            .outline()
-                                            .icon(
-                                                Icon::default()
-                                                    .path("ui/flashcard.svg")
-                                                    .size(px(15.)),
-                                            ),
-                                        )
-                                        .child(
-                                            div().w(px(1.)).h(px(22.)).bg(cx.theme().border).mx_1(),
-                                        )
-                                        .children(
-                                            [
-                                                ("word", "单词", "ocr"),
-                                                ("sentence", "句子", "sentences"),
-                                            ]
-                                            .into_iter()
-                                            .map(
-                                                |(kind, label, icon)| {
-                                                    self.button(
-                                                        format!("filter-{kind}"),
-                                                        label,
-                                                        Action::Filter(kind.into()),
-                                                        cx,
-                                                    )
-                                                    .large()
-                                                    .h_9()
-                                                    .px_4()
-                                                    .outline()
-                                                    .icon(
-                                                        Icon::default()
-                                                            .path(format!("ui/{icon}.svg"))
-                                                            .size(px(15.)),
-                                                    )
-                                                },
-                                            ),
-                                        )
-                                        .child(
-                                            div().w(px(1.)).h(px(22.)).bg(cx.theme().border).mx_1(),
-                                        )
-                                        .children(
-                                            [
-                                                ("clip", "音频片段", "listening"),
-                                                ("video", "视频片段", "video"),
-                                                ("ai", "AI 问答", "discover"),
-                                            ]
-                                            .into_iter()
-                                            .map(
-                                                |(kind, label, icon)| {
-                                                    self.button(
-                                                        format!("filter-{kind}"),
-                                                        label,
-                                                        Action::Filter(kind.into()),
-                                                        cx,
-                                                    )
-                                                    .large()
-                                                    .h_9()
-                                                    .px_3()
-                                                    .outline()
-                                                    .icon(
-                                                        Icon::default()
-                                                            .path(format!("ui/{icon}.svg"))
-                                                            .size(px(15.)),
-                                                    )
-                                                },
-                                            ),
-                                        ),
-                                ),
-                        )
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap_1()
-                                .p_1()
-                                .rounded_lg()
-                                .bg(cx.theme().muted)
-                                .child(
-                                    self.button("due", "计划复习", Action::ReviewMode(true), cx)
-                                        .large()
-                                        .h_9()
-                                        .px_4()
-                                        .selected(self.due)
-                                        .tooltip("只复习今天计划内的卡片"),
-                                )
-                                .child(
-                                    self.button(
-                                        "browse",
-                                        "自由浏览",
-                                        Action::ReviewMode(false),
-                                        cx,
-                                    )
-                                    .large()
-                                    .h_9()
-                                    .px_4()
-                                    .selected(!self.due)
-                                    .tooltip("浏览当前范围内的全部卡片"),
-                                ),
-                        ),
+        } else {
+            let scopes = [
+                ("all", ui.text("全部卡片", "Todas")),
+                ("word", ui.text("单词", "Palabras")),
+                ("sentence", ui.text("句子", "Frases")),
+                ("clip", ui.text("音频片段", "Clips de audio")),
+                ("video", ui.text("视频片段", "Clips de vídeo")),
+                ("ai", ui.text("AI 问答", "Preguntas de IA")),
+            ];
+            let scope = scopes
+                .iter()
+                .find(|(id, _)| *id == self.card_filter)
+                .map_or(scopes[0].1, |(_, label)| *label);
+            let mut options = vec![
+                (
+                    ui.text("计划复习", "Repaso programado").into(),
+                    Action::ReviewMode(true),
+                    self.due,
+                    false,
                 ),
+                (
+                    ui.text("自由浏览", "Explorar").into(),
+                    Action::ReviewMode(false),
+                    !self.due,
+                    false,
+                ),
+                (
+                    ui.text("循环复习", "Repaso en bucle").into(),
+                    Action::ReviewLoop(!self.review_loop),
+                    self.review_loop,
+                    false,
+                ),
+            ];
+            options.extend(scopes.map(|(id, label)| {
+                (
+                    label.into(),
+                    Action::Filter(id.into()),
+                    self.card_filter == id,
+                    false,
+                )
+            }));
+            let mode = if self.due {
+                ui.text("计划复习", "Repaso programado")
+            } else {
+                ui.text("自由浏览", "Explorar")
+            };
+            content = content.child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap_2()
+                    .child(self.button_menu(
+                        "review-scope",
+                        format!("{mode} · {scope} ▾"),
+                        options,
+                        cx,
+                    ))
+                    .when(
+                        self.current_card()
+                            .is_some_and(|card| !card.media.is_empty()),
+                        |row| row.child(self.card_play_mode_menu(cx)),
+                    )
+                    .when_some(queue_hint, |row, hint| {
+                        row.child(
+                            div()
+                                .text_xs()
+                                .text_color(cx.theme().muted_foreground)
+                                .child(hint),
+                        )
+                    }),
             );
         }
         if !discover && (self.composer_open || self.editing.is_some()) {
@@ -2371,7 +2310,7 @@ impl AppView {
         {
             content = content.child(self.review_session_bar(cx));
         }
-        if !summary_open {
+        if !summary_open && (discover || !self.due) {
             let favorite = self
                 .current_card()
                 .is_some_and(|card| self.is_favorite_card(&card));
@@ -2408,24 +2347,18 @@ impl AppView {
                         .disabled(self.cards.is_empty()),
                     )
                     .child(next_button)
-                    .child(
-                        self.button(
-                            "review-loop",
-                            if self.review_loop {
-                                ui.text("循环复习 ✓", "Bucle ✓")
-                            } else {
-                                ui.text("循环复习", "Bucle")
-                            },
-                            Action::ReviewLoop(!self.review_loop),
-                            cx,
+                    .when(discover, |row| {
+                        row.child(
+                            self.button(
+                                "review-loop",
+                                ui.text("循环复习", "Repaso en bucle"),
+                                Action::ReviewLoop(!self.review_loop),
+                                cx,
+                            )
+                            .outline()
+                            .selected(self.review_loop),
                         )
-                        .outline()
-                        .selected(self.review_loop)
-                        .tooltip(ui.text(
-                            "开启后最后一张的下一张会回到第一张；关闭则停在最后一张",
-                            "Al activarlo, después de la última vuelve a la primera",
-                        )),
-                    )
+                    })
                     .child(
                         self.button("favorite", favorite_label, Action::Favorite, cx)
                             .outline()
@@ -2594,7 +2527,7 @@ impl AppView {
                                 .line_height(px(caption_line))
                                 .text_center()
                                 .child(self.video_caption_body(&card, window, cx));
-                            #[cfg(debug_assertions)]
+                            #[cfg(feature = "probes")]
                             let caption = caption.children(ui_smoke_probe::caption_probe());
                             view.child(caption)
                         });
@@ -2607,16 +2540,14 @@ impl AppView {
                 div()
                     .id("study-card")
                     .key_context("StudyCard")
+                    .w_full().max_w(px(900.)).mx_auto()
                     .when(is_media_card || compact_window, |view| view.p_5().gap_3())
                     .when(!is_media_card && !compact_window, |view| {
-                        view.p_8().min_h(px(310.)).gap_6()
+                        view.p_8().min_h(px(390.)).gap_6()
                     })
                     .when(video_caption_active, |view| view.p_4().gap_2())
-                    .rounded_2xl()
-                    .border_1()
-                    .border_color(cx.theme().border)
+                    .when(discover || is_video_card,|v|v.rounded_2xl().border_1().border_color(cx.theme().border).shadow_sm())
                     .bg(cx.theme().background)
-                    .shadow_sm()
                     .flex()
                     .flex_col()
                     .child(
@@ -2670,19 +2601,14 @@ impl AppView {
                                     .flex()
                                     .items_center()
                                     .gap_3()
-                                    .child(
-                                        div()
-                                            .text_xs()
-                                            .text_color(cx.theme().muted_foreground)
-                                            .child(format!(
-                                                "{:02}  /  {:02}",
-                                                self.index + 1,
-                                                self.cards.len()
-                                            )),
-                                    )
-                                    .when(!discover, |row| {
+                                    .when(!discover && self.due,|row|row.child(self.button("favorite",if self.is_favorite_card(&card){"★"}else{"☆"},Action::Favorite,cx).ghost().text_xl()))
+                                .when(!discover, |row| {
                                         let suspended = self.card_context.suspended;
-                                        let mut options = vec![
+                                        let mut options = vec![("上一张".into(),Action::Previous,false,false),("下一张".into(),Action::Next,false,false),
+("导入文本".into(),Action::Pick("words".into()),false,false),
+("导入目录".into(),Action::Pick("directory".into()),false,false),
+("Anki 导入".into(),Action::Pick("anki".into()),false,false),
+
                                             ("编辑此卡".to_string(), Action::EditCard, false, false),
                                             (
                                                 if suspended {
@@ -2786,7 +2712,7 @@ impl AppView {
                                         } else if is_video_card {
                                             20.
                                         } else {
-                                            23.
+                                            if self.revealed || compact_window {23.}else{29.}
                                         }))
                                         .font_weight(FontWeight::SEMIBOLD)
                                         .whitespace_normal()
@@ -2825,7 +2751,7 @@ impl AppView {
                                         } else if is_video_card {
                                             20.
                                         } else {
-                                            23.
+                                            if self.revealed || compact_window {23.}else{29.}
                                         }))
                                         .font_weight(FontWeight::SEMIBOLD)
                                         .child(self.card_front_view(&card, window, cx, false)),
@@ -2862,7 +2788,7 @@ impl AppView {
                                         } else if is_video_card {
                                             20.
                                         } else {
-                                            23.
+                                            if self.revealed || compact_window {23.}else{29.}
                                         }))
                                         .font_weight(FontWeight::SEMIBOLD)
                                         .child(self.card_front_view(&card, window, cx, false)),
@@ -2896,14 +2822,15 @@ impl AppView {
                             }
                             face
                         };
-                        #[cfg(debug_assertions)]
+                        #[cfg(feature = "probes")]
                         let front = if blind {
                             front
                         } else {
                             front.children(flashcard_shortcut_probe::front_probe())
                         };
                         div()
-                            .id("card-face")
+                            .id("card-face").when(!is_video_card&&!self.revealed&&!compact_window,|v|v.min_h(px(if is_media_card{155.}else{(f32::from(window.viewport_size().height)-530.).clamp(210.,460.)})).justify_center().text_center())
+                            .when(!is_video_card, |face| face.max_w(px(720.)).w_full().mx_auto())
                             .flex()
                             .flex_col()
                             .gap_6()
@@ -2947,7 +2874,7 @@ impl AppView {
                                 })
                             })
                             .when(!video_caption_active, |face| face.child(front))
-                            .when(!(zh_first && has_zh) && !video_caption_active, |face| {
+                            .when((self.revealed || blind || (zh_first && !has_zh)) && !(zh_first && has_zh) && !video_caption_active, |face| {
                                 face.child(
                                     div().text_color(cx.theme().muted_foreground).child(
                                         TextView::markdown("card-back", back)
@@ -2964,60 +2891,22 @@ impl AppView {
                     })
                     .child(
                         div()
-                            .mt_4()
-                            .pt_5()
-                            .when(video_caption_active, |footer| footer.mt_2().pt_3())
-                            .border_t_1()
+                            .mt_2()
+                            .pt_3()
+                            .when(video_caption_active, |footer| footer.mt_2().pt_3()).when(self.revealed, |v|v.border_t_1())
                             .border_color(cx.theme().border)
                             .flex()
-                            .justify_between()
+                            .justify_center()
                             .items_center()
-                            .gap_3()
+                            .gap_2()
                             .flex_wrap()
-                            .child(
-                                div()
-                                    .flex()
-                                    .flex_col()
-                                    .gap_1()
-                                    .text_xs()
-                                    .text_color(cx.theme().muted_foreground)
-                                    .child(if blind {
-                                        ui.text("回车键：提前显示文字", "Intro: mostrar texto")
-                                    } else if self.revealed {
-                                        ui.text("回车键：收起答案", "Intro: ocultar respuesta")
-                                    } else {
-                                        ui.text("回车键：查看答案", "Intro: ver respuesta")
-                                    })
-                                    .when(has_audio && zh_front_active, |hint| {
-                                        hint.child(ui.text(
-                                            "空格键：听发音",
-                                            "Espacio: escuchar",
-                                        ))
-                                    })
-                                    .when(has_audio && !zh_front_active, |hint| {
-                                        hint.child(if blind {
-                                            ui.text(
-                                                "空格键：播放 / 暂停 / 播完重播",
-                                                "Espacio: reproducir / pausar",
-                                            )
-                                        } else {
-                                            ui.text(
-                                                "空格键：播放 / 暂停（听发音）",
-                                                "Espacio: reproducir / pausar",
-                                            )
-                                        })
-                                    })
-                                    .when(!has_audio, |hint| {
-                                        hint.child(ui.text("空格键：翻面", "Espacio: girar"))
-                                    }),
-                            )
                             .child(
                                 div()
                                     .flex()
                                     .items_center()
                                     .gap_2()
                                     .flex_wrap()
-                                    .child({
+                                    .when(self.revealed, |row| row.child({
                                         let quote_text = self.card_quote_text(&card);
                                         self.button(
                                             "card-ask-ai",
@@ -3038,7 +2927,7 @@ impl AppView {
                                         .outline()
                                         .disabled(quote_text.trim().is_empty())
                                         .tooltip(self.card_quote_tooltip(&card))
-                                    })
+                                    }))
                                     .when(self.card_notes_entry_visible(), |row| {
                                         row.child(self.card_notes_toggle_button(cx))
                                     })
@@ -3060,7 +2949,7 @@ impl AppView {
                                             if self.revealed {
                                                 ui.text("收起答案", "Ocultar respuesta")
                                             } else {
-                                                ui.text("查看答案", "Ver respuesta")
+                                                ui.text("查看答案　↵", "Ver respuesta　↵")
                                             },
                                             Action::Flip,
                                             cx,
@@ -3068,7 +2957,7 @@ impl AppView {
                                         if self.revealed {
                                             button.outline()
                                         } else {
-                                            button.primary()
+                                            button.primary().w(px(300.)).max_w_full().h(px(48.)).text_base()
                                         }
                                         .tooltip(ui.text(
                                             "回车键：查看或收起答案",
@@ -3158,20 +3047,32 @@ impl AppView {
             }
             content = content.child(empty);
         }
-        content = content.child(
-            div()
-                .flex()
-                .gap_2()
-                .flex_wrap()
-                .child(self.button("import-words", "导入文本", Action::Pick("words".into()), cx))
-                .child(self.button(
-                    "import-dir",
-                    "导入目录",
-                    Action::Pick("directory".into()),
-                    cx,
-                ))
-                .child(self.button("import-anki", "Anki 导入", Action::Pick("anki".into()), cx)),
-        );
+        if self.cards.is_empty() || discover {
+            content = content.child(
+                div()
+                    .flex()
+                    .gap_2()
+                    .flex_wrap()
+                    .child(self.button(
+                        "import-words",
+                        "导入文本",
+                        Action::Pick("words".into()),
+                        cx,
+                    ))
+                    .child(self.button(
+                        "import-dir",
+                        "导入目录",
+                        Action::Pick("directory".into()),
+                        cx,
+                    ))
+                    .child(self.button(
+                        "import-anki",
+                        "Anki 导入",
+                        Action::Pick("anki".into()),
+                        cx,
+                    )),
+            );
+        }
         content
     }
 }

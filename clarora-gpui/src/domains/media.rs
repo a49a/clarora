@@ -13,11 +13,13 @@ pub(super) enum Command {
     Rate(f64),
     Volume(f64),
     Mark(bool),
+    #[cfg(feature = "probes")]
     Repeat,
     LoopMode(usize),
     Mute,
     Subtitle(i64, bool),
     Clip,
+    AudioSaveCue(usize),
     VideoSaveCue(usize),
 }
 impl AppView {
@@ -66,10 +68,19 @@ impl Command {
                             | Command::Rate(..)
                             | Command::Volume(..)
                             | Command::Mark(..)
-                            | Command::Repeat
                             | Command::LoopMode(..)
                             | Command::Mute
-                    )),
+                    ))
+                || (app.page == "video" && {
+                    #[cfg(feature = "probes")]
+                    {
+                        matches!(self, Command::Repeat)
+                    }
+                    #[cfg(not(feature = "probes"))]
+                    {
+                        false
+                    }
+                }),
             sync_audio_mode: app.page == "listening"
                 && matches!(
                     self,
@@ -83,8 +94,9 @@ impl Command {
                 | Command::SeekTo(..)
                 | Command::Boundary(..)
                 | Command::Mark(..)
-                | Command::Repeat
                 | Command::Subtitle(..) => true,
+                #[cfg(feature = "probes")]
+                Command::Repeat => true,
                 Command::LoopMode(mode) => {
                     clarora_gpui::video_repeat::loop_mode_clears_sentence(*mode)
                 }
@@ -128,6 +140,13 @@ impl Command {
                     }
                 }
                 ensure!(app.media.session.owner().is_some(), "请先选择要播放的材料");
+                if (app.audio_preview_active() || app.video_preview_active())
+                    && app.media.player.snapshot().eof
+                {
+                    app.media.player.command(["seek", "0", "absolute+exact"]);
+                    app.media.player.set("pause", "no");
+                    return Ok(());
+                }
                 if app.restart_finished_audio_sentence()? {
                     app.clear_subtitle_selection_for_playback();
                     return Ok(());
@@ -389,6 +408,7 @@ impl Command {
                 }
             }
 
+            #[cfg(feature = "probes")]
             Command::Repeat => {
                 if app.page == "listening" {
                     if app.sense_active() {
@@ -454,6 +474,10 @@ impl Command {
             Command::SavedClips(saved) => app.show_saved_clips(saved, window, cx),
 
             Command::Clip => {
+                ensure!(
+                    !app.audio_preview_active() && !app.video_preview_active(),
+                    "请先导入媒体再保存片段"
+                );
                 ensure!(
                     !(app.page == "listening" && app.sense_active()),
                     "请先返回字幕模式再保存片段"
@@ -530,19 +554,35 @@ impl Command {
                 );
             }
 
-            Command::VideoSaveCue(index) => {
-                ensure!(app.page == "video", "请先进入视频学习");
+            Command::AudioSaveCue(index) | Command::VideoSaveCue(index) => {
                 ensure!(!app.tasks.foreground.is_running(), "请等待当前任务完成");
-                let path = app.media.session.path.clone().context("请先打开视频")?;
-                let cue = app
-                    .video
-                    .cues
-                    .get(index)
-                    .context("字幕已改变，请重试")?
-                    .clone();
+                let path = app.media.session.path.clone().context("请先打开媒体")?;
+                let (cues, source) = if matches!(self, Command::AudioSaveCue(_)) {
+                    ensure!(
+                        app.page == "listening"
+                            && !app.audio.blind.enabled
+                            && app.media.session.is_audio(&app.audio.current_id),
+                        "请先打开当前音频并显示字幕"
+                    );
+                    (
+                        &app.audio.cues,
+                        clip_marks::Source::audio(&app.audio.current_id),
+                    )
+                } else {
+                    ensure!(
+                        app.page == "video"
+                            && app.media.session.is_video()
+                            && app.video.path.as_ref() == Some(&path),
+                        "请先打开本地视频"
+                    );
+                    (
+                        &app.video.cues,
+                        clip_marks::Source::video_for(&app.lib, &path),
+                    )
+                };
+                let cue = cues.get(index).context("字幕已改变，请重试")?.clone();
                 let (front, back) = subtitles::languages(std::slice::from_ref(&cue));
                 ensure!(!front.trim().is_empty(), "本句没有可保存的原文");
-                let source = clip_marks::Source::video_for(&app.lib, &path);
                 app.begin_scoped(
                     TaskScope::Application,
                     "正在导出本句…",
