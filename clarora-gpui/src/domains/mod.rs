@@ -205,6 +205,7 @@ pub(super) enum Action {
     AssistantTurnReference(usize),
     AssistantSessions,
     AssistantWide,
+    AssistantFullscreen,
     AssistantLegacy,
     AssistantCompareToggle,
     AssistantCompareTarget(clarora_gpui::assistant::ComparisonSide, String),
@@ -660,6 +661,9 @@ impl From<Action> for Command {
             }
             Action::AssistantSessions => Routed::Assistant(assistant::Command::AssistantSessions),
             Action::AssistantWide => Routed::Assistant(assistant::Command::AssistantWide),
+            Action::AssistantFullscreen => {
+                Routed::Assistant(assistant::Command::AssistantFullscreen)
+            }
             Action::AssistantLegacy => Routed::Assistant(assistant::Command::AssistantLegacy),
             Action::AssistantCompareToggle => {
                 Routed::Assistant(assistant::Command::AssistantCompareToggle)

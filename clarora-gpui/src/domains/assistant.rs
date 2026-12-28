@@ -17,6 +17,7 @@ pub(super) enum Command {
     AssistantTurnReference(usize),
     AssistantSessions,
     AssistantWide,
+    AssistantFullscreen,
     AssistantLegacy,
     AssistantCompareToggle,
     AssistantCompareTarget(ComparisonSide, String),
@@ -55,6 +56,7 @@ impl Command {
             Command::Assistant => {
                 if app.assistant_open {
                     app.assistant_open = false;
+                    app.assistant.fullscreen = false;
                     app.assistant.templates_open = false;
                     app.assistant.template_editor = crate::assistant_ui::TemplateEditorMode::Closed;
                     app.assistant.template_form_error.clear();
@@ -228,6 +230,9 @@ impl Command {
             }
 
             Command::AssistantWide => app.assistant.width_mode = app.assistant.width_mode.next(),
+            Command::AssistantFullscreen => {
+                app.assistant.fullscreen = !app.assistant.fullscreen;
+            }
 
             Command::AssistantLegacy => {
                 ensure!(!app.chat.running, "请先停止当前回答");

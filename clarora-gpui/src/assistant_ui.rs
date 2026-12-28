@@ -61,6 +61,9 @@ pub(super) struct State {
     /// Deferred default-template application while the assistant context loads.
     pub pending_auto_template: Option<prompt_templates::RenderedTemplate>,
     pub width_mode: ColumnWidth,
+    /// Full-page reading mode inside the workspace so long assistant answers
+    /// can be read comfortably without being squeezed into the right column.
+    pub fullscreen: bool,
     pub scroll: ScrollHandle,
     pub conversation_list: ListState,
     pub(super) history_view: Option<Entity<super::assistant_history_ui::HistoryView>>,
@@ -214,6 +217,7 @@ impl Default for State {
             auto_applied_template: None,
             pending_auto_template: None,
             width_mode: ColumnWidth::default(),
+            fullscreen: false,
             scroll: ScrollHandle::new(),
             conversation_list: ListState::new(0, ListAlignment::Bottom, px(360.)),
             history_view: None,
@@ -325,6 +329,11 @@ impl AppView {
                 ColumnWidth::Wide => "fullscreen-exit",
                 ColumnWidth::Default => "fullscreen",
             }),
+            Action::AssistantFullscreen => Some(if self.assistant.fullscreen {
+                "fullscreen-exit"
+            } else {
+                "fullscreen"
+            }),
             Action::Assistant => Some("assistant-close"),
             Action::AssistantRemove(_) => Some("close"),
             Action::AssistantClearReferences => Some("close"),
@@ -338,6 +347,7 @@ impl AppView {
             Action::AssistantSessions => self.assistant.sessions_open,
             Action::AssistantTemplatesToggle => self.assistant.templates_open,
             Action::AssistantCompareToggle => self.assistant.compare.enabled,
+            Action::AssistantFullscreen => self.assistant.fullscreen,
             Action::ChatSession(id) => !id.is_empty() && *id == self.chat.id,
             _ => false,
         };
@@ -2424,9 +2434,36 @@ impl AppView {
                                     )),
                                 )
                             })
+                            .when(!self.video.fullscreen, |row| {
+                                row.child(
+                                    self.assistant_button(
+                                        "assistant-fullscreen-toggle",
+                                        if self.assistant.fullscreen {
+                                            ui.text("退出全屏", "Salir de pantalla completa")
+                                        } else {
+                                            ui.text("全屏", "Pantalla completa")
+                                        },
+                                        Action::AssistantFullscreen,
+                                        cx,
+                                    )
+                                    .tooltip(
+                                        if self.assistant.fullscreen {
+                                            ui.text(
+                                                "返回右侧边栏查看（Esc）",
+                                                "Volver al panel lateral (Esc)",
+                                            )
+                                        } else {
+                                            ui.text(
+                                                "全屏展开学习助手，方便阅读长回答",
+                                                "Expandir el asistente a pantalla completa",
+                                            )
+                                        },
+                                    ),
+                                )
+                            })
                             .child(self.assistant_button(
                                 "close-assistant",
-                                if mount == Mount::Column {
+                                if mount == Mount::Column || self.assistant.fullscreen {
                                     ui.text("收起", "Ocultar")
                                 } else if matches!(self.page.as_str(), "video" | "listening") {
                                     ui.text("返回字幕", "Volver a los subtítulos")
@@ -2471,15 +2508,17 @@ impl AppView {
                         )
                         .disabled(self.chat.running || self.chat.is_loading()),
                     )
-                    .child(self.assistant_button(
-                        "assistant-wide",
-                        match self.assistant.width_mode {
-                            ColumnWidth::Default => ui.text("加宽", "Ampliar"),
-                            ColumnWidth::Wide => ui.text("紧凑", "Reducir"),
-                        },
-                        Action::AssistantWide,
-                        cx,
-                    ))
+                    .when(!self.assistant.fullscreen, |row| {
+                        row.child(self.assistant_button(
+                            "assistant-wide",
+                            match self.assistant.width_mode {
+                                ColumnWidth::Default => ui.text("加宽", "Ampliar"),
+                                ColumnWidth::Wide => ui.text("紧凑", "Reducir"),
+                            },
+                            Action::AssistantWide,
+                            cx,
+                        ))
+                    })
                     .child(
                         self.assistant_button(
                             "assistant-templates-toggle",

@@ -729,6 +729,44 @@ impl HistoryView {
     pub(super) fn toc_popup_open(&self) -> bool {
         self.toc_popup_open
     }
+    fn footer_action_button(
+        &self,
+        key: impl Into<SharedString>,
+        label: impl Into<SharedString>,
+        action: Action,
+        accent: bool,
+        cx: &Context<Self>,
+    ) -> Button {
+        let icon = match &action {
+            Action::AssistantCopy(_) => Some("copy"),
+            _ => None,
+        };
+        let owner = self.owner.clone();
+        let button = Button::new(ElementId::Name(key.into()))
+            .label(label)
+            .small()
+            .px_3()
+            .when_some(icon, |button, icon| {
+                button.icon(Icon::default().path(format!("ui/{icon}.svg")))
+            })
+            .on_click(move |_, window, cx| {
+                let _ = owner.update(cx, |app, cx| app.handle(action.clone(), window, cx));
+            });
+        if accent {
+            button
+                .custom(
+                    ButtonCustomVariant::new(cx)
+                        .color(cx.theme().primary.opacity(0.12))
+                        .foreground(cx.theme().primary)
+                        .hover(cx.theme().primary.opacity(0.20))
+                        .active(cx.theme().primary.opacity(0.26)),
+                )
+                .border_1()
+                .border_color(cx.theme().primary.opacity(0.35))
+        } else {
+            button.outline()
+        }
+    }
     fn button(
         &self,
         key: impl Into<SharedString>,
@@ -1058,9 +1096,10 @@ impl HistoryView {
                     .border_color(if turn.current {
                         primary.opacity(0.65)
                     } else {
-                        border
+                        foreground.opacity(0.16)
                     })
                     .when(turn.current, |card| card.border_l_4())
+                    .shadow_sm()
                     .bg(background)
             });
         let turn_badge = |badge_current: bool| {
@@ -1572,10 +1611,11 @@ impl HistoryView {
                     }
                 }
                 if let Some(answer_index) = turn.answer_index {
-                    row = row.child(self.button(
+                    row = row.child(self.footer_action_button(
                         format!("extract-skill-answer-{answer_index}"),
                         ui.text("提炼为 Skill", "Extraer como Skill"),
                         Action::Skill(crate::domains::skills::Command::StartChat(answer_index)),
+                        true,
                         cx,
                     ));
                 }
@@ -1612,25 +1652,24 @@ impl HistoryView {
                 .child(answer_element);
             card = card.child(answer_box);
             if turn.complete {
-                let mut row = div()
-                    .flex()
-                    .flex_wrap()
-                    .items_center()
-                    .gap_2()
-                    .child(self.button(
+                let mut row = div().flex().flex_wrap().items_center().gap_2p5().child(
+                    self.footer_action_button(
                         format!("copy-answer-{}", turn.index),
                         "复制回答",
                         Action::AssistantCopy(answer.to_string()),
+                        false,
                         cx,
-                    ));
+                    ),
+                );
                 if let Some(answer_index) = turn.answer_index {
                     row = row.child(
-                        self.button(
+                        self.footer_action_button(
                             format!("extract-skill-answer-{answer_index}"),
                             self.model
                                 .ui_lang
                                 .text("提炼为 Skill", "Extraer como Skill"),
                             Action::Skill(crate::domains::skills::Command::StartChat(answer_index)),
+                            true,
                             cx,
                         ),
                     );
@@ -1644,8 +1683,8 @@ impl HistoryView {
                 .w_full()
                 .min_w_0()
                 .px_3p5()
-                .py_2()
-                .bg(muted.opacity(0.6))
+                .py_2p5()
+                .bg(muted.opacity(0.75))
                 .border_t_1()
                 .border_color(border)
                 .flex()
@@ -1653,7 +1692,7 @@ impl HistoryView {
                 .items_center()
                 .when(turn.complete, |footer| footer.justify_end())
                 .when(!turn.complete, |footer| footer.justify_between())
-                .gap_2();
+                .gap_2p5();
             if !turn.complete {
                 footer = footer.child(
                     div()
@@ -2446,9 +2485,9 @@ impl Render for HistoryView {
                             let row = div()
                                 .w_full()
                                 .min_w_0()
-                                .px_3()
+                                .px_3p5()
                                 .when(row_idx == 0, |v| v.pt_3())
-                                .pb_5()
+                                .pb_6()
                                 .child(this.render_turn_entry(
                                     entry,
                                     turn_number,

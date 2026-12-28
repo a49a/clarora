@@ -99,17 +99,21 @@ impl Render for AppView {
             minimum_content,
             self.assistant.width_mode,
         );
-        let assistant_target_width = if self.assistant_compare_layout_active() {
+        let assistant_fullscreen = self.assistant_open && self.assistant.fullscreen && !fullscreen;
+        let assistant_target_width = if assistant_fullscreen {
+            (f32::from(window.viewport_size().width) - nav_width).max(360.)
+        } else if self.assistant_compare_layout_active() {
             clarora_gpui::assistant::comparison_panel_width(single_width)
         } else {
             single_width
         };
-        let assistant_embedded_target = clarora_gpui::assistant::side_by_side(
-            available,
-            minimum_content,
-            assistant_target_width,
-            self.assistant.width_mode,
-        );
+        let assistant_embedded_target = !assistant_fullscreen
+            && clarora_gpui::assistant::side_by_side(
+                available,
+                minimum_content,
+                assistant_target_width,
+                self.assistant.width_mode,
+            );
         let assistant_progress = self
             .assistant
             .slide_progress(self.assistant_open, Instant::now());
@@ -1016,6 +1020,15 @@ impl AppView {
                 window,
                 cx,
             );
+            cx.stop_propagation();
+            return;
+        }
+        if self.assistant_open
+            && self.assistant.fullscreen
+            && event.keystroke.key == "escape"
+            && !window.has_active_dialog(cx)
+        {
+            self.handle(Action::AssistantFullscreen, window, cx);
             cx.stop_propagation();
             return;
         }
