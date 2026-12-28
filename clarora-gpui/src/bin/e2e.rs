@@ -408,7 +408,7 @@ fn mock_ai() -> Result<(String, Arc<AtomicBool>, thread::JoinHandle<Vec<String>>
     });
     Ok((address, stop, handle))
 }
-fn reliability(lib: &Library, results: &mut Vec<Value>, full: bool) -> Result<()> {
+fn reliability_headless(lib: &Library, results: &mut Vec<Value>, full: bool) -> Result<()> {
     review_queue::run(lib, results)?;
     if full {
         ai_completion::run(lib, results)?;
@@ -417,10 +417,16 @@ fn reliability(lib: &Library, results: &mut Vec<Value>, full: bool) -> Result<()
     storage_errors::run(lib, results)?;
     backup_progress::run(lib, results)?;
     if full {
-        backup_progress_native::run(&lib.root, results)?;
         cloud_v3::run(lib, results)?;
     }
     media_release::run(&lib.root, results)?;
+    Ok(())
+}
+fn reliability(lib: &Library, results: &mut Vec<Value>, full: bool) -> Result<()> {
+    reliability_headless(lib, results, full)?;
+    if full {
+        backup_progress_native::run(&lib.root, results)?;
+    }
     Ok(())
 }
 type ParallelJob<'a> = Box<dyn FnOnce(&mut Vec<Value>) -> Result<()> + Send + 'a>;
@@ -464,102 +470,82 @@ fn run_with_mode(output: &Path, results: &mut Vec<Value>, full: bool) -> Result<
     let root = output.join(format!("run-{}", data::id()));
     fs::create_dir_all(&root)?;
     let lib = Library::open(root.join("source"))?;
+    // Run isolated headless suites in parallel across CPU cores for both fast
+    // and full modes, then run native GUI probes sequentially on the main
+    // thread to avoid focus races.
+    let batch_prefix = if full { "full" } else { "fast" };
+    let r1 = root.clone();
+    let r2 = root.clone();
+    let r3 = root.clone();
+    let r4 = root.clone();
+    run_parallel(
+        results,
+        [
+            Box::new(move |out| {
+                task_runtime::run(&r1, out)?;
+                diagnostic_entry::run(&r1, out)?;
+                asr_models::run(&Library::open(r1.join("asr-model-fixtures"))?, out)?;
+                focus_timer::run(&r1, out)?;
+                focus_notes_images::run(&r1, out)?;
+                history_properties::run(&r1, out)?;
+                Ok(())
+            }),
+            Box::new(move |out| {
+                annotations::run(&r2, out)?;
+                network_proxy::run(&r2, out)?;
+                data_loader::run(&r2, out)?;
+                playback_session::run(&r2, out)?;
+                speaking_groups::run(&r2, out)?;
+                study_plan::run(&r2, out)?;
+                regressions::run(&r2, out)?;
+                learning_skill_occurrences::run(&r2.join("learning-skill-occurrences"), out)?;
+                learning_skill_iteration::run(&r2.join("learning-skill-iteration"), out)?;
+                Ok(())
+            }),
+            Box::new(move |out| {
+                let batch = Library::open(r3.join(format!("{batch_prefix}-batch-a")))?;
+                #[cfg(debug_assertions)]
+                chatgpt::run(&batch, out)?;
+                assistant::run(&batch, out)?;
+                chat_controller::run(&batch, out)?;
+                video_batch_translation::run(&batch, out)?;
+                ebook::run(&batch, out)?;
+                transcript::run(&batch, out)?;
+                if full {
+                    video_repeat::run(&batch, out)?;
+                }
+                Ok(())
+            }),
+            Box::new(move |out| {
+                let batch = Library::open(r4.join(format!("{batch_prefix}-batch-b")))?;
+                chat_store::run(&batch, out)?;
+                view_data::run(&batch, out)?;
+                playback_state::run(&batch, out)?;
+                writing::run(&batch, out)?;
+                reliability_headless(&batch, out, full)?;
+                Ok(())
+            }),
+        ],
+    )?;
     if full {
-        task_runtime::run(&root, results)?;
         task_lifecycle_native::run(&root, results)?;
         assistant_compare_native::run(&root, results)?;
-        diagnostic_entry::run(&root, results)?;
         diagnostic_entry::native(&root, results)?;
-        asr_models::run(&Library::open(root.join("asr-model-fixtures"))?, results)?;
-        focus_timer::run(&root, results)?;
-        focus_notes_images::run(&root, results)?;
         flashcard_resume::run(&root, results)?;
         focus_mode_native::run(&root, results)?;
         playback_session_native::run(&root, results)?;
         ui_controller::chatgpt(&root, results)?;
         gpu_memory::run(&root, results)?;
-        history_properties::run(&root, results)?;
         runtime_stability::run(&root, results, 32)?;
         ui_controller::run(&root, results)?;
         subtitle_workbench_native::run(&root, results)?;
-        #[cfg(debug_assertions)]
-        chatgpt::run(&lib, results)?;
-        assistant::run(&lib, results)?;
-        annotations::run(&root, results)?;
-        network_proxy::run(&root, results)?;
-        chat_controller::run(&lib, results)?;
-        data_loader::run(&root, results)?;
-        video_batch_translation::run(&lib, results)?;
-        ebook::run(&lib, results)?;
-        transcript::run(&lib, results)?;
-        chat_store::run(&lib, results)?;
-        view_data::run(&lib, results)?;
-        playback_state::run(&lib, results)?;
-        playback_session::run(&root, results)?;
-        video_repeat::run(&lib, results)?;
-        writing::run(&lib, results)?;
-        speaking_groups::run(&root, results)?;
-        study_plan::run(&root, results)?;
-        regressions::run(&root, results)?;
-        learning_skill_occurrences::run(&root, results)?;
-        learning_skill_iteration::run(&root, results)?;
-        reliability(&lib, results, true)?;
+        ui_smoke::run_skill_ui(&root, results)?;
+        backup_progress_native::run(&lib.root, results)?;
     } else {
-        // Run isolated headless suites in parallel across CPU cores, then run
-        // native GUI probes sequentially on the main thread to avoid focus races.
-        let r1 = root.clone();
-        let r2 = root.clone();
-        let r3 = root.clone();
-        let r4 = root.clone();
-        run_parallel(
-            results,
-            [
-                Box::new(move |out| {
-                    task_runtime::run(&r1, out)?;
-                    diagnostic_entry::run(&r1, out)?;
-                    asr_models::run(&Library::open(r1.join("asr-model-fixtures"))?, out)?;
-                    focus_timer::run(&r1, out)?;
-                    focus_notes_images::run(&r1, out)?;
-                    history_properties::run(&r1, out)?;
-                    Ok(())
-                }),
-                Box::new(move |out| {
-                    annotations::run(&r2, out)?;
-                    network_proxy::run(&r2, out)?;
-                    data_loader::run(&r2, out)?;
-                    playback_session::run(&r2, out)?;
-                    speaking_groups::run(&r2, out)?;
-                    study_plan::run(&r2, out)?;
-                    regressions::run(&r2, out)?;
-                    learning_skill_occurrences::run(&r2.join("learning-skill-occurrences"), out)?;
-                    learning_skill_iteration::run(&r2.join("learning-skill-iteration"), out)?;
-                    Ok(())
-                }),
-                Box::new(move |out| {
-                    let batch = Library::open(r3.join("fast-batch-a"))?;
-                    #[cfg(debug_assertions)]
-                    chatgpt::run(&batch, out)?;
-                    assistant::run(&batch, out)?;
-                    chat_controller::run(&batch, out)?;
-                    video_batch_translation::run(&batch, out)?;
-                    ebook::run(&batch, out)?;
-                    transcript::run(&batch, out)?;
-                    Ok(())
-                }),
-                Box::new(move |out| {
-                    let batch = Library::open(r4.join("fast-batch-b"))?;
-                    chat_store::run(&batch, out)?;
-                    view_data::run(&batch, out)?;
-                    playback_state::run(&batch, out)?;
-                    writing::run(&batch, out)?;
-                    reliability(&batch, out, false)?;
-                    Ok(())
-                }),
-            ],
-        )?;
         flashcard_resume::run(&root, results)?;
         assistant_compare_native::run(&root, results)?;
         ui_smoke::run(&root, results)?;
+        ui_smoke::run_skill_ui(&root, results)?;
         ui_controller::run(&root, results)?;
     }
     lib.import_words("bright\t明亮的\ncalm - 平静的", "manual", false)?;
@@ -638,36 +624,30 @@ fn run_with_mode(output: &Path, results: &mut Vec<Value>, full: bool) -> Result<
     results.push(json!({"workflow":"Anki 多行/HTML/命名字段导入及格式错误不写库","passed":true}));
     let video = root.join("sample.mp4");
     let cancel = process::cancel_token();
-    let args = [
-        "-nostdin",
-        "-v",
-        "error",
-        "-y",
-        "-f",
-        "lavfi",
-        "-i",
-        "testsrc=size=320x180:rate=10",
-        "-f",
-        "lavfi",
-        "-i",
-        "sine=frequency=440:sample_rate=44100",
-        "-t",
-        "4",
-        "-c:v",
-        "libx264",
-        "-pix_fmt",
-        "yuv420p",
-        "-c:a",
-        "aac",
-    ]
-    .map(String::from)
-    .to_vec();
-    let mut args = args;
-    args.push(video.to_string_lossy().into());
-    process::run(
-        &process::tool("ffmpeg")?,
-        &args,
-        &cancel,
+    fixtures::ffmpeg_fixture(
+        &[
+            "-nostdin",
+            "-v",
+            "error",
+            "-y",
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc=size=320x180:rate=10",
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=frequency=440:sample_rate=44100",
+            "-t",
+            "4",
+            "-c:v",
+            "libx264",
+            "-pix_fmt",
+            "yuv420p",
+            "-c:a",
+            "aac",
+        ],
+        &video,
         Duration::from_secs(30),
     )?;
     fs::write(
@@ -769,17 +749,6 @@ fn run_with_mode(output: &Path, results: &mut Vec<Value>, full: bool) -> Result<
     fs::copy(video.with_extension("srt"), second.with_extension("srt"))?;
     lib.import_audio(&group, &second)?;
     let selected = lib.list("listening_audios")?;
-    audio_merge::run(&root, results)?;
-    if full {
-        audio_repeat_native::run(&root, results)?;
-        audio_boundary_native::run(&root, results)?;
-        assistant_latency_native::run(&root, results)?;
-        audio_remove_native::run(&root, results)?;
-    }
-    sentence_search::run(&root, results)?;
-    if full {
-        sentence_search_native::run(&root, results)?;
-    }
     audio_tools::merge(&lib, &selected, &group, &cancel)?;
     let joined = lib
         .list("listening_audios")?
@@ -847,62 +816,59 @@ fn run_with_mode(output: &Path, results: &mut Vec<Value>, full: bool) -> Result<
         "恢复失败留下了部分数据库写入"
     );
     results.push(json!({"workflow":"只读 RN 快照导入与跨表恢复失败事务回滚","passed":true}));
+    let (r1, v1) = (root.clone(), video.clone());
+    let (r2, v2) = (root.clone(), video.clone());
+    let (r3, v3) = (root.clone(), video.clone());
+    let (r4, v4) = (root.clone(), video.clone());
+    run_parallel(
+        results,
+        [
+            Box::new(move |out| {
+                audio_merge::run(&r1, out)?;
+                let batch = Library::open(r1.join(format!("{batch_prefix}-media-a")))?;
+                video_library::run(&batch, &v1, out)?;
+                if full {
+                    backup_library::run(&batch, &v1, out)?;
+                }
+                video_light_backup::run(&batch, &v1, out)?;
+                credential_mode::run(&batch, out)?;
+                Ok(())
+            }),
+            Box::new(move |out| {
+                let batch = Library::open(r2.join(format!("{batch_prefix}-media-b")))?;
+                video_render::run(&batch, out)?;
+                audio_library::run(&batch, &v2, out)?;
+                audio_batch::run(&batch, out)?;
+                clip_marks::run(&batch, &v2, out)?;
+                timer_chimes::run(&batch, out)?;
+                Ok(())
+            }),
+            Box::new(move |out| {
+                sentence_search::run(&r3, out)?;
+                let batch = Library::open(r3.join(format!("{batch_prefix}-media-c")))?;
+                subtitle_selection::run(&batch, out)?;
+                blind_listening::run(&batch, &v3, out)?;
+                bilibili_parts::run(&batch, out)?;
+                youtube_import::run(&batch, out)?;
+                Ok(())
+            }),
+            Box::new(move |out| {
+                let batch = Library::open(r4.join(format!("{batch_prefix}-media-d")))?;
+                model_progress::run(&batch, out)?;
+                kokoro::run(&batch, out)?;
+                video_qa::run(&batch, out)?;
+                video_translation::run(&batch, &v4, out)?;
+                Ok(())
+            }),
+        ],
+    )?;
     if full {
-        video_library::run(&lib, &video, results)?;
-        backup_library::run(&lib, &video, results)?;
-        video_light_backup::run(&lib, &video, results)?;
-        video_render::run(&lib, results)?;
-        credential_mode::run(&lib, results)?;
-        audio_library::run(&lib, &video, results)?;
-        audio_batch::run(&lib, results)?;
-        clip_marks::run(&lib, &video, results)?;
-        timer_chimes::run(&lib, results)?;
-        subtitle_selection::run(&lib, results)?;
-        blind_listening::run(&lib, &video, results)?;
-        bilibili_parts::run(&lib, results)?;
-        youtube_import::run(&lib, results)?;
-        model_progress::run(&lib, results)?;
+        audio_repeat_native::run(&root, results)?;
+        audio_boundary_native::run(&root, results)?;
+        assistant_latency_native::run(&root, results)?;
+        audio_remove_native::run(&root, results)?;
+        sentence_search_native::run(&root, results)?;
         model_navigation_native::run(&lib.root, results)?;
-        kokoro::run(&lib, results)?;
-        video_qa::run(&lib, results)?;
-        video_translation::run(&lib, &video, results)?;
-    } else {
-        let (r1, v1) = (root.clone(), video.clone());
-        let (r2, v2) = (root.clone(), video.clone());
-        let (r3, v3) = (root.clone(), video.clone());
-        run_parallel(
-            results,
-            [
-                Box::new(move |out| {
-                    let batch = Library::open(r1.join("fast-media-a"))?;
-                    video_library::run(&batch, &v1, out)?;
-                    video_light_backup::run(&batch, &v1, out)?;
-                    credential_mode::run(&batch, out)?;
-                    Ok(())
-                }),
-                Box::new(move |out| {
-                    let batch = Library::open(r2.join("fast-media-b"))?;
-                    video_render::run(&batch, out)?;
-                    audio_library::run(&batch, &v2, out)?;
-                    audio_batch::run(&batch, out)?;
-                    clip_marks::run(&batch, &v2, out)?;
-                    timer_chimes::run(&batch, out)?;
-                    Ok(())
-                }),
-                Box::new(move |out| {
-                    let batch = Library::open(r3.join("fast-media-c"))?;
-                    subtitle_selection::run(&batch, out)?;
-                    blind_listening::run(&batch, &v3, out)?;
-                    bilibili_parts::run(&batch, out)?;
-                    youtube_import::run(&batch, out)?;
-                    model_progress::run(&batch, out)?;
-                    kokoro::run(&batch, out)?;
-                    video_qa::run(&batch, out)?;
-                    video_translation::run(&batch, &v3, out)?;
-                    Ok(())
-                }),
-            ],
-        )?;
     }
     ensure!(
         process::normalize_bilibili(

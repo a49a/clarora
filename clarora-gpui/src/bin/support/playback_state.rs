@@ -4,7 +4,6 @@ use clarora_gpui::{
     data::Library,
     media::{Playback, Player, visible_changed},
     media_stats::MediaStats,
-    process,
 };
 use serde_json::{Value, json};
 use std::{
@@ -51,23 +50,21 @@ pub fn run(lib: &Library, results: &mut Vec<Value>) -> Result<()> {
         "暂停状态下的媒体错误未通知界面"
     );
     let video = root.join("frame-fixture.mp4");
-    process::run(
-        &process::tool("ffmpeg")?,
+    crate::fixtures::ffmpeg_fixture(
         &[
-            "-nostdin".into(),
-            "-hide_banner".into(),
-            "-loglevel".into(),
-            "error".into(),
-            "-f".into(),
-            "lavfi".into(),
-            "-i".into(),
-            "color=green:s=64x64:r=30:d=1".into(),
-            "-pix_fmt".into(),
-            "yuv420p".into(),
-            "-y".into(),
-            video.to_string_lossy().into_owned(),
+            "-nostdin",
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "color=green:s=64x64:r=30:d=1",
+            "-pix_fmt",
+            "yuv420p",
+            "-y",
         ],
-        &process::cancel_token(),
+        &video,
         Duration::from_secs(15),
     )?;
     player.open_range(&video, 0., 0., true);

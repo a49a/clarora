@@ -621,6 +621,40 @@ impl Probe {
                     !app.video.transcript_open && app.video.tab == 0,
                     "cannot return to sentence view"
                 );
+                use crate::app_state::VideoTextMode;
+                ensure!(
+                    !app.video_overlay_enabled(),
+                    "by default the current sentence should appear below the picture"
+                );
+                app.handle(Action::VideoCaptions, window, cx);
+                ensure!(app.video_overlay_enabled(), "CC did not show the overlay");
+                app.handle(Action::VideoCaptions, window, cx);
+                ensure!(!app.video_overlay_enabled(), "CC did not hide the overlay");
+                let cc = app.video.captions_enabled;
+                for mode in [
+                    VideoTextMode::Blind,
+                    VideoTextMode::Original,
+                    VideoTextMode::Bilingual,
+                ] {
+                    app.handle(Action::VideoText(mode), window, cx);
+                    ensure!(
+                        app.video.text_mode == mode
+                            && app.video.captions_enabled == cc
+                            && !app.video.transcript_open,
+                        "display change affected CC or view"
+                    );
+                    self.stable(app)?;
+                }
+                if app.video.follow {
+                    app.handle(Action::VideoFollow, window, cx);
+                }
+                ensure!(!app.video.follow, "could not suspend cue follow");
+                app.handle(Action::VideoFollow, window, cx);
+                ensure!(app.video.follow, "could not resume cue follow");
+                self.note(
+                    "video language and follow controls keep paused repeat and CC preference",
+                    app,
+                )?;
                 self.stable(app)?;
                 Self::draw(window, cx);
                 self.note("return to sentence view preserves repeat and pause", app)?;

@@ -19,40 +19,50 @@ pub fn run(output: &Path, results: &mut Vec<Value>, seconds: u64) -> Result<()> 
     );
     let root = output.join("runtime-stability");
     fs::create_dir_all(&root)?;
-    let ffmpeg = clarora_gpui::process::tool("ffmpeg")?;
-    for (name, source) in [
-        ("landscape.mp4", "testsrc2=size=1280x720:rate=30"),
-        ("portrait.mp4", "testsrc2=size=360x640:rate=24"),
-    ] {
-        let file = root.join(name);
-        clarora_gpui::process::run(
-            &ffmpeg,
-            &[
-                "-hide_banner".into(),
-                "-loglevel".into(),
-                "error".into(),
-                "-f".into(),
-                "lavfi".into(),
-                "-i".into(),
-                source.into(),
-                "-t".into(),
-                "12".into(),
-                "-c:v".into(),
-                "libx264".into(),
-                "-preset".into(),
-                "ultrafast".into(),
-                "-crf".into(),
-                "28".into(),
-                "-pix_fmt".into(),
-                "yuv420p".into(),
-                "-an".into(),
-                "-y".into(),
-                file.to_string_lossy().into_owned(),
-            ],
-            &clarora_gpui::process::cancel_token(),
-            Duration::from_secs(60),
-        )?;
-    }
+    std::thread::scope(|scope| -> Result<()> {
+        let handles: Vec<_> = [
+            ("landscape.mp4", "testsrc2=size=1280x720:rate=30"),
+            ("portrait.mp4", "testsrc2=size=360x640:rate=24"),
+        ]
+        .into_iter()
+        .map(|(name, source)| {
+            let file = root.join(name);
+            scope.spawn(move || {
+                crate::fixtures::ffmpeg_fixture(
+                    &[
+                        "-hide_banner",
+                        "-loglevel",
+                        "error",
+                        "-f",
+                        "lavfi",
+                        "-i",
+                        source,
+                        "-t",
+                        "12",
+                        "-c:v",
+                        "libx264",
+                        "-preset",
+                        "ultrafast",
+                        "-crf",
+                        "28",
+                        "-pix_fmt",
+                        "yuv420p",
+                        "-an",
+                        "-y",
+                    ],
+                    &file,
+                    Duration::from_secs(60),
+                )
+            })
+        })
+        .collect();
+        for handle in handles {
+            handle
+                .join()
+                .map_err(|_| anyhow::anyhow!("runtime stability fixture thread panicked"))??;
+        }
+        Ok(())
+    })?;
     fs::write(
         root.join("command.json"),
         serde_json::to_vec_pretty(&json!({

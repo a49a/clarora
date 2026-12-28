@@ -215,7 +215,106 @@ fn sequence(
             && clarora_gpui::video_repeat::blind_plays(5) == 0,
         "blind repeat halves are wrong"
     );
-    checks.push(json!({"scenario":"每句四遍前两遍无字幕、每句六遍前三遍无字幕，其余模式不隐藏","passed":true}));
+    {
+        use clarora_gpui::video_repeat::{
+            RepeatLeadMode, RepeatPhase, lead_caption_hint, lead_plays, repeat_phase,
+        };
+        for mode in [
+            RepeatLeadMode::ShowAll,
+            RepeatLeadMode::BlindFirst,
+            RepeatLeadMode::ChineseFirst,
+        ] {
+            ensure!(
+                RepeatLeadMode::parse(mode.serialize()) == Some(mode),
+                "RepeatLeadMode roundtrip failed for {mode:?}"
+            );
+        }
+        ensure!(
+            RepeatLeadMode::parse("invalid").is_none()
+                && RepeatLeadMode::effective(4, None, true) == RepeatLeadMode::BlindFirst
+                && RepeatLeadMode::effective(3, None, true) == RepeatLeadMode::ShowAll
+                && RepeatLeadMode::effective(4, None, false) == RepeatLeadMode::ShowAll
+                && RepeatLeadMode::effective(3, Some(RepeatLeadMode::ChineseFirst), true)
+                    == RepeatLeadMode::ChineseFirst
+                && RepeatLeadMode::effective(4, Some(RepeatLeadMode::ShowAll), true)
+                    == RepeatLeadMode::ShowAll,
+            "RepeatLeadMode effective resolution failed"
+        );
+        ensure!(
+            lead_plays(1, RepeatLeadMode::ChineseFirst) == 0
+                && lead_plays(3, RepeatLeadMode::ChineseFirst) == 1
+                && lead_plays(4, RepeatLeadMode::ChineseFirst) == 2
+                && lead_plays(5, RepeatLeadMode::ChineseFirst) == 2
+                && lead_plays(6, RepeatLeadMode::ChineseFirst) == 3
+                && lead_plays(6, RepeatLeadMode::ShowAll) == 0,
+            "lead_plays counts are wrong"
+        );
+        // Uninitialized snapshot (None) must mask immediately to prevent a
+        // 1-frame English flash on sentence advance; finished never masks.
+        ensure!(
+            repeat_phase(4, None, false, RepeatLeadMode::ChineseFirst)
+                == RepeatPhase::LeadChinese {
+                    current: 1,
+                    lead: 2
+                }
+                && repeat_phase(4, Some(2), false, RepeatLeadMode::ChineseFirst)
+                    == RepeatPhase::LeadChinese {
+                        current: 2,
+                        lead: 2
+                    }
+                && repeat_phase(4, Some(3), false, RepeatLeadMode::ChineseFirst)
+                    == RepeatPhase::Reveal {
+                        current: 3,
+                        total: 4,
+                        mode: RepeatLeadMode::ChineseFirst
+                    }
+                && repeat_phase(4, Some(2), true, RepeatLeadMode::ChineseFirst)
+                    == RepeatPhase::Normal,
+            "repeat_phase transitions failed"
+        );
+        let bilingual_cue = Cue {
+            track: None,
+            start: 0.,
+            end: 1.,
+            text: "Take it easy.\n放轻松。".into(),
+        };
+        let english_only_cue = Cue {
+            track: None,
+            start: 0.,
+            end: 1.,
+            text: "Take it easy.".into(),
+        };
+        let lead_zh = RepeatPhase::LeadChinese {
+            current: 1,
+            lead: 2,
+        };
+        let bilingual_hint = lead_caption_hint(Some(&bilingual_cue), lead_zh, true)
+            .context("bilingual zh-first hint missing")?;
+        ensure!(
+            bilingual_hint == "放轻松。" && !bilingual_hint.contains("Take"),
+            "bilingual zh-first leaked English: {bilingual_hint:?}"
+        );
+        let fallback_hint = lead_caption_hint(Some(&english_only_cue), lead_zh, true)
+            .context("english-only zh-first fallback missing")?;
+        ensure!(
+            fallback_hint.contains("暂无中文") && !fallback_hint.contains("Take"),
+            "english-only zh-first leaked English: {fallback_hint:?}"
+        );
+        ensure!(
+            lead_caption_hint(
+                Some(&bilingual_cue),
+                RepeatPhase::Reveal {
+                    current: 3,
+                    total: 4,
+                    mode: RepeatLeadMode::ChineseFirst
+                },
+                true
+            )
+            .is_none(),
+            "reveal phase should not override full bilingual caption"
+        );
+    }
+    checks.push(json!({"scenario":"每句 3/4/5/6 遍支持始终显示 / 先盲听 / 先中文再英中，无英文首帧闪露与纯英降级不泄词","passed":true}));
 
     let padded = Session::start_padded(player, video, &cues, 0, Some(3), duration, 0.5)?;
     ensure!(
@@ -1344,7 +1443,7 @@ pub fn run(lib: &Library, results: &mut Vec<Value>) -> Result<()> {
     let video = root.join("sentence-fixture.mp4");
     let second = root.join("another-video.mp4");
     let ffmpeg = process::tool("ffmpeg")?;
-    let mut args = [
+    let spec = [
         "-nostdin",
         "-v",
         "error",
@@ -1369,19 +1468,13 @@ pub fn run(lib: &Library, results: &mut Vec<Value>) -> Result<()> {
         "yuv420p",
         "-c:a",
         "aac",
-    ]
-    .map(String::from)
-    .to_vec();
+    ];
+    let mut args = spec.map(String::from).to_vec();
     args.push(video.to_string_lossy().into_owned());
     let mut traces = vec![];
     let mut checks = vec![];
     let outcome = (|| -> Result<()> {
-        process::run(
-            &ffmpeg,
-            &args,
-            &process::cancel_token(),
-            Duration::from_secs(30),
-        )?;
+        crate::fixtures::ffmpeg_fixture(&spec, &video, Duration::from_secs(30))?;
         fs::copy(&video, &second)?;
         fs::write(
             video.with_extension("srt"),

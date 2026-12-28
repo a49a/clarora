@@ -532,11 +532,14 @@ fn download_fixtures(library: &Library) -> Result<std::path::PathBuf> {
 
     let folder = library.root.join("download-fixtures");
     fs::create_dir_all(&folder)?;
-    let ffmpeg = process::tool("ffmpeg")?;
-    for (file, options) in [
+    let specs: [(&str, &[&str]); 4] = [
         (
             "video.mp4",
-            vec![
+            &[
+                "-hide_banner",
+                "-loglevel",
+                "error",
+                "-y",
                 "-f",
                 "lavfi",
                 "-i",
@@ -548,7 +551,11 @@ fn download_fixtures(library: &Library) -> Result<std::path::PathBuf> {
         ),
         (
             "video-and-audio.mp4",
-            vec![
+            &[
+                "-hide_banner",
+                "-loglevel",
+                "error",
+                "-y",
                 "-f",
                 "lavfi",
                 "-i",
@@ -566,7 +573,11 @@ fn download_fixtures(library: &Library) -> Result<std::path::PathBuf> {
         ),
         (
             "audio.mp4",
-            vec![
+            &[
+                "-hide_banner",
+                "-loglevel",
+                "error",
+                "-y",
                 "-f",
                 "lavfi",
                 "-i",
@@ -578,7 +589,11 @@ fn download_fixtures(library: &Library) -> Result<std::path::PathBuf> {
         ),
         (
             "cover.mp4",
-            vec![
+            &[
+                "-hide_banner",
+                "-loglevel",
+                "error",
+                "-y",
                 "-f",
                 "lavfi",
                 "-i",
@@ -601,20 +616,24 @@ fn download_fixtures(library: &Library) -> Result<std::path::PathBuf> {
                 "attached_pic",
             ],
         ),
-    ] {
-        let args = ["-hide_banner", "-loglevel", "error"]
+    ];
+    std::thread::scope(|scope| -> Result<()> {
+        let handles: Vec<_> = specs
             .into_iter()
-            .chain(options)
-            .map(str::to_owned)
-            .chain([folder.join(file).to_string_lossy().into_owned()])
-            .collect::<Vec<_>>();
-        process::run(
-            &ffmpeg,
-            &args,
-            &process::cancel_token(),
-            Duration::from_secs(15),
-        )?;
-    }
+            .map(|(file, args)| {
+                let dest = folder.join(file);
+                scope.spawn(move || {
+                    crate::fixtures::ffmpeg_fixture(args, &dest, Duration::from_secs(15))
+                })
+            })
+            .collect();
+        for handle in handles {
+            handle
+                .join()
+                .map_err(|_| anyhow::anyhow!("youtube fixture thread panicked"))??;
+        }
+        Ok(())
+    })?;
     Ok(folder)
 }
 

@@ -182,6 +182,9 @@ fn sequence(root: &Path, traces: &mut Vec<Value>, checks: &mut Vec<Value>) -> Re
         Mode::Continuous,
         Mode::Sentence,
         Mode::SentenceThree,
+        Mode::SentenceFive,
+        Mode::SentenceFour,
+        Mode::SentenceSix,
     ]
     .into_iter()
     .enumerate()
@@ -195,6 +198,15 @@ fn sequence(root: &Path, traces: &mut Vec<Value>, checks: &mut Vec<Value>) -> Re
             "sentence mode classification changed"
         );
     }
+    ensure!(
+        Mode::SentenceThree.sentence_total() == Some(3)
+            && Mode::SentenceFour.sentence_total() == Some(4)
+            && Mode::SentenceFive.sentence_total() == Some(5)
+            && Mode::SentenceSix.sentence_total() == Some(6)
+            && Mode::Sentence.sentence_total().is_none()
+            && Mode::Normal.sentence_total().is_none(),
+        "sentence_total mapping mismatch"
+    );
     ensure!(
         Mode::from_index(usize::MAX) == Mode::Normal,
         "unknown legacy mode has no stable fallback"

@@ -7,6 +7,10 @@ default-run = "clarora-gpui"
 license = "BSD-3-Clause"
 description = "Clarora native GPUI desktop client for macOS and Windows"
 
+[features]
+default = []
+probes = []
+
 [dependencies]
 anyhow = "1"
 tokio = { version = "1", features = ["rt", "time", "net", "macros", "io-util"] }
@@ -69,7 +73,6 @@ gpui-base = { path = "vendor/gpui-base" }
 
 [profile.dev]
 debug = 0
-incremental = false
 
 [profile.release]
 lto = "thin"

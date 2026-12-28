@@ -21,6 +21,7 @@ enum Kind {
     Focus,
     FlashcardResume,
     Controller,
+    SkillUi,
     UiSmoke,
     Quit,
 }
@@ -122,6 +123,11 @@ const ENTRIES: &[Entry] = &[
         kind: Kind::Quit,
     },
     Entry {
+        flag: "--skill-ui-check",
+        name: "skill-ui",
+        kind: Kind::SkillUi,
+    },
+    Entry {
         flag: "--ui-smoke-check",
         name: "ui-smoke",
         kind: Kind::UiSmoke,
@@ -197,8 +203,8 @@ impl Startup {
         );
         if let Some(launch) = &startup.diagnostic {
             ensure!(
-                cfg!(debug_assertions),
-                "原生诊断仅支持调试构建：{}",
+                cfg!(feature = "probes"),
+                "原生诊断需要启用 probes 特性构建（例如 cargo build --bins --features probes）：{}",
                 launch.entry.flag
             );
             if let Some(data) = &startup.data_dir {
@@ -211,14 +217,14 @@ impl Startup {
         Ok(startup)
     }
     pub(super) fn catalogue() -> Value {
-        json!({"schema_version":1,"debug_build":cfg!(debug_assertions),"diagnostics":ENTRIES.iter().map(|e|json!({
-            "name":e.name,"flag":e.flag,"kind":format!("{:?}",e.kind),"available":cfg!(debug_assertions),
+        json!({"schema_version":1,"debug_build":cfg!(debug_assertions),"probes_enabled":cfg!(feature = "probes"),"diagnostics":ENTRIES.iter().map(|e|json!({
+            "name":e.name,"flag":e.flag,"kind":format!("{:?}",e.kind),"available":cfg!(feature = "probes"),
             "window":{"show":false,"focus":false,"activate":false},"fixture":"library","lifecycle_report":"diagnostic-run.json"
         })).collect::<Vec<_>>()})
     }
 }
 
-#[cfg(debug_assertions)]
+#[cfg(feature = "probes")]
 mod running {
     use super::*;
     pub(crate) trait Probe {
@@ -287,6 +293,7 @@ mod running {
                 Kind::Focus => Library::open(self.out.join("library")),
                 Kind::FlashcardResume => flashcard_resume_probe::prepare(&self.out),
                 Kind::Controller | Kind::Quit => ui_controller_probe::prepare(&self.out),
+                Kind::SkillUi => skill_ui_probe::prepare(&self.out),
                 Kind::UiSmoke => ui_smoke_probe::prepare(&self.out),
             }
         }
@@ -313,6 +320,7 @@ mod running {
                     ui_controller_probe::Probe::new(&self.out)
                         .with_global_quit(matches!(self.entry.kind, Kind::Quit)),
                 ),
+                Kind::SkillUi => Box::new(skill_ui_probe::Probe::new(&self.out)),
                 Kind::UiSmoke => Box::new(ui_smoke_probe::Probe::new(&self.out)),
             };
             Active {
@@ -400,5 +408,5 @@ mod running {
         }
     }
 }
-#[cfg(debug_assertions)]
+#[cfg(feature = "probes")]
 pub(super) use running::{Active, Probe};

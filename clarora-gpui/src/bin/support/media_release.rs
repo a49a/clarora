@@ -22,22 +22,21 @@ pub fn run(output: &Path, results: &mut Vec<Value>) -> Result<()> {
     let late = root.join("media/late.wav");
     let subtitle = root.join("media/verified.srt");
     fs::create_dir_all(unbacked.parent().context("recordings directory")?)?;
-    let ffmpeg = process::tool("ffmpeg")?;
     let make_audio = |path: &Path| -> Result<()> {
-        let args = [
-            "-v",
-            "error",
-            "-f",
-            "lavfi",
-            "-i",
-            "sine=frequency=440:duration=1",
-        ]
-        .map(String::from)
-        .into_iter()
-        .chain([path.to_string_lossy().into_owned()])
-        .collect::<Vec<_>>();
-        process::run(&ffmpeg, &args, &cancel, Duration::from_secs(10))?;
-        Ok(())
+        crate::fixtures::ffmpeg_fixture(
+            &[
+                "-hide_banner",
+                "-loglevel",
+                "error",
+                "-f",
+                "lavfi",
+                "-i",
+                "sine=frequency=440:duration=1",
+                "-y",
+            ],
+            path,
+            Duration::from_secs(10),
+        )
     };
     make_audio(&audio)?;
     let original = fs::read(&audio)?;
@@ -199,24 +198,19 @@ fn video_release(root: &Path, results: &mut Vec<Value>) -> Result<()> {
     let video = lib.root.join("media/plain.mp4");
     let keep = lib.root.join("media/keep.mp4");
     let link = lib.root.join("downloads/link.mp4");
-    let args = [
-        "-v",
-        "error",
-        "-f",
-        "lavfi",
-        "-i",
-        "color=c=black:size=160x90:duration=1",
-        "-c:v",
-        "mpeg4",
-    ]
-    .map(String::from)
-    .into_iter()
-    .chain([video.to_string_lossy().into_owned()])
-    .collect::<Vec<_>>();
-    process::run(
-        &process::tool("ffmpeg")?,
-        &args,
-        &cancel,
+    crate::fixtures::ffmpeg_fixture(
+        &[
+            "-v",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "color=c=black:size=160x90:duration=1",
+            "-c:v",
+            "mpeg4",
+            "-y",
+        ],
+        &video,
         Duration::from_secs(10),
     )?;
     fs::copy(&video, &keep)?;

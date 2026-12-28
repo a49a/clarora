@@ -17,6 +17,7 @@ pub(crate) mod model_navigation_probe;
 pub(crate) mod native_probe_input;
 pub(crate) mod playback_session_probe;
 pub(crate) mod sentence_search_probe;
+pub(crate) mod skill_ui_probe;
 pub(crate) mod subtitle_workbench_probe;
 pub(crate) mod task_lifecycle_probe;
 pub(crate) mod ui_controller_probe;

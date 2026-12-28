@@ -4,6 +4,7 @@
 use crate::*;
 
 const AUDIO: &str = "session-audio";
+const EMPTY_GROUP: &str = "empty-session-group";
 const GROUP: &str = "session-group";
 const CLIP_A: &str = "session-clip-a";
 const CLIP_B: &str = "session-clip-b";
@@ -46,6 +47,10 @@ pub(crate) fn prepare(out: &Path) -> Result<Library> {
     lib.put(
         "listening_practices",
         json!({"id":GROUP,"name":"Shared session fixture"}),
+    )?;
+    lib.put(
+        "listening_practices",
+        json!({"id":EMPTY_GROUP,"name":"Empty group"}),
     )?;
     lib.put("listening_audios", json!({"id":AUDIO,"practice_id":GROUP,"name":"Shared session source","audio_uri":path,"subtitle_uri":srt}))?;
     for (id, start, end) in [(CLIP_A, 1800., 2200.), (CLIP_B, 1200., 1600.)] {
@@ -174,6 +179,32 @@ impl Probe {
             .as_f64()
             .is_some_and(|at| (at - position).abs() <= 0.08))
     }
+    // Supply a local stream at the resolver boundary, keeping the native player
+    // and all bookmark, cancellation and navigation paths in the real AppView.
+    fn pending_podcast(
+        app: &mut AppView,
+    ) -> Result<
+        mpsc::Sender<std::result::Result<clarora_gpui::audio_discover::AudioPreviewStream, String>>,
+    > {
+        let feed = clarora_gpui::audio_discover::parse_rss_feed(
+            r#"<rss><channel><item><title>Preview</title><enclosure url="https://example.org/audio.mp3" type="audio/mpeg"/></item></channel></rss>"#,
+            "https://example.org/feed",
+            1,
+        )?;
+        let d = &mut app.audio.discover;
+        let (tx, rx) = mpsc::channel();
+        d.preview_seq += 1;
+        d.preview_loading_url = Some(feed.episodes[0].audio_url.clone());
+        d.preview_worker = Some(app_state::DiscoverPreviewWorker {
+            id: d.preview_seq,
+            show_title: feed.show_title,
+            episode: feed.episodes[0].clone(),
+            cancel: process::cancel_token(),
+            rx,
+        });
+        Ok(tx)
+    }
+
     fn check(
         &mut self,
         app: &mut AppView,
@@ -841,6 +872,170 @@ impl Probe {
                 );
                 self.record(
                     "shared sleep timer survives a video to audio switch and stops native audio",
+                    app,
+                )?;
+                app.handle(Action::LoopMode(0), window, cx);
+                app.handle(Action::SeekTo(2.25), window, cx);
+            }
+            34 => {
+                if !Self::paused_at(app, 2.25) {
+                    return Ok(false);
+                }
+                app.lib.set_setting("last_listening_position", "")?;
+                Self::pending_podcast(app)?.send(Ok(
+                    clarora_gpui::audio_discover::AudioPreviewStream {
+                        stream_url: app
+                            .lib
+                            .root
+                            .join("media/late-part.wav")
+                            .to_string_lossy()
+                            .into_owned(),
+                        http_proxy: None,
+                    },
+                ))?;
+                app.poll_audio_discover(cx);
+                ensure!(
+                    app.audio_preview_active()
+                        && Self::bookmark(&app.lib, "last_listening_position", 2.25)?,
+                    "podcast displaced unsaved audio seek"
+                );
+            }
+            35 => {
+                if !Self::loaded(app, &app.lib.root.join("media/late-part.wav")) {
+                    return Ok(false);
+                }
+                app.handle(Action::DiscoverStopPreview, window, cx);
+            }
+            36 => {
+                if !Self::loaded(app, &path) || !Self::paused_at(app, 2.25) {
+                    return Ok(false);
+                }
+                self.record(
+                    "podcast preview restores paused audio at its unsaved seek",
+                    app,
+                )?;
+                let late = Self::pending_podcast(app)?;
+                app.handle(Action::AudioPractice(EMPTY_GROUP.into()), window, cx);
+                ensure!(
+                    late.send(Ok(clarora_gpui::audio_discover::AudioPreviewStream {
+                        stream_url: path.to_string_lossy().into_owned(),
+                        http_proxy: None
+                    }))
+                    .is_err()
+                        && app.audio.practice_id == EMPTY_GROUP
+                        && app.audio.current_id.is_empty()
+                        && app.media.session.owner().is_none(),
+                    "empty group retained a podcast request"
+                );
+                self.record("empty group drops late podcast resolution", app)?;
+                app.handle(Action::Page("video".into()), window, cx);
+                app.open_from_start(path.clone(), false);
+            }
+            37 => {
+                if !Self::loaded(app, &path) || app.video.cues.len() != 3 {
+                    return Ok(false);
+                }
+                app.handle(Action::VideoTimelineSeek(3.15), window, cx);
+            }
+            38 => {
+                if !Self::paused_at(app, 3.15) {
+                    return Ok(false);
+                }
+                let (tx, rx) = mpsc::channel();
+                let d = &mut app.video.discover;
+                d.preview_seq += 1;
+                let watch_url = "https://example.org/preview".to_string();
+                d.preview_worker = Some(app_state::VideoPreviewWorker {
+                    id: d.preview_seq,
+                    watch_url: watch_url.clone(),
+                    channel: "Preview".into(),
+                    cancel: process::cancel_token(),
+                    rx,
+                });
+                tx.send(Ok(clarora_gpui::video_discover::PreviewStream {
+                    watch_url,
+                    title: "Preview".into(),
+                    stream_url: app
+                        .lib
+                        .root
+                        .join("media/late-part.wav")
+                        .to_string_lossy()
+                        .into_owned(),
+                    http_proxy: None,
+                    detected_subs: clarora_gpui::video_discover::DetectedSubtitles::None,
+                    en_sub_url: None,
+                    zh_sub_url: None,
+                }))?;
+                app.poll_video_discover(cx);
+                ensure!(app.video_preview_active(), "preview did not claim playback");
+            }
+            39 => {
+                if !Self::loaded(app, &app.lib.root.join("media/late-part.wav")) {
+                    return Ok(false);
+                }
+                app.handle(Action::VideoSaveCue(1), window, cx);
+                ensure!(
+                    !app.tasks.foreground.is_running(),
+                    "exported local subtitle against preview"
+                );
+                app.handle(Action::VideoDiscoverStopPreview, window, cx);
+            }
+            40 => {
+                if !Self::loaded(app, &path)
+                    || !Self::paused_at(app, 3.15)
+                    || app.video.cues.len() != 3
+                {
+                    return Ok(false);
+                }
+                ensure!(
+                    app.media.session.is_video() && app.lib.list("video_clips")?.is_empty(),
+                    "preview left an invalid session or mixed card"
+                );
+                self.record(
+                    "video preview rejects stale saves and restores the local file paused",
+                    app,
+                )?;
+                let src = clip_marks::Source::video_for(&app.lib, &path);
+                clip_marks::save(
+                    &app.lib,
+                    src,
+                    &path,
+                    3.10,
+                    3.25,
+                    "owns",
+                    "",
+                    &process::cancel_token(),
+                )?;
+                app.clip_catalog = clip_marks::Catalog::load(&app.lib)?;
+                app.refresh_saved_ranges();
+                ensure!(
+                    app.saved_at(false, 3., 3.4).len() == 1
+                        && app.saved_video_sentence(&app.video.cues[1]).is_empty(),
+                    "phrase hid the sentence save action"
+                );
+                app.handle(Action::VideoSaveCue(1), window, cx);
+            }
+            41 => {
+                if app.tasks.foreground.is_running() {
+                    return Ok(false);
+                }
+                app.clip_catalog = clip_marks::Catalog::load(&app.lib)?;
+                app.refresh_saved_ranges();
+                let saved = app.saved_video_sentence(&app.video.cues[1]);
+                ensure!(
+                    saved.len() == 1 && app.saved_at(false, 3., 3.4).len() == 2,
+                    "whole sentence and phrase were conflated"
+                );
+                clip_marks::remove(&app.lib, &saved[0])?;
+                app.clip_catalog = clip_marks::Catalog::load(&app.lib)?;
+                app.refresh_saved_ranges();
+                ensure!(
+                    app.saved_video_sentence(&app.video.cues[1]).is_empty()
+                        && app.saved_at(false, 3., 3.4).len() == 1,
+                    "removing the full card affected the phrase"
+                );
+                self.record(
+                    "sentence star tracks the full card independently of overlapping clips",
                     app,
                 )?;
                 self.report(Some(true), None)?;

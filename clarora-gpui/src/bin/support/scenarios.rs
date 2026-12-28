@@ -52,6 +52,9 @@ ui_controller::run(output, results)
     "--ui-smoke-only",0,0 => {
 ui_smoke::run(output, results)
     },
+    "--skill-ui-only",0,0 => {
+ui_smoke::run_skill_ui(output, results)
+    },
     "--focus-calendar-dst-only",0,0 => {
 ui_smoke::run_focus_calendar_dst(output, results)
     },

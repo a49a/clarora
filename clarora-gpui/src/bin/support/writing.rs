@@ -404,6 +404,42 @@ pub fn run(lib: &Library, results: &mut Vec<Value>) -> Result<()> {
             "answer-minimum-words",
             json!({"saved":150,"cleared":true,"invalid_rejected":true,"answer_below_minimum":true}),
         )?;
+        let txt_draft = root.join("shared-draft.txt");
+        fs::write(&txt_draft, "\u{feff}First line.\r\nSecond line.")?;
+        let read_txt = writing::read_draft_file(&txt_draft)?;
+        ensure!(
+            read_txt == "First line.\nSecond line."
+                && clarora_gpui::speaking::read_answer_draft(&txt_draft)? == read_txt,
+            "shared draft file reader failed BOM/CRLF normalization or speaking delegation"
+        );
+        let md_draft = root.join("shared-draft.md");
+        fs::write(&md_draft, "Extra paragraph.")?;
+        let appended =
+            writing::append_draft_text(&read_txt, &writing::read_draft_file(&md_draft)?)?;
+        ensure!(
+            appended == "First line.\nSecond line.\n\nExtra paragraph."
+                && writing::append_draft_text("", "Only line.")? == "Only line.",
+            "shared append_draft_text mismatch: {appended:?}"
+        );
+        let bad_ext = root.join("shared-draft.pdf");
+        fs::write(&bad_ext, "ignored")?;
+        let empty_txt = root.join("empty.txt");
+        fs::write(&empty_txt, "   \r\n ")?;
+        let binary_txt = root.join("binary.txt");
+        fs::write(&binary_txt, b"abc\0def")?;
+        ensure!(
+            writing::read_draft_file(&bad_ext).is_err()
+                && writing::read_draft_file(&empty_txt).is_err()
+                && writing::read_draft_file(&binary_txt).is_err()
+                && writing::append_draft_text(&"a".repeat(writing::MAX_ANSWER_CHARS), "x").is_err(),
+            "shared draft file validation accepted invalid input"
+        );
+        record(
+            &root,
+            &mut evidence,
+            "shared-draft-file-import-and-append",
+            json!({"bom_crlf_normalized":true,"speaking_delegates":true,"invalid_rejected":true}),
+        )?;
         ensure!(writing::get(&reopened, &entry.id)?.unwrap().tags == ["议论文"]);
         record(
             &root,

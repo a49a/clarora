@@ -851,6 +851,13 @@ impl CenteringFlow {
                 if !self.wait_centered(app, 12, window, cx, "follow toggle recenter")? {
                     return Ok(false);
                 }
+                // Regression guard: active English cue must remain enlarged
+                // (focused == active) both while following and when follow is
+                // toggled off without an active text selection.
+                ensure!(
+                    app.audio.center.focused(app.audio.active, true) == Some(12),
+                    "active cue 12 lost focus/enlargement after follow recenter"
+                );
                 observations.push(json!({
                     "event": "audio follow toggle recentered",
                     "active": app.audio.active, "position": state.position,
@@ -1025,9 +1032,9 @@ impl Probe {
             bounds.size.width > px(300.) && bounds.size.height == px(48.),
             "audio play button has no rendered waveform anchor: {bounds:?}"
         );
-        // Actual audio footer layout: 32px back button, 8px gap, 40px play;
+        // Play shares the horizontal center of the waveform.
         // below the waveform: 4px gap, 20px timeline, 4px gap, play center.
-        let position = point(bounds.left() + px(60.), bounds.bottom() + px(48.));
+        let position = point(bounds.center().x, bounds.bottom() + px(48.));
         ensure!(
             position.y < window.viewport_size().height,
             "audio play button is outside the native viewport"
@@ -1359,7 +1366,13 @@ impl Probe {
                 if !app.media.snapshot.paused || app.media.snapshot.position > 0.1 {
                     return Ok(false);
                 }
-                ensure!(app.audio.show_current, "current sentence card not enabled");
+                if !app.audio.show_current {
+                    app.handle(Action::AudioCurrent, window, cx);
+                }
+                ensure!(
+                    app.audio.show_current,
+                    "current sentence card could not be enabled"
+                );
                 Self::draw(window, cx);
             }
             1 => {

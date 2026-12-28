@@ -25,7 +25,8 @@ pub fn run(root: &Path, results: &mut Vec<Value>) -> Result<()> {
     let cases = run.report["cases"]
         .as_array()
         .context("missing native focus cases")?;
-    let recovery_cases = [
+    let required_cases = [
+        "active computer focus renders clickable note and distraction controls and persists both",
         "AppKit deactivation releases restrictions and pauses the timer",
         "occupied global shortcut leaves the desktop and ordinary timer usable",
         "late shortcut event cannot affect the next focus session",
@@ -35,7 +36,7 @@ pub fn run(root: &Path, results: &mut Vec<Value>) -> Result<()> {
     ensure!(
         run.report["passed"] == true
             && cases.iter().all(|case| case["passed"] == true)
-            && recovery_cases
+            && required_cases
                 .iter()
                 .all(|name| cases.iter().any(|case| case["case"] == *name)),
         "native focus failed: {}",

@@ -341,11 +341,34 @@ impl diagnostics::Probe for Probe {
                     );
                     ensure!(speaking::list(&app.lib)?.contains(question));
                     let id = review.id.clone();
+                    let preview = review.revision_preview().ok().flatten();
+                    let original_answer = review.answer.clone();
                     app.speaking_review_action(ReviewAction::ToggleSubmission, window, cx);
                     app.speaking_review_action(ReviewAction::ToggleNotes, window, cx);
-                    ensure!(app.speaking.show_review_source && app.speaking.show_review_notes);
+                    ensure!(
+                        app.speaking.review_view.show_submission
+                            && app.speaking.review_view.show_notes
+                    );
                     app.speaking_review_action(ReviewAction::FollowUp(id), window, cx);
                     ensure!(app.assistant_open);
+                    if let Some(preview) = preview {
+                        app.speaking_review_action(
+                            ReviewAction::ApplyRevision(preview.clone()),
+                            window,
+                            cx,
+                        );
+                        ensure!(
+                            app.value(crate::InputKey::SpeakingAnswerDraft, cx) == preview,
+                            "ApplyRevision did not update speaking draft"
+                        );
+                        // Restore original draft before subsequent assertions.
+                        app.set(
+                            crate::InputKey::SpeakingAnswerDraft,
+                            original_answer,
+                            window,
+                            cx,
+                        );
+                    }
                 }
                 let reference = app.value(crate::InputKey::Reference, cx);
                 app.remove_speaking_prompt(cx);
@@ -362,12 +385,11 @@ impl diagnostics::Probe for Probe {
                 let question = app.speaking.current.as_ref().unwrap();
                 ensure!(question.audio.is_none() && !question.text.is_empty());
                 ensure!(speaking::list(&app.lib)?.contains(question));
-                app.set(
-                    crate::InputKey::SpeakingAnswerDraft,
-                    "Autosave while editing.",
-                    window,
-                    cx,
-                );
+                app.inputs
+                    .textarea(crate::InputKey::SpeakingAnswerDraft)
+                    .update(cx, |input, cx| {
+                        input.replace_all("Autosave while editing.", window, cx)
+                    });
             }
             8 => {
                 if app.speaking_draft_dirty(cx) {

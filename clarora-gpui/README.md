@@ -240,9 +240,9 @@ HTTP 请求读取系统 HTTP/HTTPS 代理及代理环境变量；系统浏览器
 
 `cargo run --manifest-path clarora-gpui/Cargo.toml -- --list-diagnostics /absolute/native-catalog.json` 可导出原生诊断目录；不打开学习资料库。E2E 的 `--list-scenarios` 在证据目录生成 `scenario-catalog.json`。已有定向选项保留，拼错模式、缺少媒体参数或多余参数会生成失败报告，不再默认为全套。
 
-先构建两个可执行文件：`cargo build --manifest-path clarora-gpui/Cargo.toml --locked --bins`，再运行 E2E。原生子进程统一输出 `native-invocation.json`、`native-process.json`、`diagnostic-run.json` 和原场景报告，保留耗时、退出和清理状态；超时会终止并回收子进程。跳过的环境与实际失败分别计数。可用 `--diagnostic-entry-only` 定向验证目录登记、参数拒绝与目录隔离；设置 `CLARORA_GUI_MEMORY_CHECK=1` 时额外验证故意失败、超时回收及后续场景独立完成。默认 E2E 和 macOS CI 同样收集这些验收。
+先构建带探针特性的两个可执行文件：`cargo build --manifest-path clarora-gpui/Cargo.toml --locked --bins --features probes`，再运行 E2E（日常本地开发运行 `cargo build --bin clarora-gpui` 默认不编译探针模块）。原生子进程统一输出 `native-invocation.json`、`native-process.json`、`diagnostic-run.json` 和原场景报告，保留耗时、退出和清理状态；超时会终止并回收子进程。跳过的环境与实际失败分别计数。可用 `--diagnostic-entry-only` 定向验证目录登记、参数拒绝与目录隔离；设置 `CLARORA_GUI_MEMORY_CHECK=1` 时额外验证故意失败、超时回收及后续场景独立完成。默认 E2E 和 macOS CI 同样收集这些验收。
 
-Windows CI 额外运行 `cargo run --locked --bin e2e -- e2e-artifacts --ui-smoke-only`：在隐藏的真实 GPUI 窗口中加载 AppView，依次进入闪卡、音频、视频、文档、设置和统计页，并开关学习助手，确认窗口、页面切换和基础状态不 panic。它不模拟鼠标/键盘、不做截图或视觉比对，也不替代 Windows 实机验收；报告保存在 `e2e-artifacts/**/ui-smoke-report.json`。
+Windows CI 额外运行 `cargo run --locked --features probes --bin e2e -- e2e-artifacts --ui-smoke-only` 与 `cargo run --locked --features probes --bin e2e -- e2e-artifacts-skill --skill-ui-only`：在隐藏的真实 GPUI 窗口中加载 AppView，分别验证核心页面导航/助手/计划统计与 Skill 命中预览/规则迭代流程，确认窗口、页面切换和基础状态不 panic。它不模拟鼠标/键盘、不做截图或视觉比对，也不替代 Windows 实机验收；报告分别保存在 `e2e-artifacts/**/ui-smoke-report.json` 与 `e2e-artifacts-skill/**/skill-ui-report.json`。
 
 动作由 `action_router` 统一接收，`domains/` 按模块处理动作、界面效果与任务完成结果。切换栏目时，导航依次调用离开与进入逻辑，保存学习进度，并只取消绑定当前材料的前台任务。前台处理、模型下载和音频字幕队列共用 `task_runtime` 管理任务身份、进度和取消；是否保留已写入的结果由所属模块判断。
 
@@ -620,8 +620,8 @@ GPU 图片纹理按当前场景管理：视频换帧、离开视频／复习页�
 ```sh
 cargo fmt --manifest-path clarora-gpui/Cargo.toml --check
 cargo check --manifest-path clarora-gpui/Cargo.toml --locked --all-targets
-cargo build --manifest-path clarora-gpui/Cargo.toml --locked --bins
-PDFIUM_LIB_PATH=/absolute/path/containing/pdfium cargo run --manifest-path clarora-gpui/Cargo.toml --locked --bin e2e -- /absolute/path/to/evidence
+cargo build --manifest-path clarora-gpui/Cargo.toml --locked --bins --features probes
+PDFIUM_LIB_PATH=/absolute/path/containing/pdfium cargo run --manifest-path clarora-gpui/Cargo.toml --locked --features probes --bin e2e -- /absolute/path/to/evidence
 ```
 
 写作保存、批改与备份场景由默认 E2E 收集，也可用 `cargo run --manifest-path clarora-gpui/Cargo.toml --locked --bin e2e -- /absolute/path/to/evidence --writing-only` 定向复验，证据保留在独立写作资料目录。

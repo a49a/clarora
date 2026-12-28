@@ -84,35 +84,31 @@ pub fn run(lib: &Library, results: &mut Vec<Value>) -> Result<()> {
     let root = lib.root.join("video-render");
     fs::create_dir_all(&root)?;
     let fixture = root.join("1080p60.mp4");
-    let args = vec![
-        "-hide_banner".into(),
-        "-loglevel".into(),
-        "error".into(),
-        "-f".into(),
-        "lavfi".into(),
-        "-i".into(),
-        "testsrc2=size=1920x1080:rate=60".into(),
-        "-t".into(),
-        "3".into(),
-        "-c:v".into(),
-        "libx264".into(),
-        "-preset".into(),
-        "ultrafast".into(),
-        "-crf".into(),
-        "24".into(),
-        "-pix_fmt".into(),
-        "yuv420p".into(),
-        "-an".into(),
-        "-y".into(),
-        fixture.to_string_lossy().into_owned(),
+    let spec = [
+        "-hide_banner",
+        "-loglevel",
+        "error",
+        "-f",
+        "lavfi",
+        "-i",
+        "testsrc2=size=1920x1080:rate=60",
+        "-t",
+        "3",
+        "-c:v",
+        "libx264",
+        "-preset",
+        "ultrafast",
+        "-crf",
+        "24",
+        "-pix_fmt",
+        "yuv420p",
+        "-an",
+        "-y",
     ];
+    let mut args = spec.map(String::from).to_vec();
+    args.push(fixture.to_string_lossy().into_owned());
     let ffmpeg = process::tool("ffmpeg")?;
-    process::run(
-        &ffmpeg,
-        &args,
-        &process::cancel_token(),
-        Duration::from_secs(30),
-    )?;
+    crate::fixtures::ffmpeg_fixture(&spec, &fixture, Duration::from_secs(30))?;
     let mut traces = vec![];
     let player = Player::without_audio_device();
     player.set_video_target(1920, 1080, true);
@@ -251,26 +247,24 @@ pub fn run(lib: &Library, results: &mut Vec<Value>) -> Result<()> {
         |s| s.eof && s.frame.is_none(),
     )?;
     let portrait = root.join("portrait.mp4");
-    process::run(
-        &ffmpeg,
+    crate::fixtures::ffmpeg_fixture(
         &[
-            "-hide_banner".into(),
-            "-loglevel".into(),
-            "error".into(),
-            "-f".into(),
-            "lavfi".into(),
-            "-i".into(),
-            "testsrc2=size=360x640:rate=12".into(),
-            "-t".into(),
-            "0.5".into(),
-            "-c:v".into(),
-            "libx264".into(),
-            "-preset".into(),
-            "ultrafast".into(),
-            "-y".into(),
-            portrait.to_string_lossy().into_owned(),
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc2=size=360x640:rate=12",
+            "-t",
+            "0.5",
+            "-c:v",
+            "libx264",
+            "-preset",
+            "ultrafast",
+            "-y",
         ],
-        &process::cancel_token(),
+        &portrait,
         Duration::from_secs(20),
     )?;
     player.set_video_target(800, 800, true);
@@ -296,26 +290,24 @@ pub fn run(lib: &Library, results: &mut Vec<Value>) -> Result<()> {
     )?;
     save(&root.join("portrait-odd-viewport.png"), &odd_viewport)?;
     let large = root.join("4k.mp4");
-    process::run(
-        &ffmpeg,
+    crate::fixtures::ffmpeg_fixture(
         &[
-            "-hide_banner".into(),
-            "-loglevel".into(),
-            "error".into(),
-            "-f".into(),
-            "lavfi".into(),
-            "-i".into(),
-            "testsrc2=size=3840x2160:rate=1".into(),
-            "-frames:v".into(),
-            "1".into(),
-            "-c:v".into(),
-            "libx264".into(),
-            "-preset".into(),
-            "ultrafast".into(),
-            "-y".into(),
-            large.to_string_lossy().into_owned(),
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc2=size=3840x2160:rate=1",
+            "-frames:v",
+            "1",
+            "-c:v",
+            "libx264",
+            "-preset",
+            "ultrafast",
+            "-y",
         ],
-        &process::cancel_token(),
+        &large,
         Duration::from_secs(20),
     )?;
     player.set_video_target(u32::MAX, u32::MAX, true);
@@ -333,20 +325,18 @@ pub fn run(lib: &Library, results: &mut Vec<Value>) -> Result<()> {
     )?;
     save(&root.join("4k-capped.png"), &bounded)?;
     let audio = root.join("audio-only.wav");
-    process::run(
-        &ffmpeg,
+    crate::fixtures::ffmpeg_fixture(
         &[
-            "-hide_banner".into(),
-            "-loglevel".into(),
-            "error".into(),
-            "-f".into(),
-            "lavfi".into(),
-            "-i".into(),
-            "sine=frequency=440:duration=1".into(),
-            "-y".into(),
-            audio.to_string_lossy().into_owned(),
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=frequency=440:duration=1",
+            "-y",
         ],
-        &process::cancel_token(),
+        &audio,
         Duration::from_secs(15),
     )?;
     player.open_range(&audio, 0., 0., true);
@@ -357,24 +347,22 @@ pub fn run(lib: &Library, results: &mut Vec<Value>) -> Result<()> {
         |s| s.path == audio.to_string_lossy() && s.duration > 0.9 && s.frame.is_none(),
     )?;
     let software = root.join("software-codec.mkv");
-    process::run(
-        &ffmpeg,
+    crate::fixtures::ffmpeg_fixture(
         &[
-            "-hide_banner".into(),
-            "-loglevel".into(),
-            "error".into(),
-            "-f".into(),
-            "lavfi".into(),
-            "-i".into(),
-            "testsrc2=size=320x180:rate=1".into(),
-            "-frames:v".into(),
-            "1".into(),
-            "-c:v".into(),
-            "ffv1".into(),
-            "-y".into(),
-            software.to_string_lossy().into_owned(),
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc2=size=320x180:rate=1",
+            "-frames:v",
+            "1",
+            "-c:v",
+            "ffv1",
+            "-y",
         ],
-        &process::cancel_token(),
+        &software,
         Duration::from_secs(15),
     )?;
     player.set("hwdec", "auto-copy");

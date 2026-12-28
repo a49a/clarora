@@ -3,6 +3,7 @@ use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};
 use std::{
     fs,
+    io::Read,
     path::Path,
     process::{Child, Command, ExitStatus, Stdio},
     time::{Duration, Instant},
@@ -16,6 +17,31 @@ impl Drop for Running {
         }
     }
 }
+fn failure_details(command: &Command, out: &Path, status: ExitStatus) -> String {
+    let log = out.join("stderr.log");
+    let mut bytes = Vec::new();
+    if let Ok(file) = fs::File::open(&log) {
+        let _ = file.take(4096).read_to_end(&mut bytes);
+    }
+    let message = String::from_utf8_lossy(&bytes);
+    let code = status
+        .code()
+        .map(|value| value.to_string())
+        .unwrap_or_else(|| status.to_string());
+    // Don't include environment overrides in diagnostics.
+    let mut replay = Command::new(command.get_program());
+    replay.args(command.get_args());
+    format!(
+        "退出码 {code}，stderr.log 摘要 {}\n完整日志 {}\n复现命令 {replay:?}",
+        if message.trim().is_empty() {
+            "（无输出）"
+        } else {
+            message.trim()
+        },
+        log.display()
+    )
+}
+
 pub fn run(mut command: Command, out: &Path, timeout: Duration) -> Result<ExitStatus> {
     fs::create_dir_all(out)?;
     let started = Instant::now();
@@ -60,14 +86,25 @@ pub fn run(mut command: Command, out: &Path, timeout: Duration) -> Result<ExitSt
             std::thread::sleep(Duration::from_millis(20));
         };
         let path = out.join("diagnostic-run.json");
-        let lifecycle: Value = serde_json::from_slice(
-            &fs::read(&path)
-                .with_context(|| format!("缺少诊断生命周期报告：{}", path.display()))?,
-        )?;
+        let bytes = fs::read(&path).with_context(|| {
+            format!(
+                "无法读取诊断生命周期报告 {}，{}",
+                path.display(),
+                failure_details(&command, out, status)
+            )
+        })?;
+        let lifecycle: Value = serde_json::from_slice(&bytes).with_context(|| {
+            format!(
+                "诊断生命周期报告无效 {}，{}",
+                path.display(),
+                failure_details(&command, out, status)
+            )
+        })?;
         ensure!(
             status.success() && lifecycle["passed"] == true && lifecycle["cleanup"] == true,
-            "原生诊断失败：{}",
-            path.display()
+            "原生诊断失败，{}。{}",
+            lifecycle["error"].as_str().unwrap_or("请检查生命周期报告"),
+            failure_details(&command, out, status)
         );
         Ok(status)
     })();

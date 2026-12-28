@@ -91,6 +91,7 @@ pub fn run(root: &Path, results: &mut Vec<Value>) -> Result<()> {
             "--flashcard-resume-check",
             "--ui-controller-check",
             "--ui-controller-quit-check",
+            "--skill-ui-check",
             "--ui-smoke-check",
         ];
         ensure!(
@@ -298,6 +299,20 @@ pub fn native(root: &Path, results: &mut Vec<Value>) -> Result<()> {
     }
     let out = super::fixtures::make_run_dir(root, "diagnostic-lifecycle")?;
     let app = super::fixtures::clarora_binary()?;
+    let early = out.join("early-exit");
+    let mut command = Command::new(&app);
+    command.arg("--audio-repeat-check");
+    let err = super::native_diagnostic::run(command, &early, Duration::from_secs(15))
+        .expect_err("missing diagnostic argument was accepted");
+    let details = format!("{err:#}");
+    ensure!(
+        details.contains("缺少路径")
+            && details.contains("--audio-repeat-check")
+            && details.contains("退出码")
+            && details.contains("stderr.log")
+            && details.contains("复现"),
+        "early startup error did not expose the child failure: {details}"
+    );
     let failed = out.join("failed");
     let mut command = Command::new(&app);
     command
@@ -334,17 +349,13 @@ pub fn native(root: &Path, results: &mut Vec<Value>) -> Result<()> {
     let mut command = Command::new(&app);
     command.arg("--playback-session-check").arg(&passed);
     super::native_diagnostic::run(command, &passed, Duration::from_secs(45))?;
-    let probe: Value = serde_json::from_slice(&fs::read(
-        passed.join("playback-session-native-report.json"),
-    )?)?;
-    ensure!(
-        probe["passed"] == true && probe["cases"].as_array().is_some_and(|c| c.len() == 22),
-        "next isolated AppView scenario did not complete"
-    );
+    let path = passed.join("playback-session-native-report.json");
+    let probe: Value = serde_json::from_slice(&fs::read(&path)?)?;
+    super::playback_session_native::validate_report(&probe, &path)?;
     fs::write(
         out.join("diagnostic-lifecycle-report.json"),
         serde_json::to_vec_pretty(
-            &json!({"passed":true,"expected_failure":failed,"next_success":passed,"same_parent_environment":true,"scenarios_use_distinct_libraries":true}),
+            &json!({"passed":true,"early_exit":early,"expected_failure":failed,"next_success":passed,"same_parent_environment":true,"scenarios_use_distinct_libraries":true}),
         )?,
     )?;
     results.push(json!({"workflow":workflow,"passed":true,"report":out.join("diagnostic-lifecycle-report.json")}));

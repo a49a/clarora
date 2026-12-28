@@ -7,14 +7,75 @@
 // - The single header loses contrast or overflows in dark/fullscreen/narrow layouts.
 use crate::*;
 use focus_mode_ui::native;
+use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 static LABEL_COLORS: std::sync::OnceLock<Mutex<Vec<Value>>> = std::sync::OnceLock::new();
+static CONTROL_BOUNDS: std::sync::OnceLock<Mutex<HashMap<&'static str, Bounds<Pixels>>>> =
+    std::sync::OnceLock::new();
 fn label_colors() -> Vec<Value> {
     LABEL_COLORS
         .get_or_init(Default::default)
         .lock()
         .unwrap()
         .clone()
+}
+fn reset_control_bounds() {
+    CONTROL_BOUNDS
+        .get_or_init(Default::default)
+        .lock()
+        .unwrap()
+        .clear();
+}
+fn control_bounds(name: &str) -> Option<Bounds<Pixels>> {
+    CONTROL_BOUNDS
+        .get_or_init(Default::default)
+        .lock()
+        .unwrap()
+        .get(name)
+        .copied()
+}
+pub(crate) fn wrap_control_bounds(
+    name: &'static str,
+    element: impl IntoElement + 'static,
+) -> AnyElement {
+    if !std::env::args().any(|arg| arg == "--focus-mode-check")
+        || std::env::var("CLARORA_FOCUS_DIAGNOSTIC_INACTIVE").as_deref() != Ok("1")
+    {
+        return element.into_any_element();
+    }
+    div()
+        .on_children_prepainted(move |children, _, _| {
+            if let Some(bounds) = children.first().copied() {
+                CONTROL_BOUNDS
+                    .get_or_init(Default::default)
+                    .lock()
+                    .unwrap()
+                    .insert(name, bounds);
+            }
+        })
+        .child(element)
+        .into_any_element()
+}
+fn probe_mouse_click(window: &mut Window, cx: &mut App, position: Point<Pixels>) {
+    window.dispatch_event(
+        PlatformInput::MouseDown(MouseDownEvent {
+            button: MouseButton::Left,
+            position,
+            modifiers: Modifiers::default(),
+            click_count: 1,
+            first_mouse: false,
+        }),
+        cx,
+    );
+    window.dispatch_event(
+        PlatformInput::MouseUp(MouseUpEvent {
+            button: MouseButton::Left,
+            position,
+            modifiers: Modifiers::default(),
+            click_count: 1,
+        }),
+        cx,
+    );
 }
 pub(crate) fn label_color_probe(background: Hsla) -> Option<AnyElement> {
     button_color_probe(background, "computer-focus")
@@ -444,6 +505,114 @@ impl Probe {
                     "in-app learning navigation blocked or exited kiosk"
                 );
                 self.note("Clarora modules stay usable inside computer focus", app)?;
+                // Verify rendered bounds and real pointer clickability of both
+                // 「想法」 and 「分心 +1」 during active computer focus on a normal
+                // (non-fullscreen) page so future header refactors cannot hide
+                // or drop them behind an early return.
+                reset_control_bounds();
+                app.video.fullscreen = false;
+                cx.notify();
+                let handle = w.window_handle();
+                cx.defer(move |cx| {
+                    let _ = handle.update(cx, |_, window, cx| window.draw(cx).clear(cx));
+                });
+                self.stage = 19;
+            }
+            19 => {
+                let Some(note_bounds) = control_bounds("computer-focus-note-toggle") else {
+                    cx.notify();
+                    let handle = w.window_handle();
+                    cx.defer(move |cx| {
+                        let _ = handle.update(cx, |_, window, cx| window.draw(cx).clear(cx));
+                    });
+                    return Ok(false);
+                };
+                let distraction_bounds = control_bounds("computer-focus-distraction").context(
+                    "computer-focus distraction button was not rendered in active computer focus",
+                )?;
+                let viewport = w.viewport_size();
+                for (name, bounds) in [
+                    ("computer-focus-note-toggle", note_bounds),
+                    ("computer-focus-distraction", distraction_bounds),
+                ] {
+                    ensure!(
+                        bounds.size.width > px(10.)
+                            && bounds.size.height > px(10.)
+                            && bounds.origin.x >= px(0.)
+                            && bounds.origin.y >= px(0.)
+                            && bounds.origin.x + bounds.size.width <= viewport.width + px(1.)
+                            && bounds.origin.y + bounds.size.height <= viewport.height + px(1.),
+                        "active computer-focus control {name} is clipped or off-screen: bounds={bounds:?}, viewport={viewport:?}"
+                    );
+                }
+                let before_distractions = app.timer.distractions();
+                let distraction_center = point(
+                    distraction_bounds.origin.x + distraction_bounds.size.width / 2.,
+                    distraction_bounds.origin.y + distraction_bounds.size.height / 2.,
+                );
+                let note_center = point(
+                    note_bounds.origin.x + note_bounds.size.width / 2.,
+                    note_bounds.origin.y + note_bounds.size.height / 2.,
+                );
+                let handle = w.window_handle();
+                cx.defer(move |cx| {
+                    let _ = handle.update(cx, |_, window, cx| {
+                        window.draw(cx).clear(cx);
+                        probe_mouse_click(window, cx, distraction_center);
+                        window.draw(cx).clear(cx);
+                        probe_mouse_click(window, cx, note_center);
+                        window.draw(cx).clear(cx);
+                    });
+                });
+                ensure!(
+                    before_distractions == app.timer.distractions(),
+                    "distraction count changed unexpectedly before click"
+                );
+                self.stage = 20;
+            }
+            20 => {
+                if !app.focus_note_open {
+                    return Ok(false);
+                }
+                ensure!(
+                    app.focus_mode.active() && app.timer.distractions() >= 1 && app.focus_note_open,
+                    "clicking rendered computer-focus controls did not record distraction or open focus note editor: active={}, distractions={}, note_open={}",
+                    app.focus_mode.active(),
+                    app.timer.distractions(),
+                    app.focus_note_open
+                );
+                let body = "电脑专注实点记录的想法";
+                app.set(crate::InputKey::FocusNote, body, w, cx);
+                app.handle(Action::FocusNoteSave, w, cx);
+                let saved_notes = focus_notes::list(&app.lib, 20)?;
+                ensure!(
+                    saved_notes.iter().any(|note| note.body == body),
+                    "focus note saved during active computer focus did not persist"
+                );
+                let note_bounds = control_bounds("computer-focus-note-toggle")
+                    .context("computer-focus note button missing after save")?;
+                let note_center = point(
+                    note_bounds.origin.x + note_bounds.size.width / 2.,
+                    note_bounds.origin.y + note_bounds.size.height / 2.,
+                );
+                let handle = w.window_handle();
+                cx.defer(move |cx| {
+                    let _ = handle.update(cx, |_, window, cx| {
+                        window.draw(cx).clear(cx);
+                        probe_mouse_click(window, cx, note_center);
+                        window.draw(cx).clear(cx);
+                    });
+                });
+                self.stage = 21;
+            }
+            21 => {
+                if app.focus_note_open {
+                    return Ok(false);
+                }
+                self.note(
+                    "active computer focus renders clickable note and distraction controls and persists both",
+                    app,
+                )?;
                 let action = app.focus_control_primary_action();
                 app.handle(action, w, cx);
                 let action = app.focus_control_primary_action();

@@ -37,6 +37,42 @@ pub fn run(root: &Path, results: &mut Vec<Value>) -> Result<()> {
     Ok(())
 }
 
+pub fn run_skill_ui(root: &Path, results: &mut Vec<Value>) -> Result<()> {
+    let workflow = "原生 Skill 界面验收 → 命中预览 / 定位 / 规则与优化对比";
+    if !cfg!(debug_assertions) || !cfg!(any(target_os = "macos", target_os = "windows")) {
+        results.push(json!({"workflow":workflow,"passed":true,"skipped":true,"reason":"Requires a debug desktop graphical session"}));
+        return Ok(());
+    }
+    let run = fixtures::run_native_probe(
+        root,
+        "native-skill-ui",
+        "--skill-ui-check",
+        "skill-ui-report.json",
+        Duration::from_secs(90),
+        |command, _, out| {
+            command.arg("--data-dir").arg(out.join("library"));
+            Ok(())
+        },
+    )?;
+    ensure!(
+        run.status.success()
+            && run.report["passed"] == true
+            && run.report["actual_window"] == true
+            && run.report["cases"]
+                .as_array()
+                .is_some_and(|cases| cases.len() >= 11),
+        "原生 Skill 界面验收失败：{}",
+        run.report_path.display()
+    );
+    results.push(json!({
+        "workflow": workflow,
+        "passed": true,
+        "report": run.report_path,
+        "seconds": run.elapsed.as_secs_f64()
+    }));
+    Ok(())
+}
+
 pub fn run_focus_calendar_dst(root: &Path, results: &mut Vec<Value>) -> Result<()> {
     let workflow = "专注日历 DST 23/25 小时原生界面夹具";
     if !cfg!(debug_assertions)

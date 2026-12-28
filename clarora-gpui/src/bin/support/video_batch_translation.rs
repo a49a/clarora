@@ -538,8 +538,11 @@ pub fn run(parent: &Library, results: &mut Vec<Value>) -> Result<()> {
     let (mut auto_series, auto_paths) = series(&auto_lib, 2);
     video_subtitles::save(&auto_lib, &auto_paths[0], &bilingual, &cancel)?;
     fs::create_dir_all(auto_paths[1].parent().unwrap())?;
-    let status = std::process::Command::new(process::tool("ffmpeg")?)
-        .args([
+    crate::fixtures::ffmpeg_fixture(
+        &[
+            "-nostdin",
+            "-v",
+            "error",
             "-y",
             "-f",
             "lavfi",
@@ -549,13 +552,10 @@ pub fn run(parent: &Library, results: &mut Vec<Value>) -> Result<()> {
             "1",
             "-c:a",
             "aac",
-        ])
-        .arg(&auto_paths[1])
-        .status()?;
-    ensure!(
-        status.success(),
-        "failed to synthesize test mp4 for auto-gen"
-    );
+        ],
+        &auto_paths[1],
+        Duration::from_secs(15),
+    )?;
     let origin = video_source::Origin::from_bilibili_series(&auto_series, 1)?;
     video_source::stamp_path(&auto_paths[1], &origin);
     auto_series.parts[1].path = Some(auto_paths[1].clone());

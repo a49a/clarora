@@ -83,7 +83,7 @@ impl Probe {
                             .all(|h| h.english.starts_with("When is")),
                     "Enter search did not use all groups"
                 );
-                let _ = app.sentence_search_view(window, cx);
+                let _ = app.sentence_search_view(cx);
                 self.note("native InputState Enter invokes cross-group search and renders results");
                 app.handle(Action::Sentence(Command::Play(0)), window, cx);
             }
@@ -198,8 +198,41 @@ impl Probe {
                     results.hits.len() == 2,
                     "contains filter did not use new query"
                 );
-                let _ = app.sentence_search_view(window, cx);
+                let _ = app.sentence_search_view(cx);
                 self.note("native contains filter and presets render the latest query");
+                let hit = results.hits[1].clone();
+                app.handle(Action::Sentence(Command::Locate(1)), window, cx);
+                ensure!(
+                    app.page == "listening"
+                        && app.media.session.path.as_deref() == Some(hit.path.as_path()),
+                    "locate did not open the matching source audio: {}",
+                    app.page
+                );
+                ensure!(
+                    app.nav_history
+                        .last()
+                        .is_some_and(|entry| entry.page == "sentences"),
+                    "locate did not save search in navigation history"
+                );
+            }
+            6 => {
+                let position = app.media.snapshot.position;
+                if !app.media.snapshot.paused || (position - 0.2).abs() > 0.16 {
+                    return Ok(false);
+                }
+                self.note("locating a search result opens its original group and pauses at the source timestamp");
+                app.handle(Action::NavigateBack, window, cx);
+                ensure!(
+                    app.page == "sentences"
+                        && app.sentences.phrase == "next train"
+                        && app
+                            .sentences
+                            .results
+                            .as_ref()
+                            .is_some_and(|results| results.hits.len() == 2),
+                    "return did not preserve the query and its results"
+                );
+                self.note("return from source restores existing search results");
                 app.handle(Action::Sentence(Command::Preset("Why".into())), window, cx);
                 app.handle(Action::Sentence(Command::Cancel), window, cx);
                 self.note("cancel detaches pending results");

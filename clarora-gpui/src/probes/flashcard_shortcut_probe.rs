@@ -378,6 +378,11 @@ impl Flow {
         app.handle(Action::Page("flashcard".into()), window, cx);
         app.handle(Action::ReviewMode(self.due), window, cx);
         app.handle(Action::Filter(self.filter.clone()), window, cx);
+        self.restore_assistant(app, window, cx);
+        Ok(())
+    }
+
+    fn restore_assistant(&self, app: &mut AppView, window: &mut Window, cx: &mut Context<AppView>) {
         app.set(crate::InputKey::Question, self.question.clone(), window, cx);
         if app.assistant_open != self.assistant_open {
             app.handle(Action::Assistant, window, cx);
@@ -391,7 +396,6 @@ impl Flow {
             app.sync_chat(window, cx);
         }
         window.focus(&app.focus, cx);
-        Ok(())
     }
     fn report(&self, passed: bool, error: Option<String>) -> Result<()> {
         fs::write(
@@ -3064,6 +3068,9 @@ impl Flow {
                 if app.card_notes.open {
                     app.handle(Action::CardNoteToggle, window, cx);
                 }
+                // The later selection scenarios can re-enable the global assistant
+                // after the replay fixture has already restored its state.
+                self.restore_assistant(app, window, cx);
                 self.report(true, None)?;
                 self.stage = 91;
                 return Ok(true);

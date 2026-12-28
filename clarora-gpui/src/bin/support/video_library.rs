@@ -340,6 +340,27 @@ pub fn run(lib: &Library, fixture: &Path, results: &mut Vec<Value>) -> Result<()
             == clarora_gpui::video_progress::Resume::Continue,
         "视频进度标签错误"
     );
+    // A previous build saved the discovery panel as reading tab 4 on both keys.
+    let saved = groups_lib.setting(clarora_gpui::video_progress::KEY)?;
+    let mut legacy: Value = serde_json::from_str(&saved)?;
+    let mut discovery = legacy["items"][&progress_key].clone();
+    discovery["reading"]["tab"] = json!(4);
+    let alias = "vp:v2:discovery:single:1";
+    legacy["items"][&progress_key] = discovery.clone();
+    legacy["items"][alias] = discovery;
+    groups_lib.set_setting(clarora_gpui::video_progress::KEY, &legacy.to_string())?;
+    let recovered = clarora_gpui::video_progress::Progress::load(&groups_lib);
+    for key in [progress_key.as_str(), alias] {
+        let row = recovered.get(key).context("发现页进度丢失")?;
+        ensure!(
+            row.position == 12.5
+                && row.reading.tab == 0
+                && row.reading.cue_start == Some(4.)
+                && row.sentence_repeat == Some(3),
+            "发现页恢复时丢失阅读位置或复读设置"
+        );
+    }
+    groups_lib.set_setting(clarora_gpui::video_progress::KEY, &saved)?;
     groups_lib.set_setting(
         "last_video_position",
         &json!({"path": group_a, "position": 7.}).to_string(),
