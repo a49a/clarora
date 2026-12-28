@@ -650,11 +650,22 @@ impl Probe {
                     .root
                     .join("media")
                     .join("skill-occurrence-smoke.wav");
-                let ready = clarora_gpui::video_progress::same_media_path(
-                    Path::new(&app.media.snapshot.path),
-                    &audio_path,
-                ) && app.media.snapshot.duration > 0.
-                    && (app.media.snapshot.position - OCC_LOCATE_START).abs() < 0.35;
+                let libmpv_missing = app.media.snapshot.error.contains("未找到 libmpv");
+                let ready = if libmpv_missing {
+                    // Windows debug CI runs without bundled mpv-2.dll; still
+                    // assert that locate opened the target audio at 1.2s.
+                    app.page == "listening"
+                        && app.media.session.path.as_deref().is_some_and(|p| {
+                            clarora_gpui::video_progress::same_media_path(p, &audio_path)
+                        })
+                        && app.audio.pending_repeat_position == Some(OCC_LOCATE_START)
+                } else {
+                    clarora_gpui::video_progress::same_media_path(
+                        Path::new(&app.media.snapshot.path),
+                        &audio_path,
+                    ) && app.media.snapshot.duration > 0.
+                        && (app.media.snapshot.position - OCC_LOCATE_START).abs() < 0.35
+                };
                 if !ready {
                     if self.retries < 120 {
                         self.retries += 1;

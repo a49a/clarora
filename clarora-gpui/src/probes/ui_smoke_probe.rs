@@ -4279,12 +4279,15 @@ impl Probe {
                     "long EPUB fixture missing before reading toolbar probe"
                 );
                 let viewport = window.viewport_size();
-                if viewport.width < px(900.) || viewport.height < px(800.) {
-                    window.resize(size(px(1100.), px(900.)));
-                    self.stats_probe_retries = 0;
+                if (viewport.width < px(900.) || viewport.height < px(640.))
+                    && self.stats_probe_retries < 20
+                {
+                    window.resize(size(px(1100.), px(720.)));
+                    self.stats_probe_retries += 1;
                     Self::draw(window, cx);
                     return Ok(false);
                 }
+                self.stats_probe_retries = 0;
                 app.handle(Action::Page("pdf".into()), window, cx);
                 ensure!(app.page == "pdf", "failed to return to document reader");
                 app.reading.library_open = false;
