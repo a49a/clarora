@@ -568,11 +568,10 @@ impl Probe {
                     .transcript_scroll
                     .bounds_for_item(151)
                     .context("第 152 段没有行边界")?;
-                let start = point(first.left() + px(20.), first.top() + first.size.height / 2.);
-                let end = point(
-                    second.left() + px(140.),
-                    second.top() + second.size.height / 2.,
-                );
+                // Aim at the first 24px English line. The midpoint of a bilingual
+                // row can fall on the translation, beyond the English text.
+                let start = point(first.left() + px(20.), first.top() + px(12.));
+                let end = point(second.left() + px(140.), second.top() + px(12.));
                 native_probe_input::send(
                     window,
                     cx,

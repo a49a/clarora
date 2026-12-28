@@ -281,7 +281,9 @@ impl Probe {
         cx: &mut Context<AppView>,
     ) -> Result<()> {
         ensure!(
-            self.started.elapsed() < Duration::from_secs(120),
+            // The 144-stage video flow alone can take over 90s on a debug build.
+            // It also enforces its own per-stage timeouts.
+            self.started.elapsed() < Duration::from_secs(210),
             "原生控制器探针超时，stage={}，status={}",
             self.stage,
             app.status

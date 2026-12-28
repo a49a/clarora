@@ -126,6 +126,14 @@ impl Probe {
                 }
                 self.record(app, "音频4.25秒→视频→冥想→视频仍为6.4秒")?;
                 app.lib.put("clip_cards",json!({"id":"resume-same-video-clip","audio_uri":path.to_string_lossy(),"start_ms":1000,"end_ms":2000,"en_text":"Same video clip.","zh_text":"同源片段"}))?;
+                // Other scenarios can leave a valid clip ahead of this fixture.
+                // Resume the intended clip by identity instead of relying on row order.
+                let cards = app.lib.cards(app.due)?;
+                let clip = cards
+                    .iter()
+                    .find(|card| card.id == "resume-same-video-clip")
+                    .context("缺少同源视频片段测试卡")?;
+                clarora_gpui::flashcard_resume::save(&app.lib, app.due, "clip", clip, 0)?;
                 app.lib.set_setting("flashcard_filter", "clip")?;
                 app.card_filter = "clip".into();
                 app.handle(Action::Page("flashcard".into()), window, cx);
