@@ -903,7 +903,7 @@ impl Probe {
                 }
                 ensure!(
                     !app.tasks.foreground.is_running()
-                        && !app.learning_skill_generation.is_open()
+                        && app.learning_skill_generation.is_open()
                         && app
                             .tasks
                             .skill_notice
@@ -915,14 +915,14 @@ impl Probe {
                             .reopen_notice_label(app.ui_lang)
                             .is_some()
                         && app.subtitle_task_banner(cx).is_some(),
-                    "completed background Skill extraction did not offer drafts in the task notice: notice_detail={:?}, modal_open={}, pending={}, status={:?}",
+                    "completed background Skill extraction did not auto-open drafts preview: notice_detail={:?}, modal_open={}, pending={}, status={:?}",
                     app.tasks.skill_notice.as_ref().map(|n| n.detail.clone()),
                     app.learning_skill_generation.is_open(),
                     app.learning_skill_generation.has_pending_drafts(),
                     app.status,
                 );
                 self.record(
-                    "completed background Skill extraction surfaces drafts without stealing the current page",
+                    "completed background Skill extraction auto-opens drafts preview for confirmation",
                     app,
                 )?;
                 app.handle(
@@ -994,14 +994,14 @@ impl Probe {
                 }
                 ensure!(
                     !app.tasks.foreground.is_running()
-                        && !app.learning_skill_generation.is_open()
+                        && app.learning_skill_generation.is_open()
                         && app.learning_skill_generation.has_pending_drafts()
                         && app
                             .tasks
                             .skill_notice
                             .as_ref()
                             .is_some_and(|n| n.state == TaskState::Succeeded && !n.active()),
-                    "background preview flow did not finish hidden with pending drafts"
+                    "background preview flow did not auto-open with pending drafts"
                 );
                 let before_notice = app
                     .tasks
@@ -1134,14 +1134,14 @@ impl Probe {
                     return Ok(false);
                 }
                 ensure!(
-                    !app.learning_skill_generation.is_open()
+                    app.learning_skill_generation.is_open()
                         && app.learning_skill_generation.has_pending_drafts()
                         && app
                             .tasks
                             .skill_notice
                             .as_ref()
                             .is_some_and(|n| n.state == TaskState::Succeeded && !n.active()),
-                    "background preview for dismissal did not finish hidden with pending drafts"
+                    "background preview for dismissal did not auto-open with pending drafts"
                 );
                 app.handle(
                     Action::Skill(crate::domains::skills::Command::DismissBackground),
@@ -1389,14 +1389,14 @@ impl Probe {
                     return Ok(false);
                 }
                 ensure!(
-                    !app.learning_skill_generation.is_open()
+                    app.learning_skill_generation.is_open()
                         && app.learning_skill_generation.has_pending_drafts()
                         && app
                             .tasks
                             .skill_notice
                             .as_ref()
                             .is_some_and(|n| n.state == TaskState::Succeeded && !n.active()),
-                    "verbose Skill extraction did not finish with drafts: status={:?}, notice={:?}",
+                    "verbose Skill extraction did not auto-open with drafts: status={:?}, notice={:?}",
                     app.status,
                     app.tasks.skill_notice.as_ref().map(|n| n.detail.clone())
                 );

@@ -1722,12 +1722,10 @@ impl AppView {
             return;
         }
         self.tasks.skill_notice = None;
-        if !self.learning_skill_generation.is_open()
-            && matches!(
-                self.learning_skill_generation.mode,
-                Mode::Preview { .. } | Mode::Sources { .. }
-            )
-        {
+        if matches!(
+            self.learning_skill_generation.mode,
+            Mode::Preview { .. } | Mode::Sources { .. }
+        ) {
             self.cancel_skill_rewrite();
             self.learning_skill_generation.mode = Mode::Closed;
             self.learning_skill_generation.visible = false;
@@ -1892,7 +1890,7 @@ impl AppView {
                         self.learning_skills.book.skills(),
                     )
                 });
-                self.learning_skill_generation.visible = was_visible;
+                self.learning_skill_generation.visible = true;
                 self.learning_skill_generation.mode = Mode::Preview {
                     root,
                     drafts,
@@ -1909,10 +1907,10 @@ impl AppView {
                 };
                 let detail = match ui {
                     UiLang::Zh => {
-                        format!("已生成 {count} 条 Skill 草稿，点击「查看草稿」预览并保存。")
+                        format!("已生成 {count} 条 Skill 草稿，已自动打开草稿预览，请确认并保存。")
                     }
                     UiLang::Es => format!(
-                        "Se generaron {count} borradores de Skill; pulsa «Ver borradores» para revisarlos y guardarlos."
+                        "Se generaron {count} borradores de Skill y se abrió la vista previa para confirmarlos."
                     ),
                 };
                 self.set_skill_notice_result(TaskState::Succeeded, detail);

@@ -40,7 +40,7 @@ pub fn run(root: &Path, results: &mut Vec<Value>) -> Result<()> {
         "background Skill extraction leaves navigation, foreground tasks and study usable",
         "concurrent long-answer extraction request keeps background state",
         "background Skill extraction reaches the model while keeping the modal hidden",
-        "completed background Skill extraction surfaces drafts without stealing the current page",
+        "completed background Skill extraction auto-opens drafts preview for confirmation",
         "reopened background Skill drafts can be confirmed and saved",
         "pending Skill drafts survive a long StartChat request",
         "idle long StartChat opens visible source selection with validation error",
