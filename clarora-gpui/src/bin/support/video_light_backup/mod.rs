@@ -1261,7 +1261,7 @@ pub fn run(parent: &Library, fixture: &Path, results: &mut Vec<serde_json::Value
                         "recent": null,
                         "items": {
                             "v:local-valid:0": {"position": 5.0, "updated_ms": 99,
-                                "reading": {"tab": 4}}
+                                "reading": {"tab": 5}}
                         },
                         "parts": {"bad": {"offset": 9.0}}
                     })
