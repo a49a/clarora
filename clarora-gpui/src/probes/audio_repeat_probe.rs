@@ -526,10 +526,28 @@ impl CenteringFlow {
                     app.audio.active,
                     state.paused
                 );
-                app.audio.scroll.scroll_to(ListOffset {
-                    item_ix: 14,
-                    offset_in_item: px(0.),
-                });
+                let viewport = app.audio.scroll.viewport_bounds();
+                ensure!(
+                    viewport.size.width > px(0.) && viewport.size.height > px(0.),
+                    "audio transcript viewport was not painted before wheel scroll: {viewport:?}"
+                );
+                // Dispatch a real pointer/trackpad scroll event rather than
+                // calling `scroll_to`, so any `set_scroll_handler` regression
+                // that permanently disables `audio.follow` is caught here.
+                let position = point(
+                    viewport.left() + viewport.size.width * 0.5,
+                    viewport.top() + viewport.size.height * 0.5,
+                );
+                window.dispatch_event(
+                    PlatformInput::Scroll(ScrollEvent {
+                        position,
+                        delta: ScrollDelta::Pixels(point(px(0.), px(-480.))),
+                        modifiers: Modifiers::default(),
+                        touch_phase: TouchPhase::Moved,
+                        source: ScrollSource::Pointer,
+                    }),
+                    cx,
+                );
                 Self::draw(window, cx);
             }
             7 => {
@@ -539,13 +557,18 @@ impl CenteringFlow {
                     app.audio.active,
                     state.paused
                 );
+                ensure!(
+                    app.audio.follow,
+                    "real wheel scroll on audio transcript unexpectedly disabled audio.follow"
+                );
                 if !Self::off_center(app, 5) {
                     Self::draw(window, cx);
                     return Ok(false);
                 }
                 observations.push(json!({
-                    "event": "audio centering manual scroll",
+                    "event": "audio centering real wheel scroll",
                     "active": app.audio.active, "position": state.position,
+                    "follow": app.audio.follow,
                     "error": Self::center_error(app, 5),
                 }));
             }

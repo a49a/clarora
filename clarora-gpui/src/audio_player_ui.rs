@@ -1400,15 +1400,10 @@ impl AppView {
     }
 
     fn audio_study_transcript(&self, ui: UiLang, cx: &mut Context<Self>) -> AnyElement {
-        let app = cx.weak_entity();
-        self.audio.scroll.set_scroll_handler(move |_, _, cx| {
-            let _ = app.update(cx, |this, cx| {
-                if this.audio.follow && !this.audio.blind.enabled {
-                    this.audio.follow = false;
-                    cx.notify();
-                }
-            });
-        });
+        // Do not disable `audio.follow` on pointer/trackpad wheel scroll:
+        // users routinely glance up/down during a sentence and expect the next
+        // sentence (or seek/step) to re-center automatically. Explicit pause
+        // is still available via `Action::AudioFollow`.
         let immersive =
             !self.audio.reading_layout && !self.audio.blind.enabled && !self.audio.clip_mode;
         let selecting =
@@ -2237,20 +2232,21 @@ impl AppView {
                             } else {
                                 self.audio.follow
                             };
-                            row.child(
-                                self.button(
-                                    "audio-follow",
-                                    if following {
-                                        ui.text("跟随中", "Siguiendo")
-                                    } else {
-                                        ui.text("回到当前句", "Volver a la frase")
-                                    },
-                                    Action::AudioFollow,
-                                    cx,
-                                )
-                                .ghost()
-                                .selected(following),
-                            )
+                            let btn = self.button(
+                                "audio-follow",
+                                if following {
+                                    ui.text("跟随中", "Siguiendo")
+                                } else {
+                                    ui.text("回到当前句", "Volver a la frase")
+                                },
+                                Action::AudioFollow,
+                                cx,
+                            );
+                            row.child(if following {
+                                btn.ghost().selected(true)
+                            } else {
+                                btn.outline()
+                            })
                         },
                     )
                     .when(!previewing, |row| {
