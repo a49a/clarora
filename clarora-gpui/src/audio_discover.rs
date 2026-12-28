@@ -9,10 +9,11 @@ use crate::{
 use anyhow::{Context, Result, ensure};
 use quick_xml::{Reader, events::Event};
 use serde_json::Value;
+use sha2::{Digest, Sha256};
 use std::{
     fs,
     io::{BufRead, BufReader, Cursor, Read, Write},
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::atomic::Ordering,
     time::Duration,
 };
@@ -21,6 +22,8 @@ const USER_AGENT: &str = concat!("Clarora/", env!("CARGO_PKG_VERSION"), " (+podc
 const ITUNES_SEARCH_URL: &str = "https://itunes.apple.com/search";
 const MAX_FEED_BYTES: usize = 4 * 1024 * 1024;
 const MAX_STREAM_FEED_BYTES: usize = 16 * 1024 * 1024;
+const MAX_COVER_FEED_HEAD_BYTES: usize = 96 * 1024;
+const MAX_COVER_BYTES: usize = 2 * 1024 * 1024;
 const MAX_TRANSCRIPT_BYTES: usize = 8 * 1024 * 1024;
 const MAX_AUDIO_BYTES: usize = 200 * 1024 * 1024;
 const PREVIEW_CLIP_BYTES: usize = 768 * 1024;
@@ -52,6 +55,7 @@ pub struct PodcastShow {
     pub title: String,
     pub author: String,
     pub feed_url: String,
+    pub artwork_url: Option<String>,
     pub category: Category,
     pub level: String,
     pub typical_duration: String,
@@ -80,6 +84,7 @@ pub struct FeedResult {
     pub show_title: String,
     pub show_author: String,
     pub show_summary: String,
+    pub artwork_url: Option<String>,
     pub episodes: Vec<PodcastEpisode>,
 }
 
@@ -309,6 +314,7 @@ pub fn curated_shows(category: Category) -> Vec<PodcastShow> {
             title: spec.title.to_string(),
             author: spec.author.to_string(),
             feed_url: spec.feed_url.to_string(),
+            artwork_url: None,
             category: spec.category,
             level: spec.level.to_string(),
             typical_duration: spec.typical_duration.to_string(),
@@ -490,10 +496,18 @@ pub fn parse_itunes_search_json(body: &str) -> Result<Vec<PodcastShow>> {
             .and_then(Value::as_u64)
             .map(|n| format!("{n} 集"))
             .unwrap_or_default();
+        let artwork_url = item
+            .get("artworkUrl600")
+            .or_else(|| item.get("artworkUrl100"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|url| looks_like_url(url))
+            .map(str::to_string);
         shows.push(PodcastShow {
             title,
             author,
             feed_url: feed_url.to_string(),
+            artwork_url,
             category: Category::All,
             level: genre,
             typical_duration: count,
@@ -579,6 +593,7 @@ fn parse_rss_feed_reader<R: BufRead>(
     let mut show_title = String::new();
     let mut show_author = String::new();
     let mut show_summary = String::new();
+    let mut show_artwork_url: Option<String> = None;
     let mut episodes = Vec::new();
 
     let mut in_item = false;
@@ -725,17 +740,33 @@ fn parse_rss_feed_reader<R: BufRead>(
                         active_tag = Some(tag);
                         text_buf.clear();
                     }
-                } else if matches!(
-                    tag.as_str(),
-                    "title" | "itunes:author" | "author" | "description" | "itunes:summary"
-                ) {
+                } else if !in_item && tag == "itunes:image" && show_artwork_url.is_none() {
+                    for attr in e.attributes().flatten() {
+                        let key = String::from_utf8_lossy(attr.key.as_ref()).to_ascii_lowercase();
+                        if key == "href"
+                            && let Ok(val) = attr.unescape_value()
+                            && looks_like_url(val.trim())
+                        {
+                            show_artwork_url = Some(val.trim().to_string());
+                            break;
+                        }
+                    }
+                } else if (!in_item
+                    && tag == "url"
+                    && parents.len() >= 2
+                    && parents[parents.len() - 2] == "image")
+                    || matches!(
+                        tag.as_str(),
+                        "title" | "itunes:author" | "author" | "description" | "itunes:summary"
+                    )
+                {
                     active_tag = Some(tag);
                     text_buf.clear();
                 }
             }
             Ok(Event::Empty(e)) => {
+                let tag = String::from_utf8_lossy(e.name().as_ref()).to_ascii_lowercase();
                 if in_item {
-                    let tag = String::from_utf8_lossy(e.name().as_ref()).to_ascii_lowercase();
                     extract_item_attrs(
                         &tag,
                         &e,
@@ -744,6 +775,17 @@ fn parse_rss_feed_reader<R: BufRead>(
                         &mut ep_transcript_url,
                         &mut ep_transcript_ext,
                     );
+                } else if tag == "itunes:image" && show_artwork_url.is_none() {
+                    for attr in e.attributes().flatten() {
+                        let key = String::from_utf8_lossy(attr.key.as_ref()).to_ascii_lowercase();
+                        if key == "href"
+                            && let Ok(val) = attr.unescape_value()
+                            && looks_like_url(val.trim())
+                        {
+                            show_artwork_url = Some(val.trim().to_string());
+                            break;
+                        }
+                    }
                 }
             }
             Ok(Event::Text(e)) => {
@@ -831,6 +873,9 @@ fn parse_rss_feed_reader<R: BufRead>(
                             "description" | "itunes:summary" if show_summary.is_empty() => {
                                 show_summary = strip_html_tags(&val)
                             }
+                            "url" if show_artwork_url.is_none() && looks_like_url(&val) => {
+                                show_artwork_url = Some(val)
+                            }
                             _ => {}
                         }
                     }
@@ -855,8 +900,166 @@ fn parse_rss_feed_reader<R: BufRead>(
         },
         show_author,
         show_summary,
+        artwork_url: show_artwork_url,
         episodes,
     })
+}
+
+fn cover_cache_path(cache_dir: &Path, feed_url: &str) -> PathBuf {
+    let mut hasher = Sha256::new();
+    hasher.update(feed_url.as_bytes());
+    let digest = format!("{:x}", hasher.finalize());
+    cache_dir.join(format!("{}.img", &digest[..24]))
+}
+
+/// Read an already cached podcast cover from disk without touching the network.
+pub fn load_cached_cover(cache_dir: &Path, feed_url: &str) -> Option<Vec<u8>> {
+    let path = cover_cache_path(cache_dir, feed_url);
+    let meta = fs::metadata(&path).ok()?;
+    if meta.len() == 0 || meta.len() > MAX_COVER_BYTES as u64 {
+        return None;
+    }
+    fs::read(&path).ok()
+}
+
+/// Extract just the channel artwork URL from the beginning of an RSS feed,
+/// stopping as soon as `<itunes:image>` / `<image><url>` or the first `<item>`
+/// is seen.
+fn sniff_feed_artwork_url(
+    client: &reqwest::blocking::Client,
+    feed_url: &str,
+    cancel: &Cancel,
+) -> Option<String> {
+    let parsed = web_doc::validate_web_url(feed_url).ok()?;
+    let response = client.get(parsed).send().ok()?;
+    if !response.status().is_success() {
+        return None;
+    }
+    let bounded = CancellableBoundedReader {
+        inner: response,
+        remaining: MAX_COVER_FEED_HEAD_BYTES,
+        cancel,
+    };
+    let mut reader = Reader::from_reader(BufReader::new(bounded));
+    reader.config_mut().trim_text(false);
+    let mut xml_buf = Vec::with_capacity(4 * 1024);
+    let mut parents = Vec::<String>::new();
+    let mut in_image_url = false;
+    let mut url_text = String::new();
+    loop {
+        if cancel.load(Ordering::SeqCst) {
+            return None;
+        }
+        xml_buf.clear();
+        match reader.read_event_into(&mut xml_buf) {
+            Ok(Event::Start(e)) => {
+                let tag = String::from_utf8_lossy(e.name().as_ref()).to_ascii_lowercase();
+                if tag == "item" || tag == "entry" {
+                    return None;
+                }
+                if tag == "itunes:image" {
+                    for attr in e.attributes().flatten() {
+                        let key = String::from_utf8_lossy(attr.key.as_ref()).to_ascii_lowercase();
+                        if key == "href"
+                            && let Ok(val) = attr.unescape_value()
+                            && looks_like_url(val.trim())
+                        {
+                            return Some(val.trim().to_string());
+                        }
+                    }
+                }
+                parents.push(tag.clone());
+                if tag == "url" && parents.len() >= 2 && parents[parents.len() - 2] == "image" {
+                    in_image_url = true;
+                    url_text.clear();
+                }
+            }
+            Ok(Event::Empty(e)) => {
+                let tag = String::from_utf8_lossy(e.name().as_ref()).to_ascii_lowercase();
+                if tag == "itunes:image" {
+                    for attr in e.attributes().flatten() {
+                        let key = String::from_utf8_lossy(attr.key.as_ref()).to_ascii_lowercase();
+                        if key == "href"
+                            && let Ok(val) = attr.unescape_value()
+                            && looks_like_url(val.trim())
+                        {
+                            return Some(val.trim().to_string());
+                        }
+                    }
+                }
+            }
+            Ok(Event::Text(e)) if in_image_url => {
+                if let Ok(text) = e.decode() {
+                    url_text.push_str(&text);
+                }
+            }
+            Ok(Event::CData(e)) if in_image_url => {
+                url_text.push_str(&String::from_utf8_lossy(e.as_ref()));
+            }
+            Ok(Event::End(e)) => {
+                let tag = String::from_utf8_lossy(e.name().as_ref()).to_ascii_lowercase();
+                parents.pop();
+                if in_image_url && tag == "url" {
+                    in_image_url = false;
+                    let candidate = url_text.trim();
+                    if looks_like_url(candidate) {
+                        return Some(candidate.to_string());
+                    }
+                }
+            }
+            Ok(Event::Eof) | Err(_) => return None,
+            _ => {}
+        }
+    }
+}
+
+/// Fetch a podcast cover image (using a known artwork URL or sniffing the RSS
+/// channel header) and persist it into `cache_dir` for instant future loads.
+pub fn fetch_or_load_cover(
+    cache_dir: &Path,
+    feed_url: &str,
+    artwork_url: Option<&str>,
+    cancel: &Cancel,
+) -> Result<Vec<u8>> {
+    check_cancel(cancel)?;
+    if let Some(cached) = load_cached_cover(cache_dir, feed_url) {
+        return Ok(cached);
+    }
+    let client = web_doc::safe_http_client_with(USER_AGENT, 5)?;
+    let target = match artwork_url.filter(|url| looks_like_url(url)) {
+        Some(url) => url.to_string(),
+        None => sniff_feed_artwork_url(&client, feed_url, cancel)
+            .ok_or_else(|| anyhow::anyhow!("未找到播客封面地址"))?,
+    };
+    let parsed = web_doc::validate_web_url(&target)?;
+    let response = client.get(parsed).send().context("下载播客封面失败")?;
+    ensure!(
+        response.status().is_success(),
+        "播客封面返回错误状态：{}",
+        response.status()
+    );
+    let content_type = response
+        .headers()
+        .get(reqwest::header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    ensure!(
+        content_type.is_empty()
+            || content_type.starts_with("image/")
+            || content_type.starts_with("application/octet-stream"),
+        "远端封面不是图片类型：{content_type}"
+    );
+    let bytes = read_bounded(response, MAX_COVER_BYTES, cancel)?;
+    ensure!(!bytes.is_empty(), "远端封面为空");
+    if fs::create_dir_all(cache_dir).is_ok() {
+        let dest = cover_cache_path(cache_dir, feed_url);
+        let tmp = dest.with_extension("tmp");
+        if fs::write(&tmp, &bytes).is_ok() {
+            let _ = fs::rename(&tmp, &dest);
+        }
+    }
+    Ok(bytes)
 }
 
 pub fn search_podcasts(query: &str, cancel: &Cancel) -> Result<Vec<PodcastShow>> {

@@ -28,6 +28,123 @@ impl AppView {
             && self.audio.discover.preview_active.is_some()
     }
 
+    fn discover_cover_cache_dir(&self) -> PathBuf {
+        self.lib.root.join("cache").join("discover-covers")
+    }
+
+    pub(super) fn ensure_discover_cover(&mut self, feed_url: &str, artwork_url: Option<&str>) {
+        if feed_url.is_empty()
+            || self.audio.discover.covers.contains_key(feed_url)
+            || self.audio.discover.cover_pending.contains(feed_url)
+        {
+            return;
+        }
+        let cache_dir = self.discover_cover_cache_dir();
+        if let Some(bytes) = audio_discover::load_cached_cover(&cache_dir, feed_url) {
+            let decoded = clarora_gpui::focus_notes::render_image(&bytes, Some(160)).ok();
+            self.audio
+                .discover
+                .covers
+                .insert(feed_url.to_string(), decoded);
+            return;
+        }
+        self.audio
+            .discover
+            .cover_pending
+            .insert(feed_url.to_string());
+        if self.audio.discover.cover_worker.is_none() {
+            let cancel = process::cancel_token();
+            let worker_cancel = cancel.clone();
+            let (req_tx, req_rx) = mpsc::channel::<(String, Option<String>)>();
+            let (res_tx, res_rx) = mpsc::channel();
+            std::thread::spawn(move || {
+                while let Ok((url, artwork)) = req_rx.recv() {
+                    if worker_cancel.load(Ordering::SeqCst) {
+                        break;
+                    }
+                    let decoded = audio_discover::fetch_or_load_cover(
+                        &cache_dir,
+                        &url,
+                        artwork.as_deref(),
+                        &worker_cancel,
+                    )
+                    .ok()
+                    .and_then(|bytes| {
+                        clarora_gpui::focus_notes::render_image(&bytes, Some(160)).ok()
+                    });
+                    if res_tx.send((url, decoded)).is_err() {
+                        break;
+                    }
+                }
+            });
+            self.audio.discover.cover_worker = Some(app_state::DiscoverCoverWorker {
+                cancel,
+                tx: req_tx,
+                rx: res_rx,
+            });
+        }
+        if let Some(worker) = &self.audio.discover.cover_worker {
+            let _ = worker
+                .tx
+                .send((feed_url.to_string(), artwork_url.map(str::to_string)));
+        }
+    }
+
+    pub(super) fn ensure_discover_visible_covers(&mut self) {
+        if let Some(feed) = self.audio.discover.active_feed.clone() {
+            self.ensure_discover_cover(&feed.feed_url, feed.artwork_url.as_deref());
+            return;
+        }
+        let shows = match &self.audio.discover.search_results {
+            Some(list) => list.clone(),
+            None => audio_discover::curated_shows(self.audio.discover.category),
+        };
+        for show in shows {
+            self.ensure_discover_cover(&show.feed_url, show.artwork_url.as_deref());
+        }
+    }
+
+    fn discover_cover_thumb(
+        &self,
+        feed_url: &str,
+        title: &str,
+        size_px: f32,
+        cx: &Context<Self>,
+    ) -> Div {
+        let cover = self
+            .audio
+            .discover
+            .covers
+            .get(feed_url)
+            .and_then(|entry| entry.clone());
+        let tile = div()
+            .flex_shrink_0()
+            .size(px(size_px))
+            .rounded_lg()
+            .overflow_hidden()
+            .border_1()
+            .border_color(cx.theme().border)
+            .bg(cx.theme().primary.opacity(0.10));
+        match cover {
+            Some(image) => tile.child(img(image).size_full().object_fit(ObjectFit::Cover)),
+            None => {
+                let monogram = title
+                    .trim()
+                    .chars()
+                    .find(|c| c.is_alphanumeric())
+                    .map(|c| c.to_uppercase().to_string())
+                    .unwrap_or_else(|| "♪".to_string());
+                tile.flex()
+                    .items_center()
+                    .justify_center()
+                    .text_sm()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(cx.theme().primary)
+                    .child(monogram)
+            }
+        }
+    }
+
     pub(super) fn start_discover_search(&mut self, query: String) {
         self.audio.discover.seq = self.audio.discover.seq.wrapping_add(1);
         let id = self.audio.discover.seq;
@@ -47,6 +164,7 @@ impl AppView {
 
     pub(super) fn start_discover_feed(&mut self, feed_url: String) {
         if let Some(cached) = self.audio.discover.feed_cache.get(&feed_url).cloned() {
+            self.ensure_discover_cover(&cached.feed_url, cached.artwork_url.as_deref());
             self.audio.discover.active_feed = Some(cached);
             self.audio.discover.error = None;
             self.audio.discover.loading_label = None;
@@ -71,6 +189,29 @@ impl AppView {
 
     pub(super) fn poll_audio_discover(&mut self, _cx: &mut Context<Self>) -> bool {
         let mut changed = false;
+        let mut arrived_covers = Vec::new();
+        let mut cover_disconnected = false;
+        if let Some(worker) = &self.audio.discover.cover_worker {
+            loop {
+                match worker.rx.try_recv() {
+                    Ok(item) => arrived_covers.push(item),
+                    Err(mpsc::TryRecvError::Empty) => break,
+                    Err(mpsc::TryRecvError::Disconnected) => {
+                        cover_disconnected = true;
+                        break;
+                    }
+                }
+            }
+        }
+        if cover_disconnected {
+            self.audio.discover.cover_worker = None;
+            self.audio.discover.cover_pending.clear();
+        }
+        for (url, image) in arrived_covers {
+            self.audio.discover.cover_pending.remove(&url);
+            self.audio.discover.covers.insert(url, image);
+            changed = true;
+        }
         let preview_outcome = match self
             .audio
             .discover
@@ -98,6 +239,7 @@ impl AppView {
                     self.save_media_position();
                     self.audio.discover.error = None;
                     self.audio.discover.preview_active = Some(app_state::AudioPreviewActive {
+                        feed_url: worker.feed_url.clone(),
                         show_title: worker.show_title.clone(),
                         episode: worker.episode.clone(),
                     });
@@ -169,12 +311,14 @@ impl AppView {
             app_state::DiscoverOutcome::Search(Ok(shows)) => {
                 self.audio.discover.error = None;
                 self.audio.discover.search_results = Some(shows);
+                self.ensure_discover_visible_covers();
             }
             app_state::DiscoverOutcome::Search(Err(error)) => {
                 self.audio.discover.error = Some(error);
             }
             app_state::DiscoverOutcome::Feed(Ok(feed)) => {
                 self.audio.discover.error = None;
+                self.ensure_discover_cover(&feed.feed_url, feed.artwork_url.as_deref());
                 self.audio
                     .discover
                     .feed_cache
@@ -221,10 +365,18 @@ impl AppView {
         {
             episode.web_url = Some(feed.show_link.clone());
         }
+        let feed_url = self
+            .audio
+            .discover
+            .active_feed
+            .as_ref()
+            .map(|feed| feed.feed_url.clone())
+            .unwrap_or_default();
         let (tx, rx) = mpsc::channel();
         self.audio.discover.preview_loading_url = Some(audio_url);
         self.audio.discover.preview_worker = Some(app_state::DiscoverPreviewWorker {
             id,
+            feed_url,
             show_title: show_title.to_string(),
             episode,
             cancel,
@@ -645,10 +797,24 @@ impl AppView {
                     )
                     .child(
                         div()
-                            .text_xl()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .whitespace_normal()
-                            .child(ep.title.clone()),
+                            .flex()
+                            .items_start()
+                            .gap_3()
+                            .child(self.discover_cover_thumb(
+                                &active.feed_url,
+                                &active.show_title,
+                                56.,
+                                cx,
+                            ))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .text_xl()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .whitespace_normal()
+                                    .child(ep.title.clone()),
+                            ),
                     )
                     .when(!ep.summary.is_empty(), |card| {
                         card.child(
@@ -901,35 +1067,44 @@ impl AppView {
                 .child(
                     div()
                         .flex()
-                        .flex_col()
-                        .gap_1()
+                        .items_start()
+                        .gap_3()
                         .pb_2()
                         .border_b_1()
                         .border_color(cx.theme().border)
+                        .child(self.discover_cover_thumb(&feed.feed_url, &feed.show_title, 60., cx))
                         .child(
                             div()
-                                .text_sm()
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .child(feed.show_title.clone()),
-                        )
-                        .when(!feed.show_author.is_empty(), |box_el| {
-                            box_el.child(
-                                div()
-                                    .text_xs()
-                                    .text_color(cx.theme().muted_foreground)
-                                    .child(feed.show_author.clone()),
-                            )
-                        })
-                        .when(!feed.show_summary.is_empty(), |box_el| {
-                            box_el.child(
-                                div()
-                                    .text_xs()
-                                    .text_color(cx.theme().muted_foreground)
-                                    .whitespace_normal()
-                                    .line_clamp(2)
-                                    .child(feed.show_summary.clone()),
-                            )
-                        }),
+                                .flex_1()
+                                .min_w_0()
+                                .flex()
+                                .flex_col()
+                                .gap_1()
+                                .child(
+                                    div()
+                                        .text_sm()
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .child(feed.show_title.clone()),
+                                )
+                                .when(!feed.show_author.is_empty(), |box_el| {
+                                    box_el.child(
+                                        div()
+                                            .text_xs()
+                                            .text_color(cx.theme().muted_foreground)
+                                            .child(feed.show_author.clone()),
+                                    )
+                                })
+                                .when(!feed.show_summary.is_empty(), |box_el| {
+                                    box_el.child(
+                                        div()
+                                            .text_xs()
+                                            .text_color(cx.theme().muted_foreground)
+                                            .whitespace_normal()
+                                            .line_clamp(2)
+                                            .child(feed.show_summary.clone()),
+                                    )
+                                }),
+                        ),
                 );
 
             let mut episodes_col = div().flex().flex_col().gap_2().w_full().min_w_0();
@@ -1120,6 +1295,7 @@ impl AppView {
                 badge_parts.push(show.typical_duration.clone());
             }
             let badge = badge_parts.join(" · ");
+            let cover_thumb = self.discover_cover_thumb(&feed_url, &show.title, 48., cx);
             list = list.child(
                 div()
                     .id(SharedString::from(format!("discover-show-{idx}")))
@@ -1133,78 +1309,87 @@ impl AppView {
                     .hover(|s| s.bg(cx.theme().accent))
                     .cursor_pointer()
                     .flex()
-                    .flex_col()
-                    .gap_1()
+                    .items_start()
+                    .gap_3()
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.handle(Action::DiscoverOpenFeed(feed_url.clone()), window, cx);
                     }))
+                    .child(cover_thumb)
                     .child(
                         div()
+                            .flex_1()
+                            .min_w_0()
                             .flex()
-                            .items_center()
-                            .justify_between()
-                            .gap_1p5()
+                            .flex_col()
+                            .gap_1()
                             .child(
                                 div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .truncate()
-                                    .text_sm()
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .child(show.title),
+                                    .flex()
+                                    .items_center()
+                                    .justify_between()
+                                    .gap_1p5()
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .truncate()
+                                            .text_sm()
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .child(show.title),
+                                    )
+                                    .when(has_transcript, |row| {
+                                        row.child(
+                                            div()
+                                                .flex_shrink_0()
+                                                .px_1p5()
+                                                .py_0p5()
+                                                .rounded_sm()
+                                                .bg(cx.theme().primary.opacity(0.14))
+                                                .text_xs()
+                                                .text_color(cx.theme().primary)
+                                                .child("含官方字幕"),
+                                        )
+                                    }),
                             )
-                            .when(has_transcript, |row| {
+                            .when(!show.author.is_empty() || !badge.is_empty(), |card| {
+                                card.child(
+                                    div()
+                                        .flex()
+                                        .flex_wrap()
+                                        .items_center()
+                                        .gap_1p5()
+                                        .when(!show.author.is_empty(), |row| {
+                                            row.child(
+                                                div()
+                                                    .text_xs()
+                                                    .text_color(cx.theme().muted_foreground)
+                                                    .child(show.author),
+                                            )
+                                        })
+                                        .when(!badge.is_empty(), |row| {
+                                            row.child(
+                                                div()
+                                                    .px_1p5()
+                                                    .py_0p5()
+                                                    .rounded_sm()
+                                                    .bg(cx.theme().accent)
+                                                    .text_xs()
+                                                    .text_color(cx.theme().muted_foreground)
+                                                    .child(badge),
+                                            )
+                                        }),
+                                )
+                            })
+                            .when(!show.summary.is_empty(), |row| {
                                 row.child(
                                     div()
-                                        .flex_shrink_0()
-                                        .px_1p5()
-                                        .py_0p5()
-                                        .rounded_sm()
-                                        .bg(cx.theme().primary.opacity(0.14))
                                         .text_xs()
-                                        .text_color(cx.theme().primary)
-                                        .child("含官方字幕"),
+                                        .text_color(cx.theme().muted_foreground)
+                                        .whitespace_normal()
+                                        .child(show.summary),
                                 )
                             }),
-                    )
-                    .when(!show.author.is_empty() || !badge.is_empty(), |card| {
-                        card.child(
-                            div()
-                                .flex()
-                                .flex_wrap()
-                                .items_center()
-                                .gap_1p5()
-                                .when(!show.author.is_empty(), |row| {
-                                    row.child(
-                                        div()
-                                            .text_xs()
-                                            .text_color(cx.theme().muted_foreground)
-                                            .child(show.author),
-                                    )
-                                })
-                                .when(!badge.is_empty(), |row| {
-                                    row.child(
-                                        div()
-                                            .px_1p5()
-                                            .py_0p5()
-                                            .rounded_sm()
-                                            .bg(cx.theme().accent)
-                                            .text_xs()
-                                            .text_color(cx.theme().muted_foreground)
-                                            .child(badge),
-                                    )
-                                }),
-                        )
-                    })
-                    .when(!show.summary.is_empty(), |row| {
-                        row.child(
-                            div()
-                                .text_xs()
-                                .text_color(cx.theme().muted_foreground)
-                                .whitespace_normal()
-                                .child(show.summary),
-                        )
-                    }),
+                    ),
             );
         }
         card.child(list)

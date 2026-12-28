@@ -197,6 +197,7 @@ impl Probe {
         d.preview_loading_url = Some(feed.episodes[0].audio_url.clone());
         d.preview_worker = Some(app_state::DiscoverPreviewWorker {
             id: d.preview_seq,
+            feed_url: feed.feed_url,
             show_title: feed.show_title,
             episode: feed.episodes[0].clone(),
             cancel: process::cancel_token(),

@@ -523,6 +523,7 @@ impl Command {
                     app.handle(Action::Page("listening".into()), window, cx);
                 }
                 app.audio.discover.open = true;
+                app.ensure_discover_visible_covers();
                 app.inputs
                     .focus(crate::InputKey::AudioDiscoverSearch, window, cx);
             }
@@ -530,6 +531,7 @@ impl Command {
             Command::AudioDiscoverToggle => {
                 app.audio.discover.open = !app.audio.discover.open;
                 if app.audio.discover.open {
+                    app.ensure_discover_visible_covers();
                     app.inputs
                         .focus(crate::InputKey::AudioDiscoverSearch, window, cx);
                 } else {
@@ -544,6 +546,7 @@ impl Command {
                 app.audio.discover.error = None;
                 app.audio.discover.loading_label = None;
                 app.audio.discover.worker = None;
+                app.ensure_discover_visible_covers();
             }
 
             Command::DiscoverSearch => {

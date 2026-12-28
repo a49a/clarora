@@ -5070,6 +5070,7 @@ impl Probe {
                     1,
                 )?;
                 app.audio.discover.preview_active = Some(app_state::AudioPreviewActive {
+                    feed_url: feed.feed_url.clone(),
                     show_title: feed.show_title.clone(),
                     episode: feed.episodes[0].clone(),
                 });

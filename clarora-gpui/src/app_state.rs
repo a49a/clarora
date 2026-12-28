@@ -240,6 +240,7 @@ impl Drop for DiscoverWorker {
 
 #[derive(Clone, Debug)]
 pub(super) struct AudioPreviewActive {
+    pub(super) feed_url: String,
     pub(super) show_title: String,
     pub(super) episode: clarora_gpui::audio_discover::PodcastEpisode,
 }
@@ -288,6 +289,7 @@ impl Drop for PreviewSubtitles {
 
 pub(super) struct DiscoverPreviewWorker {
     pub(super) id: u64,
+    pub(super) feed_url: String,
     pub(super) show_title: String,
     pub(super) episode: clarora_gpui::audio_discover::PodcastEpisode,
     pub(super) cancel: Cancel,
@@ -297,6 +299,18 @@ pub(super) struct DiscoverPreviewWorker {
 }
 
 impl Drop for DiscoverPreviewWorker {
+    fn drop(&mut self) {
+        self.cancel.store(true, Ordering::SeqCst);
+    }
+}
+
+pub(super) struct DiscoverCoverWorker {
+    pub(super) cancel: Cancel,
+    pub(super) tx: mpsc::Sender<(String, Option<String>)>,
+    pub(super) rx: mpsc::Receiver<(String, Option<std::sync::Arc<gpui::RenderImage>>)>,
+}
+
+impl Drop for DiscoverCoverWorker {
     fn drop(&mut self) {
         self.cancel.store(true, Ordering::SeqCst);
     }
@@ -326,6 +340,9 @@ pub(super) struct AudioDiscoverState {
     pub(super) worker: Option<DiscoverWorker>,
     pub(super) feed_cache:
         std::collections::HashMap<String, clarora_gpui::audio_discover::FeedResult>,
+    pub(super) covers: std::collections::HashMap<String, Option<std::sync::Arc<gpui::RenderImage>>>,
+    pub(super) cover_pending: std::collections::HashSet<String>,
+    pub(super) cover_worker: Option<DiscoverCoverWorker>,
 }
 
 impl Default for AudioDiscoverState {
@@ -353,6 +370,9 @@ impl Default for AudioDiscoverState {
             seq: 0,
             worker: None,
             feed_cache: Default::default(),
+            covers: Default::default(),
+            cover_pending: Default::default(),
+            cover_worker: None,
         }
     }
 }
