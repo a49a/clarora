@@ -11,7 +11,9 @@ use crate::{
     process::Cancel,
     subtitles::{self, Cue},
 };
-use anyhow::{Result, ensure};
+use anyhow::Result;
+#[cfg(any(debug_assertions, test, feature = "probes"))]
+use anyhow::ensure;
 use base64::Engine as _;
 use serde::Deserialize;
 use serde_json::{Value, json};
