@@ -428,19 +428,13 @@ impl AppView {
                     );
             } else {
                 row = row.child(
-                    self.button(
-                        "focus-emergency",
-                        format!("紧急结束（{EXIT_SHORTCUT}）"),
-                        Action::FocusEmergency,
-                        cx,
-                    )
-                    .custom(
-                        ButtonCustomVariant::new(cx)
-                            .color(rgb(0xdc5a5a).into())
-                            .foreground(rgb(0xffffff).into())
-                            .hover(rgb(0xb91c1c).into())
-                            .active(rgb(0x991b1b).into()),
-                    ),
+                    self.button("focus-emergency", "紧急结束", Action::FocusEmergency, cx)
+                        .with_size(gpui_component::Size::Medium)
+                        .h(px(34.))
+                        .px_3()
+                        .danger()
+                        .outline()
+                        .tooltip(format!("紧急结束（{EXIT_SHORTCUT}）")),
                 );
             }
             return row.into_any_element();

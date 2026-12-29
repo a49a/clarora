@@ -129,6 +129,9 @@ impl AppView {
                     Action::FocusNoteToggle,
                     cx,
                 )
+                .with_size(gpui_component::Size::Medium)
+                .h(px(34.))
+                .px_3()
                 .outline()
                 .selected(self.focus_note_open)
                 .tooltip("电脑专注中随时记录、查看或编辑想法");
@@ -139,6 +142,9 @@ impl AppView {
                     Action::FocusDistraction,
                     cx,
                 )
+                .with_size(gpui_component::Size::Medium)
+                .h(px(34.))
+                .px_3()
                 .outline()
                 .tooltip("记录一次分心 +1");
             #[cfg(feature = "probes")]
@@ -228,6 +234,7 @@ impl AppView {
         let second_row_hint = show_refocus_hint && !inline_hint;
         let bar_button = |selected: bool| fullscreen_bar_variant(cx, selected);
         let mut controls = div()
+            .flex_1()
             .flex()
             .items_center()
             .flex_wrap()
@@ -331,6 +338,8 @@ impl AppView {
             });
         div()
             .id("global-focus-timer")
+            .w_full()
+            .max_w_full()
             .relative()
             .flex_shrink_0()
             .min_w_0()
