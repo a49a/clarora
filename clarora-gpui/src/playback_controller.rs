@@ -2,6 +2,45 @@
 use super::*;
 
 impl AppView {
+    pub(super) fn poll_meditation(&mut self) -> bool {
+        if !self.meditation.running {
+            return false;
+        }
+        let now = Instant::now();
+        let delta_ms = self
+            .meditation
+            .last_tick
+            .map(|prev| now.saturating_duration_since(prev).as_millis() as u64)
+            .unwrap_or(0);
+        self.meditation.last_tick = Some(now);
+        if delta_ms == 0 {
+            return false;
+        }
+        self.meditation.elapsed_ms = self.meditation.elapsed_ms.saturating_add(delta_ms);
+        if delta_ms >= self.meditation.remaining_ms {
+            self.meditation.remaining_ms = 0;
+            self.meditation.running = false;
+            self.meditation.completed = true;
+            self.meditation.last_tick = None;
+            if self.media.session.owner() == Some(&PlaybackOwner::Background) {
+                self.media.player.set("pause", "yes");
+            }
+            self.play_timer_chime(timer_chimes::Cue::End);
+            self.report_status(
+                FeedbackKind::Info,
+                self.ui_lang
+                    .text(
+                        "冥想已完成，慢慢回到学习节奏",
+                        "Meditación completada. Vuelve despacio al estudio",
+                    )
+                    .into(),
+            );
+            return true;
+        }
+        self.meditation.remaining_ms -= delta_ms;
+        self.page == "meditation"
+    }
+
     pub(super) fn tick(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let focus_changed = self.poll_focus_mode(window, cx);
         let data_changed = self.poll_data(window, cx);
@@ -18,6 +57,9 @@ impl AppView {
             return;
         }
         if self.poll_speaking_waveform() {
+            cx.notify();
+        }
+        if self.poll_meditation() {
             cx.notify();
         }
         #[cfg(feature = "probes")]

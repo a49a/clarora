@@ -295,6 +295,7 @@ struct AppView {
     timer: focus_timer::Timer,
     timer_seconds: u64,
     timer_retry: Option<Instant>,
+    meditation: app_state::MeditationState,
     focus_mode: focus_mode_ui::Mode,
     stats: app_state::StatsState,
     focus_notes: Vec<focus_notes::Note>,
@@ -472,6 +473,13 @@ impl AppView {
                 .setting("review_loop")
                 .map(|value| value != "false")
                 .unwrap_or(true),
+            meditation: app_state::MeditationState::new(
+                lib.setting("meditation_bg_audio")
+                    .ok()
+                    .filter(|value| !value.trim().is_empty())
+                    .map(PathBuf::from)
+                    .filter(|path| path.is_file()),
+            ),
             ui_lang,
             lib,
             writing: None,
@@ -1886,6 +1894,10 @@ impl AppView {
                 self.report_status(FeedbackKind::Info, "已选择录音".into());
             }
             "background" => {
+                let _ = self
+                    .lib
+                    .set_setting("meditation_bg_audio", &path.to_string_lossy());
+                self.meditation.bg_audio_path = Some(path.clone());
                 self.media.open(
                     PlaybackOwner::Background,
                     path,

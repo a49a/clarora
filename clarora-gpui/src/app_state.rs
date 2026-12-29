@@ -1607,3 +1607,71 @@ pub(super) struct StudyPlanState {
     pub(super) just_completed_station: Option<String>,
     pub(super) edit_station: bool,
 }
+
+pub(super) struct MeditationState {
+    pub(super) preset_secs: u64,
+    pub(super) remaining_ms: u64,
+    pub(super) elapsed_ms: u64,
+    pub(super) running: bool,
+    pub(super) completed: bool,
+    pub(super) last_tick: Option<Instant>,
+    pub(super) breathing_guide: bool,
+    pub(super) bg_audio_path: Option<PathBuf>,
+}
+
+impl MeditationState {
+    pub(super) fn new(bg_audio_path: Option<PathBuf>) -> Self {
+        let preset_secs = 5 * 60;
+        Self {
+            preset_secs,
+            remaining_ms: preset_secs * 1000,
+            elapsed_ms: 0,
+            running: false,
+            completed: false,
+            last_tick: None,
+            breathing_guide: true,
+            bg_audio_path,
+        }
+    }
+
+    pub(super) fn set_preset(&mut self, secs: u64) {
+        self.preset_secs = secs;
+        self.remaining_ms = secs * 1000;
+        self.elapsed_ms = 0;
+        self.running = false;
+        self.completed = false;
+        self.last_tick = None;
+    }
+
+    pub(super) fn reset(&mut self) {
+        self.remaining_ms = self.preset_secs * 1000;
+        self.elapsed_ms = 0;
+        self.running = false;
+        self.completed = false;
+        self.last_tick = None;
+    }
+
+    pub(super) fn is_mid_session(&self) -> bool {
+        !self.running
+            && !self.completed
+            && self.remaining_ms > 0
+            && self.remaining_ms < self.preset_secs * 1000
+    }
+
+    /// 4s inhale -> 4s hold -> 6s exhale (14s cycle).
+    pub(super) fn breathing_phase(&self) -> (&'static str, &'static str, u64, f32) {
+        let cycle_ms = self.elapsed_ms % 14_000;
+        if cycle_ms < 4_000 {
+            let left = (4_000 - cycle_ms).div_ceil(1000);
+            let progress = cycle_ms as f32 / 4_000.0;
+            ("吸气", "Inhala", left, progress)
+        } else if cycle_ms < 8_000 {
+            let left = (8_000 - cycle_ms).div_ceil(1000);
+            ("屏息", "Mantén", left, 1.0)
+        } else {
+            let left = (14_000 - cycle_ms).div_ceil(1000);
+            let progress = 1.0 - ((cycle_ms - 8_000) as f32 / 6_000.0);
+            ("缓慢呼气", "Exhala despacio", left, progress)
+        }
+    }
+}
