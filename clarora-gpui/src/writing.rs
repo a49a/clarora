@@ -429,6 +429,10 @@ pub fn create_group(lib: &Library, name: &str) -> Result<Group> {
     crate::practice_groups::create(lib, "writing_group", name)
 }
 
+pub fn rename_group(lib: &Library, group_id: &str, name: &str) -> Result<Group> {
+    crate::practice_groups::rename(lib, "writing_group", group_id, name)
+}
+
 fn validate_new_tag(existing: &[String], tag: &str) -> Result<()> {
     ensure!(
         existing.len() < MAX_TAGS,

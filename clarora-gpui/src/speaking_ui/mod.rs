@@ -1,12 +1,65 @@
 //! Question library for the speaking workspace.
 use super::*;
 use clarora_gpui::{
-    speaking::{self, AudioEdit, Group, Question},
+    speaking::{self, AudioEdit, Group, LibraryAudioImport, Question},
     writing::{Review, ReviewMode, ReviewSubject},
 };
 use writing_ui::{ReviewAction, ReviewViewState};
 
 const SPEAKING_RATES: [f64; 8] = [0.6, 0.7, 0.8, 0.9, 1., 1.25, 1.5, 2.];
+
+pub(super) fn natural_cmp(a: &str, b: &str) -> std::cmp::Ordering {
+    let mut ai = a.chars().peekable();
+    let mut bi = b.chars().peekable();
+    loop {
+        match (ai.peek(), bi.peek()) {
+            (None, None) => return a.cmp(b),
+            (None, Some(_)) => return std::cmp::Ordering::Less,
+            (Some(_), None) => return std::cmp::Ordering::Greater,
+            (Some(&ac), Some(&bc)) if ac.is_ascii_digit() && bc.is_ascii_digit() => {
+                let mut a_digits = String::new();
+                while let Some(&c) = ai.peek() {
+                    if c.is_ascii_digit() {
+                        a_digits.push(c);
+                        ai.next();
+                    } else {
+                        break;
+                    }
+                }
+                let mut b_digits = String::new();
+                while let Some(&c) = bi.peek() {
+                    if c.is_ascii_digit() {
+                        b_digits.push(c);
+                        bi.next();
+                    } else {
+                        break;
+                    }
+                }
+                let a_trim = a_digits.trim_start_matches('0');
+                let b_trim = b_digits.trim_start_matches('0');
+                let ord = a_trim
+                    .len()
+                    .cmp(&b_trim.len())
+                    .then_with(|| a_trim.cmp(b_trim))
+                    .then_with(|| a_digits.len().cmp(&b_digits.len()));
+                if ord != std::cmp::Ordering::Equal {
+                    return ord;
+                }
+            }
+            (Some(&ac), Some(&bc)) => {
+                let ord = ac
+                    .to_lowercase()
+                    .cmp(bc.to_lowercase())
+                    .then_with(|| ac.cmp(&bc));
+                if ord != std::cmp::Ordering::Equal {
+                    return ord;
+                }
+                ai.next();
+                bi.next();
+            }
+        }
+    }
+}
 
 pub(super) enum PromptText {
     Transcript(String),
@@ -45,8 +98,13 @@ pub(super) struct SpeakingLibrary {
     draft_audio_bounds: std::rc::Rc<std::cell::Cell<Bounds<Pixels>>>,
     translation: Option<(String, String)>,
     creating_group: bool,
+    renaming_group: bool,
     editing_group_tags: bool,
     editing_title: bool,
+    linking_library_audio: bool,
+    library_group_filter: Option<String>,
+    library_selected_ids: std::collections::BTreeSet<String>,
+    library_skip_subtitles: bool,
     tag_filter: Option<String>,
     saving: bool,
     draft_autosave: Option<Task<()>>,
@@ -217,6 +275,9 @@ impl AppView {
             .review_scroll
             .set_offset(point(px(0.), px(0.)));
         self.speaking.editing_title = false;
+        self.speaking.renaming_group = false;
+        self.speaking.linking_library_audio = false;
+        self.speaking.library_selected_ids.clear();
         self.set(
             crate::InputKey::SpeakingTitle,
             question.title.clone(),
@@ -384,8 +445,60 @@ impl AppView {
             name = format!("{date} ({index})");
         }
         self.speaking.creating_group = true;
+        self.speaking.renaming_group = false;
         self.set(crate::InputKey::SpeakingGroup, name, window, cx);
         self.inputs[crate::InputKey::SpeakingGroup].update(cx, |input, cx| input.focus(window, cx));
+        cx.notify();
+    }
+
+    fn begin_rename_speaking_group(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(group) = self.speaking.current.as_ref().and_then(|question| {
+            self.speaking
+                .groups
+                .iter()
+                .find(|group| group.id == question.group_id)
+                .cloned()
+        }) else {
+            return;
+        };
+        self.speaking.renaming_group = true;
+        self.speaking.creating_group = false;
+        self.set(crate::InputKey::SpeakingGroup, group.name, window, cx);
+        self.inputs[crate::InputKey::SpeakingGroup].update(cx, |input, cx| input.focus(window, cx));
+        cx.notify();
+    }
+
+    fn rename_speaking_group(&mut self, cx: &mut Context<Self>) {
+        let Some(group_id) = self
+            .speaking
+            .current
+            .as_ref()
+            .map(|question| question.group_id.clone())
+        else {
+            return;
+        };
+        match speaking::rename_group(
+            &self.lib,
+            &group_id,
+            &self.value(crate::InputKey::SpeakingGroup, cx),
+        ) {
+            Ok(updated) => {
+                if let Some(slot) = self
+                    .speaking
+                    .groups
+                    .iter_mut()
+                    .find(|group| group.id == updated.id)
+                {
+                    *slot = updated;
+                }
+                self.speaking.renaming_group = false;
+                self.report_status(FeedbackKind::Info, "口语分组已改名".into());
+            }
+            Err(error) => self.report_status(
+                FeedbackKind::Error,
+                format!("重命名口语分组失败：{error:#}"),
+            ),
+        }
         cx.notify();
     }
 
@@ -413,6 +526,7 @@ impl AppView {
         if self.speaking_locked() || self.speaking_prompt_audio().is_some() {
             return;
         }
+        self.speaking.linking_library_audio = false;
         let Some(question) = &self.speaking.current else {
             return;
         };
@@ -724,6 +838,240 @@ impl AppView {
         cx.notify();
     }
 
+    fn toggle_speaking_library_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.speaking_locked() || self.speaking.current.is_none() {
+            return;
+        }
+        self.speaking.linking_library_audio = !self.speaking.linking_library_audio;
+        if self.speaking.linking_library_audio {
+            self.set(crate::InputKey::SpeakingAudioSearch, "", window, cx);
+            self.inputs[crate::InputKey::SpeakingAudioSearch]
+                .update(cx, |input, cx| input.focus(window, cx));
+        } else {
+            self.stop_speaking_prompt();
+            self.speaking.library_selected_ids.clear();
+        }
+        cx.notify();
+    }
+
+    fn toggle_speaking_library_preview(&mut self, path: &Path, cx: &mut Context<Self>) {
+        if self.recording.is_some() {
+            return;
+        }
+        if !path.is_file() {
+            self.report_status(
+                FeedbackKind::Error,
+                "这条音频的本地文件不存在，无法试听".into(),
+            );
+            cx.notify();
+            return;
+        }
+        let playback = self.media.player.snapshot();
+        let loaded = self.speaking_playback_matches(path, &playback);
+        if loaded && !playback.paused && !playback.eof {
+            self.media.player.set("pause", "yes");
+        } else {
+            self.media.open(
+                PlaybackOwner::Speaking,
+                path.to_path_buf(),
+                0.,
+                0.,
+                false,
+                PlaybackMode::Normal,
+            );
+        }
+        cx.notify();
+    }
+
+    fn select_speaking_library_audio(
+        &mut self,
+        audio_id: String,
+        path: PathBuf,
+        name: String,
+        subtitle_uri: Option<PathBuf>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.speaking_locked() || self.speaking_prompt_audio().is_some() {
+            return;
+        }
+        if !path.is_file() {
+            self.report_status(
+                FeedbackKind::Error,
+                "这条音频的本地文件不存在，无法关联".into(),
+            );
+            cx.notify();
+            return;
+        }
+        self.stop_speaking_prompt();
+        if !self.speaking.library_skip_subtitles
+            && self.value(crate::InputKey::Reference, cx).trim().is_empty()
+            && let Some(sub_path) = subtitle_uri.as_deref()
+            && let Some((text, translation)) = speaking::extract_subtitle_text(sub_path)
+        {
+            self.set(crate::InputKey::Reference, text.clone(), window, cx);
+            self.speaking.translation = translation.map(|zh| (text, zh));
+        }
+        if self
+            .value(crate::InputKey::SpeakingTitle, cx)
+            .trim()
+            .is_empty()
+        {
+            let title: String = name.trim().chars().take(256).collect();
+            self.set(crate::InputKey::SpeakingTitle, title, window, cx);
+        }
+        self.speaking.audio_edit = AudioEdit::LinkLibrary {
+            audio_id,
+            path,
+            name,
+        };
+        self.speaking.linking_library_audio = false;
+        self.speaking.library_selected_ids.clear();
+        cx.notify();
+    }
+
+    fn batch_import_speaking_library_audios(&mut self, cx: &mut Context<Self>) {
+        if self.speaking_locked() || self.speaking.library_selected_ids.is_empty() {
+            return;
+        }
+        let Some(group_id) = self
+            .speaking
+            .current
+            .as_ref()
+            .map(|question| question.group_id.clone())
+        else {
+            return;
+        };
+        let selected = self.speaking.library_selected_ids.clone();
+        let mut rows: Vec<_> = self
+            .audio
+            .audios
+            .iter()
+            .filter(|row| selected.contains(&text(row, "id")))
+            .cloned()
+            .collect();
+        rows.sort_by(|a, b| natural_cmp(&text(a, "name"), &text(b, "name")));
+        let items: Vec<LibraryAudioImport> = rows
+            .into_iter()
+            .map(|row| {
+                let sub = text(&row, "subtitle_uri");
+                LibraryAudioImport {
+                    audio_id: text(&row, "id"),
+                    path: PathBuf::from(text(&row, "audio_uri")),
+                    name: text(&row, "name"),
+                    subtitle_uri: (!sub.trim().is_empty()).then(|| PathBuf::from(sub)),
+                }
+            })
+            .collect();
+        if items.is_empty() {
+            self.speaking.library_selected_ids.clear();
+            cx.notify();
+            return;
+        }
+        let lib = self.lib.clone();
+        let include_subtitles = !self.speaking.library_skip_subtitles;
+        let cancel = process::cancel_token();
+        self.stop_speaking_prompt();
+        self.speaking.saving = true;
+        let task = cx.background_executor().spawn(async move {
+            speaking::import_from_library(&lib, &group_id, &items, include_subtitles, &cancel)
+        });
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            let _ = this.update(cx, |this, cx| {
+                this.speaking.saving = false;
+                match result {
+                    Ok(summary) => {
+                        let created_count = summary.created.len();
+                        for question in summary.created.into_iter().rev() {
+                            if let Some(slot) = this
+                                .speaking
+                                .questions
+                                .iter_mut()
+                                .find(|saved| saved.id == question.id)
+                            {
+                                *slot = question;
+                            } else {
+                                this.speaking.questions.insert(0, question);
+                            }
+                        }
+                        this.speaking.library_selected_ids.clear();
+                        if created_count > 0 {
+                            this.speaking.linking_library_audio = false;
+                        }
+                        let mut parts = Vec::new();
+                        if created_count > 0 {
+                            parts.push(format!("已批量导入 {created_count} 道口语题到本组"));
+                        }
+                        if summary.skipped_existing > 0 {
+                            parts.push(format!("跳过 {} 条已在本组", summary.skipped_existing));
+                        }
+                        if !summary.errors.is_empty() {
+                            parts.push(format!(
+                                "失败 {} 条（{}）",
+                                summary.errors.len(),
+                                summary.errors[0]
+                            ));
+                        }
+                        let kind = if !summary.errors.is_empty() && created_count == 0 {
+                            FeedbackKind::Error
+                        } else {
+                            FeedbackKind::Info
+                        };
+                        this.report_status(
+                            kind,
+                            if parts.is_empty() {
+                                "没有可导入的新音频".into()
+                            } else {
+                                parts.join(" · ")
+                            },
+                        );
+                    }
+                    Err(error) => {
+                        this.report_status(
+                            FeedbackKind::Error,
+                            format!("批量导入口语题目失败：{error:#}"),
+                        );
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn open_speaking_linked_audio(
+        &mut self,
+        audio_id: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.may_switch_speaking_question(cx) {
+            return;
+        }
+        let Some(row) = self
+            .audio
+            .audios
+            .iter()
+            .find(|row| text(row, "id") == audio_id)
+            .cloned()
+        else {
+            self.report_status(FeedbackKind::Error, "原音频已不在音频库中".into());
+            cx.notify();
+            return;
+        };
+        let group_id = text(&row, "practice_id");
+        if !group_id.is_empty() {
+            self.audio.practice_id = group_id;
+            let _ = self
+                .lib
+                .set_setting("library_group", &self.audio.practice_id);
+        }
+        self.audio.library.selected = audio_id.clone();
+        self.handle(Action::Audio(audio_id), window, cx);
+    }
+
     fn speaking_prompt_audio(&self) -> Option<(&Path, String)> {
         match &self.speaking.audio_edit {
             AudioEdit::Keep => self
@@ -740,7 +1088,23 @@ impl AppView {
                     .to_string_lossy()
                     .into_owned(),
             )),
+            AudioEdit::LinkLibrary { path, name, .. } => Some((path.as_path(), name.clone())),
             AudioEdit::Remove => None,
+        }
+    }
+
+    fn speaking_prompt_source_audio_id(&self) -> Option<&str> {
+        match &self.speaking.audio_edit {
+            AudioEdit::Keep => self
+                .speaking
+                .current
+                .as_ref()?
+                .audio
+                .as_ref()?
+                .source_audio_id
+                .as_deref(),
+            AudioEdit::LinkLibrary { audio_id, .. } => Some(audio_id.as_str()),
+            AudioEdit::Import(_) | AudioEdit::Remove => None,
         }
     }
 

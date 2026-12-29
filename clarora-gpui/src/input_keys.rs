@@ -38,6 +38,7 @@ pub(crate) enum InputKey {
     SpeakingGroup,
     SpeakingGroupTag,
     SpeakingTitle,
+    SpeakingAudioSearch,
     SpeakingAnswerDraft,
     SpeakingTargetWords,
     FocusNote,
@@ -80,7 +81,7 @@ pub(crate) enum InputKey {
 }
 
 impl InputKey {
-    const ALL: [Self; 66] = [
+    const ALL: [Self; 67] = [
         Self::Search,
         Self::LibrarySearch,
         Self::AudioDiscoverSearch,
@@ -108,6 +109,7 @@ impl InputKey {
         Self::SpeakingGroup,
         Self::SpeakingGroupTag,
         Self::SpeakingTitle,
+        Self::SpeakingAudioSearch,
         Self::SpeakingAnswerDraft,
         Self::SpeakingTargetWords,
         Self::FocusNote,
@@ -293,6 +295,11 @@ impl InputKey {
             ),
             Self::SpeakingTitle => (
                 ui.text("可选，方便查找题目", "Opcional, para localizar el tema"),
+                false,
+                false,
+            ),
+            Self::SpeakingAudioSearch => (
+                ui.text("搜索音频名称…", "Buscar audio por nombre…"),
                 false,
                 false,
             ),
@@ -508,7 +515,7 @@ impl AppInputs {
                     cx.new(|cx| {
                         let input = TextareaState::new(window, cx).placeholder(placeholder);
                         if key == InputKey::Question {
-                            input.auto_grow(4, 10).soft_wrap(true)
+                            input.auto_grow(1, 6).soft_wrap(true)
                         } else if key == InputKey::Reference {
                             input.rows(3).soft_wrap(true)
                         } else if key == InputKey::AudioNote {

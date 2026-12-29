@@ -338,6 +338,7 @@ pub(super) struct WritingView {
     group_id: Option<String>,
     group_input: Entity<InputState>,
     creating_group: bool,
+    renaming_group: Option<String>,
     current: Entry,
     title: Entity<InputState>,
     prompt: Entity<TextareaState>,
@@ -447,7 +448,7 @@ impl WritingView {
             &group_input,
             window,
             |this, input, event, window, cx| {
-                if this.creating_group
+                if (this.creating_group || this.renaming_group.is_some())
                     && matches!(
                         event,
                         InputEvent::PressEnter {
@@ -459,7 +460,11 @@ impl WritingView {
                         input.marked_text_range(window, cx).is_some()
                     })
                 {
-                    this.create_group(window, cx);
+                    if this.renaming_group.is_some() {
+                        this.rename_group(cx);
+                    } else {
+                        this.create_group(window, cx);
+                    }
                 }
             },
         ));
@@ -497,6 +502,7 @@ impl WritingView {
             group_id: current.group_id.clone(),
             group_input,
             creating_group: false,
+            renaming_group: None,
             review_view: ReviewViewState {
                 selected: current.reviews.first().map(|review| review.id.clone()),
                 show_submission: false,
@@ -660,6 +666,7 @@ impl WritingView {
 
     fn open_group_form(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.creating_group = true;
+        self.renaming_group = None;
         let date = chrono::Local::now().format("%Y-%-m-%-d").to_string();
         let mut name = date.clone();
         for index in 2.. {
@@ -673,6 +680,53 @@ impl WritingView {
             input.focus(window, cx);
         });
         cx.notify();
+    }
+
+    fn open_rename_group_form(
+        &mut self,
+        group_id: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(name) = self
+            .groups
+            .iter()
+            .find(|group| group.id == group_id)
+            .map(|group| group.name.clone())
+        else {
+            return;
+        };
+        self.creating_group = false;
+        self.renaming_group = Some(group_id);
+        self.group_input.update(cx, |input, cx| {
+            input.set_value(name, window, cx);
+            input.focus(window, cx);
+        });
+        cx.notify();
+    }
+
+    fn rename_group(&mut self, cx: &mut Context<Self>) {
+        let Some(group_id) = self.renaming_group.clone() else {
+            return;
+        };
+        match writing::rename_group(
+            &self.lib,
+            &group_id,
+            self.group_input.read(cx).value().as_ref(),
+        ) {
+            Ok(updated) => {
+                if let Some(slot) = self.groups.iter_mut().find(|group| group.id == updated.id) {
+                    *slot = updated;
+                }
+                self.renaming_group = None;
+                self.load_error = None;
+                cx.notify();
+            }
+            Err(error) => {
+                self.load_error = Some(format!("重命名写作分组失败：{error:#}"));
+                cx.notify();
+            }
+        }
     }
 
     fn create_group(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1193,6 +1247,12 @@ impl WritingView {
             .flat_map(|entry| &entry.tags)
             .map(|tag| (tag.to_ascii_lowercase(), tag.clone()))
             .collect::<BTreeMap<_, _>>();
+        let selected_group_id = match &self.group_filter {
+            GroupFilter::Group(id) if self.groups.iter().any(|group| group.id == *id) => {
+                Some(id.clone())
+            }
+            _ => None,
+        };
         let heading = div()
             .flex()
             .flex_col()
@@ -1210,12 +1270,30 @@ impl WritingView {
                             .child("我的写作"),
                     )
                     .child(
-                        Button::new("writing-new-group")
-                            .small()
-                            .outline()
-                            .label("＋ 新建组")
-                            .on_click(
-                                cx.listener(|this, _, window, cx| this.open_group_form(window, cx)),
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_1()
+                            .when_some(selected_group_id, |row, id| {
+                                row.child(
+                                    Button::new("writing-rename-group")
+                                        .small()
+                                        .ghost()
+                                        .label("改名")
+                                        .tooltip("重命名当前写作分组")
+                                        .on_click(cx.listener(move |this, _, window, cx| {
+                                            this.open_rename_group_form(id.clone(), window, cx);
+                                        })),
+                                )
+                            })
+                            .child(
+                                Button::new("writing-new-group")
+                                    .small()
+                                    .outline()
+                                    .label("＋ 新建组")
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.open_group_form(window, cx)
+                                    })),
                             ),
                     ),
             )
@@ -1423,42 +1501,53 @@ impl WritingView {
             .p_3()
             .when(!stacked, |browser| browser.w(px(252.)).flex_shrink_0())
             .child(self.writing_list_heading(cx))
-            .when(self.creating_group, |panel| {
-                panel.child(
-                    div()
-                        .flex()
-                        .flex_wrap()
-                        .items_center()
-                        .gap_2()
-                        .child(
-                            div()
-                                .w(px(220.))
-                                .max_w_full()
-                                .child(Input::new(&self.group_input)),
-                        )
-                        .child(
-                            Button::new("writing-create-group")
-                                .small()
-                                .primary()
-                                .label("创建分组")
-                                .on_click(
-                                    cx.listener(|this, _, window, cx| {
-                                        this.create_group(window, cx)
-                                    }),
-                                ),
-                        )
-                        .child(
-                            Button::new("writing-cancel-group")
-                                .small()
-                                .outline()
-                                .label("取消")
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.creating_group = false;
-                                    cx.notify();
-                                })),
-                        ),
-                )
-            })
+            .when(
+                self.creating_group || self.renaming_group.is_some(),
+                |panel| {
+                    let renaming = self.renaming_group.is_some();
+                    panel.child(
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .items_center()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .w(px(220.))
+                                    .max_w_full()
+                                    .child(Input::new(&self.group_input)),
+                            )
+                            .child(
+                                Button::new("writing-create-group")
+                                    .small()
+                                    .primary()
+                                    .label(if renaming {
+                                        "保存名称"
+                                    } else {
+                                        "创建分组"
+                                    })
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        if renaming {
+                                            this.rename_group(cx);
+                                        } else {
+                                            this.create_group(window, cx);
+                                        }
+                                    })),
+                            )
+                            .child(
+                                Button::new("writing-cancel-group")
+                                    .small()
+                                    .outline()
+                                    .label("取消")
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.creating_group = false;
+                                        this.renaming_group = None;
+                                        cx.notify();
+                                    })),
+                            ),
+                    )
+                },
+            )
             .when_some(self.load_error.clone(), |browser, error| {
                 browser.child(
                     div()

@@ -1489,9 +1489,6 @@ impl AppView {
                                                         || self.reading.pdf_path.is_some()),
                                                 |row| row.child(self.reading_header_actions(cx)),
                                             )
-                                            .when(self.page == "speaking", |row| {
-                                                row.child(self.speaking_header_controls(cx))
-                                            })
                                             .when(beta, |v| {
                                                 v.child(
                                                     div()
@@ -1523,7 +1520,7 @@ impl AppView {
                                             Action::Assistant,
                                             cx,
                                         )
-                                        .outline(),
+                                        .with_size(gpui_component::Size::Medium).h(px(34.)).px_3().outline(),
                                     ),
                             ),
                     )

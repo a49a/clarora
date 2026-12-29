@@ -25,6 +25,10 @@ pub fn create_group(lib: &Library, name: &str) -> Result<Group> {
     practice_groups::create(lib, "speaking_group", name)
 }
 
+pub fn rename_group(lib: &Library, group_id: &str, name: &str) -> Result<Group> {
+    practice_groups::rename(lib, "speaking_group", group_id, name)
+}
+
 const MAX_GROUP_TAGS: usize = 12;
 const MAX_AI_TAGS: usize = 6;
 
@@ -321,6 +325,8 @@ pub fn translate_prompt(lib: &Library, text: &str, cancel: &Cancel) -> Result<St
 pub struct PromptAudio {
     pub path: PathBuf,
     pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_audio_id: Option<String>,
 }
 
 #[derive(Clone, Default)]
@@ -329,6 +335,11 @@ pub enum AudioEdit {
     Keep,
     Remove,
     Import(PathBuf),
+    LinkLibrary {
+        audio_id: String,
+        path: PathBuf,
+        name: String,
+    },
 }
 
 pub fn list(lib: &Library) -> Result<Vec<Question>> {
@@ -413,39 +424,49 @@ fn save_question(
                 && translation.chars().count() <= 60_000),
         "口语题目译文无效"
     );
+    let stage_audio = |path: &Path,
+                       display_name: Option<&str>,
+                       source_audio_id: Option<String>|
+     -> Result<PromptAudio> {
+        let extension = path
+            .extension()
+            .and_then(|ext| ext.to_str())
+            .unwrap_or_default()
+            .to_ascii_lowercase();
+        ensure!(
+            matches!(
+                extension.as_str(),
+                "mp3" | "wav" | "m4a" | "aac" | "flac" | "ogg" | "opus" | "aiff" | "aif" | "wma"
+            ),
+            "请选择音频文件，例如 MP3、WAV 或 M4A"
+        );
+        let fallback_name = path
+            .file_name()
+            .context("题目音频没有文件名")?
+            .to_string_lossy()
+            .into_owned();
+        let name = display_name
+            .map(str::trim)
+            .filter(|name| !name.is_empty())
+            .map(str::to_owned)
+            .unwrap_or(fallback_name);
+        ensure!(path.is_file(), "题目音频文件不存在，请重新选择");
+        ensure!(fs::metadata(path)?.len() > 0, "题目音频是空文件");
+        Ok(PromptAudio {
+            path: lib.copy_media(path, "media")?,
+            name,
+            source_audio_id,
+        })
+    };
     let staged = match &audio {
-        AudioEdit::Import(path) => {
-            let extension = path
-                .extension()
-                .and_then(|ext| ext.to_str())
-                .unwrap_or_default()
-                .to_ascii_lowercase();
-            ensure!(
-                matches!(
-                    extension.as_str(),
-                    "mp3"
-                        | "wav"
-                        | "m4a"
-                        | "aac"
-                        | "flac"
-                        | "ogg"
-                        | "opus"
-                        | "aiff"
-                        | "aif"
-                        | "wma"
-                ),
-                "请选择音频文件，例如 MP3、WAV 或 M4A"
-            );
-            let name = path
-                .file_name()
-                .context("题目音频没有文件名")?
-                .to_string_lossy()
-                .into_owned();
-            ensure!(fs::metadata(path)?.len() > 0, "题目音频是空文件");
-            Some(PromptAudio {
-                path: lib.copy_media(path, "media")?,
-                name,
-            })
+        AudioEdit::Import(path) => Some(stage_audio(path, None, None)?),
+        AudioEdit::LinkLibrary {
+            audio_id,
+            path,
+            name,
+        } => {
+            ensure!(!audio_id.trim().is_empty(), "关联的音频标识无效");
+            Some(stage_audio(path, Some(name), Some(audio_id.clone()))?)
         }
         _ => None,
     };
@@ -484,7 +505,7 @@ fn save_question(
         question.audio = match audio {
             AudioEdit::Keep => previous.and_then(|item| item.audio),
             AudioEdit::Remove => None,
-            AudioEdit::Import(_) => staged.clone(),
+            AudioEdit::Import(_) | AudioEdit::LinkLibrary { .. } => staged.clone(),
         };
         ensure!(
             existing || !question.text.trim().is_empty() || question.audio.is_some(),
@@ -551,6 +572,97 @@ pub fn review_draft(
     writing::check_cancel(cancel)?;
     tx.commit()?;
     Ok(review)
+}
+
+#[derive(Clone, Debug)]
+pub struct LibraryAudioImport {
+    pub audio_id: String,
+    pub path: PathBuf,
+    pub name: String,
+    pub subtitle_uri: Option<PathBuf>,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct LibraryBatchImportResult {
+    pub created: Vec<Question>,
+    pub skipped_existing: usize,
+    pub errors: Vec<String>,
+}
+
+pub fn extract_subtitle_text(subtitle_uri: &Path) -> Option<(String, Option<String>)> {
+    if !subtitle_uri.is_file() {
+        return None;
+    }
+    let body = fs::read_to_string(subtitle_uri).ok()?;
+    let cues = crate::subtitles::parse_saved(&body, &subtitle_uri.to_string_lossy());
+    if cues.is_empty() {
+        return None;
+    }
+    let (source, translation) = crate::subtitles::languages(&cues);
+    let source = source.trim().to_owned();
+    if source.is_empty() || source.chars().count() > MAX_QUESTION_TEXT_CHARS {
+        return None;
+    }
+    let translation = translation.trim().to_owned();
+    let translation =
+        (!translation.is_empty() && translation.chars().count() <= 60_000).then_some(translation);
+    Some((source, translation))
+}
+
+pub fn import_from_library(
+    lib: &Library,
+    group_id: &str,
+    items: &[LibraryAudioImport],
+    include_subtitles: bool,
+    cancel: &Cancel,
+) -> Result<LibraryBatchImportResult> {
+    ensure!(!cancel.load(Ordering::SeqCst), "已取消");
+    ensure!(
+        list_groups(lib)?.iter().any(|group| group.id == group_id),
+        "请先选择有效的口语分组"
+    );
+    let mut existing_ids: std::collections::HashSet<String> = list(lib)?
+        .into_iter()
+        .filter(|question| question.group_id == group_id)
+        .filter_map(|question| question.audio.and_then(|audio| audio.source_audio_id))
+        .collect();
+    let mut result = LibraryBatchImportResult::default();
+    for item in items {
+        if cancel.load(Ordering::SeqCst) {
+            break;
+        }
+        if existing_ids.contains(&item.audio_id) {
+            result.skipped_existing += 1;
+            continue;
+        }
+        let mut question = Question::draft(group_id.to_owned());
+        question.title = item.name.trim().chars().take(256).collect();
+        if include_subtitles
+            && let Some(sub_path) = item.subtitle_uri.as_deref()
+            && let Some((text, translation)) = extract_subtitle_text(sub_path)
+        {
+            question.text = text;
+            question.translation = translation;
+        }
+        match save(
+            lib,
+            question,
+            AudioEdit::LinkLibrary {
+                audio_id: item.audio_id.clone(),
+                path: item.path.clone(),
+                name: item.name.clone(),
+            },
+        ) {
+            Ok(saved) => {
+                existing_ids.insert(item.audio_id.clone());
+                result.created.push(saved);
+            }
+            Err(error) => {
+                result.errors.push(format!("{}：{}", item.name, error));
+            }
+        }
+    }
+    Ok(result)
 }
 
 pub fn delete(lib: &Library, key: &str) -> Result<()> {

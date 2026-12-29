@@ -4,7 +4,7 @@ use clarora_gpui::{
     ai, backup,
     data::Library,
     process,
-    speaking::{self, AudioEdit, Question},
+    speaking::{self, AudioEdit, LibraryAudioImport, Question},
     writing::{ReviewMode, ReviewSubject},
 };
 use serde_json::{Value, json};
@@ -16,6 +16,11 @@ pub fn run(root: &Path, results: &mut Vec<Value>) -> Result<()> {
     let group = speaking::create_group(&lib, "跟读")?;
     let empty_group = speaking::create_group(&lib, "待练习")?;
     ensure!(speaking::create_group(&lib, "跟读").is_err());
+    ensure!(speaking::rename_group(&lib, &group.id, "待练习").is_err());
+    ensure!(speaking::rename_group(&lib, &group.id, "   ").is_err());
+    let group = speaking::rename_group(&lib, &group.id, "托福跟读")?;
+    ensure!(group.name == "托福跟读");
+    let group = speaking::rename_group(&lib, &group.id, "跟读")?;
     ensure!(speaking::list_groups(&lib)?.contains(&group) && group.tags.is_empty());
     speaking::edit_group_tag(&lib, &group.id, "  TOEFL  ", true)?;
     ensure!(speaking::edit_group_tag(&lib, &group.id, "toefl", true).is_err());
@@ -191,9 +196,100 @@ pub fn run(root: &Path, results: &mut Vec<Value>) -> Result<()> {
         .context("mixed question lost its audio")?;
     let bytes = fs::read(&input)?;
     ensure!(stored_audio.path != input && fs::read(&stored_audio.path)? == bytes);
+    let mut linked = Question::draft(group.id.clone());
+    linked.title = "关联音频库题目".into();
+    let linked = speaking::save(
+        &lib,
+        linked,
+        AudioEdit::LinkLibrary {
+            audio_id: "lib-audio-01".into(),
+            path: input.clone(),
+            name: "校园听力原声".into(),
+        },
+    )?;
+    let linked_audio = linked
+        .audio
+        .as_ref()
+        .context("linked question lost its audio")?;
+    ensure!(
+        linked_audio.name == "校园听力原声"
+            && linked_audio.source_audio_id.as_deref() == Some("lib-audio-01")
+            && linked_audio.path != input
+            && fs::read(&linked_audio.path)? == bytes
+    );
+    let srt_path = root.join("batch-sub.srt");
+    fs::write(
+        &srt_path,
+        "1\n00:00:00,000 --> 00:00:02,000\nDo you prefer studying alone?\n你更喜欢独自学习吗？\n",
+    )?;
+    let batch = speaking::import_from_library(
+        &lib,
+        &group.id,
+        &[
+            LibraryAudioImport {
+                audio_id: "lib-audio-01".into(),
+                path: input.clone(),
+                name: "校园听力原声".into(),
+                subtitle_uri: None,
+            },
+            LibraryAudioImport {
+                audio_id: "lib-audio-02".into(),
+                path: input.clone(),
+                name: "TOEFL28_L2".into(),
+                subtitle_uri: Some(srt_path.clone()),
+            },
+            LibraryAudioImport {
+                audio_id: "lib-audio-03".into(),
+                path: root.join("missing.wav"),
+                name: "缺失音频".into(),
+                subtitle_uri: None,
+            },
+        ],
+        true,
+        &cancel,
+    )?;
+    ensure!(
+        batch.created.len() == 1
+            && batch.skipped_existing == 1
+            && batch.errors.len() == 1
+            && batch.created[0].title == "TOEFL28_L2"
+            && batch.created[0].text == "Do you prefer studying alone?"
+            && batch.created[0].translation.as_deref() == Some("你更喜欢独自学习吗？")
+            && batch.created[0]
+                .audio
+                .as_ref()
+                .and_then(|audio| audio.source_audio_id.as_deref())
+                == Some("lib-audio-02")
+    );
+    let batch_created = batch.created[0].clone();
+    ensure!(
+        speaking::save(
+            &lib,
+            Question::draft(group.id.clone()),
+            AudioEdit::LinkLibrary {
+                audio_id: "   ".into(),
+                path: input.clone(),
+                name: "bad".into(),
+            },
+        )
+        .is_err()
+    );
     fs::remove_file(&input)?;
-    ensure!(speaking::save(&lib, both.clone(), AudioEdit::Import(input)).is_err());
+    ensure!(speaking::save(&lib, both.clone(), AudioEdit::Import(input.clone())).is_err());
+    ensure!(
+        speaking::save(
+            &lib,
+            Question::draft(group.id.clone()),
+            AudioEdit::LinkLibrary {
+                audio_id: "lib-audio-missing".into(),
+                path: input,
+                name: "缺失文件".into(),
+            },
+        )
+        .is_err()
+    );
     ensure!(speaking::list(&lib)?.contains(&both));
+    ensure!(speaking::list(&lib)?.contains(&linked));
     ensure!(speaking::save(&lib, Question::draft(group.id.clone()), AudioEdit::Keep).is_err());
     ensure!(speaking::save(&lib, Question::draft("missing".into()), AudioEdit::Keep).is_err());
     let mut doomed = Question::draft(group.id.clone());
@@ -206,7 +302,7 @@ pub fn run(root: &Path, results: &mut Vec<Value>) -> Result<()> {
             .any(|question| question.id == doomed.id)
     );
     ensure!(speaking::delete(&lib, &doomed.id).is_err());
-    ensure!(speaking::list(&Library::open(lib.root.clone())?)?.len() == 6);
+    ensure!(speaking::list(&Library::open(lib.root.clone())?)?.len() == 8);
     let zip = root.join("speaking.zip");
     backup::export_local(&lib, &zip)?;
     fs::rename(&lib.root, root.join("original-unavailable"))?;
@@ -215,8 +311,8 @@ pub fn run(root: &Path, results: &mut Vec<Value>) -> Result<()> {
     let restored_groups = speaking::list_groups(&restored)?;
     ensure!(restored_groups.contains(&group) && restored_groups.contains(&empty_group));
     let questions = speaking::list(&restored)?;
-    ensure!(questions.contains(&text) && questions.len() == 6 && questions.contains(&draft_only));
-    for source in [audio, both, second] {
+    ensure!(questions.contains(&text) && questions.len() == 8 && questions.contains(&draft_only));
+    for source in [audio, both, second, linked, batch_created] {
         let restored_question = questions
             .iter()
             .find(|item| item.id == source.id)
@@ -225,7 +321,15 @@ pub fn run(root: &Path, results: &mut Vec<Value>) -> Result<()> {
             .audio
             .as_ref()
             .context("missing restored audio")?;
-        ensure!(restored_question.group_id == group.id && restored_question.text == source.text);
+        ensure!(
+            restored_question.group_id == group.id
+                && restored_question.text == source.text
+                && attachment.source_audio_id
+                    == source
+                        .audio
+                        .as_ref()
+                        .and_then(|audio| audio.source_audio_id.clone())
+        );
         ensure!(
             restored_question.answer_draft == source.answer_draft
                 && restored_question.target_words == source.target_words

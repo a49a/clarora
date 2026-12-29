@@ -20,10 +20,13 @@ impl AppView {
         let review_height = (f32::from(window.viewport_size().height) - 320.).clamp(360., 720.);
         let locked = self.speaking_locked();
         let muted = cx.theme().muted_foreground;
-        let layout = div()
-            .w_full()
-            .min_w_0()
-            .child(panel(cx).w_full().min_w_0().when_else(
+        let detail_panel = if self.speaking.linking_library_audio {
+            panel(cx)
+                .w_full()
+                .min_w_0()
+                .child(self.speaking_library_audio_picker(locked, cx))
+        } else {
+            panel(cx).w_full().min_w_0().when_else(
                 self.speaking.current.is_some(),
                 |detail| {
                     let question = self.speaking.current.as_ref().unwrap();
@@ -147,15 +150,24 @@ impl AppView {
                                 .child("创建一个分组，即可添加题目。"),
                         )
                 },
-            ));
+            )
+        };
+        let detail_wrapper = div().w_full().min_w_0().child(detail_panel);
         #[cfg(feature = "probes")]
-        let layout = if let Some(bounds) = self.speaking.layout_probe.clone() {
-            layout
+        let detail_wrapper = if let Some(bounds) = self.speaking.layout_probe.clone() {
+            detail_wrapper
                 .on_children_prepainted(move |children, _, _| bounds.set(children.first().copied()))
         } else {
-            layout
+            detail_wrapper
         };
-        layout
+        div()
+            .w_full()
+            .min_w_0()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .child(self.speaking_header_controls(cx))
+            .child(detail_wrapper)
     }
 
     pub(crate) fn speaking_question_heading(
@@ -302,7 +314,7 @@ impl AppView {
         let owner = cx.entity().downgrade();
         let filter_owner = cx.entity().downgrade();
         let active_id = group_id.map(str::to_owned);
-        let questions: Vec<_> = active_group
+        let mut questions: Vec<_> = active_group
             .map(|group| {
                 self.speaking
                     .questions
@@ -311,18 +323,20 @@ impl AppView {
                     .collect::<Vec<_>>()
             })
             .unwrap_or_default();
+        questions.sort_by(|a, b| natural_cmp(&a.label(), &b.label()));
         let count = questions.len();
         let answered = questions
             .iter()
             .filter(|question| !question.answer_draft.trim().is_empty())
             .count();
         let mut controls = div()
+            .w_full()
             .min_w_0()
-            .flex_1()
             .flex()
             .flex_col()
             .gap_2()
-            .p_2()
+            .px_4()
+            .py_3()
             .rounded_xl()
             .border_1()
             .border_color(cx.theme().border)
@@ -430,6 +444,18 @@ impl AppView {
                     )
                     .when(active_group.is_some(), |row| {
                         row.child(
+                            Button::new("speaking-rename-group")
+                                .ghost()
+                                .small()
+                                .h(px(30.))
+                                .disabled(locked)
+                                .label("改名")
+                                .tooltip("重命名当前口语分组")
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.begin_rename_speaking_group(window, cx);
+                                })),
+                        )
+                        .child(
                             Button::new("speaking-toggle-group-tags")
                                 .ghost()
                                 .small()
@@ -593,6 +619,23 @@ impl AppView {
                                 })),
                         )
                         .child(
+                            Button::new("speaking-batch-import-library")
+                                .small()
+                                .outline()
+                                .h(px(30.))
+                                .selected(self.speaking.linking_library_audio)
+                                .disabled(locked)
+                                .label(if self.speaking.linking_library_audio {
+                                    "收起音频库"
+                                } else {
+                                    "从音频库导入"
+                                })
+                                .tooltip("浏览并试听音频库，勾选多条批量导入为本组口语题")
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.toggle_speaking_library_picker(window, cx);
+                                })),
+                        )
+                        .child(
                             Button::new("speaking-new-question")
                                 .small()
                                 .primary()
@@ -606,7 +649,8 @@ impl AppView {
                         )
                     }),
             );
-        if self.speaking.creating_group {
+        if self.speaking.creating_group || self.speaking.renaming_group {
+            let renaming = self.speaking.renaming_group;
             controls = controls.child(
                 div()
                     .flex()
@@ -620,10 +664,18 @@ impl AppView {
                         Button::new("speaking-create-group")
                             .small()
                             .primary()
-                            .label("创建分组")
+                            .label(if renaming {
+                                "保存名称"
+                            } else {
+                                "创建分组"
+                            })
                             .disabled(locked)
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.create_speaking_group(window, cx)
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                if renaming {
+                                    this.rename_speaking_group(cx);
+                                } else {
+                                    this.create_speaking_group(window, cx);
+                                }
                             })),
                     )
                     .child(
@@ -633,6 +685,7 @@ impl AppView {
                             .label("取消")
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.speaking.creating_group = false;
+                                this.speaking.renaming_group = false;
                                 cx.notify();
                             })),
                     ),
@@ -1345,8 +1398,38 @@ impl AppView {
             });
 
         if let Some((path, name)) = &audio {
+            let source_audio_id = self.speaking_prompt_source_audio_id().map(str::to_owned);
+            let source_exists = source_audio_id.as_deref().is_some_and(|audio_id| {
+                self.audio
+                    .audios
+                    .iter()
+                    .any(|row| text(row, "id") == audio_id)
+            });
             card = card
-                .child(div().font_weight(FontWeight::SEMIBOLD).child("题目音频"))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .flex_wrap()
+                        .gap_2()
+                        .child(div().font_weight(FontWeight::SEMIBOLD).child("题目音频"))
+                        .when(source_audio_id.is_some(), |row| {
+                            row.child(
+                                div()
+                                    .px_2()
+                                    .py(px(1.))
+                                    .rounded_full()
+                                    .bg(cx.theme().muted)
+                                    .text_xs()
+                                    .text_color(cx.theme().muted_foreground)
+                                    .child(if source_exists {
+                                        "来自音频库"
+                                    } else {
+                                        "原音频已移出音频库"
+                                    }),
+                            )
+                        }),
+                )
                 .child(
                     div()
                         .w_full()
@@ -1382,6 +1465,26 @@ impl AppView {
                                 })),
                         )
                         .child(self.speaking_rate_picker(cx))
+                        .when_some(
+                            source_audio_id.filter(|_| source_exists),
+                            |row, audio_id| {
+                                row.child(
+                                    Button::new("speaking-open-linked-audio")
+                                        .small()
+                                        .outline()
+                                        .label("去音频精听 ↗")
+                                        .tooltip("跳转到音频学习页精听这条关联音频")
+                                        .disabled(locked)
+                                        .on_click(cx.listener(move |this, _, window, cx| {
+                                            this.open_speaking_linked_audio(
+                                                audio_id.clone(),
+                                                window,
+                                                cx,
+                                            );
+                                        })),
+                                )
+                            },
+                        )
                         .child(
                             Button::new("speaking-remove-prompt")
                                 .small()
@@ -1409,16 +1512,535 @@ impl AppView {
                 );
         } else {
             card = card.child(
-                Button::new("speaking-pick-prompt")
-                    .small()
-                    .outline()
-                    .disabled(locked)
-                    .label("添加音频")
-                    .on_click(cx.listener(|this, _, _, cx| this.pick_speaking_prompt(cx))),
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        Button::new("speaking-link-library-audio")
+                            .small()
+                            .outline()
+                            .selected(self.speaking.linking_library_audio)
+                            .disabled(locked)
+                            .label(if self.speaking.linking_library_audio {
+                                "收起音频库"
+                            } else {
+                                "从音频库关联"
+                            })
+                            .tooltip("展开顶部音频库浏览面板，可试听、关联本题或批量导入本组")
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.toggle_speaking_library_picker(window, cx);
+                            })),
+                    )
+                    .child(
+                        Button::new("speaking-pick-prompt")
+                            .small()
+                            .outline()
+                            .disabled(locked)
+                            .label("从本地导入")
+                            .on_click(cx.listener(|this, _, _, cx| this.pick_speaking_prompt(cx))),
+                    ),
             );
         }
 
         card
+    }
+
+    fn speaking_library_audio_picker(&self, locked: bool, cx: &Context<Self>) -> impl IntoElement {
+        let query = self
+            .value(crate::InputKey::SpeakingAudioSearch, cx)
+            .trim()
+            .to_lowercase();
+        let active_speaking_group = self
+            .speaking
+            .current
+            .as_ref()
+            .map(|question| question.group_id.as_str());
+        let existing_in_group: std::collections::HashSet<&str> = self
+            .speaking
+            .questions
+            .iter()
+            .filter(|question| Some(question.group_id.as_str()) == active_speaking_group)
+            .filter_map(|question| {
+                question
+                    .audio
+                    .as_ref()
+                    .and_then(|audio| audio.source_audio_id.as_deref())
+            })
+            .collect();
+        let group_filter = self
+            .speaking
+            .library_group_filter
+            .as_deref()
+            .filter(|id| {
+                self.audio
+                    .practices
+                    .iter()
+                    .any(|group| text(group, "id") == *id)
+            })
+            .map(str::to_owned)
+            .or_else(|| {
+                let active = self.audio.practice_id.as_str();
+                (!active.is_empty()
+                    && self
+                        .audio
+                        .practices
+                        .iter()
+                        .any(|group| text(group, "id") == active))
+                .then(|| active.to_owned())
+            })
+            .or_else(|| self.audio.practices.first().map(|group| text(group, "id")));
+        let group_names: std::collections::HashMap<String, String> = self
+            .audio
+            .practices
+            .iter()
+            .map(|group| (text(group, "id"), text(group, "name")))
+            .collect();
+        let groups: Vec<(String, String)> = self
+            .audio
+            .practices
+            .iter()
+            .map(|group| (text(group, "id"), text(group, "name")))
+            .collect();
+        let active_group_label = group_filter
+            .as_deref()
+            .and_then(|id| group_names.get(id))
+            .cloned()
+            .unwrap_or_else(|| "暂无练习组".to_owned());
+        let mut matching: Vec<_> = self
+            .audio
+            .audios
+            .iter()
+            .filter(|row| {
+                if let Some(filter) = &group_filter
+                    && text(row, "practice_id") != *filter
+                {
+                    return false;
+                }
+                if query.is_empty() {
+                    return true;
+                }
+                text(row, "name").to_lowercase().contains(&query)
+            })
+            .collect();
+        matching.sort_by(|a, b| natural_cmp(&text(a, "name"), &text(b, "name")));
+
+        let selectable_ids: Vec<String> = matching
+            .iter()
+            .filter_map(|row| {
+                let id = text(row, "id");
+                let path = PathBuf::from(text(row, "audio_uri"));
+                (!existing_in_group.contains(id.as_str()) && path.is_file()).then_some(id)
+            })
+            .collect();
+        let total_matches = matching.len();
+        let selectable_count = selectable_ids.len();
+        let already_in_group_count = matching
+            .iter()
+            .filter(|row| existing_in_group.contains(text(row, "id").as_str()))
+            .count();
+        let selected_count = self.speaking.library_selected_ids.len();
+        let can_link_current = self.speaking_prompt_audio().is_none();
+        let include_subtitles = !self.speaking.library_skip_subtitles;
+        let speaking_group_name = active_speaking_group
+            .and_then(|id| {
+                self.speaking
+                    .groups
+                    .iter()
+                    .find(|group| group.id == id)
+                    .map(|group| group.name.clone())
+            })
+            .unwrap_or_else(|| "当前分组".to_owned());
+        let owner = cx.entity().downgrade();
+
+        div()
+            .id("speaking-library-audio-picker")
+            .w_full()
+            .min_w_0()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .flex_wrap()
+                            .gap_3()
+                            .child(
+                                Button::new("speaking-library-close")
+                                    .small()
+                                    .outline()
+                                    .disabled(locked)
+                                    .label("← 返回口语题目")
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.toggle_speaking_library_picker(window, cx);
+                                    })),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .child(
+                                        div()
+                                            .text_base()
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .child(format!(
+                                                "从音频库导入到「{speaking_group_name}」"
+                                            )),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .text_color(cx.theme().muted_foreground)
+                                            .child("浏览并试听音频，勾选多条后批量生成本组口语题"),
+                                    ),
+                            ),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        Button::new("speaking-library-audio-group")
+                            .small()
+                            .outline()
+                            .h(px(32.))
+                            .w(px(170.))
+                            .disabled(locked || groups.is_empty())
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .truncate()
+                                    .child(active_group_label),
+                            )
+                            .dropdown_menu(move |mut menu, _, _| {
+                                for (id, name) in &groups {
+                                    let id_cloned = id.clone();
+                                    let checked = group_filter.as_deref() == Some(id.as_str());
+                                    let owner_item = owner.clone();
+                                    menu = menu.item(
+                                        PopupMenuItem::new(name.clone())
+                                            .checked(checked)
+                                            .on_click(move |_, _, cx| {
+                                                let _ = owner_item.update(cx, |this, cx| {
+                                                    this.speaking.library_group_filter =
+                                                        Some(id_cloned.clone());
+                                                    cx.notify();
+                                                });
+                                            }),
+                                    );
+                                }
+                                menu.max_h(px(300.)).scrollable(true)
+                            }),
+                    )
+                    .child(
+                        div().flex_1().min_w(px(180.)).child(
+                            Input::new(&self.inputs[crate::InputKey::SpeakingAudioSearch])
+                                .disabled(locked),
+                        ),
+                    )
+                    .child(
+                        Button::new("speaking-library-select-all")
+                            .small()
+                            .outline()
+                            .disabled(locked || selectable_count == 0)
+                            .label(format!("全选当前 ({selectable_count})"))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                for id in &selectable_ids {
+                                    this.speaking.library_selected_ids.insert(id.clone());
+                                }
+                                cx.notify();
+                            })),
+                    )
+                    .when(selected_count > 0, |row| {
+                        row.child(
+                            Button::new("speaking-library-clear-selection")
+                                .small()
+                                .ghost()
+                                .disabled(locked)
+                                .label("清空勾选")
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.speaking.library_selected_ids.clear();
+                                    cx.notify();
+                                })),
+                        )
+                    })
+                    .child(
+                        Button::new("speaking-library-toggle-subtitles")
+                            .small()
+                            .outline()
+                            .selected(include_subtitles)
+                            .disabled(locked)
+                            .label(if include_subtitles {
+                                "☑ 带入已有字幕"
+                            } else {
+                                "☐ 带入已有字幕"
+                            })
+                            .tooltip("导入时自动把音频库已有的英文字幕和中文译文填入题目文字")
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.speaking.library_skip_subtitles =
+                                    !this.speaking.library_skip_subtitles;
+                                cx.notify();
+                            })),
+                    ),
+            )
+            .when(self.audio.audios.is_empty(), |box_el| {
+                box_el.child(
+                    div()
+                        .py_6()
+                        .text_sm()
+                        .text_color(cx.theme().muted_foreground)
+                        .child("音频库暂无音频，请先在「音频管理」导入，或点击「从本地导入」。"),
+                )
+            })
+            .when(!self.audio.audios.is_empty() && matching.is_empty(), |box_el| {
+                box_el.child(
+                    div()
+                        .py_6()
+                        .text_sm()
+                        .text_color(cx.theme().muted_foreground)
+                        .child("当前分组下没有找到匹配的音频"),
+                )
+            })
+            .when(!matching.is_empty(), |box_el| {
+                box_el
+                    .child(
+                        div()
+                            .id("speaking-library-audio-list")
+                            .max_h(px(440.))
+                            .overflow_y_scroll()
+                            .flex()
+                            .flex_col()
+                            .gap_1()
+                            .p_1()
+                            .rounded_lg()
+                            .border_1()
+                            .border_color(cx.theme().border)
+                            .bg(cx.theme().muted.opacity(0.2))
+                            .children(matching.into_iter().enumerate().map(|(idx, row)| {
+                                let audio_id = text(row, "id");
+                                let name = text(row, "name");
+                                let audio_uri = PathBuf::from(text(row, "audio_uri"));
+                                let subtitle_raw = text(row, "subtitle_uri");
+                                let subtitle_uri = (!subtitle_raw.trim().is_empty())
+                                    .then(|| PathBuf::from(subtitle_raw));
+                                let has_subtitle = subtitle_uri.is_some();
+                                let exists = audio_uri.is_file();
+                                let in_group = existing_in_group.contains(audio_id.as_str());
+                                let checked =
+                                    self.speaking.library_selected_ids.contains(&audio_id);
+                                let playing = self
+                                    .speaking_playback_matches(&audio_uri, &self.media.snapshot)
+                                    && !self.media.snapshot.paused
+                                    && !self.media.snapshot.eof;
+                                let toggle_id = audio_id.clone();
+                                let preview_path = audio_uri.clone();
+                                let link_id = audio_id.clone();
+                                let link_path = audio_uri.clone();
+                                let link_name = name.clone();
+                                let link_sub = subtitle_uri.clone();
+                                let can_check = exists && !in_group && !locked;
+
+                                div()
+                                    .id(("speaking-library-audio-row", idx))
+                                    .w_full()
+                                    .min_w_0()
+                                    .px_2()
+                                    .py_1()
+                                    .rounded_md()
+                                    .border_1()
+                                    .border_color(if checked {
+                                        cx.theme().primary.opacity(0.45)
+                                    } else {
+                                        gpui::transparent_black()
+                                    })
+                                    .bg(if checked {
+                                        cx.theme().primary.opacity(0.08)
+                                    } else {
+                                        cx.theme().background
+                                    })
+                                    .flex()
+                                    .items_center()
+                                    .gap_2()
+                                    .child(
+                                        div()
+                                            .id(("speaking-library-audio-toggle", idx))
+                                            .flex_1()
+                                            .min_w_0()
+                                            .flex()
+                                            .items_center()
+                                            .gap_2()
+                                            .when(can_check, |el| {
+                                                el.cursor_pointer().on_click(cx.listener(
+                                                    move |this, _, _, cx| {
+                                                        if !this
+                                                            .speaking
+                                                            .library_selected_ids
+                                                            .remove(&toggle_id)
+                                                        {
+                                                            this.speaking
+                                                                .library_selected_ids
+                                                                .insert(toggle_id.clone());
+                                                        }
+                                                        cx.notify();
+                                                    },
+                                                ))
+                                            })
+                                            .child(
+                                                div()
+                                                    .flex_shrink_0()
+                                                    .w(px(18.))
+                                                    .text_sm()
+                                                    .text_color(if checked {
+                                                        cx.theme().primary
+                                                    } else {
+                                                        cx.theme().muted_foreground
+                                                    })
+                                                    .child(if in_group {
+                                                        "✓"
+                                                    } else if checked {
+                                                        "☑"
+                                                    } else {
+                                                        "☐"
+                                                    }),
+                                            )
+                                            .child(
+                                                div()
+                                                    .flex_1()
+                                                    .min_w_0()
+                                                    .truncate()
+                                                    .text_sm()
+                                                    .text_color(if exists && !in_group {
+                                                        cx.theme().foreground
+                                                    } else {
+                                                        cx.theme().muted_foreground
+                                                    })
+                                                    .child(name),
+                                            )
+                                            .when(has_subtitle, |el| {
+                                                el.child(
+                                                    div()
+                                                        .flex_shrink_0()
+                                                        .px_1p5()
+                                                        .py(px(1.))
+                                                        .rounded_full()
+                                                        .bg(cx.theme().muted)
+                                                        .text_xs()
+                                                        .text_color(cx.theme().muted_foreground)
+                                                        .child("含字幕"),
+                                                )
+                                            })
+                                            .when(in_group, |el| {
+                                                el.child(
+                                                    div()
+                                                        .flex_shrink_0()
+                                                        .px_1p5()
+                                                        .py(px(1.))
+                                                        .rounded_full()
+                                                        .bg(cx.theme().primary.opacity(0.12))
+                                                        .text_xs()
+                                                        .text_color(cx.theme().primary)
+                                                        .child("已在本组"),
+                                                )
+                                            })
+                                            .when(!exists, |el| {
+                                                el.child(
+                                                    div()
+                                                        .flex_shrink_0()
+                                                        .text_xs()
+                                                        .text_color(cx.theme().danger)
+                                                        .child("本地文件缺失"),
+                                                )
+                                            }),
+                                    )
+                                    .child(
+                                        Button::new(("speaking-library-preview", idx))
+                                            .xsmall()
+                                            .ghost()
+                                            .disabled(!exists || self.recording.is_some())
+                                            .label(if playing { "⏸ 暂停" } else { "▶ 试听" })
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                this.toggle_speaking_library_preview(
+                                                    &preview_path,
+                                                    cx,
+                                                );
+                                            })),
+                                    )
+                                    .when(can_link_current && exists, |row_el| {
+                                        row_el.child(
+                                            Button::new(("speaking-library-link-single", idx))
+                                                .xsmall()
+                                                .outline()
+                                                .disabled(locked)
+                                                .label("关联本题")
+                                                .on_click(cx.listener(
+                                                    move |this, _, window, cx| {
+                                                        this.select_speaking_library_audio(
+                                                            link_id.clone(),
+                                                            link_path.clone(),
+                                                            link_name.clone(),
+                                                            link_sub.clone(),
+                                                            window,
+                                                            cx,
+                                                        );
+                                                    },
+                                                )),
+                                        )
+                                    })
+                            })),
+                    )
+                    .child(
+                        div()
+                            .pt_1()
+                            .border_t_1()
+                            .border_color(cx.theme().border)
+                            .flex()
+                            .flex_wrap()
+                            .items_center()
+                            .justify_between()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(cx.theme().muted_foreground)
+                                    .child(if already_in_group_count > 0 {
+                                        format!(
+                                            "共 {total_matches} 条（{already_in_group_count} 条已在本组）· 已勾选 {selected_count} 条"
+                                        )
+                                    } else {
+                                        format!("共 {total_matches} 条 · 已勾选 {selected_count} 条")
+                                    }),
+                            )
+                            .child(
+                                Button::new("speaking-library-confirm-batch")
+                                    .small()
+                                    .primary()
+                                    .disabled(locked || selected_count == 0)
+                                    .label(if self.speaking.saving {
+                                        "正在导入…".to_owned()
+                                    } else if selected_count > 0 {
+                                        format!("批量导入到本组 ({selected_count})")
+                                    } else {
+                                        "批量导入到本组".to_owned()
+                                    })
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.batch_import_speaking_library_audios(cx);
+                                    })),
+                            ),
+                    )
+            })
     }
 
     pub(crate) fn speaking_question_actions(
@@ -1475,6 +2097,8 @@ impl AppView {
                             translation.map(|translation| (text, translation));
                         this.speaking.audio_edit = AudioEdit::Keep;
                         this.speaking.editing_title = false;
+                        this.speaking.linking_library_audio = false;
+                        this.speaking.library_selected_ids.clear();
                         cx.notify();
                     })),
             )
