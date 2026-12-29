@@ -729,43 +729,54 @@ impl HistoryView {
     pub(super) fn toc_popup_open(&self) -> bool {
         self.toc_popup_open
     }
-    fn footer_action_button(
-        &self,
-        key: impl Into<SharedString>,
-        label: impl Into<SharedString>,
-        action: Action,
-        accent: bool,
-        cx: &Context<Self>,
-    ) -> Button {
-        let icon = match &action {
-            Action::AssistantCopy(_) => Some("copy"),
-            _ => None,
-        };
+    fn extract_skill_button(&self, answer_index: usize, cx: &Context<Self>) -> Button {
         let owner = self.owner.clone();
-        let button = Button::new(ElementId::Name(key.into()))
-            .label(label)
-            .small()
-            .px_3()
-            .when_some(icon, |button, icon| {
-                button.icon(Icon::default().path(format!("ui/{icon}.svg")))
-            })
-            .on_click(move |_, window, cx| {
-                let _ = owner.update(cx, |app, cx| app.handle(action.clone(), window, cx));
-            });
-        if accent {
-            button
-                .custom(
-                    ButtonCustomVariant::new(cx)
-                        .color(cx.theme().primary.opacity(0.12))
-                        .foreground(cx.theme().primary)
-                        .hover(cx.theme().primary.opacity(0.20))
-                        .active(cx.theme().primary.opacity(0.26)),
-                )
-                .border_1()
-                .border_color(cx.theme().primary.opacity(0.35))
+        let label = self
+            .model
+            .ui_lang
+            .text("提炼为 Skill", "Extraer como Skill");
+        let fill = design::skill_accent(cx);
+        let ink: Hsla = if cx.theme().is_dark() {
+            rgb(0x261137).into()
         } else {
-            button.outline()
-        }
+            rgb(0xffffff).into()
+        };
+        Button::new(SharedString::from(format!(
+            "extract-skill-answer-{answer_index}"
+        )))
+        .accessibility_label(label)
+        .custom(
+            ButtonCustomVariant::new(cx)
+                .color(fill)
+                .foreground(ink)
+                .hover(fill.blend(ink.opacity(0.10)))
+                .active(fill.blend(ink.opacity(0.17))),
+        )
+        // The custom variant tints its idle fill. Keep the text on solid purple.
+        .bg(fill)
+        .h(px(36.))
+        .px_4()
+        .rounded_lg()
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap_2()
+                .text_color(ink)
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_size(px(14.))
+                .child(div().text_size(px(18.)).child("✦"))
+                .child(label),
+        )
+        .on_click(move |_, window, cx| {
+            let _ = owner.update(cx, |app, cx| {
+                app.handle(
+                    Action::Skill(crate::domains::skills::Command::StartChat(answer_index)),
+                    window,
+                    cx,
+                )
+            });
+        })
     }
     fn button(
         &self,
@@ -1580,7 +1591,7 @@ impl HistoryView {
                 .child(columns);
             card = card.child(comparison_box);
             if turn.complete && comparison.persisted {
-                let mut row = div().flex().flex_wrap().items_center().gap_2();
+                let mut row = div().min_w_0().flex().flex_wrap().items_center().gap_2();
                 if comparison.allow_switch
                     && let Some(answer_index) = turn.answer_index
                 {
@@ -1611,13 +1622,7 @@ impl HistoryView {
                     }
                 }
                 if let Some(answer_index) = turn.answer_index {
-                    row = row.child(self.footer_action_button(
-                        format!("extract-skill-answer-{answer_index}"),
-                        ui.text("提炼为 Skill", "Extraer como Skill"),
-                        Action::Skill(crate::domains::skills::Command::StartChat(answer_index)),
-                        true,
-                        cx,
-                    ));
+                    row = row.child(self.extract_skill_button(answer_index, cx));
                 }
                 actions = Some(row.into_any_element());
             }
@@ -1652,27 +1657,29 @@ impl HistoryView {
                 .child(answer_element);
             card = card.child(answer_box);
             if turn.complete {
-                let mut row = div().flex().flex_wrap().items_center().gap_2p5().child(
-                    self.footer_action_button(
-                        format!("copy-answer-{}", turn.index),
-                        "复制回答",
-                        Action::AssistantCopy(answer.to_string()),
-                        false,
-                        cx,
-                    ),
-                );
+                let owner = self.owner.clone();
+                let text = answer.to_string();
+                let copy = Button::new(SharedString::from(format!("copy-answer-{}", turn.index)))
+                    .label(self.model.ui_lang.text("复制回答", "Copiar respuesta"))
+                    .icon(Icon::default().path("ui/copy.svg"))
+                    .small()
+                    .ghost()
+                    .h(px(32.))
+                    .on_click(move |_, window, cx| {
+                        let _ = owner.update(cx, |app, cx| {
+                            app.handle(Action::AssistantCopy(text.clone()), window, cx);
+                        });
+                    });
+                let mut row = div()
+                    .min_w_0()
+                    .flex()
+                    .flex_wrap()
+                    .justify_end()
+                    .items_center()
+                    .gap_2()
+                    .child(copy);
                 if let Some(answer_index) = turn.answer_index {
-                    row = row.child(
-                        self.footer_action_button(
-                            format!("extract-skill-answer-{answer_index}"),
-                            self.model
-                                .ui_lang
-                                .text("提炼为 Skill", "Extraer como Skill"),
-                            Action::Skill(crate::domains::skills::Command::StartChat(answer_index)),
-                            true,
-                            cx,
-                        ),
-                    );
+                    row = row.child(self.extract_skill_button(answer_index, cx));
                 }
                 actions = Some(row.into_any_element());
             }
