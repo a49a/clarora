@@ -876,7 +876,6 @@ impl Command {
                     "audio_subtitle_layout",
                     match layout {
                         crate::app_state::AudioLayout::Reading => "reading",
-                        crate::app_state::AudioLayout::Standard => "standard",
                         crate::app_state::AudioLayout::Immersive => "immersive",
                     },
                 )?;

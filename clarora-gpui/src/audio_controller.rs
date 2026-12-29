@@ -230,9 +230,13 @@ impl AppView {
             let id = text(&groups[(start + offset) % groups.len()], "id");
             let rows = self.audio.library.merges.learning(&self.audio.audios, &id);
             let skip = if offset == 0 {
-                rows.iter()
-                    .position(|r| text(r, "id") == self.audio.current_id)?
-                    + 1
+                match rows
+                    .iter()
+                    .position(|r| text(r, "id") == self.audio.current_id)
+                {
+                    Some(pos) => pos + 1,
+                    None => continue,
+                }
             } else {
                 0
             };

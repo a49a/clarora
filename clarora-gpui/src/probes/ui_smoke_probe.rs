@@ -4719,12 +4719,31 @@ impl Probe {
                     "merged sidebar still exposes stats or has wrong item count: {:?}",
                     crate::NAV_ORDER
                 );
+                let library_index = crate::NAV_ORDER
+                    .iter()
+                    .position(|key| *key == "library")
+                    .context("merged sidebar is missing library")?;
+                let sentences_index = crate::NAV_ORDER
+                    .iter()
+                    .position(|key| *key == "sentences")
+                    .context("merged sidebar is missing sentences")?;
+                let skills_index = crate::NAV_ORDER
+                    .iter()
+                    .position(|key| *key == "skills")
+                    .context("merged sidebar is missing skills")?;
                 let plan_index = crate::NAV_ORDER
                     .iter()
                     .position(|key| *key == "plan")
                     .context("merged sidebar is missing plan")?;
                 ensure!(
-                    crate::NAV_ORDER.get(plan_index + 1) == Some(&"skills"),
+                    library_index < sentences_index
+                        && sentences_index < skills_index
+                        && skills_index < plan_index,
+                    "sentences/skills are not grouped under Library before My: {:?}",
+                    crate::NAV_ORDER
+                );
+                ensure!(
+                    crate::NAV_ORDER.get(plan_index + 1) == Some(&"meditation"),
                     "plan is not the first item in the My section: {:?}",
                     crate::NAV_ORDER
                 );

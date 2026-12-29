@@ -104,6 +104,7 @@ pub(super) struct SpeakingLibrary {
     linking_library_audio: bool,
     library_group_filter: Option<String>,
     library_selected_ids: std::collections::BTreeSet<String>,
+    library_audio_exists: std::collections::HashMap<String, bool>,
     library_skip_subtitles: bool,
     tag_filter: Option<String>,
     saving: bool,
@@ -449,6 +450,17 @@ impl AppView {
         self.set(crate::InputKey::SpeakingGroup, name, window, cx);
         self.inputs[crate::InputKey::SpeakingGroup].update(cx, |input, cx| input.focus(window, cx));
         cx.notify();
+    }
+
+    pub(super) fn submit_speaking_group(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.speaking_locked() {
+            return;
+        }
+        if self.speaking.renaming_group {
+            self.rename_speaking_group(cx);
+        } else if self.speaking.creating_group {
+            self.create_speaking_group(window, cx);
+        }
     }
 
     fn begin_rename_speaking_group(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -844,12 +856,24 @@ impl AppView {
         }
         self.speaking.linking_library_audio = !self.speaking.linking_library_audio;
         if self.speaking.linking_library_audio {
+            self.speaking.library_audio_exists = self
+                .audio
+                .audios
+                .iter()
+                .map(|row| {
+                    (
+                        text(row, "id"),
+                        Path::new(&text(row, "audio_uri")).is_file(),
+                    )
+                })
+                .collect();
             self.set(crate::InputKey::SpeakingAudioSearch, "", window, cx);
             self.inputs[crate::InputKey::SpeakingAudioSearch]
                 .update(cx, |input, cx| input.focus(window, cx));
         } else {
             self.stop_speaking_prompt();
             self.speaking.library_selected_ids.clear();
+            self.speaking.library_audio_exists.clear();
         }
         cx.notify();
     }

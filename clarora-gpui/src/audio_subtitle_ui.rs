@@ -87,13 +87,20 @@ impl AppView {
         use crate::app_state::AudioLayout;
         let view = cx.weak_entity();
         let ui = self.ui_lang;
+        let blind = self.audio.blind.enabled;
         let layout = self.audio.layout;
         let modes = [
-            (AudioLayout::Standard, ui.text("标准精听", "Estándar")),
             (AudioLayout::Immersive, ui.text("沉浸精听", "Inmersiva")),
             (AudioLayout::Reading, ui.text("阅读模式", "Lectura")),
         ];
-        let title = modes.iter().find(|m| m.0 == layout).unwrap().1;
+        let title = if blind {
+            ui.text("按意群", "Grupos")
+        } else {
+            match layout {
+                AudioLayout::Immersive => ui.text("沉浸精听", "Inmersiva"),
+                AudioLayout::Reading => ui.text("阅读模式", "Lectura"),
+            }
+        };
         let sense_generating = self.tasks.audio_sense_groups.lane.is_running();
         let sense_saved = self.audio.sense.saved.is_some();
         let sense_incompatible = self.audio.sense.set_incompatible;
@@ -111,15 +118,17 @@ impl AppView {
             .small()
             .label(format!("{title} ▾"))
             .dropdown_menu(move |mut menu, _, _| {
-                for (mode, label) in modes {
-                    menu = menu.item(crate::audio_player_ui::card_menu_action_item(
-                        view.clone(),
-                        label,
-                        Action::AudioLayout(mode),
-                        layout == mode,
-                    ));
+                if !blind {
+                    for (mode, label) in modes {
+                        menu = menu.item(crate::audio_player_ui::card_menu_action_item(
+                            view.clone(),
+                            label,
+                            Action::AudioLayout(mode),
+                            layout == mode,
+                        ));
+                    }
+                    menu = menu.separator();
                 }
-                menu = menu.separator();
                 if sense_generating {
                     menu = menu.item(
                         PopupMenuItem::new(ui.text(

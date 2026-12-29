@@ -776,7 +776,6 @@ impl AppView {
             .filter(|ms| [200, 350, 500, 650].contains(ms))
             .unwrap_or(350);
         this.audio.layout = match this.lib.setting("audio_subtitle_layout").ok().as_deref() {
-            Some("standard") => app_state::AudioLayout::Standard,
             Some("reading") => app_state::AudioLayout::Reading,
             _ => app_state::AudioLayout::Immersive,
         };
@@ -936,6 +935,27 @@ impl AppView {
                 })
                 .detach();
         }
+        cx.subscribe_in(
+            &this.inputs[InputKey::SpeakingGroup],
+            window,
+            |this, input, event, window, cx| {
+                if this.page == "speaking"
+                    && matches!(
+                        event,
+                        InputEvent::PressEnter {
+                            secondary: false,
+                            ..
+                        }
+                    )
+                    && !input.update(cx, |state, cx| {
+                        state.marked_text_range(window, cx).is_some()
+                    })
+                {
+                    this.submit_speaking_group(window, cx);
+                }
+            },
+        )
+        .detach();
         cx.subscribe_in(
             &this.inputs[InputKey::AudioDiscoverSearch],
             window,

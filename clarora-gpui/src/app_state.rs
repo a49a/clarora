@@ -385,7 +385,6 @@ impl Default for AudioDiscoverState {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AudioLayout {
-    Standard,
     Immersive,
     Reading,
 }

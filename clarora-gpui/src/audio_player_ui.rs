@@ -1040,7 +1040,7 @@ impl AppView {
             .justify_center()
             .gap_1()
             .flex_wrap()
-            .when(!self.sense_active() && !self.audio.blind.enabled, |row| {
+            .when(!self.sense_active(), |row| {
                 row.child(self.audio_learning_mode(available, cx))
             })
             .child(

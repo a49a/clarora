@@ -1630,8 +1630,13 @@ impl AppView {
             .iter()
             .filter_map(|row| {
                 let id = text(row, "id");
-                let path = PathBuf::from(text(row, "audio_uri"));
-                (!existing_in_group.contains(id.as_str()) && path.is_file()).then_some(id)
+                let exists = self
+                    .speaking
+                    .library_audio_exists
+                    .get(&id)
+                    .copied()
+                    .unwrap_or(false);
+                (!existing_in_group.contains(id.as_str()) && exists).then_some(id)
             })
             .collect();
         let total_matches = matching.len();
@@ -1837,7 +1842,12 @@ impl AppView {
                                 let subtitle_uri = (!subtitle_raw.trim().is_empty())
                                     .then(|| PathBuf::from(subtitle_raw));
                                 let has_subtitle = subtitle_uri.is_some();
-                                let exists = audio_uri.is_file();
+                                let exists = self
+                                    .speaking
+                                    .library_audio_exists
+                                    .get(&audio_id)
+                                    .copied()
+                                    .unwrap_or(false);
                                 let in_group = existing_in_group.contains(audio_id.as_str());
                                 let checked =
                                     self.speaking.library_selected_ids.contains(&audio_id);
