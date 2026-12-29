@@ -3,17 +3,18 @@ use super::*;
 use clarora_gpui::media::SEEK_STEP;
 use clarora_gpui::video_repeat::{self, RepeatLeadMode, RepeatPhase, Session, Transition};
 
-pub(super) const MODES: [&str; 10] = [
+pub(super) const MODES: [&str; 11] = [
     "不循环",
     "单曲循环",
     "A–B 循环",
-    "组循环",
+    "组内循环",
     "单次连播",
     "单句循环",
     "每句三遍",
     "每句五遍",
     "每句四遍",
     "每句六遍",
+    "跨组循环",
 ];
 impl AppView {
     pub(super) fn reset_audio_sentence_request(&mut self) {

@@ -92,7 +92,7 @@ impl AppView {
         );
         item(
             ui.text(
-                "播完当前媒体后停止 · 普通播放",
+                "播完当前媒体后停止",
                 "Parar al acabar · reproducción normal",
             )
             .into(),
@@ -107,7 +107,7 @@ impl AppView {
             timer.fade,
             false,
         );
-        if self.page == "listening" {
+        if self.page == "listening" && self.media.session.mode != PlaybackMode::AcrossGroups {
             item(
                 ui.text("在当前练习组继续播放", "Continuar con el siguiente audio")
                     .into(),
@@ -124,12 +124,32 @@ impl AppView {
                 false,
             );
         }
+        if self.page == "listening"
+            && self.media.session.is_audio(&self.audio.current_id)
+            && !self.sense_active()
+            && self.audio.review.is_none()
+        {
+            let across = self.media.session.mode == PlaybackMode::AcrossGroups;
+            options.push((
+                ui.text("跨组循环", "Repetir todos los grupos").into(),
+                Action::AudioRepeat(if across {
+                    0
+                } else {
+                    PlaybackMode::AcrossGroups.index()
+                }),
+                across,
+                false,
+            ));
+        }
         self.player_menu(id, label, options, cx)
     }
 
     fn sleep_can_stop_at_end(&self) -> bool {
         self.media.session.owner().is_some()
-            && self.media.session.mode == PlaybackMode::Normal
+            && matches!(
+                self.media.session.mode,
+                PlaybackMode::Normal | PlaybackMode::AcrossGroups
+            )
             && self.media.session.sentence().is_none()
             && (self.page != "video" || self.video.sentence_repeat.is_none())
             && !self.sense_active()

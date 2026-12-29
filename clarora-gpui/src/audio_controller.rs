@@ -221,6 +221,30 @@ impl AppView {
             });
         }
     }
+    pub(super) fn next_across_groups(&self) -> Option<Row> {
+        let groups = &self.audio.practices;
+        let start = groups
+            .iter()
+            .position(|g| text(g, "id") == self.audio.practice_id)?;
+        for offset in 0..=groups.len() {
+            let id = text(&groups[(start + offset) % groups.len()], "id");
+            let rows = self.audio.library.merges.learning(&self.audio.audios, &id);
+            let skip = if offset == 0 {
+                rows.iter()
+                    .position(|r| text(r, "id") == self.audio.current_id)?
+                    + 1
+            } else {
+                0
+            };
+            if let Some(row) = rows.into_iter().skip(skip).find(|r| {
+                (!self.audio.starred_review || self.audio.library.starred.contains(&text(r, "id")))
+                    && std::path::Path::new(&text(r, "audio_uri")).is_file()
+            }) {
+                return Some(row.clone());
+            }
+        }
+        None
+    }
     pub(super) fn learning_audios(&self) -> Vec<&Row> {
         let mut audios = self
             .audio

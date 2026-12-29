@@ -53,6 +53,11 @@ pub(crate) fn prepare(out: &Path) -> Result<Library> {
         json!({"id":EMPTY_GROUP,"name":"Empty group"}),
     )?;
     lib.put("listening_audios", json!({"id":AUDIO,"practice_id":GROUP,"name":"Shared session source","audio_uri":path,"subtitle_uri":srt}))?;
+    lib.put(
+        "listening_practices",
+        json!({"id":"next-group","name":"Next group"}),
+    )?;
+    lib.put("listening_audios",json!({"id":"next-track","practice_id":"next-group","name":"Next track","audio_uri":path,"subtitle_uri":srt}))?;
     for (id, start, end) in [(CLIP_A, 1800., 2200.), (CLIP_B, 1200., 1600.)] {
         lib.put("clip_cards", json!({"id":id,"en_text":id,"zh_text":"Isolated saved clip","audio_uri":path,"start_ms":start,"end_ms":end}))?;
     }
@@ -848,19 +853,61 @@ impl Probe {
                     app.media.sleep.active(),
                     "switching media dropped the sleep timer"
                 );
+                app.handle(Action::AudioRepeat(10), window, cx);
+                ensure!(
+                    app.media.session.mode == PlaybackMode::AcrossGroups
+                        && app.lib.setting("audio_repeat_mode")? == "10",
+                    "cross-group preference missing"
+                );
                 if app.media.player.snapshot().paused {
                     app.handle(Action::Play, window, cx);
                 }
+                app.handle(
+                    Action::SeekTo(app.media.player.snapshot().duration - 0.6),
+                    window,
+                    cx,
+                );
             }
             32 => {
-                if app.media.player.snapshot().paused {
+                if app.media.session.is_audio(AUDIO)
+                    && app.media.player.snapshot().paused
+                    && self.entered.elapsed() > Duration::from_millis(250)
+                    && self.entered.elapsed() < Duration::from_secs(1)
+                {
+                    app.handle(Action::Play, window, cx);
                     return Ok(false);
                 }
+                if !Self::loaded(app, &path) || !app.media.session.is_audio("next-track") {
+                    return Ok(false);
+                }
+                ensure!(
+                    app.media.sleep.active() && app.audio.practice_id == "next-group",
+                    "timer lost on group change"
+                );
+                app.handle(
+                    Action::SeekTo(app.media.player.snapshot().duration - 0.6),
+                    window,
+                    cx,
+                );
+            }
+            33 => {
+                if !Self::loaded(app, &path)
+                    || !app.media.session.is_audio(AUDIO)
+                    || app.media.player.snapshot().paused
+                {
+                    return Ok(false);
+                }
+                ensure!(
+                    app.media.sleep.active() && app.audio.practice_id == GROUP,
+                    "timer lost on wrap"
+                );
+
+                self.record("sleep timer follows cross-group loop and wrap", app)?;
                 app.media
                     .sleep
                     .start(focus_timer::now_ms().saturating_sub(60_000), 1);
             }
-            33 => {
+            34 => {
                 if self.entered.elapsed() < Duration::from_millis(350) {
                     return Ok(false);
                 }
@@ -868,7 +915,7 @@ impl Probe {
                     !app.media.sleep.active()
                         && app.media.sleep.hold
                         && app.media.player.snapshot().paused
-                        && app.audio.repeat_mode == PlaybackMode::SentenceThree,
+                        && app.audio.repeat_mode == PlaybackMode::AcrossGroups,
                     "shared timer did not pause audio or changed its repeat preference"
                 );
                 self.record(
@@ -878,7 +925,7 @@ impl Probe {
                 app.handle(Action::LoopMode(0), window, cx);
                 app.handle(Action::SeekTo(2.25), window, cx);
             }
-            34 => {
+            35 => {
                 if !Self::paused_at(app, 2.25) {
                     return Ok(false);
                 }
@@ -901,13 +948,13 @@ impl Probe {
                     "podcast displaced unsaved audio seek"
                 );
             }
-            35 => {
+            36 => {
                 if !Self::loaded(app, &app.lib.root.join("media/late-part.wav")) {
                     return Ok(false);
                 }
                 app.handle(Action::DiscoverStopPreview, window, cx);
             }
-            36 => {
+            37 => {
                 if !Self::loaded(app, &path) || !Self::paused_at(app, 2.25) {
                     return Ok(false);
                 }
@@ -932,13 +979,13 @@ impl Probe {
                 app.handle(Action::Page("video".into()), window, cx);
                 app.open_from_start(path.clone(), false);
             }
-            37 => {
+            38 => {
                 if !Self::loaded(app, &path) || app.video.cues.len() != 3 {
                     return Ok(false);
                 }
                 app.handle(Action::VideoTimelineSeek(3.15), window, cx);
             }
-            38 => {
+            39 => {
                 if !Self::paused_at(app, 3.15) {
                     return Ok(false);
                 }
@@ -970,7 +1017,7 @@ impl Probe {
                 app.poll_video_discover(cx);
                 ensure!(app.video_preview_active(), "preview did not claim playback");
             }
-            39 => {
+            40 => {
                 if !Self::loaded(app, &app.lib.root.join("media/late-part.wav")) {
                     return Ok(false);
                 }
@@ -981,7 +1028,7 @@ impl Probe {
                 );
                 app.handle(Action::VideoDiscoverStopPreview, window, cx);
             }
-            40 => {
+            41 => {
                 if !Self::loaded(app, &path)
                     || !Self::paused_at(app, 3.15)
                     || app.video.cues.len() != 3
@@ -1016,7 +1063,7 @@ impl Probe {
                 );
                 app.handle(Action::VideoSaveCue(1), window, cx);
             }
-            41 => {
+            42 => {
                 if app.tasks.foreground.is_running() {
                     return Ok(false);
                 }

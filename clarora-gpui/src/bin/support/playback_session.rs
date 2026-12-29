@@ -185,6 +185,7 @@ fn sequence(root: &Path, traces: &mut Vec<Value>, checks: &mut Vec<Value>) -> Re
         Mode::SentenceFive,
         Mode::SentenceFour,
         Mode::SentenceSix,
+        Mode::AcrossGroups,
     ]
     .into_iter()
     .enumerate()
@@ -194,7 +195,7 @@ fn sequence(root: &Path, traces: &mut Vec<Value>, checks: &mut Vec<Value>) -> Re
             "legacy repeat index {index} changed"
         );
         ensure!(
-            expected.is_sentence() == (index >= 5),
+            expected.is_sentence() == (5..=9).contains(&index),
             "sentence mode classification changed"
         );
     }

@@ -71,7 +71,7 @@ impl AppView {
                     && let Some(i) = active
                 {
                     if self.media.snapshot.paused
-                        || self.audio.reading_layout
+                        || self.audio.layout != crate::app_state::AudioLayout::Immersive
                         || self.audio.clip_mode
                         || self.audio.blind.enabled
                     {
@@ -95,7 +95,9 @@ impl AppView {
                 if self.audio.discover.preview_follow
                     && let Some(i) = active
                 {
-                    if self.media.snapshot.paused || self.audio.reading_layout {
+                    if self.media.snapshot.paused
+                        || self.audio.layout != crate::app_state::AudioLayout::Immersive
+                    {
                         self.audio.discover.preview_center.request(i);
                     } else {
                         self.audio.discover.preview_center.advance(i);
@@ -281,6 +283,13 @@ impl AppView {
                     if self.media.session.mode == PlaybackMode::Track {
                         self.media.player.command(["seek", "0", "absolute"]);
                         self.media.player.set("pause", "no");
+                    } else if self.media.session.mode == PlaybackMode::AcrossGroups
+                        && self.media.session.is_audio(&self.audio.current_id)
+                        && self.media.sleep.until_end.is_none()
+                    {
+                        if let Some(row) = self.next_across_groups() {
+                            self.open_audio(&row);
+                        }
                     } else if self.media.session.is_audio(&self.audio.current_id)
                         && (sleep_audio_sequence
                             || matches!(

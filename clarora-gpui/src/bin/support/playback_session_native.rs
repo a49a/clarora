@@ -50,6 +50,7 @@ pub(super) fn validate_report(report: &Value, path: &Path) -> Result<usize> {
         .as_array()
         .context("missing native playback session cases")?;
     let required = [
+        "sleep timer follows cross-group loop and wrap",
         "legacy SQLite audio preference loads through AppView",
         "audio triple sentence belongs only to audio owner",
         "audio paused sentence seek preserves its own position",

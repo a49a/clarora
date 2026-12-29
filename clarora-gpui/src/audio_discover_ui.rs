@@ -491,7 +491,7 @@ impl AppView {
                         }
                     });
                 });
-            let immersive = !self.audio.reading_layout;
+            let immersive = self.audio.layout == crate::app_state::AudioLayout::Immersive;
             let follow = self.audio.discover.preview_follow;
             let active_idx = self.audio.discover.preview_active_cue;
             let focused = self.audio.discover.preview_center.focused(active_idx, true);

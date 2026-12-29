@@ -193,11 +193,11 @@ const NAV_ORDER: &[&str] = &[
     "video",
     "speaking",
     "writing",
-    "sentences",
     "library",
     "pdf",
-    "plan",
+    "sentences",
     "skills",
+    "plan",
     "meditation",
     "settings",
     "discover",
@@ -775,8 +775,11 @@ impl AppView {
             .and_then(|value| value.parse::<u16>().ok())
             .filter(|ms| [200, 350, 500, 650].contains(ms))
             .unwrap_or(350);
-        this.audio.reading_layout =
-            this.lib.setting("audio_subtitle_layout").ok().as_deref() == Some("reading");
+        this.audio.layout = match this.lib.setting("audio_subtitle_layout").ok().as_deref() {
+            Some("standard") => app_state::AudioLayout::Standard,
+            Some("reading") => app_state::AudioLayout::Reading,
+            _ => app_state::AudioLayout::Immersive,
+        };
         this.audio.font_size = this
             .lib
             .setting("subtitle_font_size")
@@ -867,6 +870,7 @@ impl AppView {
         for key in [
             InputKey::Reference,
             InputKey::SpeakingTitle,
+            InputKey::SpeakingAudioSearch,
             InputKey::SkillSearch,
             InputKey::Provider,
         ] {

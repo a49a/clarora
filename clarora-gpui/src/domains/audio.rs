@@ -32,7 +32,7 @@ pub(super) enum Command {
     AudioSceneArtToggle,
     AudioSceneArtCopy,
     AudioSceneArtDelete,
-    AudioReading(bool),
+    AudioLayout(crate::app_state::AudioLayout),
     AudioFont(u8),
     AudioCurrent,
     AudioStar(String),
@@ -871,12 +871,16 @@ impl Command {
                 }
             }
 
-            Command::AudioReading(on) => {
+            Command::AudioLayout(layout) => {
                 app.lib.set_setting(
                     "audio_subtitle_layout",
-                    if on { "reading" } else { "immersive" },
+                    match layout {
+                        crate::app_state::AudioLayout::Reading => "reading",
+                        crate::app_state::AudioLayout::Standard => "standard",
+                        crate::app_state::AudioLayout::Immersive => "immersive",
+                    },
                 )?;
-                app.audio.reading_layout = on;
+                app.audio.layout = layout;
                 let top = app.audio.scroll.logical_scroll_top();
                 app.audio.scroll.reset(app.audio.cues.len());
                 app.audio.scroll.scroll_to(top);

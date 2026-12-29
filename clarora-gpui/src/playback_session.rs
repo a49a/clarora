@@ -15,6 +15,7 @@ pub enum Mode {
     SentenceFive,
     SentenceFour,
     SentenceSix,
+    AcrossGroups,
 }
 impl Mode {
     /// The persisted values and menu indices predate typed playback modes.
@@ -29,6 +30,7 @@ impl Mode {
             7 => Self::SentenceFive,
             8 => Self::SentenceFour,
             9 => Self::SentenceSix,
+            10 => Self::AcrossGroups,
             _ => Self::Normal,
         }
     }
@@ -44,6 +46,7 @@ impl Mode {
             Self::SentenceFive => 7,
             Self::SentenceFour => 8,
             Self::SentenceSix => 9,
+            Self::AcrossGroups => 10,
         }
     }
     pub fn is_sentence(self) -> bool {

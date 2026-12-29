@@ -383,6 +383,13 @@ impl Default for AudioDiscoverState {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AudioLayout {
+    Standard,
+    Immersive,
+    Reading,
+}
+
 pub(super) struct AudioState {
     pub(super) library: audio_library::State,
     pub(super) discover: AudioDiscoverState,
@@ -422,7 +429,7 @@ pub(super) struct AudioState {
     pub(super) clip_draft_source: Option<(String, u64, u64)>,
     pub(super) tools_open: bool,
     pub(super) note_open: bool,
-    pub(super) reading_layout: bool,
+    pub(super) layout: AudioLayout,
     pub(super) show_current: bool,
     pub(super) current_scroll: ScrollHandle,
     pub(super) font_size: u8,
@@ -488,7 +495,7 @@ impl AudioState {
             note_open: false,
             copied_at: None,
             original_subtitles_only: false,
-            reading_layout: false,
+            layout: AudioLayout::Immersive,
             show_current: false,
             current_scroll: ScrollHandle::new(),
             font_size: 18,
@@ -508,7 +515,7 @@ impl AudioState {
                 .setting("audio_repeat_mode")
                 .ok()
                 .and_then(|v| v.parse().ok())
-                .filter(|n| [0, 1, 3, 4, 5, 6, 7, 8, 9].contains(n))
+                .filter(|n| [0, 1, 3, 4, 5, 6, 7, 8, 9, 10].contains(n))
                 .map(PlaybackMode::from_index)
                 .unwrap_or_default(),
             repeat_lead_mode: lib

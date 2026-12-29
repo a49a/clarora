@@ -1040,6 +1040,9 @@ impl AppView {
             .justify_center()
             .gap_1()
             .flex_wrap()
+            .when(!self.sense_active() && !self.audio.blind.enabled, |row| {
+                row.child(self.audio_learning_mode(available, cx))
+            })
             .child(
                 self.button(
                     "audio-note",
@@ -1442,8 +1445,9 @@ impl AppView {
         // users routinely glance up/down during a sentence and expect the next
         // sentence (or seek/step) to re-center automatically. Explicit pause
         // is still available via `Action::AudioFollow`.
-        let immersive =
-            !self.audio.reading_layout && !self.audio.blind.enabled && !self.audio.clip_mode;
+        let immersive = self.audio.layout == crate::app_state::AudioLayout::Immersive
+            && !self.audio.blind.enabled
+            && !self.audio.clip_mode;
         let selecting =
             self.has_subtitle_selection() || self.subtitle_text.borrow().selecting_audio();
         let follow = self.audio.follow && !selecting;
@@ -2018,7 +2022,12 @@ impl AppView {
                     (0, ui.text("不循环", "Sin repetición"), false),
                     (1, ui.text("单曲循环", "Repetir audio"), false),
                     (2, ui.text("A–B 循环", "Repetir A–B"), !valid),
-                    (3, ui.text("组循环", "Repetir grupo"), false),
+                    (3, ui.text("组内循环", "Repetir grupo"), false),
+                    (
+                        PlaybackMode::AcrossGroups.index(),
+                        ui.text("跨组循环", "Repetir todos los grupos"),
+                        false,
+                    ),
                     (4, ui.text("单次连播", "Continuo una vez"), false),
                 ]
                 .into_iter()
