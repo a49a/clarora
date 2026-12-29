@@ -74,6 +74,24 @@ impl AppView {
     pub(super) fn clear_feedback_error(&mut self) {
         self.feedback.clear_error();
     }
+    pub(super) fn has_feedback(&self) -> bool {
+        self.feedback.transient.is_some() || self.feedback.error.is_some()
+    }
+    pub(super) fn dismiss_transient_feedback(&mut self) -> bool {
+        if self.feedback.transient.take().is_some() {
+            self.feedback.dirty = true;
+            true
+        } else {
+            false
+        }
+    }
+    pub(super) fn dismiss_all_feedback(&mut self) -> bool {
+        let had = self.feedback.transient.take().is_some() | self.feedback.error.take().is_some();
+        if had {
+            self.feedback.dirty = true;
+        }
+        had
+    }
     pub(super) fn report_status(&mut self, kind: FeedbackKind, message: String) {
         self.status = message.clone();
         if message.trim().is_empty() {
@@ -144,7 +162,7 @@ impl AppView {
             .feedback
             .transient
             .as_ref()
-            .is_some_and(|(_, at)| at.elapsed() >= Duration::from_secs(5))
+            .is_some_and(|(_, at)| at.elapsed() >= Duration::from_secs(3))
         {
             self.feedback.transient = None;
             self.feedback.dirty = true;
@@ -226,9 +244,15 @@ impl AppView {
             .border_color(color.opacity(0.5))
             .bg(cx.theme().background)
             .shadow_md()
+            .cursor_pointer()
             .flex()
             .flex_col()
             .gap_2()
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_click(cx.listener(move |this, _, window, cx| {
+                cx.stop_propagation();
+                this.handle(Action::DismissFeedback(error), window, cx);
+            }))
             .child(
                 div()
                     .flex()
@@ -244,19 +268,32 @@ impl AppView {
                     )
                     .when(retry, |v| {
                         v.child(
-                            self.button("feedback-retry", "重试", Action::RetryFeedback, cx)
-                                .ghost(),
+                            div()
+                                .on_mouse_up(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                                .child(
+                                    self.button(
+                                        "feedback-retry",
+                                        "重试",
+                                        Action::RetryFeedback,
+                                        cx,
+                                    )
+                                    .ghost(),
+                                ),
                         )
                     })
                     .when(error, |v| {
                         v.child(
-                            self.button(
-                                "feedback-copy-error",
-                                "复制错误",
-                                Action::CopySelection(message.to_string()),
-                                cx,
-                            )
-                            .ghost(),
+                            div()
+                                .on_mouse_up(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                                .child(
+                                    self.button(
+                                        "feedback-copy-error",
+                                        "复制错误",
+                                        Action::CopySelection(message.to_string()),
+                                        cx,
+                                    )
+                                    .ghost(),
+                                ),
                         )
                     })
                     .child(

@@ -659,7 +659,7 @@ impl AppView {
         }))
         .on_mouse_down(
             MouseButton::Left,
-            cx.listener(|this, _, _, _| {
+            cx.listener(|this, _, _, cx| {
                 this.subtitle_text.borrow_mut().block_click = false;
                 // Any background click dismisses transient overlays; the
                 // annotation editor keeps focus until saved or cancelled.
@@ -668,6 +668,9 @@ impl AppView {
                 }
                 if this.audio.annotation_bubble.is_some() {
                     this.audio.annotation_bubble = None;
+                }
+                if this.dismiss_transient_feedback() {
+                    cx.notify();
                 }
             }),
         )
@@ -1096,6 +1099,15 @@ impl AppView {
             && (self.audio.annotation_editor.is_some() || self.audio.annotation_bubble.is_some())
         {
             self.handle(Action::AudioAnnotationCancel, window, cx);
+            cx.stop_propagation();
+            return;
+        }
+        if event.keystroke.key == "escape"
+            && !window.has_active_dialog(cx)
+            && self.has_feedback()
+            && self.dismiss_all_feedback()
+        {
+            cx.notify();
             cx.stop_propagation();
             return;
         }
