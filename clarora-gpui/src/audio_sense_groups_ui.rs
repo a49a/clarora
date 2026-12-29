@@ -358,12 +358,7 @@ impl AppView {
                 .stale_revision
                 .as_deref()
                 .is_some_and(|revision| revision == set.revision)
-        }) || self
-            .tasks
-            .audio_sense_groups
-            .notice
-            .as_ref()
-            .is_some_and(|notice| notice.state == TaskState::Failed);
+        });
         self.open_audio_sense_groups_dialog(preferred, stale, window, cx)
     }
 

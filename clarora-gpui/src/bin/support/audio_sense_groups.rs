@@ -615,11 +615,12 @@ fn test_timed_cues_http(root: &Path, results: &mut Vec<Value>) -> Result<()> {
     sense::create_job(&lib, &audio_id, &token)?;
     server.push(Reply::json(
         200,
-        json!({"choices":[{"message":{"content":serde_json::to_string(&json!({
+        json!({"choices":[{"message":{"content":format!("<think>Considering the cues.</think>\nHere is the JSON:\n```json\n{}\n```\nDone.", json!({
             "schema_version":1,
             "chunk_id":0,
-            "breaks":[{"after_cue_id":0,"strength":"strong"}]
-        }))?},"finish_reason":"stop"}]}),
+            "breaks":[{"after_cue_id":"0","strength":"strong","reason":"pause"}],
+            "reason":"natural boundaries"
+        })),"reasoning_content":"separate reasoning"},"finish_reason":"stop"}]}),
     ));
     let request = sense_ai::GenerationRequest {
         audio_id: audio_id.clone(),
@@ -648,6 +649,15 @@ fn test_timed_cues_http(root: &Path, results: &mut Vec<Value>) -> Result<()> {
         "字幕路线发送了译文"
     );
     ensure!(seen[0].body["model"] == "fixture-text", "模型未发送");
+    let user: Value = serde_json::from_str(user)?;
+    ensure!(
+        user["output"]["schema_version"] == 1 && user["output"]["chunk_id"] == 0,
+        "缺少方案版本或块编号提示"
+    );
+    ensure!(
+        seen[0].body.get("response_format").is_none(),
+        "自定义兼容接口不应被强制启用 JSON 模式"
+    );
     ensure!(draft.payload.segments.len() == 2, "字幕路线段数错误");
     ensure!(draft.original_cue_sha256.is_some(), "缺少原文摘要");
 
@@ -1177,6 +1187,16 @@ fn test_text_errors_and_splits(root: &Path, results: &mut Vec<Value>) -> Result<
         error.code()
     );
     ensure!(server.seen().len() == 2, "矛盾失败应只尝试修复一次");
+    let zh = error.user_message(clarora_gpui::ui_language::UiLang::Zh);
+    let es = error.user_message(clarora_gpui::ui_language::UiLang::Es);
+    ensure!(
+        zh.contains("字幕编号 0") && zh.contains("矛盾"),
+        "中文错误未保留具体原因: {zh}"
+    );
+    ensure!(
+        es.contains("subtítulo 0") && es.contains("contradictorias"),
+        "西语错误未保留具体原因: {es}"
+    );
     ensure!(
         matches!(sense::load_set(&lib, &audio_id)?, sense::SetLoad::None),
         "失败不应保存结果"

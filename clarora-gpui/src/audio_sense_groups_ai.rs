@@ -10,6 +10,7 @@ use crate::{
     data::Library,
     process::Cancel,
     subtitles::{self, Cue},
+    ui_language::UiLang,
 };
 use anyhow::Result;
 #[cfg(any(debug_assertions, test, feature = "probes"))]
@@ -97,10 +98,217 @@ pub enum GenerationError {
     Unavailable,
     Retryable { retry_after_ms: Option<u64> },
     TooLarge,
-    InvalidResponse(String),
+    InvalidResponse(InvalidResponseDetail),
     Failed(String),
 }
+/// Details are constructed from local diagnostics and numeric positions/IDs.
+/// Never include arbitrary model text, even in the repair request.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct InvalidResponseDetail {
+    zh: String,
+    es: String,
+    repair: String,
+}
+
+impl InvalidResponseDetail {
+    fn new(zh: impl Into<String>, es: impl Into<String>, repair: impl Into<String>) -> Self {
+        Self {
+            zh: zh.into(),
+            es: es.into(),
+            repair: repair.into(),
+        }
+    }
+
+    fn localized(&self, ui: UiLang) -> &str {
+        match ui {
+            UiLang::Zh => &self.zh,
+            UiLang::Es => &self.es,
+        }
+    }
+}
+
+impl std::fmt::Display for InvalidResponseDetail {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.repair)
+    }
+}
+
+fn invalid_response(zh: &str, es: &str, repair: &str) -> GenerationError {
+    GenerationError::InvalidResponse(InvalidResponseDetail::new(zh, es, repair))
+}
+
+enum CueIssue {
+    Unknown,
+    Conflicting,
+    PreviousChunk,
+}
+
+fn cue_issue(id: u32, kind: CueIssue) -> InvalidResponseDetail {
+    match kind {
+        CueIssue::Unknown => InvalidResponseDetail::new(
+            format!("字幕编号 {id} 不在输入列表中"),
+            format!("El identificador de subtítulo {id} no está en la lista de entrada"),
+            format!("unknown cue id {id}"),
+        ),
+        CueIssue::Conflicting => InvalidResponseDetail::new(
+            format!("字幕编号 {id} 的断点强度互相矛盾"),
+            format!("El subtítulo {id} tiene intensidades de límite contradictorias"),
+            format!("same cue id {id} has conflicting break strengths"),
+        ),
+        CueIssue::PreviousChunk => InvalidResponseDetail::new(
+            format!("字幕编号 {id} 的断点强度与前一块冲突"),
+            format!("La intensidad del límite del subtítulo {id} contradice un bloque anterior"),
+            format!("cue id {id} conflicts with a previous chunk"),
+        ),
+    }
+}
+
+fn invalid_json(error: serde_json::Error) -> GenerationError {
+    // Serde's data errors can quote an arbitrary value supplied by the model.
+    let (zh, es, repair) = match error.classify() {
+        serde_json::error::Category::Data => (
+            "JSON 字段缺失或值类型无效",
+            "Faltan campos JSON o sus valores no son válidos",
+            "JSON fields are missing or have invalid values; check the required fields and types",
+        ),
+        _ => (
+            "JSON 格式不完整或语法无效",
+            "El JSON está incompleto o tiene errores de sintaxis",
+            "Incomplete or malformed JSON",
+        ),
+    };
+    if error.is_data() {
+        let message = error.to_string();
+        for field in [
+            "schema_version",
+            "chunk_id",
+            "breaks",
+            "after_cue_id",
+            "strength",
+            "units",
+            "start_ms",
+            "end_ms",
+            "text",
+            "break_after",
+        ] {
+            if message.starts_with(&format!("missing field `{field}`")) {
+                return GenerationError::InvalidResponse(InvalidResponseDetail::new(
+                    format!("JSON 缺少必需字段 {field}"),
+                    format!("Falta el campo JSON obligatorio {field}"),
+                    format!("Missing required JSON field {field}"),
+                ));
+            }
+        }
+    }
+    let (line, column) = (error.line(), error.column());
+    GenerationError::InvalidResponse(InvalidResponseDetail::new(
+        format!("{zh}（第 {line} 行，第 {column} 列）"),
+        format!("{es} (línea {line}, columna {column})"),
+        format!("{repair} (line {line}, column {column})"),
+    ))
+}
+
 impl GenerationError {
+    pub fn user_message(&self, ui: UiLang) -> String {
+        match self {
+            Self::Cancelled => ui.text("已取消生成。", "Se canceló la generación.").into(),
+            Self::Auth(_) => ui
+                .text(
+                    "连接未授权，请检查凭证或模型权限。",
+                    "La conexión no está autorizada. Revisa las credenciales o los permisos del modelo.",
+                )
+                .into(),
+            Self::UnsupportedAudio(_) => ui
+                .text(
+                    "此模型不支持音频输入。",
+                    "Este modelo no admite la entrada de audio.",
+                )
+                .into(),
+            Self::TooShort => ui
+                .text(
+                    "音频不到 5 秒，可继续整篇播放。",
+                    "El audio dura menos de 5 segundos. Puedes reproducirlo completo.",
+                )
+                .into(),
+            Self::TooLong => ui
+                .text(
+                    "音频超过 60 分钟，请选择较短的音频。",
+                    "El audio supera los 60 minutos. Elige uno más corto.",
+                )
+                .into(),
+            Self::NoSpeech => ui
+                .text(
+                    "未找到可用于分段的语音。",
+                    "No se ha encontrado voz que se pueda segmentar.",
+                )
+                .into(),
+            Self::NoSourceCues => ui
+                .text(
+                    "需要带时间戳的原文字幕。",
+                    "Se necesitan subtítulos originales sincronizados.",
+                )
+                .into(),
+            Self::NoBreaks => ui
+                .text(
+                    "模型未返回有效字幕断点，请重试或更换模型。",
+                    "El modelo no devolvió límites válidos. Vuelve a intentarlo o cambia de modelo.",
+                )
+                .into(),
+            Self::NoAlignment => ui
+                .text(
+                    "无法读取音频或对齐原始时间轴，请检查音频和字幕。",
+                    "No se pudo leer o alinear el audio. Revisa el audio y los subtítulos.",
+                )
+                .into(),
+            Self::TooLarge => ui
+                .text(
+                    "请求或响应超出模型限制，请重试或更换模型。",
+                    "Se superaron los límites del modelo. Vuelve a intentarlo o cambia de modelo.",
+                )
+                .into(),
+            Self::TooDense => ui
+                .text(
+                    "字幕块过密，无法按当前模型的输入限制处理。",
+                    "Los subtítulos son demasiado densos para los límites de entrada del modelo.",
+                )
+                .into(),
+            Self::Limit => ui
+                .text(
+                    "已超出本次任务的处理上限。",
+                    "Se ha alcanzado el límite de procesamiento de esta tarea.",
+                )
+                .into(),
+            Self::Stale => ui
+                .text(
+                    "音频或原文字幕已变更，请重新生成。",
+                    "El audio o los subtítulos originales han cambiado. Vuelve a generar los grupos.",
+                )
+                .into(),
+            Self::Busy { .. } | Self::Unavailable | Self::Retryable { .. } => ui
+                .text(
+                    "服务暂时繁忙，请稍后重试。",
+                    "El servicio está ocupado. Vuelve a intentarlo más tarde.",
+                )
+                .into(),
+            Self::InvalidResponse(detail) => match ui {
+                UiLang::Zh => format!(
+                    "模型返回的分段方案无效。{}。请重试或更换模型。",
+                    detail.localized(ui)
+                ),
+                UiLang::Es => format!(
+                    "La propuesta no es válida. {}. Vuelve a intentarlo o cambia de modelo.",
+                    detail.localized(ui)
+                ),
+            },
+            Self::Failed(_) => ui
+                .text(
+                    "生成失败。",
+                    "No se han podido generar los grupos.",
+                )
+                .into(),
+        }
+    }
+
     pub fn code(&self) -> &'static str {
         match self {
             Self::Cancelled => "cancelled",
@@ -143,7 +351,11 @@ impl std::fmt::Display for GenerationError {
             Self::Unavailable => write!(f, "服务暂时繁忙，请稍后重试。"),
             Self::Retryable { .. } => write!(f, "服务暂时繁忙，请稍后重试。"),
             Self::TooLarge => write!(f, "生成失败。"),
-            Self::InvalidResponse(detail) => write!(f, "未获得可对齐的分段结果。{detail}"),
+            Self::InvalidResponse(detail) => write!(
+                f,
+                "模型返回的分段方案无效。{}",
+                detail.localized(UiLang::Zh)
+            ),
             Self::Failed(detail) => write!(f, "生成失败。{detail}"),
         }
     }
@@ -610,8 +822,10 @@ fn send_post_json(
             .map_err(|e| map_reqwest(e, cancel))?
         {
             if body.len().saturating_add(chunk.len()) > MAX_RESPONSE_ENVELOPE_BYTES {
-                return Err(GenerationError::InvalidResponse(
-                    "服务响应过大，已停止读取".into(),
+                return Err(invalid_response(
+                    "服务响应过大，已停止读取",
+                    "La respuesta del servicio es demasiado grande",
+                    "Service response exceeds size limit",
                 ));
             }
             body.extend_from_slice(&chunk);
@@ -624,39 +838,103 @@ fn send_post_json(
     })
 }
 
-fn strip_json_fence(raw: &str) -> Result<&str, GenerationError> {
-    let trimmed = raw.trim();
-    if trimmed.starts_with("```") {
-        let first_newline = trimmed
-            .find('\n')
-            .ok_or_else(|| GenerationError::InvalidResponse("JSON 围栏不完整".into()))?;
-        let tag = trimmed[3..first_newline].trim();
-        if !(tag.is_empty() || tag.eq_ignore_ascii_case("json")) {
-            return Err(GenerationError::InvalidResponse("JSON 围栏标签无效".into()));
+// Find structural markers outside the answer object. A reasoning block may contain
+// arbitrary JSON examples and must be skipped before identifying the answer.
+fn next_json_marker(mut text: &str) -> Result<&str, GenerationError> {
+    while let Some(index) = text.find(['{', '}', '[', ']', '`', '<']) {
+        text = &text[index..];
+        if let Some(reasoning) = text.strip_prefix("<think>") {
+            text = reasoning
+                .split_once("</think>")
+                .map(|(_, rest)| rest)
+                .ok_or_else(|| {
+                    invalid_response(
+                        "思考内容未结束",
+                        "El bloque de razonamiento está incompleto",
+                        "Unclosed reasoning block",
+                    )
+                })?;
+        } else if text.starts_with("```") || text.starts_with(['{', '}', '[', ']']) {
+            return Ok(text);
+        } else {
+            text = &text[1..];
         }
-        let rest = &trimmed[first_newline + 1..];
-        let end = rest
-            .rfind("```")
-            .ok_or_else(|| GenerationError::InvalidResponse("JSON 围栏未闭合".into()))?;
-        let trailing = &rest[end + 3..];
-        if !trailing.trim().is_empty() {
-            return Err(GenerationError::InvalidResponse(
-                "JSON 围栏后存在附加内容".into(),
-            ));
-        }
-        let inner = rest[..end].trim();
-        if !(inner.starts_with('{') && inner.ends_with('}')) {
-            return Err(GenerationError::InvalidResponse("不是 JSON 对象".into()));
-        }
-        Ok(inner)
-    } else {
-        if !(trimmed.starts_with('{') && trimmed.ends_with('}')) {
-            return Err(GenerationError::InvalidResponse(
-                "模型返回了非 JSON 对象内容".into(),
-            ));
-        }
-        Ok(trimmed)
     }
+    Ok("")
+}
+
+fn strip_json_fence(raw: &str) -> Result<&str, GenerationError> {
+    if raw.len() > MAX_RESPONSE_TEXT_BYTES {
+        return Err(invalid_response(
+            "输出文本过长",
+            "El texto de salida es demasiado largo",
+            "Output text is too long",
+        ));
+    }
+    let mut body = next_json_marker(raw)?;
+    let fenced = body.starts_with("```");
+    if fenced {
+        let (tag, rest) = body[3..].split_once('\n').ok_or_else(|| {
+            invalid_response(
+                "JSON 围栏不完整",
+                "El bloque de código JSON está incompleto",
+                "Incomplete JSON fence",
+            )
+        })?;
+        if !tag.trim().is_empty() && !tag.trim().eq_ignore_ascii_case("json") {
+            return Err(invalid_response(
+                "JSON 围栏标签无效",
+                "La etiqueta del bloque JSON no es válida",
+                "Invalid JSON fence label",
+            ));
+        }
+        body = rest.trim_start();
+    }
+    if !body.starts_with('{') {
+        return Err(invalid_response(
+            "模型未返回 JSON 对象",
+            "El modelo no devolvió un objeto JSON",
+            "Expected a JSON object",
+        ));
+    }
+    // Decode exactly one object so braces in quoted strings are handled correctly.
+    // Never recover by selecting a nested object from a malformed proposal.
+    let mut values = serde_json::Deserializer::from_str(body).into_iter::<Value>();
+    values
+        .next()
+        .expect("body starts with an object")
+        .map_err(invalid_json)?;
+    let end = values.byte_offset();
+    let mut trailing = body[end..].trim_start();
+    if fenced {
+        trailing = trailing.strip_prefix("```").ok_or_else(|| {
+            invalid_response(
+                "JSON 围栏未闭合或包含其他内容",
+                "El bloque JSON no está cerrado o contiene datos adicionales",
+                "Unclosed JSON fence or extra data inside fence",
+            )
+        })?;
+    }
+    if !next_json_marker(trailing)?.is_empty() {
+        return Err(invalid_response(
+            "JSON 对象外还有其他结构化内容",
+            "Hay datos estructurados adicionales fuera del objeto JSON",
+            "Unexpected additional structured content",
+        ));
+    }
+    Ok(&body[..end])
+}
+
+fn append_response_text(text: &mut String, piece: &str) -> Result<(), GenerationError> {
+    if text.len().saturating_add(piece.len()) > MAX_RESPONSE_TEXT_BYTES {
+        return Err(invalid_response(
+            "输出文本过长",
+            "El texto de salida es demasiado largo",
+            "Output text exceeds size limit",
+        ));
+    }
+    text.push_str(piece);
+    Ok(())
 }
 
 fn parse_responses_reply(reply: &HttpReply) -> Result<String, GenerationError> {
@@ -667,8 +945,7 @@ fn parse_responses_reply(reply: &HttpReply) -> Result<String, GenerationError> {
             &reply.body,
         ));
     }
-    let value: Value = serde_json::from_slice(&reply.body)
-        .map_err(|e| GenerationError::InvalidResponse(format!("响应 JSON 无效：{e}")))?;
+    let value: Value = serde_json::from_slice(&reply.body).map_err(invalid_json)?;
     if value.get("error").is_some_and(|v| !v.is_null())
         || value.get("detail").is_some_and(|v| !v.is_null())
     {
@@ -693,14 +970,24 @@ fn parse_responses_reply(reply: &HttpReply) -> Result<String, GenerationError> {
             return Err(GenerationError::Failed("响应未成功完成".into()));
         }
         _ => {
-            return Err(GenerationError::InvalidResponse("响应未确认完成".into()));
+            return Err(invalid_response(
+                "响应未确认完成",
+                "El servicio no confirmó que la respuesta haya terminado",
+                "Response completion was not confirmed",
+            ));
         }
     }
     let mut text = String::new();
     let output = value
         .get("output")
         .and_then(Value::as_array)
-        .ok_or_else(|| GenerationError::InvalidResponse("响应缺少 output".into()))?;
+        .ok_or_else(|| {
+            invalid_response(
+                "响应缺少 output",
+                "Falta el campo output en la respuesta",
+                "Missing output field",
+            )
+        })?;
     for item in output {
         if item.get("type").and_then(Value::as_str) != Some("message")
             || item.get("role").and_then(Value::as_str) != Some("assistant")
@@ -710,8 +997,10 @@ fn parse_responses_reply(reply: &HttpReply) -> Result<String, GenerationError> {
         if let Some(status) = item.get("status").and_then(Value::as_str)
             && status != "completed"
         {
-            return Err(GenerationError::InvalidResponse(
-                "响应消息未完整生成".into(),
+            return Err(invalid_response(
+                "响应消息未完整生成",
+                "El mensaje de respuesta está incompleto",
+                "Incomplete response message",
             ));
         }
         let Some(parts) = item.get("content").and_then(Value::as_array) else {
@@ -720,14 +1009,14 @@ fn parse_responses_reply(reply: &HttpReply) -> Result<String, GenerationError> {
         for part in parts {
             match part.get("type").and_then(Value::as_str) {
                 Some("output_text") => {
-                    let piece = part
-                        .get("text")
-                        .and_then(Value::as_str)
-                        .ok_or_else(|| GenerationError::InvalidResponse("输出文本缺失".into()))?;
-                    if text.len().saturating_add(piece.len()) > MAX_RESPONSE_TEXT_BYTES {
-                        return Err(GenerationError::InvalidResponse("输出文本过长".into()));
-                    }
-                    text.push_str(piece);
+                    let piece = part.get("text").and_then(Value::as_str).ok_or_else(|| {
+                        invalid_response(
+                            "输出文本缺失",
+                            "Falta el texto de salida",
+                            "Missing output text",
+                        )
+                    })?;
+                    append_response_text(&mut text, piece)?;
                 }
                 Some("refusal") => {
                     return Err(GenerationError::Failed("模型拒绝处理该片段".into()));
@@ -737,8 +1026,10 @@ fn parse_responses_reply(reply: &HttpReply) -> Result<String, GenerationError> {
         }
     }
     if text.trim().is_empty() {
-        return Err(GenerationError::InvalidResponse(
-            "模型未返回有效 JSON 文本".into(),
+        return Err(invalid_response(
+            "模型未返回有效 JSON 文本",
+            "El modelo no devolvió texto JSON válido",
+            "Model returned no JSON text",
         ));
     }
     Ok(text)
@@ -752,8 +1043,7 @@ fn parse_chat_reply(reply: &HttpReply) -> Result<String, GenerationError> {
             &reply.body,
         ));
     }
-    let value: Value = serde_json::from_slice(&reply.body)
-        .map_err(|e| GenerationError::InvalidResponse(format!("响应 JSON 无效：{e}")))?;
+    let value: Value = serde_json::from_slice(&reply.body).map_err(invalid_json)?;
     if value.get("error").is_some_and(|v| !v.is_null()) {
         return Err(classify_http(400, reply.retry_after_ms, &reply.body));
     }
@@ -761,43 +1051,92 @@ fn parse_chat_reply(reply: &HttpReply) -> Result<String, GenerationError> {
         .get("choices")
         .and_then(Value::as_array)
         .and_then(|arr| arr.first())
-        .ok_or_else(|| GenerationError::InvalidResponse("响应缺少 choices".into()))?;
+        .ok_or_else(|| {
+            invalid_response(
+                "响应缺少 choices",
+                "Falta el campo choices en la respuesta",
+                "Missing choices field",
+            )
+        })?;
     match choice.get("finish_reason") {
         None | Some(Value::Null) => {}
         Some(Value::String(reason)) if reason == "stop" => {}
         Some(Value::String(reason)) if matches!(reason.as_str(), "length" | "max_tokens") => {
             return Err(GenerationError::TooLarge);
         }
-        Some(Value::String(reason)) => {
-            return Err(GenerationError::Failed(format!(
-                "回答未正常完成（{reason}）"
-            )));
+        Some(Value::String(_)) => {
+            return Err(invalid_response(
+                "模型未正常完成回答",
+                "El modelo no completó la respuesta normalmente",
+                "Model did not complete the answer normally",
+            ));
         }
-        _ => return Err(GenerationError::InvalidResponse("完成状态无效".into())),
+        _ => {
+            return Err(invalid_response(
+                "完成状态无效",
+                "El estado de finalización no es válido",
+                "Invalid finish reason",
+            ));
+        }
     }
-    let content = choice["message"]["content"]
-        .as_str()
-        .ok_or_else(|| GenerationError::InvalidResponse("响应缺少正文".into()))?;
-    if content.len() > MAX_RESPONSE_TEXT_BYTES {
-        return Err(GenerationError::InvalidResponse("输出文本过长".into()));
+    let message = &choice["message"];
+    let mut text = String::new();
+    match &message["content"] {
+        Value::String(content) => append_response_text(&mut text, content)?,
+        Value::Array(parts) => {
+            for part in parts {
+                match part["type"].as_str() {
+                    Some("text") => {
+                        let content = part["text"].as_str().ok_or_else(|| {
+                            invalid_response(
+                                "输出文本缺失",
+                                "Falta el texto de salida",
+                                "Missing output text",
+                            )
+                        })?;
+                        append_response_text(&mut text, content)?;
+                    }
+                    Some("refusal") => {
+                        return Err(invalid_response(
+                            "模型拒绝处理该片段",
+                            "El modelo rechazó procesar el fragmento",
+                            "Model refused the request",
+                        ));
+                    }
+                    _ => {}
+                }
+            }
+        }
+        _ => {}
     }
-    if content.trim().is_empty() {
-        return Err(GenerationError::InvalidResponse(
-            "模型未返回有效 JSON 文本".into(),
+    if text.trim().is_empty() {
+        if ["reasoning_content", "reasoning"].iter().any(|field| {
+            message[*field]
+                .as_str()
+                .is_some_and(|content| !content.trim().is_empty())
+        }) {
+            return Err(invalid_response(
+                "模型只返回了思考内容，缺少最终 JSON 答案",
+                "El modelo solo devolvió razonamiento, sin la respuesta JSON final",
+                "Model returned reasoning but no final JSON answer",
+            ));
+        }
+        return Err(invalid_response(
+            "模型未返回有效 JSON 文本",
+            "El modelo no devolvió texto JSON válido",
+            "Model returned no JSON text",
         ));
     }
-    Ok(content.to_string())
+    Ok(text)
 }
 
 #[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
 struct AudioProposalV1 {
     schema_version: u32,
     chunk_id: u32,
     units: Vec<AudioUnitV1>,
 }
 #[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
 struct AudioUnitV1 {
     start_ms: i64,
     end_ms: i64,
@@ -805,30 +1144,45 @@ struct AudioUnitV1 {
     break_after: BreakStrength,
 }
 #[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
 struct TextProposalV1 {
     schema_version: u32,
     chunk_id: u32,
     breaks: Vec<TextBreakV1>,
 }
 #[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
 struct TextBreakV1 {
+    #[serde(deserialize_with = "deserialize_cue_id")]
     after_cue_id: u32,
     strength: BreakStrength,
+}
+
+fn deserialize_cue_id<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<u32, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum CueId {
+        Number(u32),
+        Decimal(String),
+    }
+    match CueId::deserialize(deserializer)? {
+        CueId::Number(id) => Ok(id),
+        CueId::Decimal(id) if id.bytes().all(|byte| byte.is_ascii_digit()) => id
+            .parse()
+            .map_err(|_| serde::de::Error::custom("invalid cue id")),
+        CueId::Decimal(_) => Err(serde::de::Error::custom("invalid cue id")),
+    }
 }
 
 fn parse_audio_proposal(
     raw: &str,
     chunk_id: u32,
 ) -> Result<Vec<(i64, i64, String, BreakStrength)>, GenerationError> {
-    let body =
-        strip_json_fence(raw).map_err(|e| GenerationError::InvalidResponse(e.to_string()))?;
-    let proposal: AudioProposalV1 = serde_json::from_str(body)
-        .map_err(|e| GenerationError::InvalidResponse(format!("音频方案结构无效：{e}")))?;
+    let body = strip_json_fence(raw)?;
+    let proposal: AudioProposalV1 = serde_json::from_str(body).map_err(invalid_json)?;
     if proposal.schema_version != 1 || proposal.chunk_id != chunk_id {
-        return Err(GenerationError::InvalidResponse(
-            "音频方案版本或块编号不匹配".into(),
+        return Err(invalid_response(
+            "音频方案版本或块编号不匹配",
+            "La versión o el número de bloque de audio no coincide",
+            "Audio schema_version or chunk_id mismatch",
         ));
     }
     Ok(proposal
@@ -839,18 +1193,22 @@ fn parse_audio_proposal(
 }
 
 fn parse_text_proposal(raw: &str, chunk_id: u32) -> Result<Vec<TextBreakV1>, GenerationError> {
-    let body =
-        strip_json_fence(raw).map_err(|e| GenerationError::InvalidResponse(e.to_string()))?;
-    let proposal: TextProposalV1 = serde_json::from_str(body)
-        .map_err(|e| GenerationError::InvalidResponse(format!("字幕方案结构无效：{e}")))?;
+    let body = strip_json_fence(raw)?;
+    let proposal: TextProposalV1 = serde_json::from_str(body).map_err(invalid_json)?;
     if proposal.schema_version != 1 || proposal.chunk_id != chunk_id {
-        return Err(GenerationError::InvalidResponse(
-            "字幕方案版本或块编号不匹配".into(),
+        return Err(invalid_response(
+            "字幕方案版本或块编号不匹配",
+            "La versión o el número de bloque de subtítulos no coincide",
+            "Text schema_version or chunk_id mismatch",
         ));
     }
     for b in &proposal.breaks {
         if !matches!(b.strength, BreakStrength::Strong | BreakStrength::Weak) {
-            return Err(GenerationError::InvalidResponse("字幕断点强度无效".into()));
+            return Err(invalid_response(
+                "字幕断点强度无效",
+                "La intensidad del límite de subtítulo no es válida",
+                "Invalid break strength; use strong or weak",
+            ));
         }
     }
     Ok(proposal.breaks)
@@ -962,8 +1320,8 @@ fn text_user_prompt(
             "end_ms": c.end_ms,
             "text": c.text,
         })).collect::<Vec<_>>(),
-        "output": {"breaks": [{"after_cue_id": "integer cue id from this list", "strength": "strong | weak"}]},
-        "rule": "只返回在哪个原始字幕 cue 之后结束一个意群；不要改写时间或文字；不能确定的边界省略。",
+        "output": {"schema_version": 1, "chunk_id": chunk_id, "breaks": [{"after_cue_id": "integer cue id from this list", "strength": "strong | weak"}]},
+        "rule": "仅返回 output 所示的 JSON 对象，包含 schema_version、chunk_id 和 breaks。after_cue_id 必须是列表中的整数 ID，strength 只能是 strong 或 weak。不要改写时间或文字；不能确定的边界省略。",
     });
     if let Some(note) = repair_note {
         value["repair"] = json!(note);
@@ -1168,6 +1526,8 @@ fn request_text_proposal(
             if !provider.reasoning_effort.is_empty() {
                 body["reasoning_effort"] = json!(provider.reasoning_effort);
             }
+            // Keep JSON mode scoped to the explicit provider. Compatible gateways may route
+            // to models that reject response_format, so the prompt also specifies the schema.
             if provider.provider == ai::PROVIDER_DEEPSEEK {
                 body["response_format"] = json!({"type": "json_object"});
             }
@@ -1341,7 +1701,13 @@ fn process_native_chunks(
                         }
                         Ok(valid)
                     }
-                    Err(error) => Err(GenerationError::InvalidResponse(format!("{error:#}"))),
+                    Err(error) => Err(GenerationError::InvalidResponse(
+                        InvalidResponseDetail::new(
+                            error.to_string(),
+                            "Las marcas de tiempo, el orden o el texto de las unidades de audio no son válidos",
+                            error.to_string(),
+                        ),
+                    )),
                 },
                 Err(error) => Err(error),
             };
@@ -1489,7 +1855,7 @@ fn request_native_centered_window(
         )
         .and_then(|units| {
             validate_audio_proposal(&units, window_duration_ms)
-                .map_err(|error| GenerationError::InvalidResponse(format!("{error:#}")))
+                .map_err(|error| GenerationError::InvalidResponse(InvalidResponseDetail::new(error.to_string(), "Las marcas de tiempo, el orden o el texto de las unidades de audio no son válidos", error.to_string())))
         });
         match result {
             Ok(valid) => {
@@ -1716,35 +2082,39 @@ pub fn run_generation(
                             Ok(list) => {
                                 let mut valid: Vec<(u32, BreakStrength)> = Vec::new();
                                 let mut local: HashMap<u32, BreakStrength> = HashMap::new();
-                                let mut bad: Option<String> = None;
+                                let mut bad: Option<InvalidResponseDetail> = None;
                                 let ids: std::collections::HashSet<u32> =
                                     chunk.cues.iter().map(|c| c.id).collect();
                                 for item in list {
                                     if !ids.contains(&item.after_cue_id) {
-                                        bad = Some(format!("unknown cue id {}", item.after_cue_id));
+                                        bad = Some(cue_issue(item.after_cue_id, CueIssue::Unknown));
                                         break;
                                     }
                                     if !matches!(
                                         item.strength,
                                         BreakStrength::Strong | BreakStrength::Weak
                                     ) {
-                                        bad = Some("invalid strength".into());
+                                        bad = Some(InvalidResponseDetail::new(
+                                            "字幕断点强度无效",
+                                            "La intensidad del límite de subtítulo no es válida",
+                                            "invalid strength",
+                                        ));
                                         break;
                                     }
                                     if let Some(existing) = local.get(&item.after_cue_id) {
                                         if *existing != item.strength {
-                                            bad = Some(format!(
-                                                "same cue id {} has conflicting break strengths",
-                                                item.after_cue_id
+                                            bad = Some(cue_issue(
+                                                item.after_cue_id,
+                                                CueIssue::Conflicting,
                                             ));
                                             break;
                                         }
                                     } else if let Some(existing) = seen.get(&item.after_cue_id)
                                         && *existing != item.strength
                                     {
-                                        bad = Some(format!(
-                                            "cue id {} conflicts with a previous chunk",
-                                            item.after_cue_id
+                                        bad = Some(cue_issue(
+                                            item.after_cue_id,
+                                            CueIssue::PreviousChunk,
                                         ));
                                         break;
                                     }
@@ -1870,12 +2240,12 @@ pub fn run_generation(
                                         chunk.cues.iter().map(|c| c.id).collect();
                                     let mut valid = Vec::new();
                                     let mut local: HashMap<u32, BreakStrength> = HashMap::new();
-                                    let mut bad: Option<String> = None;
+                                    let mut bad: Option<InvalidResponseDetail> = None;
                                     for item in list {
                                         if !ids.contains(&item.after_cue_id) {
-                                            bad = Some(format!(
-                                                "unknown cue id {}",
-                                                item.after_cue_id
+                                            bad = Some(cue_issue(
+                                                item.after_cue_id,
+                                                CueIssue::Unknown,
                                             ));
                                             break;
                                         }
@@ -1883,23 +2253,27 @@ pub fn run_generation(
                                             item.strength,
                                             BreakStrength::Strong | BreakStrength::Weak
                                         ) {
-                                            bad = Some("invalid strength".into());
+                                            bad = Some(InvalidResponseDetail::new(
+                                                "字幕断点强度无效",
+                                                "La intensidad del límite de subtítulo no es válida",
+                                                "invalid strength",
+                                            ));
                                             break;
                                         }
                                         if let Some(existing) = local.get(&item.after_cue_id) {
                                             if *existing != item.strength {
-                                                bad = Some(format!(
-                                                    "same cue id {} has conflicting break strengths",
-                                                    item.after_cue_id
+                                                bad = Some(cue_issue(
+                                                    item.after_cue_id,
+                                                    CueIssue::Conflicting,
                                                 ));
                                                 break;
                                             }
                                         } else if let Some(existing) = seen.get(&item.after_cue_id)
                                             && *existing != item.strength
                                         {
-                                            bad = Some(format!(
-                                                "cue id {} conflicts with a previous chunk",
-                                                item.after_cue_id
+                                            bad = Some(cue_issue(
+                                                item.after_cue_id,
+                                                CueIssue::PreviousChunk,
                                             ));
                                             break;
                                         }
@@ -2058,4 +2432,130 @@ pub fn run_generation(
         return Err(GenerationError::Stale);
     }
     Ok(GenerationResult::Ready(Box::new(draft)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ui_language::UiLang;
+
+    const TEXT: &str = r#"{"schema_version":1,"chunk_id":7,"breaks":[{"after_cue_id":2,"strength":"weak","reason":"pause"}],"reason":"summary"}"#;
+
+    #[test]
+    fn accepts_wrapped_text_proposals() {
+        for raw in [
+            TEXT.to_string(),
+            TEXT.replace("\"after_cue_id\":2", "\"after_cue_id\":\"2\""),
+            format!("<think>{{\"breaks\":[]}}</think>\n```JSON\n{TEXT}\n```\nDone."),
+            format!("Here is the result:\n{TEXT}\nHope this helps."),
+            format!("Here is the result:\n```json\n{TEXT}\n```\nDone."),
+        ] {
+            let breaks = parse_text_proposal(&raw, 7).unwrap();
+            assert_eq!(breaks.len(), 1);
+            assert_eq!(breaks[0].after_cue_id, 2);
+            assert_eq!(breaks[0].strength, BreakStrength::Weak);
+        }
+    }
+
+    #[test]
+    fn accepts_wrapped_audio_proposals_without_altering_text() {
+        let raw = r#"<think>reasoning</think>
+JSON:
+```json
+{"schema_version":1,"chunk_id":7,"units":[{"start_ms":0,"end_ms":1000,"text":"He said <think> {hello} </think>.","break_after":"none","reason":"pause"}],"reason":"summary"}
+```
+Done."#;
+        let units = parse_audio_proposal(raw, 7).unwrap();
+        assert_eq!(units[0].2, "He said <think> {hello} </think>.");
+        assert_eq!(units[0].3, BreakStrength::None);
+        assert!(validate_audio_proposal(&units, 1000).is_ok());
+    }
+
+    #[test]
+    fn rejects_malformed_or_ambiguous_proposals() {
+        for raw in [
+            format!("<think>{TEXT}"),
+            format!("```json\n{TEXT}"),
+            format!("[{TEXT}]"),
+            format!("{TEXT}\n{TEXT}"),
+            format!("{{\"broken\": {TEXT}"),
+            TEXT.replace("\"weak\"", "\"none\""),
+            TEXT.replace("\"weak\"", "\"sk-secret-value\""),
+            TEXT.replace("\"chunk_id\":7", "\"chunk_id\":8"),
+            TEXT.replace("\"schema_version\":1,", ""),
+            TEXT.replace("\"after_cue_id\":2", "\"after_cue_id\":-1"),
+            TEXT.replace("\"after_cue_id\":2", "\"after_cue_id\":\"2.5\""),
+            TEXT.replace("\"after_cue_id\":2", "\"after_cue_id\":\"4294967296\""),
+            TEXT.replace(
+                "\"after_cue_id\":2",
+                "\"after_cue_id\":2,\"after_cue_id\":3",
+            ),
+            format!("{}{TEXT}", "x".repeat(MAX_RESPONSE_TEXT_BYTES)),
+        ] {
+            let error = parse_text_proposal(&raw, 7).unwrap_err();
+            assert_eq!(error.code(), "invalid_response");
+        }
+    }
+
+    #[test]
+    fn invalid_response_message_is_localized_and_does_not_echo_model_content() {
+        let raw = TEXT.replace("\"weak\"", "\"sk-secret-value\"");
+        let error = parse_text_proposal(&raw, 7).unwrap_err();
+        for ui in [UiLang::Zh, UiLang::Es] {
+            let message = error.user_message(ui);
+            assert!(!message.contains("sk-secret-value"));
+            assert!(message.contains("JSON"));
+            assert!(message.chars().count() < 200);
+        }
+        assert_ne!(
+            error.user_message(UiLang::Zh),
+            error.user_message(UiLang::Es)
+        );
+        assert_ne!(
+            error.user_message(UiLang::Zh),
+            GenerationError::NoBreaks.user_message(UiLang::Zh)
+        );
+    }
+
+    #[test]
+    fn chat_reply_uses_answer_and_preserves_completion_checks() {
+        let reply = |content: Value, reason: &str| {
+            HttpReply {
+            status: 200,
+            retry_after_ms: None,
+            body: serde_json::to_vec(&json!({
+                "choices":[{"message":{"content":content,"reasoning_content":"do not parse this"},"finish_reason":reason}]
+            })).unwrap(),
+        }
+        };
+        let wrapped = format!("<think>reasoning</think>\n```json\n{TEXT}\n```");
+        let answer = parse_chat_reply(&reply(json!(wrapped), "stop")).unwrap();
+        assert!(parse_text_proposal(&answer, 7).is_ok());
+        let parts =
+            json!([{"type":"text", "text":"Here is the result:\n"}, {"type":"text", "text":TEXT}]);
+        let answer = parse_chat_reply(&reply(parts, "stop")).unwrap();
+        assert!(parse_text_proposal(&answer, 7).is_ok());
+        assert!(matches!(
+            parse_chat_reply(&reply(json!(TEXT), "length")),
+            Err(GenerationError::TooLarge)
+        ));
+        let error = parse_chat_reply(&reply(Value::Null, "stop")).unwrap_err();
+        assert_eq!(error.code(), "invalid_response");
+        assert!(error.user_message(UiLang::Es).contains("razonamiento"));
+        assert!(matches!(
+            parse_chat_reply(&reply(
+                json!([{"type":"refusal","refusal":"denied"}]),
+                "stop"
+            )),
+            Err(GenerationError::InvalidResponse(_))
+        ));
+    }
+
+    #[test]
+    fn text_prompt_includes_required_output_fields() {
+        let prompt: Value =
+            serde_json::from_str(&text_user_prompt(7, 0, 1000, 0, 1000, &[], None)).unwrap();
+        assert_eq!(prompt["output"]["schema_version"], 1);
+        assert_eq!(prompt["output"]["chunk_id"], 7);
+    }
 }

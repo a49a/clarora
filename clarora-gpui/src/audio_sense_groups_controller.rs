@@ -49,10 +49,7 @@ pub(super) struct JobTarget {
     pub(super) library_generation: u64,
 }
 
-pub(super) enum WorkerOutcome {
-    Ready(Box<sense_ai::GeneratedDraft>),
-    Empty,
-}
+type WorkerOutcome = Result<sense_ai::GenerationResult, sense_ai::GenerationError>;
 
 #[derive(Default)]
 pub(super) struct SenseTaskState {
@@ -130,84 +127,6 @@ impl Default for SenseState {
             library_generation: 0,
             scroll: UniformListScrollHandle::new(),
         }
-    }
-}
-
-fn sense_error_text(code: &str, ui: UiLang) -> String {
-    match code {
-        "cancelled" => ui.text("已取消生成。", "Se canceló la generación.").into(),
-        "auth" => ui
-            .text(
-                "连接未授权，请检查凭证或模型权限。",
-                "La conexión no está autorizada. Revisa las credenciales o los permisos del modelo.",
-            )
-            .into(),
-        "unsupported_audio" => ui
-            .text(
-                "此模型不支持音频输入。",
-                "Este modelo no admite la entrada de audio.",
-            )
-            .into(),
-        "too_short" => ui
-            .text(
-                "音频不到 5 秒，可继续整篇播放。",
-                "El audio dura menos de 5 segundos. Puedes reproducirlo completo.",
-            )
-            .into(),
-        "too_long" => ui
-            .text(
-                "音频超过 60 分钟，请选择较短的音频。",
-                "El audio supera los 60 minutos. Elige uno más corto.",
-            )
-            .into(),
-        "no_speech" => ui
-            .text(
-                "未找到可用于分段的语音。",
-                "No se ha encontrado voz que se pueda segmentar.",
-            )
-            .into(),
-        "no_source_cues" => ui
-            .text(
-                "需要带时间戳的原文字幕。",
-                "Se necesitan subtítulos originales sincronizados.",
-            )
-            .into(),
-        "no_breaks" | "no_alignment" | "invalid_response" => ui
-            .text(
-                "未获得可对齐的分段结果。",
-                "No se han obtenido segmentos que se puedan alinear.",
-            )
-            .into(),
-        "too_dense" | "too_large" => ui
-            .text(
-                "字幕块过密，无法按当前模型的输入限制处理。",
-                "Los subtítulos son demasiado densos para los límites de entrada del modelo.",
-            )
-            .into(),
-        "limit" => ui
-            .text(
-                "已超出本次任务的处理上限。",
-                "Se ha alcanzado el límite de procesamiento de esta tarea.",
-            )
-            .into(),
-        "stale" => ui
-            .text(
-                "音频或原文字幕已变更，请重新生成。",
-                "El audio o los subtítulos originales han cambiado. Vuelve a generar los grupos.",
-            )
-            .into(),
-        "busy" | "unavailable" | "retryable" => ui
-            .text(
-                "服务暂时繁忙，请稍后重试。",
-                "El servicio está ocupado. Vuelve a intentarlo más tarde.",
-            )
-            .into(),
-        _ => ui
-            .text(
-                "生成失败。",
-                "No se han podido generar los grupos.",
-            )
-            .into(),
     }
 }
 
@@ -550,11 +469,7 @@ impl AppView {
                 let outcome = sense_ai::run_generation(&lib, request, &cancel, |progress| {
                     let _ = report.send(Stage::from_progress(progress));
                 });
-                match outcome {
-                    Ok(sense_ai::GenerationResult::Ready(draft)) => Ok(WorkerOutcome::Ready(draft)),
-                    Ok(sense_ai::GenerationResult::Empty) => Ok(WorkerOutcome::Empty),
-                    Err(error) => Err(error.code().to_string()),
-                }
+                Ok(outcome)
             },
         ) {
             let _ = sense::delete_job(&self.lib, &audio_id, &job_token);
@@ -1448,7 +1363,9 @@ impl AppView {
                 task_runtime::Event::Completed(done) => {
                     changed = true;
                     let target = self.tasks.audio_sense_groups.target.take();
-                    let result = done.result;
+                    let result = done
+                        .result
+                        .unwrap_or_else(|_| Err(sense_ai::GenerationError::Failed(String::new())));
                     let cancelled = done.cancelled;
                     if target.is_none() && cancelled {
                         continue;
@@ -1461,7 +1378,7 @@ impl AppView {
                     let mut status_kind = FeedbackKind::Info;
                     let mut status_message = String::new();
                     match result {
-                        Err(code) => {
+                        Err(error) => {
                             if let Some(target) = &target {
                                 let _ = sense::delete_job(
                                     &self.lib,
@@ -1473,7 +1390,7 @@ impl AppView {
                                         sense::load_job(&self.lib, &target.audio_id).ok().flatten();
                                 }
                             }
-                            if cancelled || code == "cancelled" {
+                            if cancelled || error == sense_ai::GenerationError::Cancelled {
                                 terminal = Some((
                                     TaskState::Cancelled,
                                     ui.text("已取消生成。", "Se canceló la generación.").into(),
@@ -1481,13 +1398,13 @@ impl AppView {
                                 status_message =
                                     ui.text("已取消生成。", "Se canceló la generación.").into();
                             } else {
-                                let detail = sense_error_text(&code, ui);
+                                let detail = error.user_message(ui);
                                 terminal = Some((TaskState::Failed, detail.clone()));
                                 status_kind = FeedbackKind::Error;
                                 status_message = detail;
                             }
                         }
-                        Ok(WorkerOutcome::Empty) => {
+                        Ok(sense_ai::GenerationResult::Empty) => {
                             if let Some(target) = &target {
                                 let _ = sense::delete_job(
                                     &self.lib,
@@ -1508,7 +1425,7 @@ impl AppView {
                             terminal = Some((TaskState::Succeeded, detail.clone()));
                             status_message = detail;
                         }
-                        Ok(WorkerOutcome::Ready(draft)) => {
+                        Ok(sense_ai::GenerationResult::Ready(draft)) => {
                             let pending_delete = target.as_ref().is_some_and(|target| {
                                 self.tasks.audio_sense_groups.pending_delete.as_deref()
                                     == Some(target.audio_id.as_str())

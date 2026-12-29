@@ -119,7 +119,7 @@ fn probe_response(path: &str, body: &Value) -> (u16, Value) {
                     json!({"after_cue_id": cue["id"].as_u64().unwrap_or(0), "strength": "strong"})
                 })
                 .collect();
-            json!({"schema_version":1,"chunk_id":chunk_id,"breaks":breaks})
+            json!({"schema_version":2,"chunk_id":chunk_id,"breaks":breaks})
         };
         let text = serde_json::to_string(&payload).unwrap_or_default();
         return (
@@ -143,7 +143,7 @@ fn probe_response(path: &str, body: &Value) -> (u16, Value) {
             end >= core_start && end < core_end
         });
         let payload = json!({
-            "schema_version":1,
+            "schema_version":2,
             "chunk_id":chunk_id,
             "breaks": cue.into_iter().map(|cue| json!({
                 "after_cue_id": cue["id"].as_u64().unwrap_or(0),
@@ -502,6 +502,47 @@ impl Probe {
                     "dialog cancel left side effects before generate"
                 );
                 app.handle(
+                    Action::AudioSenseGroupsGenerate(Source::TimedCues),
+                    window,
+                    cx,
+                );
+                ensure!(
+                    app.tasks.audio_sense_groups.lane.is_running(),
+                    "subtitle generation did not start"
+                );
+                self.stage += 1;
+            }
+            7 => {
+                if app.tasks.audio_sense_groups.lane.is_running() {
+                    return Ok(false);
+                }
+                let notice = app
+                    .tasks
+                    .audio_sense_groups
+                    .notice
+                    .as_ref()
+                    .context("missing failed task notice")?;
+                ensure!(
+                    notice.state == TaskState::Failed
+                        && notice.detail.contains("字幕方案版本或块编号不匹配"),
+                    "failure notice lost its concrete reason: {}",
+                    notice.detail
+                );
+                ensure!(
+                    app.status.contains("字幕方案版本或块编号不匹配"),
+                    "status lost the failure reason: {}",
+                    app.status
+                );
+                ensure!(
+                    sense::load_job(&app.lib, AUDIO_A)?.is_none()
+                        && app.audio.sense.saved.is_none(),
+                    "invalid proposal left a job or saved set"
+                );
+                self.note(
+                    "invalid proposal failure preserves reason in task notice and status",
+                    app,
+                );
+                app.handle(
                     Action::AudioSenseGroupsGenerate(Source::NativeAudio),
                     window,
                     cx,
@@ -515,7 +556,7 @@ impl Probe {
                 self.note("confirm action starts background generation task", app);
                 self.stage += 1;
             }
-            7 => {
+            8 => {
                 if let Some(saved) = app.audio.sense.saved.clone() {
                     let notice_state =
                         app.tasks.audio_sense_groups.notice.as_ref().map(|notice| {
@@ -627,7 +668,7 @@ impl Probe {
                     return Ok(false);
                 }
             }
-            8 => {
+            9 => {
                 if !Self::loaded(app) || self.active_phase(app) != Some(PracticePhase::Paused) {
                     return Ok(false);
                 }
@@ -647,7 +688,7 @@ impl Probe {
                 app.handle(Action::Play, window, cx);
                 self.stage += 1;
             }
-            9 => {
+            10 => {
                 if !snap.paused
                     && self.active_phase(app) == Some(PracticePhase::Playing)
                     && snap.position > 0.15
@@ -663,7 +704,7 @@ impl Probe {
                     self.stage += 1;
                 }
             }
-            10 => {
+            11 => {
                 if snap.paused && self.active_phase(app) == Some(PracticePhase::Paused) {
                     ensure!(
                         snap.range_request_id == self.last_request_id
@@ -676,7 +717,7 @@ impl Probe {
                     self.stage += 1;
                 }
             }
-            11 => {
+            12 => {
                 if !snap.paused
                     && self.active_phase(app) == Some(PracticePhase::Playing)
                     && snap.position > self.pause_position + 0.1
@@ -690,7 +731,7 @@ impl Probe {
                     self.stage += 1;
                 }
             }
-            12 => {
+            13 => {
                 if self.active_phase(app) == Some(PracticePhase::Ended) && snap.eof && snap.paused {
                     let practice = app.audio.sense.practice.as_ref().context("practice")?;
                     ensure!(
@@ -724,7 +765,7 @@ impl Probe {
                     self.stage += 1;
                 }
             }
-            13 => {
+            14 => {
                 if Self::loaded(app) && self.active_phase(app) == Some(PracticePhase::Playing) {
                     let practice = app.audio.sense.practice.as_ref().context("practice")?;
                     if practice.expected_request_id > self.last_request_id
@@ -748,7 +789,7 @@ impl Probe {
                     }
                 }
             }
-            14 => {
+            15 => {
                 if Self::loaded(app)
                     && self.active_phase(app) == Some(PracticePhase::Playing)
                     && self.segment(app) == Some(1)
@@ -786,7 +827,7 @@ impl Probe {
                     }
                 }
             }
-            15 => {
+            16 => {
                 let practice_index = self.segment(app);
                 let request = app
                     .audio
@@ -812,7 +853,7 @@ impl Probe {
                     self.stage += 1;
                 }
             }
-            16 => {
+            17 => {
                 if self.active_phase(app) == Some(PracticePhase::Ended)
                     && snap.eof
                     && snap.paused
@@ -846,7 +887,7 @@ impl Probe {
                     self.stage += 1;
                 }
             }
-            17 => {
+            18 => {
                 if Self::loaded(app)
                     && self.active_phase(app) == Some(PracticePhase::Paused)
                     && self.segment(app) == Some(0)
@@ -880,7 +921,7 @@ impl Probe {
                     self.stage += 1;
                 }
             }
-            18 => {
+            19 => {
                 let practice = app.audio.sense.practice.as_ref().context("practice")?;
                 if self.focus_loaded(app)
                     && practice.segment_index == 1
@@ -902,7 +943,7 @@ impl Probe {
                     self.stage += 1;
                 }
             }
-            19 => {
+            20 => {
                 if self.advance_seen_next
                     && self.active_phase(app) == Some(PracticePhase::Ended)
                     && snap.eof
@@ -922,7 +963,7 @@ impl Probe {
                     self.stage += 1;
                 }
             }
-            20 => {
+            21 => {
                 if app.sense_active() || !app.media.snapshot.paused {
                     return Ok(false);
                 }
@@ -958,7 +999,7 @@ impl Probe {
                 app.handle(Action::AudioSenseGroupsOpen, window, cx);
                 self.stage += 1;
             }
-            21 => {
+            22 => {
                 if Self::loaded(app)
                     && self.active_phase(app) == Some(PracticePhase::Paused)
                     && self.segment(app) == Some(1)
@@ -980,7 +1021,7 @@ impl Probe {
                     self.stage += 1;
                 }
             }
-            22 => {
+            23 => {
                 if !app.sense_active() && app.audio.blind.enabled && snap.paused {
                     self.record(app, "blind mode exited practice");
                     self.note(
@@ -991,7 +1032,7 @@ impl Probe {
                     self.stage += 1;
                 }
             }
-            23 => {
+            24 => {
                 if !app.audio.blind.enabled {
                     app.handle(Action::AudioSenseGroupsOpen, window, cx);
                     ensure!(
@@ -1001,7 +1042,7 @@ impl Probe {
                     self.stage += 1;
                 }
             }
-            24 => {
+            25 => {
                 if Self::loaded(app)
                     && self.active_phase(app) == Some(PracticePhase::Paused)
                     && self.segment(app) == Some(1)
@@ -1012,7 +1053,7 @@ impl Probe {
                     self.stage += 1;
                 }
             }
-            25 => {
+            26 => {
                 if app.audio.current_id == AUDIO_B
                     && app.audio.cues.len() == 2
                     && (snap.duration - 16.).abs() < 0.4
@@ -1061,7 +1102,7 @@ impl Probe {
                     self.stage += 1;
                 }
             }
-            26 => {
+            27 => {
                 if app.audio.current_id == AUDIO_A
                     && app.audio.cues.len() == 2
                     && app.audio.sense.saved.is_some()
@@ -1072,7 +1113,7 @@ impl Probe {
                     self.stage += 1;
                 }
             }
-            27 => {
+            28 => {
                 if Self::loaded(app)
                     && self.active_phase(app) == Some(PracticePhase::Paused)
                     && self.segment(app) == Some(1)
@@ -1085,7 +1126,7 @@ impl Probe {
                     self.stage += 1;
                 }
             }
-            28 => {
+            29 => {
                 if !app.sense_active() {
                     ensure!(app.audio.sense.saved.is_some(), "exit lost saved result");
                     app.handle(Action::AudioSenseGroupsDelete, window, cx);
@@ -1096,7 +1137,7 @@ impl Probe {
                     self.stage += 1;
                 }
             }
-            29 => {
+            30 => {
                 if !window.has_active_dialog(cx) {
                     return Ok(false);
                 }
@@ -1110,7 +1151,7 @@ impl Probe {
                 Self::key("escape", window, cx);
                 self.stage += 1;
             }
-            30 => {
+            31 => {
                 if window.has_active_dialog(cx) {
                     return Ok(false);
                 }
@@ -1130,7 +1171,7 @@ impl Probe {
                 );
                 self.stage += 1;
             }
-            31 => {
+            32 => {
                 if !window.has_active_dialog(cx) {
                     return Ok(false);
                 }
@@ -1140,7 +1181,7 @@ impl Probe {
                 Self::key("enter", window, cx);
                 self.stage += 1;
             }
-            32 => {
+            33 => {
                 if window.has_active_dialog(cx) {
                     return Ok(false);
                 }

@@ -26,6 +26,7 @@ pub fn run(root: &Path, results: &mut Vec<Value>) -> Result<()> {
         "entry opens confirmation dialog without creating a job or playing",
         "cancelling dialog keeps ordinary playback and no job",
         "alternate mode option opens confirmation in same dialog",
+        "invalid proposal failure preserves reason in task notice and status",
         "confirm action starts background generation task",
         "native HTTP generation commits two anchored segments, notification and no autoplay",
         "entering practice saves and suspends A/B preference",
