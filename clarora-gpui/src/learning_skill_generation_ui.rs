@@ -1156,17 +1156,13 @@ impl AppView {
                 false,
             );
         }
-        let next_draft = match &self.learning_skill_generation.mode {
-            Mode::Preview { drafts, .. } => drafts.get(index).cloned(),
-            _ => None,
+        let exists = match &self.learning_skill_generation.mode {
+            Mode::Preview { drafts, .. } => index < drafts.len(),
+            _ => false,
         };
-        let Some(next_draft) = next_draft else {
+        if !exists {
             return;
-        };
-        let recommendation = learning_skill_extract::suggest_merge_target(
-            &next_draft,
-            self.learning_skills.book.skills(),
-        );
+        }
         if let Mode::Preview {
             selected,
             target_id,
@@ -1176,7 +1172,7 @@ impl AppView {
         } = &mut self.learning_skill_generation.mode
         {
             *selected = index;
-            *target_id = recommendation;
+            *target_id = None;
             status.clear();
             *status_error = false;
             cx.notify();
@@ -1351,12 +1347,20 @@ impl AppView {
             };
             let merged = learning_skill_extract::append(&target, draft);
             let saved_id = target.id.clone();
+            let target_title = if target.title.trim().is_empty() {
+                ui.text("未命名", "Sin título").to_string()
+            } else {
+                target.title.clone()
+            };
             match self.learning_skills.book.upsert(&self.lib.root, &merged) {
                 Ok(saved) => {
                     self.learning_skills.set_book(saved);
                     Ok((
                         saved_id,
-                        ui.text("已追加到 Skill", "Añadido a la Skill").to_string(),
+                        match ui {
+                            UiLang::Zh => format!("已追加到「{target_title}」"),
+                            UiLang::Es => format!("Añadido a «{target_title}»"),
+                        },
                     ))
                 }
                 Err(error) => Err(match ui {
@@ -1431,13 +1435,13 @@ impl AppView {
                     return Err(anyhow::anyhow!(message));
                 }
             };
-        let mut next_draft = None;
+        let mut has_next = false;
         let mut close = false;
         let mut notice_message = notice.clone();
         if let Mode::Preview {
-            drafts,
             selected,
             saved,
+            target_id,
             status,
             status_error,
             ..
@@ -1451,7 +1455,8 @@ impl AppView {
                 close = true;
             } else if let Some(next) = saved.iter().position(|saved| !*saved) {
                 *selected = next;
-                next_draft = drafts.get(next).cloned();
+                *target_id = None;
+                has_next = true;
                 notice_message = match ui {
                     UiLang::Zh => format!("已保存 1 条，还有 {remaining} 条未保存草稿"),
                     UiLang::Es => {
@@ -1462,14 +1467,7 @@ impl AppView {
                 *status_error = false;
             }
         }
-        if let Some(next_draft) = next_draft {
-            let recommendation = learning_skill_extract::suggest_merge_target(
-                &next_draft,
-                self.learning_skills.book.skills(),
-            );
-            if let Mode::Preview { target_id, .. } = &mut self.learning_skill_generation.mode {
-                *target_id = recommendation;
-            }
+        if has_next {
             self.report_status(FeedbackKind::Info, notice_message);
             cx.notify();
             return Ok(());
@@ -1537,10 +1535,7 @@ impl AppView {
             let target = if index == selected {
                 current_target.clone()
             } else {
-                learning_skill_extract::suggest_merge_target(
-                    &drafts[index],
-                    self.learning_skills.book.skills(),
-                )
+                None
             };
             match self.persist_learning_skill_draft(&drafts[index], target.as_deref(), ui) {
                 Ok((saved_id, _)) => {
@@ -1915,12 +1910,7 @@ impl AppView {
             Ok(drafts) => {
                 let count = drafts.len();
                 let saved = vec![false; count];
-                let target_id = drafts.first().and_then(|draft| {
-                    learning_skill_extract::suggest_merge_target(
-                        draft,
-                        self.learning_skills.book.skills(),
-                    )
-                });
+                let target_id = None;
                 self.learning_skill_generation.visible = true;
                 self.learning_skill_generation.mode = Mode::Preview {
                     root,
@@ -2699,65 +2689,174 @@ impl AppView {
                     )
                 }))
                 .collect::<Vec<_>>();
-                let target_label = match target_id {
-                    Some(id) => self
-                        .learning_skills
+                let selected_target = target_id.as_deref().and_then(|id| {
+                    self.learning_skills
                         .book
                         .skills()
                         .iter()
-                        .find(|skill| &skill.id == id)
-                        .map(|skill| {
-                            if skill.title.trim().is_empty() {
-                                ui.text("未命名", "Sin título").to_string()
-                            } else {
-                                skill.title.clone()
-                            }
-                        })
-                        .unwrap_or_else(|| ui.text("目标已删除", "Destino eliminado").to_string()),
-                    None => ui.text("新建 Skill", "Nueva Skill").to_string(),
-                };
-                body = body.child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap_2()
-                        .child(
-                            div()
-                                .text_sm()
-                                .font_semibold()
-                                .child(ui.text("保存到", "Guardar en")),
-                        )
-                        .child(
-                            self.button_menu(
-                                "skill-gen-target-menu",
-                                target_label.clone(),
-                                target_options,
-                                cx,
+                        .find(|skill| skill.id == id)
+                        .cloned()
+                });
+                let similar_skill = if target_id.is_none() {
+                    drafts
+                        .get(*selected)
+                        .and_then(|draft| {
+                            learning_skill_extract::suggest_merge_target(
+                                draft,
+                                self.learning_skills.book.skills(),
                             )
-                            .into_any_element(),
+                        })
+                        .and_then(|id| {
+                            self.learning_skills
+                                .book
+                                .skills()
+                                .iter()
+                                .find(|skill| skill.id == id)
+                                .cloned()
+                        })
+                } else {
+                    None
+                };
+                let target_label = match (&target_id, &selected_target) {
+                    (Some(_), Some(skill)) => {
+                        if skill.title.trim().is_empty() {
+                            ui.text("未命名", "Sin título").to_string()
+                        } else {
+                            skill.title.clone()
+                        }
+                    }
+                    (Some(_), None) => ui.text("目标已删除", "Destino eliminado").to_string(),
+                    (None, _) => ui.text("新建 Skill", "Nueva Skill").to_string(),
+                };
+                let mut target_section = div()
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .child(
+                        div()
+                            .text_sm()
+                            .font_semibold()
+                            .child(ui.text("保存到", "Guardar en")),
+                    )
+                    .child(
+                        self.button_menu(
+                            "skill-gen-target-menu",
+                            target_label.clone(),
+                            target_options,
+                            cx,
                         )
-                        .child(
+                        .into_any_element(),
+                    )
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(muted)
+                            .child(if target_id.is_some() {
+                                match ui {
+                                    UiLang::Zh => format!(
+                                        "将增量融合进「{target_label}」：保留原内容并去重补充新用法/例句/写法。"
+                                    ),
+                                    UiLang::Es => format!(
+                                        "Se fusionará de forma incremental en «{target_label}»: conserva el contenido original y añade usos/ejemplos/formas sin duplicar."
+                                    ),
+                                }
+                            } else {
+                                ui.text(
+                                    "默认保存为新 Skill；模型不会直接写入文件。",
+                                    "Por defecto se guardará como una nueva Skill; el modelo no escribe directamente en el archivo.",
+                                )
+                                .to_string()
+                            }),
+                    );
+                if let Some(target) = &selected_target {
+                    let examples_full =
+                        target.examples.len() >= learning_skill_extract::MAX_EXAMPLES;
+                    let patterns_full =
+                        target.patterns.len() >= learning_skill_extract::MAX_PATTERNS;
+                    if examples_full || patterns_full {
+                        let warning_text = match ui {
+                            UiLang::Zh => format!(
+                                "注意：「{target_label}」当前已有 {}/{} 条例句、{}/{} 条写法，已达上限的部分不会继续写入，建议改为「新建 Skill」。",
+                                target.examples.len(),
+                                learning_skill_extract::MAX_EXAMPLES,
+                                target.patterns.len(),
+                                learning_skill_extract::MAX_PATTERNS,
+                            ),
+                            UiLang::Es => format!(
+                                "Aviso: «{target_label}» ya tiene {}/{} ejemplos y {}/{} patrones; las secciones llenas no añadirán más entradas. Se recomienda crear una nueva Skill.",
+                                target.examples.len(),
+                                learning_skill_extract::MAX_EXAMPLES,
+                                target.patterns.len(),
+                                learning_skill_extract::MAX_PATTERNS,
+                            ),
+                        };
+                        target_section = target_section.child(
                             div()
                                 .text_xs()
-                                .text_color(muted)
-                                .child(if target_id.is_some() {
-                                    match ui {
-                                        UiLang::Zh => format!(
-                                            "将增量融合进「{target_label}」：保留原内容并去重补充新用法/例句/写法。"
-                                        ),
-                                        UiLang::Es => format!(
-                                            "Se fusionará de forma incremental en «{target_label}»: conserva el contenido original y añade usos/ejemplos/formas sin duplicar."
-                                        ),
+                                .text_color(cx.theme().warning)
+                                .child(warning_text),
+                        );
+                    }
+                } else if let Some(sim) = similar_skill {
+                    let sim_title = if sim.title.trim().is_empty() {
+                        ui.text("未命名", "Sin título").to_string()
+                    } else {
+                        sim.title.clone()
+                    };
+                    let sim_full = sim.examples.len() >= learning_skill_extract::MAX_EXAMPLES
+                        || sim.patterns.len() >= learning_skill_extract::MAX_PATTERNS;
+                    if sim_full {
+                        target_section = target_section.child(div().text_xs().text_color(muted).child(
+                            match ui {
+                                UiLang::Zh => format!(
+                                    "已有相似 Skill「{sim_title}」（例句 {}/{}、写法 {}/{}，已达上限），建议直接新建。",
+                                    sim.examples.len(),
+                                    learning_skill_extract::MAX_EXAMPLES,
+                                    sim.patterns.len(),
+                                    learning_skill_extract::MAX_PATTERNS,
+                                ),
+                                UiLang::Es => format!(
+                                    "Existe una Skill similar «{sim_title}» ({}/{} ejemplos, {}/{} patrones; al límite). Se recomienda crear una nueva.",
+                                    sim.examples.len(),
+                                    learning_skill_extract::MAX_EXAMPLES,
+                                    sim.patterns.len(),
+                                    learning_skill_extract::MAX_PATTERNS,
+                                ),
+                            },
+                        ));
+                    } else {
+                        target_section = target_section.child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap_2()
+                                .flex_wrap()
+                                .child(div().text_xs().text_color(muted).child(match ui {
+                                    UiLang::Zh => {
+                                        format!("已有相似 Skill「{sim_title}」，如需合并可切换：")
                                     }
-                                } else {
-                                    ui.text(
-                                        "确认后保存为新 Skill；模型不会直接写入文件。",
-                                        "Al confirmar se guardará como una nueva Skill; el modelo no escribe directamente en el archivo.",
+                                    UiLang::Es => {
+                                        format!("Existe una Skill similar «{sim_title}»:")
+                                    }
+                                }))
+                                .child(
+                                    self.button(
+                                        "skill-gen-use-similar-target",
+                                        ui.text("改为追加到此 Skill", "Añadir a esta Skill"),
+                                        Action::Skill(
+                                            crate::domains::skills::Command::PreviewTarget(
+                                                sim.id.clone(),
+                                            ),
+                                        ),
+                                        cx,
                                     )
-                                    .to_string()
-                                }),
-                        ),
-                );
+                                    .ghost()
+                                    .xsmall(),
+                                ),
+                        );
+                    }
+                }
+                body = body.child(target_section);
                 if !status.is_empty() {
                     body = body.child(
                         div()
