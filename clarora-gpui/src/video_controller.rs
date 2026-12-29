@@ -47,7 +47,8 @@ impl AppView {
     /// The caller passes the snapshot it just judged, not the previous frame's
     /// `self.media.snapshot`, which may still describe the file being left.
     pub(super) fn can_auto_advance_video(&self, snapshot: &Playback) -> bool {
-        self.video.auto_next_part
+        self.video_section() == app_state::VideoSection::Study
+            && self.video.auto_next_part
             && snapshot.error.is_empty()
             && !self.tasks.foreground.is_running()
             && self
@@ -98,19 +99,33 @@ impl AppView {
         );
         true
     }
-    fn next_video_in_collection(&self, current_path: &Path) -> Option<String> {
-        let visible: Vec<&video_library::Video> = self
-            .video
+    pub(crate) fn playing_video_group(&self) -> &str {
+        self.video
+            .collection
+            .active()
+            .map(|v| {
+                if v.group.is_empty() {
+                    video_library::UNGROUPED
+                } else {
+                    &v.group
+                }
+            })
+            .unwrap_or(&self.video.group)
+    }
+    pub(crate) fn video_queue(&self) -> impl Iterator<Item = &video_library::Video> {
+        let group = self.playing_video_group();
+        self.video
             .collection
             .items
             .iter()
+            .filter(move |v| video_library::matches_group(v, group))
+    }
+    fn next_video_in_collection(&self, current_path: &Path) -> Option<String> {
+        let visible: Vec<_> = self
+            .video_queue()
             .filter(|video| {
-                video_library::matches_group(video, &self.video.group)
-                    && (!self.video.star_only
-                        || clarora_gpui::video_stars::video_starred_in(
-                            &self.video.starred_keys,
-                            video,
-                        ))
+                !self.video.star_only
+                    || clarora_gpui::video_stars::video_starred_in(&self.video.starred_keys, video)
             })
             .collect();
         let current_index = self
@@ -421,6 +436,7 @@ impl AppView {
             PlaybackMode::Normal
         };
         let _ = clarora_gpui::local_cache::clear_manual_deletion(&self.lib, &path);
+        self.video.section = crate::app_state::VideoSection::Study;
         self.video.path = Some(path.clone());
         self.attach_downloaded_subtitles(&path);
         if clarora_gpui::video_repeat::fresh_download_without_subtitles_clears(

@@ -161,7 +161,7 @@ impl InputKey {
             ),
             Self::AudioDiscoverSearch => (
                 ui.text(
-                    "搜索英语播客关键词，或粘贴 RSS 链接…",
+                    "搜索播客或粘贴 RSS 链接",
                     "Busca podcasts en inglés o pega un enlace RSS…",
                 ),
                 false,
@@ -169,8 +169,8 @@ impl InputKey {
             ),
             Self::VideoDiscoverSearch => (
                 ui.text(
-                    "搜索英语 YouTube 视频，如 TOEFL lecture、TED…",
-                    "Busca vídeos de YouTube en inglés…",
+                    "搜索视频关键词",
+                    "Buscar vídeos",
                 ),
                 false,
                 false,

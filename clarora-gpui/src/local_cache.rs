@@ -1033,8 +1033,10 @@ fn download_cache_stamp(lib: &Library, path: &Path) -> Result<Stamp> {
     ensure!(
         key.len() == 64
             && key.bytes().all(|byte| byte.is_ascii_hexdigit())
-            && (matches!(provider_name, "remote-bilibili" | "remote-source")
-                || VideoSource::from_cache_folder(provider_name).is_some()),
+            && (matches!(
+                provider_name,
+                "remote-bilibili" | "remote-source" | "china-daily"
+            ) || VideoSource::from_cache_folder(provider_name).is_some()),
         "不是已发布的下载缓存"
     );
     let stamp = stamp(lib, path)?;

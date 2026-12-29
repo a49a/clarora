@@ -533,8 +533,10 @@ impl AppView {
             .gap_1()
             .child(slash())
             .child(self.audio_group_header_menu(132., cx))
-            .child(slash())
-            .child(self.audio_current_header_menu(186., &audios, index, cx))
+            .when(!audios.is_empty(), |row| {
+                row.child(slash())
+                    .child(self.audio_current_header_menu(186., &audios, index, cx))
+            })
     }
 
     fn audio_group_header_menu(&self, width: f32, cx: &Context<Self>) -> AnyElement {
@@ -744,21 +746,6 @@ impl AppView {
         let available = !self.audio.current_id.is_empty();
         let previewing = self.audio_preview_active();
         let discover_open = self.audio.discover.open;
-        if audios.is_empty()
-            && !self.sense_active()
-            && self.audio.cues.is_empty()
-            && !available
-            && !discover_open
-            && !previewing
-        {
-            return div()
-                .size_full()
-                .flex()
-                .flex_col()
-                .bg(cx.theme().background)
-                .child(self.audio_empty_state(cx))
-                .into_any_element();
-        }
         let avail_w = (f32::from(window.viewport_size().width)
             - if self.navigation_open { 224. } else { 0. }
             - if self.assistant_embedded {
@@ -767,6 +754,15 @@ impl AppView {
                 0.
             })
         .max(320.);
+        if audios.is_empty()
+            && !self.sense_active()
+            && self.audio.cues.is_empty()
+            && !available
+            && !previewing
+            && !self.audio.starred_review
+        {
+            return self.podcast_home(avail_w, cx);
+        }
         let stacked = avail_w < 860.;
         let study_width = avail_w - if discover_open && !stacked { 410. } else { 0. };
         let header = self.audio_study_header(ui, &audios, available, study_width, cx);
@@ -879,7 +875,9 @@ impl AppView {
                     .border_t_1()
                     .border_color(cx.theme().border)
             })
-            .overflow_y_scroll()
+            .flex()
+            .flex_col()
+            .overflow_hidden()
             .p_4()
             .bg(cx.theme().background)
             .child(self.audio_discover_panel(cx));
@@ -920,16 +918,56 @@ impl AppView {
                 "Explorar pódcasts en inglés y previsualizarlos en el reproductor",
             ));
         if self.audio_preview_active() {
+            let back_label = if audios.is_empty() {
+                ui.text("← 返回播客", "← Volver a pódcasts")
+            } else {
+                ui.text("← 返回学习", "← Volver al estudio")
+            };
+            let show_title = self
+                .audio
+                .discover
+                .preview_active
+                .as_ref()
+                .map(|active| active.show_title.clone())
+                .unwrap_or_default();
             return div()
                 .w_full()
                 .flex()
                 .items_center()
                 .justify_between()
+                .gap_2()
                 .px_3()
                 .py_2()
                 .border_b_1()
                 .border_color(cx.theme().border)
-                .child(ui.text("正在试听播客", "Vista previa del pódcast"))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .child(self.discover_back_button(
+                            "audio-preview-stop",
+                            back_label,
+                            Action::DiscoverStopPreview,
+                            cx,
+                        ))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .text_xs()
+                                .text_color(cx.theme().muted_foreground)
+                                .child(if show_title.is_empty() {
+                                    ui.text("正在试听播客", "Vista previa del pódcast")
+                                        .to_string()
+                                } else {
+                                    format!("试听中 · {show_title}")
+                                }),
+                        ),
+                )
                 .child(discover_btn);
         }
         let busy = self.tasks.audio_subtitles.lane.is_running();

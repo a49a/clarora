@@ -95,8 +95,25 @@ impl AppView {
         cx: &mut Context<Self>,
     ) -> Div {
         let ui = self.ui_lang;
+        if self.video_section() == app_state::VideoSection::Library {
+            return content.h_full().min_h_0().child(
+                div()
+                    .flex()
+                    .justify_center()
+                    .size_full()
+                    .child(self.video_directory(false, cx)),
+            );
+        }
+        if self.video_home_visible() {
+            return content
+                .h_full()
+                .min_h_0()
+                .child(self.video_home(window, cx));
+        }
         let available = self.video_content_width(window);
         let rail = self.directory_visible();
+        let episodes = self.video_preview_active() && !self.preview_episodes().is_empty();
+        let compact = self.video_available_width(window) < 760.;
         let overlay = self.video_available_width(window) < 860.;
 
         let stacked = !self.video.side_by_side || available < 780.;
@@ -139,6 +156,14 @@ impl AppView {
                     .items_center()
                     .flex_wrap()
                     .gap_2()
+                    .when(preview_banner.is_some(), |row| {
+                        row.child(self.discover_back_button(
+                            "video-preview-stop",
+                            ui.text("← 返回发现", "← Volver"),
+                            Action::VideoDiscoverStopPreview,
+                            cx,
+                        ))
+                    })
                     .child(
                         div()
                             .flex()
@@ -219,7 +244,13 @@ impl AppView {
                         .child(
                             self.button(
                                 "video-preview-download",
-                                "下载精听",
+                                if clarora_gpui::video_discover::domestic::daily_article(&watch_url)
+                                    || clarora_gpui::video_discover::domestic::bili(&watch_url)
+                                {
+                                    "导入精听"
+                                } else {
+                                    "下载精听"
+                                },
                                 Action::VideoDiscoverDownload { watch_url, channel },
                                 cx,
                             )
@@ -227,19 +258,11 @@ impl AppView {
                             .disabled(self.tasks.foreground.is_running()),
                         )
                         .child(
-                            self.button(
-                                "video-preview-stop",
-                                "停止试看",
-                                Action::VideoDiscoverStopPreview,
-                                cx,
-                            )
-                            .outline(),
-                        )
-                        .child(
                             Button::new("video-preview-browser")
                                 .small()
                                 .ghost()
-                                .label("浏览器")
+                                .label("↗")
+                                .tooltip("在浏览器打开原网页")
                                 .on_click(move |_, _, cx| {
                                     cx.open_url(&open_url);
                                 }),
@@ -257,7 +280,18 @@ impl AppView {
                                     ),
                             )
                     })
-                    .when(!rail, |row| {
+                    .when(episodes && compact, |r| {
+                        r.child(
+                            Button::new("show-preview-episodes")
+                                .outline()
+                                .label("选集")
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.video.discover.episodes_overlay = true;
+                                    cx.notify();
+                                })),
+                        )
+                    })
+                    .when(!rail && preview_banner.is_none(), |row| {
                         row.child(
                             div()
                                 .flex()
@@ -435,7 +469,11 @@ impl AppView {
                 .size_full()
                 .flex_shrink_0()
                 .child(main)
-                .when(rail, |v| v.child(self.video_directory(overlay, cx))),
+                .when(rail, |v| v.child(self.video_directory(overlay, cx)))
+                .when(
+                    episodes && (!compact || self.video.discover.episodes_overlay),
+                    |r| r.child(self.preview_queue(compact, cx)),
+                ),
         )
     }
 
@@ -1046,3 +1084,5 @@ impl AppView {
     }
 }
 mod directory;
+mod home;
+pub(crate) use home::HomeFilter;

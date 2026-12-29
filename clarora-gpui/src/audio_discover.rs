@@ -1057,9 +1057,39 @@ pub fn fetch_or_load_cover(
         let tmp = dest.with_extension("tmp");
         if fs::write(&tmp, &bytes).is_ok() {
             let _ = fs::rename(&tmp, &dest);
+            prune_cover_cache(cache_dir, 128);
         }
     }
     Ok(bytes)
+}
+
+fn prune_cover_cache(cache_dir: &Path, max_files: usize) {
+    let Ok(entries) = fs::read_dir(cache_dir) else {
+        return;
+    };
+    let mut files: Vec<(std::time::SystemTime, PathBuf)> = entries
+        .flatten()
+        .filter_map(|entry| {
+            let path = entry.path();
+            if path.extension().and_then(|e| e.to_str()) != Some("img") {
+                return None;
+            }
+            let modified = entry
+                .metadata()
+                .ok()
+                .and_then(|m| m.modified().ok())
+                .unwrap_or(std::time::UNIX_EPOCH);
+            Some((modified, path))
+        })
+        .collect();
+    if files.len() <= max_files {
+        return;
+    }
+    files.sort_by_key(|(modified, _)| *modified);
+    let drop_count = files.len().saturating_sub(max_files);
+    for (_, path) in files.into_iter().take(drop_count) {
+        let _ = fs::remove_file(path);
+    }
 }
 
 pub fn search_podcasts(query: &str, cancel: &Cancel) -> Result<Vec<PodcastShow>> {

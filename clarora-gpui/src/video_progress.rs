@@ -418,6 +418,17 @@ impl Progress {
                 .all(|anchor| anchor.offset.is_finite() && (0. ..1.).contains(&anchor.offset))
     }
 
+    /// Sort the home library without resolving file paths or querying the database per row.
+    pub fn last_studied(&self, video: &video_library::Video) -> Option<u64> {
+        let part = video
+            .series
+            .as_ref()
+            .and_then(|s| s.current.and_then(|i| s.parts.get(i)))
+            .map_or(0, |p| p.number);
+        self.get(&format!("v:{}:{part}", video.id))
+            .map(|item| item.updated_ms)
+    }
+
     pub fn get(&self, key: &str) -> Option<&Item> {
         self.state.items.get(key)
     }

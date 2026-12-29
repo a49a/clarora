@@ -151,7 +151,7 @@ impl Render for AppView {
         }
         let navigation_progress = self.navigation_progress();
         let compact_video_header = self.page == "video"
-            && window.viewport_size().width - px(224. * navigation_progress) < px(380.);
+            && window.viewport_size().width - px(224. * navigation_progress) < px(940.);
         if let Some((started, _)) = self.navigation_motion {
             if started.elapsed() < Duration::from_millis(240) {
                 window.request_animation_frame();
@@ -1132,7 +1132,9 @@ impl AppView {
             cx.stop_propagation();
             return;
         }
-        if self.handle_video_arrow_key(event, window, cx) {
+        if self.video_section() == app_state::VideoSection::Study
+            && self.handle_video_arrow_key(event, window, cx)
+        {
             cx.stop_propagation();
             return;
         }
@@ -1164,7 +1166,9 @@ impl AppView {
             }
             return;
         }
-        if matches!(self.page.as_str(), "writing" | "sentences") {
+        if matches!(self.page.as_str(), "writing" | "sentences")
+            || (self.page == "video" && self.video_section() != app_state::VideoSection::Study)
+        {
             return;
         }
         let subtitle_focus = self.subtitle_text.borrow().focus.clone();
@@ -1451,6 +1455,7 @@ impl AppView {
                                                     .font_weight(FontWeight::SEMIBOLD)
                                                     .child(title),
                                             )
+                                            .when(self.page=="video",|row|row.child(self.video_navigation(cx)))
                                             .when(self.page == "listening" && !self.audio_preview_active() && !self.audio.practices.is_empty(), |row| row.flex_wrap().child(self.audio_breadcrumbs(cx)))
                                             .when(self.page == "flashcard", |row| {
                                                 row.child(

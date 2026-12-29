@@ -10,6 +10,7 @@ mod audio_annotation_ui;
 mod audio_controller;
 mod audio_current_ui;
 mod audio_directory_ui;
+mod audio_discover_home;
 mod audio_discover_ui;
 mod audio_group_ui;
 mod audio_player_ui;
@@ -27,6 +28,7 @@ mod data_controller;
 mod design;
 mod diagnostics;
 mod dictionary_ui;
+mod discovery_layout;
 #[cfg(feature = "probes")]
 mod probes;
 #[cfg(feature = "probes")]
@@ -800,8 +802,6 @@ impl AppView {
             Some("false") => false,
             _ => f32::from(window.viewport_size().width) >= 1120.,
         };
-        this.video.directory_discover =
-            this.lib.setting("video_directory_source").ok().as_deref() == Some("discover");
         this.video.auto_next_part =
             this.lib.setting("video_auto_next").ok().as_deref() != Some("false");
         this.video.youtube_browser = this
@@ -937,7 +937,7 @@ impl AppView {
             window,
             |this, input, event, window, cx| {
                 if this.page == "listening"
-                    && this.audio.discover.open
+                    && (this.audio.discover.open || this.audio.current_id.is_empty())
                     && matches!(
                         event,
                         InputEvent::PressEnter {
@@ -968,10 +968,7 @@ impl AppView {
             window,
             |this, input, event, window, cx| {
                 if this.page == "video"
-                    && (this.video.tab == 4
-                        || this.video.tab == 0
-                            && this.video.directory_discover
-                            && this.video.directory_open)
+                    && this.video_home_visible()
                     && matches!(
                         event,
                         InputEvent::PressEnter {

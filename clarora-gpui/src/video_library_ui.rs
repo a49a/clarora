@@ -35,6 +35,7 @@ impl AppView {
             self.reset_video_sentence_request();
             self.media.player.command(["stop"]);
             self.media.release();
+            self.video.section = crate::app_state::VideoSection::Study;
             self.video.path = Some(video.path.clone());
             match video_subtitles::load(&self.lib, &video.path) {
                 Ok(cues) => self.video.set_cues(cues),
@@ -158,6 +159,7 @@ impl AppView {
         self.media.player.command(["stop"]);
         self.media.release();
         if let Some(path) = series.parts.get(index).and_then(|part| part.path.clone()) {
+            self.video.section = crate::app_state::VideoSection::Study;
             self.video.path = Some(path.clone());
             match video_subtitles::load(&self.lib, &path) {
                 Ok(cues) => self.video.set_cues(cues),
@@ -196,6 +198,7 @@ impl AppView {
             self.video.parts_series_key = Some(key.clone());
             self.restore_parts_anchor(Some(&key));
         }
+        self.video.section = crate::app_state::VideoSection::Study;
         self.video.tab = 1;
         self.video.tools_open = false;
         if play {

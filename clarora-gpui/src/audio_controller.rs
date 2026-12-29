@@ -98,6 +98,7 @@ impl AppView {
 
     pub(super) fn open_audio_at(&mut self, row: &Row, start: f64, paused: bool) {
         self.stop_discover_preview();
+        self.audio.discover.open = false;
         let _ = self.exit_audio_sense_groups(false);
         self.loads.restore_pending = false;
         self.reset_audio_sentence_request();

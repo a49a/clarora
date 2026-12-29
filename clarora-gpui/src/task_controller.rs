@@ -24,6 +24,7 @@ pub(super) enum Outcome {
         group: String,
     },
     Output(String),
+    DailyDownloaded(PathBuf, u64, String),
     VideoDownloaded(
         PathBuf,
         Option<clarora_gpui::video_source::Origin>,

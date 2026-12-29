@@ -1284,6 +1284,7 @@ pub(super) fn prepare_leave(app: &mut AppView) {
 pub(super) fn leave(app: &mut AppView, next: &str) {
     if app.page == "listening" && next != "listening" {
         app.stop_discover_preview();
+        app.audio.discover.open = false;
         let _ = app.exit_audio_sense_groups(false);
         app.audio.starred_review = false;
         app.reset_audio_sentence_request();

@@ -540,13 +540,17 @@ impl Command {
             }
 
             Command::DiscoverCategory(category) => {
+                app.set(crate::InputKey::AudioDiscoverSearch, "", window, cx);
+                app.audio.discover.home_expanded = false;
                 app.audio.discover.category = category;
                 app.audio.discover.search_results = None;
                 app.audio.discover.active_feed = None;
                 app.audio.discover.error = None;
                 app.audio.discover.loading_label = None;
                 app.audio.discover.worker = None;
-                app.ensure_discover_visible_covers();
+                if app.audio.discover.open || app.audio.current_id.is_empty() {
+                    app.ensure_discover_visible_covers();
+                }
             }
 
             Command::DiscoverSearch => {
@@ -572,6 +576,7 @@ impl Command {
                 app.audio.discover.error = None;
                 app.audio.discover.loading_label = None;
                 app.audio.discover.worker = None;
+                app.ensure_discover_visible_covers();
             }
 
             Command::DiscoverOpenFeed(feed_url) => {
@@ -588,12 +593,14 @@ impl Command {
             Command::DiscoverToggleTargetGroup => {
                 app.audio.discover.import_to_current_group =
                     !app.audio.discover.import_to_current_group;
+                app.audio.discover.import_target_customized = true;
             }
 
             Command::DiscoverPreview {
                 show_title,
                 episode,
             } => {
+                app.audio.discover.open = true;
                 app.toggle_discover_preview(&show_title, *episode)?;
             }
 
@@ -610,6 +617,7 @@ impl Command {
                     "请完成或取消当前任务后再导入"
                 );
                 app.stop_discover_preview();
+                app.audio.discover.open = true;
                 let target_group = if app.audio.discover.import_to_current_group
                     && !app.audio.practice_id.is_empty()
                 {

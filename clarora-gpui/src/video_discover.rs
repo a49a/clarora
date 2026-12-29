@@ -1,5 +1,6 @@
 //! Curated English YouTube channels (official free Atom RSS), yt-dlp keyword
 //! search, and in-app streaming preview URL resolution before downloading.
+pub mod domestic;
 use crate::{
     audio_discover,
     process::{self, Cancel, YoutubeBrowser},
@@ -755,6 +756,9 @@ pub fn resolve_preview_stream(
 ) -> Result<PreviewStream> {
     check_cancel(cancel)?;
     let parsed = web_doc::validate_web_url(watch_url)?;
+    if domestic::bili(watch_url) || domestic::daily_article(watch_url) {
+        return domestic::resolve(watch_url, title, cancel);
+    }
     let yt = process::tool("yt-dlp")?;
     let mut args = vec![
         "--no-playlist".into(),

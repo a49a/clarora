@@ -1265,7 +1265,7 @@ impl Probe {
                 app.video.collection = videos;
                 app.video.group = "Lessons".to_string();
                 app.video.directory_open = true;
-                app.video.directory_discover = false;
+                app.video.section = app_state::VideoSection::Study;
                 let underline_dir = app.lib.root.join("ui-smoke-video-underlines");
                 fs::create_dir_all(&underline_dir)?;
                 for pattern in ["in niche", "qualifies as"] {
@@ -1323,19 +1323,23 @@ impl Probe {
                 app.handle(Action::VideoPanel(4), window, cx);
                 app.handle(Action::VideoTranscriptMode(true), window, cx);
                 ensure!(
-                    app.video.tab == 4 && app.video.transcript_open,
+                    app.video_home_visible() && app.video.transcript_open,
                     "reading mode displaced discovery"
                 );
-                app.handle(Action::VideoPanel(1), window, cx);
-                app.handle(Action::VideoPanel(1), window, cx);
-                ensure!(app.video.tab == 4, "discovery not restored");
                 app.handle(Action::VideoPanel(3), window, cx);
                 ensure!(
-                    app.video.transcript_open && !app.video.directory_discover,
+                    app.video.transcript_open
+                        && app.video_section() == app_state::VideoSection::Library,
                     "library reset full text"
                 );
+                app.handle(Action::VideoPanel(0), window, cx);
+                ensure!(
+                    app.video_section() == app_state::VideoSection::Study
+                        && !app.directory_visible()
+                        && app.video.transcript_open,
+                    "study state lost"
+                );
                 app.handle(Action::VideoTranscriptMode(false), window, cx);
-                app.handle(Action::VideoPanel(1), window, cx);
                 self.note(
                     "video resource tabs preserve independent subtitle mode",
                     app,
@@ -5000,6 +5004,35 @@ impl Probe {
                 app.handle(Action::Page("video".into()), window, cx);
                 app.video
                     .set_cues(vec![Cue::with_parts(0., 60., "Local only", "", None)]);
+                let feed_url = "https://example.org/episodes";
+                app.video.discover.channel_cache.insert(
+                    feed_url.into(),
+                    clarora_gpui::video_discover::ChannelFeed {
+                        feed_url: feed_url.into(),
+                        channel_title: "Channel".into(),
+                        channel_subtitles: None,
+                        videos: ["video", "next"]
+                            .into_iter()
+                            .map(|id| clarora_gpui::video_discover::VideoItem {
+                                video_id: id.into(),
+                                watch_url: format!("https://example.org/{id}"),
+                                title: id.into(),
+                                channel: "Channel".into(),
+                                duration_seconds: None,
+                                published: String::new(),
+                                summary: String::new(),
+                            })
+                            .collect(),
+                    },
+                );
+                app.handle(Action::VideoPanel(4), window, cx);
+                app.open_domestic_channel(feed_url, "Channel");
+                ensure!(
+                    app.preview_episodes().len() == 2
+                        && app.video.discover.preview_worker.is_none()
+                        && !app.video_preview_active(),
+                    "channel navigation started a preview"
+                );
                 app.media.activate(
                     PlaybackOwner::VideoPreview,
                     "preview.mp4".into(),
@@ -5122,6 +5155,94 @@ impl Probe {
                     !app.audio_preview_active() && app.audio.discover.preview_cues.is_empty(),
                     "audio preview not cleared"
                 );
+                let feed = app
+                    .audio
+                    .discover
+                    .active_feed
+                    .take()
+                    .context("missing podcast feed")?;
+                app.audio
+                    .discover
+                    .feed_cache
+                    .insert(feed.feed_url.clone(), feed);
+                app.audio.discover.open = false;
+                app.audio.current_id.clear();
+                app.audio.cues.clear();
+                app.audio.starred_review = false;
+                app.audio.practice_id = app.lib.practice("Podcast smoke")?;
+                for show in clarora_gpui::audio_discover::curated_shows(
+                    clarora_gpui::audio_discover::Category::All,
+                ) {
+                    app.audio.discover.covers.insert(show.feed_url, None);
+                }
+                app.audio
+                    .discover
+                    .covers
+                    .insert("https://example.org/feed".into(), None);
+                app.refresh();
+                self.advance();
+                Self::draw(window, cx);
+            }
+            94 => {
+                if !app.cards_ready() {
+                    return Ok(false);
+                }
+                ensure!(
+                    app.learning_audios().is_empty() && app.audio.current_id.is_empty(),
+                    "expected empty podcast group"
+                );
+                self.advance();
+                Self::draw(window, cx);
+            }
+            95 => {
+                app.handle(
+                    Action::DiscoverOpenFeed("https://example.org/feed".into()),
+                    window,
+                    cx,
+                );
+                ensure!(
+                    app.audio.discover.import_to_current_group
+                        && app.audio.discover.active_feed.is_some(),
+                    "podcast home lost group target"
+                );
+                self.advance();
+                Self::draw(window, cx);
+            }
+            96 => {
+                app.handle(Action::DiscoverBackToShows, window, cx);
+                ensure!(
+                    app.audio.discover.active_feed.is_none(),
+                    "podcast back failed"
+                );
+                self.note("empty group opens podcast episodes with current group selected and returns to shows",app)?;
+                app.handle(Action::Page("video".into()), window, cx);
+                app.video.path = None;
+                app.video.cues.clear();
+                app.video.series = None;
+                app.video.fullscreen = false;
+                app.video.collection = Default::default();
+                app.video.group.clear();
+                app.video.discover = Default::default();
+                app.video.section = app_state::VideoSection::Study;
+                self.advance();
+                Self::draw(window, cx);
+            }
+            97 => {
+                ensure!(
+                    app.video_home_visible() && !app.video_home_domestic_search(),
+                    "expected recommended video home"
+                );
+                app.video.group = app.video.collection.create_group("English")?;
+                app.video.discover.home_filter = crate::ui::video_page::HomeFilter::Domestic;
+                self.advance();
+                Self::draw(window, cx);
+            }
+            98 => {
+                ensure!(
+                    app.video_home_domestic_search(),
+                    "empty group should offer domestic search"
+                );
+                self.note("video home draws recommendations and switches to domestic sources in an empty group",app)?;
                 self.report(Some(true), None)?;
                 self.finished = true;
                 return Ok(true);

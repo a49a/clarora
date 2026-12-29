@@ -1167,8 +1167,12 @@ pub(super) fn complete(
         }
         .apply(app, context, window, cx),
         Outcome::Output(v0) => assistant::Completed::Output(v0).apply(app, context, window, cx),
+        Outcome::DailyDownloaded(path, origin, group) => {
+            video::Completed::VideoDownloaded(path, None, origin, group, "中国日报")
+                .apply(app, context, window, cx)
+        }
         Outcome::VideoDownloaded(path, video_origin, origin, group, source) => {
-            video::Completed::VideoDownloaded(path, video_origin, origin, group, source)
+            video::Completed::VideoDownloaded(path, video_origin, origin, group, source.label())
                 .apply(app, context, window, cx)
         }
         Outcome::VideoAuthRequired(url, origin, group, source) => {

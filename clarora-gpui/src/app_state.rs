@@ -321,7 +321,9 @@ pub(super) struct AudioDiscoverState {
     pub(super) category: clarora_gpui::audio_discover::Category,
     pub(super) search_results: Option<Vec<clarora_gpui::audio_discover::PodcastShow>>,
     pub(super) active_feed: Option<clarora_gpui::audio_discover::FeedResult>,
+    pub(super) home_expanded: bool,
     pub(super) import_to_current_group: bool,
+    pub(super) import_target_customized: bool,
     pub(super) preview_active: Option<AudioPreviewActive>,
     pub(super) preview_cues: Vec<Cue>,
     pub(super) preview_scroll: ListState,
@@ -341,6 +343,7 @@ pub(super) struct AudioDiscoverState {
     pub(super) feed_cache:
         std::collections::HashMap<String, clarora_gpui::audio_discover::FeedResult>,
     pub(super) covers: std::collections::HashMap<String, Option<std::sync::Arc<gpui::RenderImage>>>,
+    pub(super) cover_order: std::collections::VecDeque<String>,
     pub(super) cover_pending: std::collections::HashSet<String>,
     pub(super) cover_worker: Option<DiscoverCoverWorker>,
 }
@@ -352,7 +355,9 @@ impl Default for AudioDiscoverState {
             category: clarora_gpui::audio_discover::Category::All,
             search_results: None,
             active_feed: None,
+            home_expanded: false,
             import_to_current_group: false,
+            import_target_customized: false,
             preview_active: None,
             preview_cues: Vec::new(),
             preview_scroll: ListState::new(0, ListAlignment::Top, px(200.)),
@@ -371,6 +376,7 @@ impl Default for AudioDiscoverState {
             worker: None,
             feed_cache: Default::default(),
             covers: Default::default(),
+            cover_order: Default::default(),
             cover_pending: Default::default(),
             cover_worker: None,
         }
@@ -574,6 +580,9 @@ impl Drop for VideoPreviewWorker {
 }
 
 pub(super) struct VideoDiscoverState {
+    pub(crate) home_filter: crate::ui::video_page::HomeFilter,
+    pub(crate) home_expanded: bool,
+
     pub(super) category: clarora_gpui::video_discover::Category,
     pub(super) search_results: Option<Vec<clarora_gpui::video_discover::VideoItem>>,
     pub(super) active_channel: Option<clarora_gpui::video_discover::ChannelFeed>,
@@ -587,6 +596,8 @@ pub(super) struct VideoDiscoverState {
     pub(super) worker: Option<VideoDiscoverWorker>,
     pub(super) preview_subtitles: Option<PreviewSubtitles>,
     pub(super) preview_seq: u64,
+    pub(super) episodes_scroll: UniformListScrollHandle,
+    pub(super) episodes_overlay: bool,
     pub(super) preview_scroll: ListState,
     pub(super) preview_center: subtitle_follow_ui::Follow,
     pub(super) preview_worker: Option<VideoPreviewWorker>,
@@ -599,6 +610,9 @@ pub(super) struct VideoDiscoverState {
 impl Default for VideoDiscoverState {
     fn default() -> Self {
         Self {
+            home_filter: Default::default(),
+            home_expanded: false,
+
             category: clarora_gpui::video_discover::Category::All,
             search_results: None,
             active_channel: None,
@@ -613,12 +627,22 @@ impl Default for VideoDiscoverState {
             preview_seq: 0,
             preview_subtitles: None,
             preview_worker: None,
+            episodes_scroll: UniformListScrollHandle::new(),
+            episodes_overlay: false,
             preview_scroll: ListState::new(0, ListAlignment::Top, px(200.)),
             preview_center: Default::default(),
             channel_cache: Default::default(),
             detected_subs: Default::default(),
         }
     }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) enum VideoSection {
+    #[default]
+    Study,
+    Library,
+    Discover,
 }
 
 pub(super) struct VideoState {
@@ -665,7 +689,7 @@ pub(super) struct VideoState {
     pub(super) height_drag: Option<(Pixels, f32, f32)>,
     pub(super) panel_width: f32,
     pub(super) resize: Option<(Pixels, f32)>,
-    pub(super) directory_discover: bool,
+    pub(super) section: VideoSection,
     pub(super) discovery_scroll: gpui::ScrollHandle,
     pub(super) directory_open: bool,
     pub(super) directory_scroll: UniformListScrollHandle,
@@ -972,7 +996,7 @@ impl VideoState {
             height_drag: None,
             panel_width: 360.,
             resize: None,
-            directory_discover: false,
+            section: VideoSection::Study,
             discovery_scroll: gpui::ScrollHandle::new(),
             directory_open: false,
             directory_progress: Default::default(),
@@ -1221,6 +1245,16 @@ impl PlaybackState {
         self.player
             .open_range_requested(&path, start, end, paused, request_id);
     }
+    pub(super) fn open_video_preview(&mut self, path: PathBuf, bili: bool) {
+        self.activate(
+            PlaybackOwner::VideoPreview,
+            path.clone(),
+            PlaybackMode::Normal,
+        );
+        self.load_after = Some(self.player.snapshot().load_revision);
+        self.player.open_preview(&path, bili);
+    }
+
     pub(super) fn preload_card(&mut self, index: usize, path: &Path, start: f64, end: f64) {
         self.preloaded_index = Some(index);
         self.preloaded_after = Some(self.preloader.snapshot().load_revision);

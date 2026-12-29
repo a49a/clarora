@@ -17,12 +17,39 @@ fn podcast_browser(id: String, ep: &PodcastEpisode, show_link: &str) -> Option<B
         Button::new(SharedString::from(id))
             .small()
             .ghost()
-            .label("浏览器")
-            .on_click(move |_, _, cx| cx.open_url(&open_url)),
+            .label("↗")
+            .tooltip("在浏览器打开原网页")
+            .on_click(move |_, _, cx| {
+                cx.stop_propagation();
+                cx.open_url(&open_url);
+            }),
     )
 }
 
+const MAX_MEMORY_COVERS: usize = 64;
+
 impl AppView {
+    pub(crate) fn discover_back_button(
+        &self,
+        id: impl Into<SharedString>,
+        label: impl Into<SharedString>,
+        action: Action,
+        cx: &Context<Self>,
+    ) -> Button {
+        self.button(id, label, action, cx)
+            .h(px(32.))
+            .px_3()
+            .custom(
+                ButtonCustomVariant::new(cx)
+                    .color(cx.theme().primary.opacity(0.10))
+                    .foreground(cx.theme().primary)
+                    .hover(cx.theme().primary.opacity(0.18))
+                    .active(cx.theme().primary.opacity(0.24)),
+            )
+            .border_1()
+            .border_color(cx.theme().primary.opacity(0.35))
+    }
+
     pub(super) fn audio_preview_active(&self) -> bool {
         self.media.session.owner() == Some(&PlaybackOwner::AudioPreview)
             && self.audio.discover.preview_active.is_some()
@@ -40,14 +67,6 @@ impl AppView {
             return;
         }
         let cache_dir = self.discover_cover_cache_dir();
-        if let Some(bytes) = audio_discover::load_cached_cover(&cache_dir, feed_url) {
-            let decoded = clarora_gpui::focus_notes::render_image(&bytes, Some(160)).ok();
-            self.audio
-                .discover
-                .covers
-                .insert(feed_url.to_string(), decoded);
-            return;
-        }
         self.audio
             .discover
             .cover_pending
@@ -163,6 +182,16 @@ impl AppView {
     }
 
     pub(super) fn start_discover_feed(&mut self, feed_url: String) {
+        if self.audio.current_id.is_empty()
+            && !self.audio_preview_active()
+            && !self.audio.discover.import_target_customized
+        {
+            self.audio.discover.import_to_current_group = self
+                .audio
+                .practices
+                .iter()
+                .any(|r| text(r, "id") == self.audio.practice_id);
+        }
         if let Some(cached) = self.audio.discover.feed_cache.get(&feed_url).cloned() {
             self.ensure_discover_cover(&cached.feed_url, cached.artwork_url.as_deref());
             self.audio.discover.active_feed = Some(cached);
@@ -189,6 +218,15 @@ impl AppView {
 
     pub(super) fn poll_audio_discover(&mut self, _cx: &mut Context<Self>) -> bool {
         let mut changed = false;
+        if self.page == "listening"
+            && self.audio.current_id.is_empty()
+            && !self.loads.restore_pending
+            && self.cards_ready()
+            && self.audio.discover.covers.is_empty()
+            && self.audio.discover.cover_pending.is_empty()
+        {
+            self.ensure_discover_visible_covers();
+        }
         let mut arrived_covers = Vec::new();
         let mut cover_disconnected = false;
         if let Some(worker) = &self.audio.discover.cover_worker {
@@ -209,7 +247,17 @@ impl AppView {
         }
         for (url, image) in arrived_covers {
             self.audio.discover.cover_pending.remove(&url);
+            if !self.audio.discover.covers.contains_key(&url) {
+                self.audio.discover.cover_order.push_back(url.clone());
+            }
             self.audio.discover.covers.insert(url, image);
+            while self.audio.discover.covers.len() > MAX_MEMORY_COVERS {
+                if let Some(evicted) = self.audio.discover.cover_order.pop_front() {
+                    self.audio.discover.covers.remove(&evicted);
+                } else {
+                    break;
+                }
+            }
             changed = true;
         }
         let preview_outcome = match self
@@ -713,16 +761,7 @@ impl AppView {
                                     .when(imported, Button::outline)
                                     .disabled(busy),
                                 )
-                                .children(podcast_browser("audio-preview-browser".into(), ep, ""))
-                                .child(
-                                    self.button(
-                                        "audio-preview-stop",
-                                        "停止试听",
-                                        Action::DiscoverStopPreview,
-                                        cx,
-                                    )
-                                    .outline(),
-                                ),
+                                .children(podcast_browser("audio-preview-browser".into(), ep, "")),
                         ),
                 )
                 .child(
@@ -850,16 +889,7 @@ impl AppView {
                                 .when(imported, Button::outline)
                                 .disabled(busy),
                             )
-                            .children(podcast_browser("audio-preview-browser".into(), ep, ""))
-                            .child(
-                                self.button(
-                                    "audio-preview-stop",
-                                    "停止试听",
-                                    Action::DiscoverStopPreview,
-                                    cx,
-                                )
-                                .outline(),
-                            ),
+                            .children(podcast_browser("audio-preview-browser".into(), ep, "")),
                     )
                     .child(
                         div()
@@ -881,6 +911,9 @@ impl AppView {
     }
 
     pub(super) fn audio_discover_panel(&self, cx: &Context<Self>) -> Div {
+        let home = self.audio.current_id.is_empty()
+            && !self.audio_preview_active()
+            && self.audio.discover.active_feed.is_some();
         let busy = self.tasks.foreground.is_running();
         let discover = &self.audio.discover;
         let current_group_name = self
@@ -893,39 +926,43 @@ impl AppView {
         let mut card = div()
             .flex()
             .flex_col()
+            .flex_1()
+            .min_h_0()
             .gap_3()
             .w_full()
             .min_w_0()
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap_2()
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap_0p5()
-                            .min_w_0()
-                            .child(
-                                div()
-                                    .text_base()
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .child("发现公开英语音频"),
-                            )
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .text_color(cx.theme().muted_foreground)
-                                    .child("点「试听」在左侧播放器流式试听，喜欢的再导入精听"),
-                            ),
-                    )
-                    .child(
-                        self.button("discover-close", "收起", Action::AudioDiscoverToggle, cx)
-                            .ghost(),
-                    ),
-            )
+            .when(!home, |card| {
+                card.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap_2()
+                        .child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .gap_0p5()
+                                .min_w_0()
+                                .child(
+                                    div()
+                                        .text_base()
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .child("发现公开英语音频"),
+                                )
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(cx.theme().muted_foreground)
+                                        .child("点单集即可流式试听，喜欢的再导入精听"),
+                                ),
+                        )
+                        .child(
+                            self.button("discover-close", "收起", Action::AudioDiscoverToggle, cx)
+                                .ghost(),
+                        ),
+                )
+            })
             .when(discover.last_imported_audio.is_some() && !busy, |card| {
                 card.child(
                     div()
@@ -957,33 +994,39 @@ impl AppView {
                         ),
                 )
             })
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .child(Input::new(&self.inputs[InputKey::AudioDiscoverSearch]).small()),
-                    )
-                    .child(
-                        self.button("discover-search-submit", "搜索", Action::DiscoverSearch, cx)
-                            .outline(),
-                    )
-                    .when(discover.search_results.is_some(), |row| {
-                        row.child(
+            .when(!home, |card| {
+                card.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .child(
+                            div().flex_1().min_w_0().child(
+                                Input::new(&self.inputs[InputKey::AudioDiscoverSearch]).small(),
+                            ),
+                        )
+                        .child(
                             self.button(
-                                "discover-search-clear",
-                                "精选",
-                                Action::DiscoverClearSearch,
+                                "discover-search-submit",
+                                "搜索",
+                                Action::DiscoverSearch,
                                 cx,
                             )
-                            .ghost(),
+                            .outline(),
                         )
-                    }),
-            );
+                        .when(discover.search_results.is_some(), |row| {
+                            row.child(
+                                self.button(
+                                    "discover-search-clear",
+                                    "精选",
+                                    Action::DiscoverClearSearch,
+                                    cx,
+                                )
+                                .ghost(),
+                            )
+                        }),
+                )
+            });
 
         if let Some(label) = &discover.loading_label {
             card = card.child(
@@ -1040,15 +1083,13 @@ impl AppView {
                         .items_center()
                         .justify_between()
                         .gap_2()
-                        .child(
-                            self.button(
-                                "discover-back-shows",
-                                "← 节目列表",
-                                Action::DiscoverBackToShows,
-                                cx,
-                            )
-                            .outline(),
-                        )
+                        .flex_shrink_0()
+                        .child(self.discover_back_button(
+                            "discover-back-shows",
+                            "← 节目列表",
+                            Action::DiscoverBackToShows,
+                            cx,
+                        ))
                         .when(current_group_name.is_some(), |row| {
                             row.child(
                                 self.button(
@@ -1070,6 +1111,7 @@ impl AppView {
                         .items_start()
                         .gap_3()
                         .pb_2()
+                        .flex_shrink_0()
                         .border_b_1()
                         .border_color(cx.theme().border)
                         .child(self.discover_cover_thumb(&feed.feed_url, &feed.show_title, 60., cx))
@@ -1107,7 +1149,16 @@ impl AppView {
                         ),
                 );
 
-            let mut episodes_col = div().flex().flex_col().gap_2().w_full().min_w_0();
+            let mut episodes_col = div()
+                .id("discover-episodes-scroll")
+                .flex_1()
+                .min_h_0()
+                .when(!home, |v| v.overflow_y_scroll())
+                .flex()
+                .flex_col()
+                .gap_2()
+                .w_full()
+                .min_w_0();
             for (idx, ep) in feed.episodes.iter().enumerate() {
                 let previewing = discover
                     .preview_active
@@ -1125,6 +1176,16 @@ impl AppView {
                 }
                 let meta_text = meta_parts.join(" · ");
                 let has_transcript = ep.transcript_url.is_some();
+                let preview_action = Action::DiscoverPreview {
+                    show_title: show_title.clone(),
+                    episode: Box::new(ep.clone()),
+                };
+                let card_preview_action = preview_action.clone();
+                let import_action = Action::DiscoverImportEpisode {
+                    show_title: show_title.clone(),
+                    episode: Box::new(ep.clone()),
+                };
+                let owner_import = cx.entity().downgrade();
 
                 episodes_col = episodes_col.child(
                     div()
@@ -1140,19 +1201,38 @@ impl AppView {
                             cx.theme().border
                         })
                         .bg(if previewing {
-                            cx.theme().primary.opacity(0.05)
+                            cx.theme().primary.opacity(0.06)
                         } else {
                             cx.theme().background
                         })
+                        .hover(|s| s.bg(cx.theme().accent.opacity(0.55)))
+                        .cursor_pointer()
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.handle(card_preview_action.clone(), window, cx);
+                        }))
                         .flex()
                         .flex_col()
                         .gap_1p5()
                         .child(
                             div()
-                                .text_sm()
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .whitespace_normal()
-                                .child(ep.title.clone()),
+                                .flex()
+                                .items_start()
+                                .justify_between()
+                                .gap_2()
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .text_sm()
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .whitespace_normal()
+                                        .child(ep.title.clone()),
+                                )
+                                .children(podcast_browser(
+                                    format!("discover-browser-{idx}"),
+                                    ep,
+                                    &feed.show_link,
+                                )),
                         )
                         .child(
                             div()
@@ -1195,49 +1275,56 @@ impl AppView {
                             div()
                                 .flex()
                                 .items_center()
+                                .justify_between()
                                 .gap_2()
                                 .pt_1()
                                 .child(
-                                    self.button(
-                                        format!("discover-ep-preview-{idx}"),
-                                        if preview_loading {
+                                    div()
+                                        .px_2()
+                                        .py_1()
+                                        .rounded_md()
+                                        .text_xs()
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .bg(if previewing || preview_loading {
+                                            cx.theme().primary.opacity(0.14)
+                                        } else {
+                                            cx.theme().muted
+                                        })
+                                        .text_color(if previewing || preview_loading {
+                                            cx.theme().primary
+                                        } else {
+                                            cx.theme().muted_foreground
+                                        })
+                                        .child(if preview_loading {
                                             "缓冲中…"
                                         } else if previewing {
-                                            "停止试听"
+                                            "❚❚ 试听中"
                                         } else {
-                                            "试听"
-                                        },
-                                        Action::DiscoverPreview {
-                                            show_title: show_title.clone(),
-                                            episode: Box::new(ep.clone()),
-                                        },
-                                        cx,
-                                    )
-                                    .outline()
-                                    .selected(previewing || preview_loading),
+                                            "▶ 试听"
+                                        }),
                                 )
-                                .children(podcast_browser(
-                                    format!("discover-browser-{idx}"),
-                                    ep,
-                                    &feed.show_link,
-                                ))
                                 .child(
-                                    self.button(
-                                        format!("discover-ep-import-{idx}"),
-                                        if imported {
-                                            "已导入 · 再导一份"
-                                        } else {
-                                            "导入到组"
+                                    Button::new(SharedString::from(format!(
+                                        "discover-ep-import-{idx}"
+                                    )))
+                                    .small()
+                                    .label(if imported {
+                                        "✓ 已导入"
+                                    } else {
+                                        "导入到组"
+                                    })
+                                    .when(previewing && !imported, Button::primary)
+                                    .when(!previewing && !imported, Button::outline)
+                                    .when(imported, Button::ghost)
+                                    .disabled(busy)
+                                    .on_click(
+                                        move |_, window, cx| {
+                                            cx.stop_propagation();
+                                            let _ = owner_import.update(cx, |app, cx| {
+                                                app.handle(import_action.clone(), window, cx)
+                                            });
                                         },
-                                        Action::DiscoverImportEpisode {
-                                            show_title: show_title.clone(),
-                                            episode: Box::new(ep.clone()),
-                                        },
-                                        cx,
-                                    )
-                                    .when(!imported, Button::primary)
-                                    .when(imported, Button::outline)
-                                    .disabled(busy),
+                                    ),
                                 ),
                         ),
                 );
@@ -1279,7 +1366,16 @@ impl AppView {
             );
         }
 
-        let mut list = div().flex().flex_col().gap_2().w_full().min_w_0();
+        let mut list = div()
+            .id("discover-shows-scroll")
+            .flex_1()
+            .min_h_0()
+            .when(!home, |v| v.overflow_y_scroll())
+            .flex()
+            .flex_col()
+            .gap_2()
+            .w_full()
+            .min_w_0();
         for (idx, show) in shows.into_iter().enumerate() {
             let feed_url = show.feed_url.clone();
             let has_transcript = show.has_official_transcript

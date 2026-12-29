@@ -554,6 +554,22 @@ impl Player {
         paused: bool,
         request_id: u64,
     ) {
+        self.load_range(path, start, end, paused, request_id, false);
+    }
+
+    pub fn open_preview(&self, path: &Path, bili: bool) {
+        self.load_range(path, 0., 0., false, 0, bili);
+    }
+
+    fn load_range(
+        &self,
+        path: &Path,
+        start: f64,
+        end: f64,
+        paused: bool,
+        request_id: u64,
+        bili: bool,
+    ) {
         self.clear_sentence_repeat();
         self.set("pause", "yes");
         self.set("ab-loop-a", "no");
@@ -564,6 +580,11 @@ impl Player {
         } else {
             format!("start={start},end=none")
         };
+        if bili {
+            options.push_str(
+                ",referrer=https://www.bilibili.com/,user-agent=Mozilla/5.0 Clarora-GPUI",
+            );
+        }
         if request_id != 0 {
             options.push_str(&format!(
                 ",force-media-title={RANGE_TITLE_PREFIX}{request_id}"

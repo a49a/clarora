@@ -18,7 +18,7 @@ pub(in crate::domains) enum Completed {
         Option<clarora_gpui::video_source::Origin>,
         u64,
         String,
-        process::VideoSource,
+        &'static str,
     ),
     VideoAuthRequired(String, u64, String, process::VideoSource),
     VideoSourceReady {
@@ -67,6 +67,7 @@ impl Completed {
                     app.restore_parts_anchor(app.video.parts_series_key.as_deref());
                 }
                 if app.page == "video" {
+                    app.video.section = crate::app_state::VideoSection::Study;
                     app.video.tab = 1;
                 }
             }
@@ -129,10 +130,7 @@ impl Completed {
                 if context.cancelled {
                     // A finished download stays in the reusable cache; a real cancel
                     // during yt-dlp is cleaned up before it returns.
-                    app.report_status(
-                        FeedbackKind::Info,
-                        format!("已取消 {} 视频导入", source.label()),
-                    );
+                    app.report_status(FeedbackKind::Info, format!("已取消 {} 视频导入", source));
                 } else {
                     let group = app.resolve_import_group(&group);
                     let activate = app.page == "video" && app.media.session.revision() == origin;
@@ -162,19 +160,16 @@ impl Completed {
                             app.video.tools_open = false;
                             app.report_status(
                                 FeedbackKind::Info,
-                                format!("已导入 {} 视频，可在“我的视频”切换", source.label()),
+                                format!("已导入 {} 视频，可在“我的视频”切换", source),
                             );
                         }
                         Ok(()) => app.report_status(
                             FeedbackKind::Info,
-                            format!(
-                                "{} 视频已导入，返回视频页可在“我的视频”播放",
-                                source.label()
-                            ),
+                            format!("{} 视频已导入，返回视频页可在“我的视频”播放", source),
                         ),
                         Err(error) => app.report_status(
                             FeedbackKind::Error,
-                            format!("{} 视频导入失败：{error:#}", source.label()),
+                            format!("{} 视频导入失败：{error:#}", source),
                         ),
                     }
                 }

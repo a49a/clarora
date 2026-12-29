@@ -168,22 +168,18 @@ impl AppView {
 }
 impl AppView {
     pub(crate) fn directory_visible(&self) -> bool {
-        matches!(self.video.tab, 1 | 3 | 4) || self.video.directory_open
+        !self.video_preview_active()
+            && (matches!(self.video.tab, 1 | 3) || self.video.directory_open)
     }
     pub(super) fn video_content_width(&self, w: &Window) -> f32 {
         let width = self.video_available_width(w);
-        if width >= 860. && self.directory_visible() {
+        if width >= 760. && self.video_preview_active() && !self.preview_episodes().is_empty() {
+            width - 300.
+        } else if width >= 860. && self.directory_visible() {
             width - 350.
         } else {
             width
         }
-    }
-    fn directory_items(&self) -> impl Iterator<Item = &video_library::Video> {
-        self.video.collection.items.iter().filter(|v| {
-            video_library::matches_group(v, &self.video.group)
-                && (!self.video.star_only
-                    || clarora_gpui::video_stars::video_starred_in(&self.video.starred_keys, v))
-        })
     }
     pub(super) fn resource_toggle(&self, cx: &Context<Self>) -> Button {
         let ui = self.ui_lang;
@@ -194,23 +190,11 @@ impl AppView {
                 "video-panel-close",
                 ui.text("收起右侧栏", "Ocultar el panel derecho"),
             )
-        } else if self.video.directory_discover {
-            (
-                ui.text("发现视频", "Explorar"),
-                "video-panel-open",
-                ui.text(
-                    "打开右侧栏，浏览新视频或切换到我的视频",
-                    "Explorar o ver mis vídeos",
-                ),
-            )
         } else {
             (
-                ui.text("我的视频", "Mis vídeos"),
+                ui.text("选集", "Episodios"),
                 "video-panel-open",
-                ui.text(
-                    "打开右侧栏，切换视频、导入或发现新视频",
-                    "Abrir mis vídeos, importar o explorar",
-                ),
+                ui.text("展开选集", "Ver episodios"),
             )
         };
         let button = self
@@ -240,7 +224,7 @@ impl AppView {
                 Action::SelectPart(j + 1),
             )
         } else {
-            let items = self.directory_items().collect::<Vec<_>>();
+            let items = self.video_queue().collect::<Vec<_>>();
             let Some(j) = items
                 .iter()
                 .position(|v| Some(&v.id) == self.video.collection.selected.as_ref())
@@ -287,56 +271,42 @@ impl AppView {
     }
     pub(super) fn video_directory(&mut self, overlay: bool, cx: &mut Context<Self>) -> Div {
         let ui = self.ui_lang;
-        let discover = self.video.tab == 4 || self.video.tab == 0 && self.video.directory_discover;
-        let parts = !discover
+        let library = self.video_section() == app_state::VideoSection::Library;
+        let parts = !library
             && self.video.series.is_some()
             && (self.video.tab == 1 || self.video.collection.items.is_empty());
         let mut rail = div()
             .h_full()
-            .w(px(350.))
             .max_w_full()
-            .flex_shrink_0()
             .flex()
             .flex_col()
             .bg(cx.theme().background)
-            .border_l_1()
-            .border_color(cx.theme().border)
-            .when(overlay, |v| {
-                v.absolute().right_0().top_0().shadow_lg().occlude()
-            })
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .px_3()
-                    .py_2()
-                    .gap_2()
+            .when(library, |v| v.w_full().max_w(px(960.)).py_4())
+            .when(!library, |v| {
+                v.w(px(350.))
+                    .flex_shrink_0()
+                    .border_l_1()
+                    .border_color(cx.theme().border)
+                    .when(overlay, |v| {
+                        v.absolute().right_0().top_0().shadow_lg().occlude()
+                    })
                     .child(
-                        self.button(
-                            "video-tab-3",
-                            ui.text("我的视频", "Mis vídeos"),
-                            Action::VideoPanel(3),
-                            cx,
-                        )
-                        .ghost()
-                        .selected(!discover),
+                        div()
+                            .flex()
+                            .items_center()
+                            .px_3()
+                            .py_2()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .truncate()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .child(ui.text("选集", "Episodios")),
+                            )
+                            .child(self.resource_toggle(cx)),
                     )
-                    .child(
-                        self.button(
-                            "video-tab-4",
-                            ui.text("发现", "Explorar"),
-                            Action::VideoPanel(4),
-                            cx,
-                        )
-                        .ghost()
-                        .selected(discover),
-                    )
-                    .child(div().flex_1())
-                    .child(self.resource_toggle(cx)),
-            );
-        if discover {
-            return rail.child(self.video_discover_panel(cx));
-        }
+            });
         if parts {
             rail = rail
                 .child(
@@ -346,10 +316,13 @@ impl AppView {
                         .px_2()
                         .gap_1()
                         .when(!self.video.collection.items.is_empty(), |v| {
-                            v.child(
-                                self.button("directory-back", "‹", Action::VideoPanel(3), cx)
-                                    .ghost(),
-                            )
+                            v.child(Button::new("directory-back").label("‹").ghost().on_click(
+                                cx.listener(|this, _, _, cx| {
+                                    this.video.tab = 0;
+                                    this.video.directory_open = true;
+                                    cx.notify();
+                                }),
+                            ))
                         })
                         .child(
                             div().flex_1().truncate().text_sm().child(
@@ -363,20 +336,29 @@ impl AppView {
                 )
                 .child(self.directory_parts(cx));
         } else {
-            let q = self
-                .inputs
-                .value(InputKey::VideoDirectorySearch, cx)
-                .trim()
-                .to_lowercase();
-            let indexes = self
+            let q = if library {
+                self.inputs
+                    .value(InputKey::VideoDirectorySearch, cx)
+                    .trim()
+                    .to_lowercase()
+            } else {
+                String::new()
+            };
+            let group = if library {
+                self.video.group.as_str()
+            } else {
+                self.playing_video_group()
+            };
+            let mut indexes = self
                 .video
                 .collection
                 .items
                 .iter()
                 .enumerate()
                 .filter(|(_, v)| {
-                    video_library::matches_group(v, &self.video.group)
-                        && (!self.video.star_only
+                    video_library::matches_group(v, group)
+                        && (!library
+                            || !self.video.star_only
                             || clarora_gpui::video_stars::video_starred_in(
                                 &self.video.starred_keys,
                                 v,
@@ -385,10 +367,18 @@ impl AppView {
                 })
                 .map(|(i, _)| i)
                 .collect::<Vec<_>>();
+            if library {
+                indexes.sort_by_cached_key(|&i| {
+                    std::cmp::Reverse(
+                        self.video_progress
+                            .last_studied(&self.video.collection.items[i]),
+                    )
+                });
+            }
             let anchor = (
                 self.video.collection.selected.clone(),
-                self.video.group.clone(),
-                self.video.star_only,
+                group.to_owned(),
+                library && self.video.star_only,
                 q,
             );
             if self.video.directory_anchor.as_ref() != Some(&anchor) {
@@ -408,56 +398,52 @@ impl AppView {
                 self.video.directory_anchor = Some(anchor);
             }
             let n = indexes.len();
-            rail = rail.child(
-                div()
-                    .px_3()
-                    .pb_2()
-                    .flex()
-                    .flex_col()
-                    .gap_2()
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .child(self.video_group_header_menu(cx))
-                            .child(
-                                self.button(
-                                    "video-import",
-                                    ui.text("＋ 导入", "Importar"),
-                                    Action::VideoImport,
-                                    cx,
-                                )
-                                .primary()
-                                .disabled(self.tasks.foreground.is_running()),
+            if library {
+                rail = rail.child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .gap_2()
+                        .px_3()
+                        .pb_4()
+                        .child(self.video_group_header_menu(cx))
+                        .child(
+                            div()
+                                .text_sm()
+                                .text_color(cx.theme().muted_foreground)
+                                .child(format!("{n} {}", ui.text("个视频", "vídeos"))),
+                        )
+                        .child(div().flex_1())
+                        .child(
+                            div()
+                                .w(px(230.))
+                                .max_w_full()
+                                .child(Input::new(&self.inputs[InputKey::VideoDirectorySearch])),
+                        )
+                        .child(
+                            self.button(
+                                "directory-stars",
+                                if self.video.star_only { "★" } else { "☆" },
+                                Action::VideoStarFilter,
+                                cx,
                             )
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .text_color(cx.theme().muted_foreground)
-                                    .child(format!("{n}")),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap_1()
-                            .child(div().flex_1().min_w_0().child(
-                                Input::new(&self.inputs[InputKey::VideoDirectorySearch]).small(),
-                            ))
-                            .child(
-                                self.button(
-                                    "directory-stars",
-                                    if self.video.star_only { "★" } else { "☆" },
-                                    Action::VideoStarFilter,
-                                    cx,
-                                )
-                                .selected(self.video.star_only)
-                                .tooltip(ui.text("只看星标", "Solo destacadas")),
-                            ),
-                    ),
-            );
+                            .selected(self.video.star_only)
+                            .tooltip(ui.text("只看星标", "Solo destacadas")),
+                        )
+                        .child(
+                            self.button(
+                                "video-import",
+                                ui.text("＋ 导入视频", "Importar vídeo"),
+                                Action::VideoImport,
+                                cx,
+                            )
+                            .h(px(34.))
+                            .primary()
+                            .disabled(self.tasks.foreground.is_running()),
+                        ),
+                );
+            }
             rail = if n == 0 {
                 rail.child(
                     div()
@@ -493,6 +479,9 @@ impl AppView {
                 rail.child(div().flex_1().min_h_0().px_2().child(list))
             };
         }
+        if library {
+            return rail;
+        }
         rail.child(
             div()
                 .flex()
@@ -525,14 +514,26 @@ impl AppView {
                 }),
         )
     }
-    fn directory_row(&self, v: &video_library::Video, j: usize, cx: &Context<Self>) -> Div {
+    pub(super) fn directory_row(
+        &self,
+        v: &video_library::Video,
+        j: usize,
+        cx: &Context<Self>,
+    ) -> Div {
         let ui = self.ui_lang;
         let current = !self.video_preview_active()
             && Some(&v.id) == self.video.collection.selected.as_ref()
             && self.media.session.is_video();
         let busy = self.tasks.foreground.is_running();
 
-        let status = if current {
+        let status = if current && self.video_section() == app_state::VideoSection::Library {
+            format!(
+                "{} {} / {}",
+                ui.text("继续学习", "Continuar"),
+                clock(self.media.snapshot.position),
+                clock(self.media.snapshot.duration)
+            )
+        } else if current {
             format!(
                 "{} · {}",
                 ui.text("当前播放", "Actual"),

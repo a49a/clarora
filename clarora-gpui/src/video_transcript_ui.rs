@@ -115,6 +115,16 @@ impl AppView {
                 .text_color(cx.theme().muted_foreground)
                 .child(if preview.preview_subtitles.is_some() {
                     "正在加载官方字幕…"
+                } else if preview.preview_active.as_ref().is_some_and(|(url, _, _)| {
+                    clarora_gpui::video_discover::domestic::daily_article(url)
+                }) {
+                    "当前视频没有独立字幕，点击「导入精听」后可生成双语字幕。"
+                } else if preview
+                    .preview_active
+                    .as_ref()
+                    .is_some_and(|(url, _, _)| clarora_gpui::video_discover::domestic::bili(url))
+                {
+                    "字幕可能已嵌入画面。导入精听后可生成双语字幕。"
                 } else {
                     "当前试看视频无官方字幕，点击上方「下载精听」后可生成双语字幕"
                 });
