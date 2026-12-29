@@ -140,9 +140,6 @@ impl Command {
             Command::FocusDistraction => app.timer.record_distraction(&app.lib)?,
             Command::FocusReview(id, fatigue) => {
                 app.timer.review(&app.lib, &id, fatigue)?;
-                if fatigue.is_some() {
-                    app.report_status(FeedbackKind::Info, app.focus_advice());
-                }
             }
             Command::FocusNoteToggle => {
                 app.focus_note_open = !app.focus_note_open;
