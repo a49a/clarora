@@ -90,11 +90,7 @@ impl Command {
             // sentence repeat. Turning looping off (`0`) and toggling auto-next
             // must keep the mode the user is practising.
             leave_video_sentence: match self {
-                Command::Seek(..)
-                | Command::SeekTo(..)
-                | Command::Boundary(..)
-                | Command::Mark(..)
-                | Command::Subtitle(..) => true,
+                Command::Seek(..) | Command::SeekTo(..) | Command::Subtitle(..) => true,
                 #[cfg(feature = "probes")]
                 Command::Repeat => true,
                 Command::LoopMode(mode) => {
@@ -259,8 +255,18 @@ impl Command {
                     !(app.page == "listening" && app.sense_active()),
                     "请先返回字幕模式。"
                 );
-                if app.page == "listening" && app.audio.repeat_mode.is_sentence() {
-                    app.set_audio_repeat_mode(0)?;
+                if app.page == "listening" {
+                    app.remember_audio_repeat_before_clip();
+                } else if app.page == "video" {
+                    if app.video.clip_saved_repeat_mode.is_none()
+                        && app.media.session.mode != PlaybackMode::Ab
+                    {
+                        app.video.clip_saved_repeat_mode = Some(app.media.session.mode);
+                    }
+                    if app.video.clip_saved_sentence_repeat.is_none() {
+                        app.video.clip_saved_sentence_repeat = Some(app.video.sentence_repeat);
+                    }
+                    app.clear_video_sentence_repeat();
                 }
                 let time = time.clamp(0., app.media.snapshot.duration.max(time));
                 if start {
@@ -335,6 +341,8 @@ impl Command {
                         "请先设置有效的 A/B 范围"
                     );
                 }
+                app.video.clip_saved_repeat_mode = None;
+                app.video.clip_saved_sentence_repeat = None;
                 app.media.session.mode = PlaybackMode::from_index(mode);
             }
 
@@ -353,8 +361,18 @@ impl Command {
                     !(app.page == "listening" && app.sense_active()),
                     "请先返回字幕模式。"
                 );
-                if app.page == "listening" && app.audio.repeat_mode.is_sentence() {
-                    app.set_audio_repeat_mode(0)?;
+                if app.page == "listening" {
+                    app.remember_audio_repeat_before_clip();
+                } else if app.page == "video" {
+                    if app.video.clip_saved_repeat_mode.is_none()
+                        && app.media.session.mode != PlaybackMode::Ab
+                    {
+                        app.video.clip_saved_repeat_mode = Some(app.media.session.mode);
+                    }
+                    if app.video.clip_saved_sentence_repeat.is_none() {
+                        app.video.clip_saved_sentence_repeat = Some(app.video.sentence_repeat);
+                    }
+                    app.clear_video_sentence_repeat();
                 }
                 if app.page == "video" || app.page == "listening" {
                     ensure!(

@@ -526,10 +526,11 @@ impl Command {
                     app.exit_audio_sense_groups(true)?;
                 }
                 app.stop_audio_review(true);
-                if app.audio.repeat_mode.is_sentence() {
-                    app.set_audio_repeat_mode(0)?;
+                let entering = !app.audio.clip_mode;
+                if entering {
+                    app.remember_audio_repeat_before_clip();
                 }
-                app.audio.clip_mode = !app.audio.clip_mode;
+                app.audio.clip_mode = entering;
                 app.learning_skills.open_word_popover = None;
                 if app.audio.clip_mode {
                     if let Some((a, b)) = app.clip_range() {
@@ -563,9 +564,7 @@ impl Command {
                 } else {
                     app.media.session.loop_a = None;
                     app.media.session.loop_b = None;
-                    if app.media.session.mode == PlaybackMode::Ab {
-                        app.media.session.mode = PlaybackMode::Normal;
-                    }
+                    app.restore_audio_repeat_after_clip(None);
                     app.clear_audio_clip_draft(window, cx);
                 }
             }
@@ -587,9 +586,7 @@ impl Command {
                     app.exit_audio_sense_groups(true)?;
                 }
                 app.stop_audio_review(true);
-                if app.audio.repeat_mode.is_sentence() {
-                    app.set_audio_repeat_mode(0)?;
-                }
+                app.remember_audio_repeat_before_clip();
                 app.audio.clip_mode = true;
                 app.learning_skills.open_word_popover = None;
                 let paused = app.media.snapshot.paused;
@@ -1196,17 +1193,8 @@ impl Completed {
                 app.audio.clip_mode = false;
                 app.media.session.loop_a = None;
                 app.media.session.loop_b = None;
-                if app.media.session.mode == PlaybackMode::Ab {
-                    app.media.session.mode = PlaybackMode::Normal;
-                }
                 app.clear_audio_clip_draft(window, cx);
-                if let Some(start) = start {
-                    app.media.player.command([
-                        "seek".into(),
-                        start.to_string(),
-                        "absolute+exact".into(),
-                    ]);
-                }
+                app.restore_audio_repeat_after_clip(start);
                 app.report_status(FeedbackKind::Info, "片段已存为闪卡，已退出 A-B 精听".into());
             }
             Completed::AudioMerged(merged) => {

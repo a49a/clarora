@@ -164,11 +164,14 @@ impl AppView {
         self.refresh_annotation_placements();
         self.audio.clip_mode = false;
         self.audio.clip_draft_source = None;
+        let saved_before_clip = self.audio.clip_saved_repeat_mode.take();
         self.learning_skills.open_word_popover = None;
         self.audio.tools_open = false;
         self.audio.review = None;
         if self.audio.repeat_mode == PlaybackMode::Ab {
-            self.audio.repeat_mode = PlaybackMode::Normal;
+            self.audio.repeat_mode = saved_before_clip
+                .filter(|mode| *mode != PlaybackMode::Ab)
+                .unwrap_or(PlaybackMode::Normal);
         }
         self.media.session.mode = self.audio.repeat_mode;
         self.media.session.loop_a = None;
@@ -306,6 +309,7 @@ impl AppView {
         });
         self.audio.clip_mode = false;
         self.audio.clip_draft_source = None;
+        self.audio.clip_saved_repeat_mode = None;
         self.learning_skills.open_word_popover = None;
         self.audio.tools_open = false;
         self.audio.repeat_mode = PlaybackMode::Normal;

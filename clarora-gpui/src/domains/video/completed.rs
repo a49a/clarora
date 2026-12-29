@@ -393,9 +393,20 @@ impl Completed {
                 let start = app.media.session.loop_a;
                 app.media.session.loop_a = None;
                 app.media.session.loop_b = None;
+                let restored_mode = app
+                    .video
+                    .clip_saved_repeat_mode
+                    .take()
+                    .filter(|mode| *mode != PlaybackMode::Ab)
+                    .unwrap_or(PlaybackMode::Normal);
                 if app.media.session.mode == PlaybackMode::Ab {
-                    app.media.session.mode = PlaybackMode::Normal;
+                    app.media.session.mode = restored_mode;
                 }
+                app.video.repeat_mode = if app.media.session.mode == PlaybackMode::Track {
+                    PlaybackMode::Track
+                } else {
+                    PlaybackMode::Normal
+                };
                 app.clear_audio_clip_draft(window, cx);
                 if let Some(start) = start {
                     app.media.player.command([
@@ -403,6 +414,9 @@ impl Completed {
                         start.to_string(),
                         "absolute+exact".into(),
                     ]);
+                }
+                if let Some(Some(total)) = app.video.clip_saved_sentence_repeat.take() {
+                    let _ = app.start_video_sentence_repeat(None, Some(total));
                 }
                 app.report_status(FeedbackKind::Info, "片段已存为闪卡，字幕已加下划线".into());
             }

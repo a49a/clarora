@@ -120,6 +120,7 @@ impl AppView {
             .to_string(),
         )?;
         self.reset_audio_sentence_request();
+        self.audio.clip_saved_repeat_mode = None;
         self.audio.repeat_mode = mode;
         if self.media.session.is_audio(&self.audio.current_id) {
             self.media.session.mode = mode;
@@ -131,6 +132,65 @@ impl AppView {
             self.start_audio_sentence(index, false)?;
         }
         Ok(())
+    }
+
+    /// Snapshot the active audio repeat mode before entering A–B clipping so
+    /// cancelling or finishing a clip restores it instead of dropping back to
+    /// `Normal` or overwriting the persisted `audio_repeat_mode` setting.
+    pub(super) fn remember_audio_repeat_before_clip(&mut self) {
+        if self.audio.clip_saved_repeat_mode.is_none() && self.audio.repeat_mode != PlaybackMode::Ab
+        {
+            self.audio.clip_saved_repeat_mode = Some(self.audio.repeat_mode);
+        }
+        if self.audio.repeat_mode.is_sentence() {
+            self.reset_audio_sentence_request();
+            self.audio.pending_repeat_pause = None;
+            self.audio.pending_repeat_position = None;
+            self.audio.repeat_mode = PlaybackMode::Normal;
+            if self.media.session.is_audio(&self.audio.current_id) {
+                self.media.session.mode = PlaybackMode::Normal;
+            }
+        }
+    }
+
+    pub(super) fn restore_audio_repeat_after_clip(&mut self, seek_pos: Option<f64>) {
+        let saved = self.audio.clip_saved_repeat_mode.take();
+        match saved {
+            Some(mode) if mode.is_sentence() => {
+                self.audio.repeat_mode = mode;
+                if self.media.session.is_audio(&self.audio.current_id) {
+                    self.media.session.mode = mode;
+                    let pos = seek_pos.unwrap_or(self.media.snapshot.position);
+                    let duration = self.media.snapshot.duration;
+                    if let Some(index) = video_repeat::at_or_next(&self.audio.cues, pos, duration)
+                        && self.start_audio_sentence(index, false).is_ok()
+                    {
+                        return;
+                    }
+                    self.audio.repeat_mode = PlaybackMode::Normal;
+                    self.media.session.mode = PlaybackMode::Normal;
+                }
+            }
+            Some(mode) if mode != PlaybackMode::Ab => {
+                self.audio.repeat_mode = mode;
+                if self.media.session.is_audio(&self.audio.current_id) {
+                    self.media.session.mode = mode;
+                }
+            }
+            _ => {
+                if self.media.session.mode == PlaybackMode::Ab {
+                    self.media.session.mode = PlaybackMode::Normal;
+                }
+                if self.audio.repeat_mode == PlaybackMode::Ab {
+                    self.audio.repeat_mode = PlaybackMode::Normal;
+                }
+            }
+        }
+        if let Some(start) = seek_pos {
+            self.media
+                .player
+                .command(["seek".into(), start.to_string(), "absolute+exact".into()]);
+        }
     }
     pub(super) fn audio_sentence(&mut self, direction: i8) -> Result<()> {
         let (_, state) = self.audio_repeat_ready()?;

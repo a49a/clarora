@@ -422,6 +422,7 @@ pub(super) struct AudioState {
     pub(super) blind_pending: Option<(Instant, String, blind_listening::Revealed)>,
     pub(super) blind_settle_until: Option<Instant>,
     pub(super) clip_mode: bool,
+    pub(super) clip_saved_repeat_mode: Option<PlaybackMode>,
     /// `(audio_id, a_ms, b_ms)` that `InputKey::Front`/`Back` were populated
     /// for, preventing stale text from another audio or flashcard from leaking
     /// into a newly saved audio clip.
@@ -489,6 +490,7 @@ impl AudioState {
             blind_pending: None,
             blind_settle_until: None,
             clip_mode: false,
+            clip_saved_repeat_mode: None,
             clip_draft_source: None,
             tools_open: false,
             note_open: false,
@@ -714,6 +716,8 @@ pub(super) struct VideoState {
     /// Preserve a sentence-repeat mode while background subtitles replace cues.
     pub(super) repeat_resume: Option<Option<u32>>,
     pub(super) repeat_mode: PlaybackMode,
+    pub(super) clip_saved_repeat_mode: Option<PlaybackMode>,
+    pub(super) clip_saved_sentence_repeat: Option<Option<u32>>,
     pub(super) pending_start: Option<PendingVideoStart>,
     pub(super) part_confirmation: Option<video_controller::PartConfirmation>,
     pub(super) follow: bool,
@@ -1019,6 +1023,8 @@ impl VideoState {
                 .and_then(|v| clarora_gpui::video_repeat::RepeatLeadMode::parse(&v)),
             repeat_resume: None,
             repeat_mode: PlaybackMode::Normal,
+            clip_saved_repeat_mode: None,
+            clip_saved_sentence_repeat: None,
             pending_start: None,
             part_confirmation: None,
             follow: true,
