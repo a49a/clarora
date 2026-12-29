@@ -2359,7 +2359,7 @@ impl Flow {
                     "dictionary fixture was not imported for flashcard selection test"
                 );
                 self.note("unrevealed flashcard selection opens the floating bar with dictionary and AI actions");
-                click_selection_offer(app, 0, 3, window, cx)?;
+                click_selection_offer(app, 0, 4, window, cx)?;
                 self.started = Instant::now();
             }
             68 => {
@@ -2480,7 +2480,7 @@ impl Flow {
                     app.selection_offer(window, cx).is_some(),
                     "revealed flashcard selection floating action bar was not rendered"
                 );
-                click_selection_offer(app, 3, 4, window, cx)?;
+                click_selection_offer(app, 4, 5, window, cx)?;
                 self.started = Instant::now();
             }
             71 => {
@@ -2605,7 +2605,7 @@ impl Flow {
                     app.selection_offer(window, cx).is_some(),
                     "flashcard selection bar missing before AI quote"
                 );
-                click_selection_offer(app, 2, 4, window, cx)?;
+                click_selection_offer(app, 2, 5, window, cx)?;
                 self.started = Instant::now();
             }
             76 => {
@@ -2859,7 +2859,7 @@ impl Flow {
                 self.note(
                     "discover card selection opens the floating bar with dictionary and AI actions",
                 );
-                click_selection_offer(app, 0, 3, window, cx)?;
+                click_selection_offer(app, 0, 4, window, cx)?;
                 self.started = Instant::now();
             }
             84 => {
@@ -2895,7 +2895,7 @@ impl Flow {
                         && app.assistant.offer.is_some(),
                     "dictionary close cleared the discover selection or its action bar"
                 );
-                click_selection_offer(app, 1, 3, window, cx)?;
+                click_selection_offer(app, 1, 4, window, cx)?;
                 self.started = Instant::now();
             }
             85 => {
@@ -2985,7 +2985,7 @@ impl Flow {
                     app.selection_offer(window, cx).is_some(),
                     "revealed discover selection floating action bar was not rendered"
                 );
-                click_selection_offer(app, 3, 4, window, cx)?;
+                click_selection_offer(app, 4, 5, window, cx)?;
                 self.started = Instant::now();
             }
             88 => {

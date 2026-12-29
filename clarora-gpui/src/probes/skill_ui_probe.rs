@@ -1165,7 +1165,18 @@ impl Probe {
                     json!({"role": "user", "content": "reference desk 是什么？"}),
                     json!({"role": "assistant", "content": "reference desk 指图书馆或机构的问询台、服务台。"}),
                 ];
-                app.learning_skill_generation_start_chat(1, cx)?;
+                let before = app.chat.history.clone();
+                app.handle(
+                    Action::Skill(crate::domains::skills::Command::ExtractSelection(
+                        "reference desk".into(),
+                    )),
+                    window,
+                    cx,
+                );
+                ensure!(
+                    app.chat.history == before && app.tasks.learning_skill.is_running(),
+                    "selection did not start standalone extraction"
+                );
                 self.retries = 0;
                 self.advance();
                 Self::draw(window, cx);

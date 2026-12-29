@@ -359,7 +359,7 @@ impl Flow {
                 observations.push(json!({"audio_selection_surface":"current-card","expected":self.expected,"selected":app.subtitle_text.borrow().selection_text(),"offer":app.assistant.offer.as_ref().map(|(r,_)|r.text.clone())}));
                 self.selected(app, window, cx)?;
                 cases.push(json!({"case":"audio current card drag selects words without seeking or leaving triple repeat","passed":true}));
-                Self::click_offer_button(app, 1, 5, window, cx)?;
+                Self::click_offer_button(app, 1, 6, window, cx)?;
             }
             4 => {
                 ensure!(
@@ -372,7 +372,7 @@ impl Flow {
             }
             5 => {
                 self.selected(app, window, cx)?;
-                Self::click_offer_button(app, 2, 5, window, cx)?;
+                Self::click_offer_button(app, 2, 6, window, cx)?;
             }
             6 => {
                 self.assert_quote(app)?;
@@ -409,7 +409,7 @@ impl Flow {
                     "audio transcript shortcut copied wrong text"
                 );
                 cases.push(json!({"case":"audio subtitle native keyboard copy preserves bilingual cross-cue selection","passed":true}));
-                Self::click_offer_button(app, 2, 5, window, cx)?;
+                Self::click_offer_button(app, 2, 6, window, cx)?;
             }
             10 => {
                 self.assert_quote(app)?;
@@ -729,7 +729,7 @@ impl Flow {
                 self.selected(app, window, cx)?;
                 if self.stage == 25 {
                     cases.push(json!({"case":"audio current card native double click selects a word without punctuation","passed":true}));
-                    Self::click_offer_button(app, 1, 5, window, cx)?;
+                    Self::click_offer_button(app, 1, 6, window, cx)?;
                 } else {
                     cases.push(json!({"case":"audio transcript native double click selects a word without punctuation","passed":true}));
                     Self::copy_shortcut(window, cx);
@@ -901,7 +901,7 @@ impl Flow {
                 self.started = Instant::now();
             }
             36 => {
-                Self::click_offer_button(app, 0, 5, window, cx)?;
+                Self::click_offer_button(app, 0, 6, window, cx)?;
                 self.started = Instant::now();
             }
             37 => {
@@ -977,7 +977,7 @@ impl Flow {
                 self.started = Instant::now();
             }
             38 => {
-                Self::click_offer_button(app, 1, 5, window, cx)?;
+                Self::click_offer_button(app, 1, 6, window, cx)?;
                 self.started = Instant::now();
             }
             39 => {
@@ -992,7 +992,7 @@ impl Flow {
                     "floating bar copy cleared the subtitle selection"
                 );
                 cases.push(json!({"case":"audio selection floating bar copies selected text","passed":true}));
-                Self::click_offer_button(app, 2, 5, window, cx)?;
+                Self::click_offer_button(app, 2, 6, window, cx)?;
                 self.started = Instant::now();
             }
             40 => {
@@ -1041,7 +1041,7 @@ impl Flow {
                 self.started = Instant::now();
             }
             43 => {
-                Self::click_offer_button(app, 3, 5, window, cx)?;
+                Self::click_offer_button(app, 4, 6, window, cx)?;
                 self.started = Instant::now();
             }
             44 => {
@@ -1100,7 +1100,7 @@ impl Flow {
                 self.started = Instant::now();
             }
             47 => {
-                Self::click_offer_button(app, 4, 5, window, cx)?;
+                Self::click_offer_button(app, 5, 6, window, cx)?;
                 self.started = Instant::now();
             }
             48 => {
@@ -1215,7 +1215,7 @@ impl Flow {
                 self.started = Instant::now();
             }
             53 => {
-                Self::click_offer_button(app, 4, 5, window, cx)?;
+                Self::click_offer_button(app, 5, 6, window, cx)?;
                 self.started = Instant::now();
             }
             54 => {

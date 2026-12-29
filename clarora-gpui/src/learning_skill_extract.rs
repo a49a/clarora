@@ -230,6 +230,7 @@ fn system_prompt_for(lib: &Library, exemplars: &[Skill]) -> String {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SourceKind {
+    Selection,
     Chat,
     FavoriteCard,
     Annotation,
@@ -243,6 +244,7 @@ impl SourceKind {
             Self::FavoriteCard => "favorite_card",
             Self::Annotation => "annotation",
             Self::Note => "note",
+            Self::Selection => "selection",
         }
     }
 
@@ -252,6 +254,7 @@ impl SourceKind {
             Self::FavoriteCard => "收藏闪卡",
             Self::Annotation => "批注",
             Self::Note => "笔记",
+            Self::Selection => "划选文字",
         }
     }
 }
@@ -529,7 +532,6 @@ pub fn rewrite_draft(
             "summary": draft.summary,
             "examples": draft.examples,
             "patterns": draft.patterns,
-            "sources": draft.sources,
         },
     });
     if let Some(target) = target_existing {
@@ -538,7 +540,6 @@ pub fn rewrite_draft(
             "summary": target.summary,
             "examples": target.examples,
             "patterns": target.patterns,
-            "sources": target.sources,
         });
     }
     let target_note = if target_existing.is_some() {
@@ -551,7 +552,7 @@ pub fn rewrite_draft(
         json!({
             "role": "user",
             "content": format!(
-                "请按用户修改意见重写这一条 Skill 草稿，只返回一个 JSON 对象（字段 title、summary、examples、patterns、sources），不要返回数组或解释。\n{target_note}\n上下文（JSON）：{context}\n来源资料（sources 请引用从 1 开始的序号）：\n{material}"
+                "请按用户修改意见重写这一条 Skill 草稿，只返回一个 JSON 对象（字段 title、summary、examples、patterns、sources），不要返回数组或解释。\n{target_note}\n上下文（JSON）：{context}\n来源资料（sources 只能使用从 1 开始的整数数组，例如 [1]，不可填写来源文字）：\n{material}"
             ),
         }),
     ];
@@ -810,8 +811,11 @@ fn parse_skill_item(
     );
 
     let source_labels = if let Some(sources) = sources {
-        if require_sources || has_source_field(item) {
+        if require_sources || default_sources.is_empty() && has_source_field(item) {
             map_source_labels(item, sources)?
+        } else if has_source_field(item) {
+            // Rewrites can echo display labels. Keep the original provenance on invalid output.
+            map_source_labels(item, sources).unwrap_or_else(|_| default_sources.to_vec())
         } else {
             default_sources.to_vec()
         }

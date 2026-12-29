@@ -13,6 +13,7 @@ const MODAL_SOURCE_PREVIEW_CHARS: usize = 900;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Origin {
+    Selection,
     Library,
     Chat,
 }
@@ -139,6 +140,7 @@ impl State {
 
 fn kind_label(ui: UiLang, kind: SourceKind) -> &'static str {
     match kind {
+        SourceKind::Selection => ui.text("划选文字", "Texto seleccionado"),
         SourceKind::Chat => ui.text("学习助手问答", "Preguntas y respuestas"),
         SourceKind::FavoriteCard => ui.text("收藏闪卡", "Tarjetas favoritas"),
         SourceKind::Annotation => ui.text("批注", "Anotaciones"),
@@ -160,6 +162,7 @@ fn body_preview(body: &str) -> String {
 
 fn source_kinds(sources: &[Source]) -> Vec<SourceKind> {
     [
+        SourceKind::Selection,
         SourceKind::FavoriteCard,
         SourceKind::Annotation,
         SourceKind::Note,
@@ -172,6 +175,7 @@ fn source_kinds(sources: &[Source]) -> Vec<SourceKind> {
 
 fn source_kind_from_tag(tag: &str) -> Option<SourceKind> {
     match tag.trim() {
+        "selection" => Some(SourceKind::Selection),
         "chat" => Some(SourceKind::Chat),
         "favorite_card" => Some(SourceKind::FavoriteCard),
         "annotation" => Some(SourceKind::Annotation),
@@ -324,6 +328,33 @@ impl AppView {
         )
     }
 
+    pub(super) fn extract_selected_text(
+        &mut self,
+        selection: String,
+        cx: &mut Context<Self>,
+    ) -> Result<()> {
+        let body = selection.trim();
+        ensure!(!body.is_empty(), "请先划选文字");
+        let label = format!(
+            "{} · {}",
+            kind_label(self.ui_lang, SourceKind::Selection),
+            body.split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ")
+                .chars()
+                .take(48)
+                .collect::<String>()
+        );
+        let source = Source::new(SourceKind::Selection, clarora_gpui::data::id(), label, body);
+        self.start_learning_skill_extraction(
+            Origin::Selection,
+            vec![source],
+            vec![true],
+            false,
+            None,
+            cx,
+        )
+    }
     fn start_learning_skill_extraction(
         &mut self,
         origin: Origin,
@@ -2116,7 +2147,7 @@ impl AppView {
                         div()
                             .text_xl()
                             .font_semibold()
-                            .child(if *origin == Origin::Chat {
+                            .child(if *origin==Origin::Selection {ui.text("从划选文字提炼 Skill","Extraer Skill de la selección")} else if *origin == Origin::Chat {
                                 ui.text("提炼这条问答为 Skill", "Extraer esta respuesta como Skill")
                             } else {
                                 ui.text("选择要提炼的资料", "Selecciona materiales para extraer")

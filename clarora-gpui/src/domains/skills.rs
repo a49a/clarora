@@ -22,6 +22,7 @@ pub(crate) enum Command {
     SelectNote(String),
     LocateNote(String),
     StartMaterials,
+    ExtractSelection(String),
     StartChat(usize),
     SourceKindFilter(Option<String>),
     SourceCategory(String),
@@ -94,6 +95,10 @@ impl Command {
             Command::SelectNote(id) => app.knowledge_select_note(&id, cx),
             Command::LocateNote(id) => app.knowledge_locate_note(&id, window, cx)?,
             Command::StartMaterials => app.learning_skill_generation_start_materials(cx),
+            Command::ExtractSelection(text) => {
+                app.assistant.offer = None;
+                app.extract_selected_text(text, cx)?;
+            }
             Command::StartChat(index) => app.learning_skill_generation_start_chat(index, cx)?,
             Command::SourceKindFilter(tag) => {
                 app.learning_skill_generation_set_kind_filter(tag.as_deref(), cx)

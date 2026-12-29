@@ -351,18 +351,17 @@ impl AppView {
             Action::ChatSession(id) => !id.is_empty() && *id == self.chat.id,
             _ => false,
         };
+        let send = matches!(action, Action::Chat);
         self.button(key, label, action, cx)
             .with_size(gpui_component::Size::Medium)
             .px_3()
-            .custom(
-                ButtonCustomVariant::new(cx)
-                    .color(cx.theme().muted)
-                    .foreground(cx.theme().foreground)
-                    .hover(cx.theme().accent)
-                    .active(cx.theme().primary.opacity(0.2)),
-            )
-            // Preserve the button shape even when its action is disabled.
-            .border_color(cx.theme().primary.opacity(0.3))
+            .h(px(32.))
+            .when(!send, |b| {
+                b.outline()
+                    .border_1()
+                    .border_color(cx.theme().primary.opacity(0.45))
+                    .bg(cx.theme().primary.opacity(0.08))
+            })
             .selected(selected)
             .when_some(icon, |button, icon| {
                 button.icon(Icon::default().path(format!("ui/{icon}.svg")))
@@ -1303,7 +1302,7 @@ impl AppView {
                 .selection_clip_range(&self.audio.cues)
                 .is_some())
         .then_some(Action::AudioClipSelection);
-        let count = 2
+        let count = 3
             + usize::from(annotate_action.is_some())
             + usize::from(dictionary_action.is_some())
             + usize::from(skill_action.is_some())
@@ -1312,11 +1311,21 @@ impl AppView {
             .min(f32::from(window.viewport_size().width) - 16.)
             .max(200.);
         let viewport = window.viewport_size();
+        let columns = if width < count as f32 * 90. {
+            ((width - 8.) / 100.).floor().max(1.) as usize
+        } else {
+            count
+        };
+        let height = 44. + 36. * (count.div_ceil(columns) - 1) as f32;
         let button = |key: &'static str, label: &'static str, action: Action, primary: bool| {
             let mut button = self
-                .assistant_button(key, label, action, cx)
+                .button(key, label, action, cx)
+                .h(px(32.))
                 .px_2()
-                .flex_1();
+                .when(columns == count, |b| b.flex_1())
+                .when(columns < count, |b| {
+                    b.w(px((width - 14.) / columns as f32 - 4.))
+                });
             if primary {
                 button = button.primary();
             }
@@ -1329,12 +1338,13 @@ impl AppView {
                 .left(position.x.min(viewport.width - px(width + 8.)).max(px(8.)))
                 .top(
                     (position.y + px(12.))
-                        .min(viewport.height - px(52.))
+                        .min(viewport.height - px(height + 8.))
                         .max(px(8.)),
                 )
                 .p_1()
                 .w(px(width))
-                .h(px(44.))
+                .h(px(height))
+                .flex_wrap()
                 .occlude()
                 .flex()
                 .items_center()
@@ -1372,6 +1382,23 @@ impl AppView {
                         true,
                     )
                     .into_any_element(),
+                )
+                .child(
+                    button(
+                        "selection-extract-skill",
+                        ui.text("提炼 Skill", "Extraer Skill"),
+                        Action::Skill(crate::domains::skills::Command::ExtractSelection(
+                            reference.text.clone(),
+                        )),
+                        false,
+                    )
+                    .outline()
+                    .border_color(cx.theme().primary)
+                    .text_color(cx.theme().primary)
+                    .tooltip(ui.text(
+                        "用 AI 从所选文字直接生成 Skill 草稿",
+                        "Crear un borrador de Skill con IA a partir de la selección",
+                    )),
                 )
                 .when_some(skill_action, |bar, action| {
                     bar.child(
@@ -2007,12 +2034,13 @@ impl AppView {
         let mut composer = div()
             .id("assistant-composer-content")
             .flex_shrink_0()
-            .p_4()
+            .px_3()
+            .py_2()
             .border_t_1()
             .border_color(cx.theme().border)
             .flex()
             .flex_col()
-            .gap_3()
+            .gap_1()
             // Keep editor mouse-downs from reaching selectable subtitle text
             // behind a narrow assistant overlay; history text must still reach
             // the window text-selection layer for reply selection.
@@ -2024,11 +2052,12 @@ impl AppView {
         // Quick templates only make sense once material is quoted, and they
         // stay above the model picker so the status strip is the last thing
         // read before the question box.
+        let mut prompts = div().flex().items_center().gap_2().flex_wrap();
         if !refs.is_empty() && !self.assistant.templates.templates.is_empty() {
             let default_id =
                 prompt_templates::default_template(&self.assistant.templates, ui, target)
                     .map(|template| template.id.clone());
-            let mut prompts = div().flex().gap_2().flex_wrap();
+
             for template in &self.assistant.templates.templates {
                 let label = template.effective_name(ui, target);
                 let label = if default_id.as_deref() == Some(template.id.as_str()) {
@@ -2050,10 +2079,9 @@ impl AppView {
                     .disabled(self.chat.running || self.chat.is_loading()),
                 );
             }
-            composer = composer.child(prompts);
         }
         composer = composer
-            .child(self.assistant_button(
+            .child(prompts.child(self.assistant_button(
                 "assistant-ai-settings",
                 if self.chatgpt.snapshot.enabled {
                     self.chatgpt
@@ -2119,7 +2147,7 @@ impl AppView {
                 },
                 Action::Page("settings".into()),
                 cx,
-            ))
+            )))
             // The last confirmation before send: does this turn quote the
             // original? It sits directly above the question box, so the answer
             // is in view while the user is typing.
@@ -2348,15 +2376,17 @@ impl AppView {
                         .primary()
                         .disabled(self.tasks.foreground.is_running() || self.chat.is_loading()),
                     )
-                    .child(
-                        self.assistant_button(
-                            "cancel-ai",
-                            ui.text("停止回答", "Detener respuesta"),
-                            Action::Cancel,
-                            cx,
+                    .when(self.chat.running, |row| {
+                        row.child(
+                            self.assistant_button(
+                                "cancel-ai",
+                                ui.text("停止回答", "Detener respuesta"),
+                                Action::Cancel,
+                                cx,
+                            )
+                            .disabled(!self.chat.running),
                         )
-                        .disabled(!self.chat.running),
-                    )
+                    })
                     .child(
                         self.assistant_button(
                             "save-answer",
@@ -2380,38 +2410,46 @@ impl AppView {
             ))
             .overflow_y_scroll()
             .child(composer);
+        let wide = self.assistant.fullscreen && window.viewport_size().width >= px(980.);
         let mut header = div()
             .flex_shrink_0()
-            .p_4()
+            .px_3()
+            .py_2()
             .border_b_1()
             .border_color(cx.theme().border)
             .flex()
             .flex_col()
-            .gap_2()
-            .on_any_mouse_down(|_, _, cx| cx.stop_propagation())
+            .gap_1()
             .child(
                 div()
                     .flex()
-                    .items_center()
-                    .justify_between()
                     .gap_2()
+                    .when(!wide, |v| v.flex_col())
+                    .when(wide, |v| v.items_center().justify_between())
+                    .on_any_mouse_down(|_, _, cx| cx.stop_propagation())
                     .child(
                         div()
-                            .flex_1()
-                            .min_w_0()
-                            .text_lg()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .truncate()
-                            .child(ui.text("✦ 学习助手", "✦ Asistente de estudio")),
-                    )
-                    .child(
-                        div()
-                            .flex_none()
                             .flex()
                             .items_center()
+                            .justify_between()
                             .gap_2()
-                            .when(self.assistant.enabled && !self.assistant.legacy, |row| {
-                                row.child(
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .text_lg()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .truncate()
+                                    .child(ui.text("✦ 学习助手", "✦ Asistente de estudio")),
+                            )
+                            .child(
+                                div()
+                                    .flex_none()
+                                    .flex()
+                                    .items_center()
+                                    .gap_2()
+                                    .when(self.assistant.enabled && !self.assistant.legacy, |row| {
+                                        row.child(
                                     self.assistant_button(
                                         "assistant-compare-toggle",
                                         match (ui, self.assistant.compare.enabled) {
@@ -2433,109 +2471,106 @@ impl AppView {
                                         "Comparar dos modelos en paralelo; consume doble cuota",
                                     )),
                                 )
-                            })
-                            .when(!self.video.fullscreen, |row| {
-                                row.child(
-                                    self.assistant_button(
-                                        "assistant-fullscreen-toggle",
-                                        if self.assistant.fullscreen {
-                                            ui.text("退出全屏", "Salir de pantalla completa")
+                                    })
+                                    .when(!self.video.fullscreen, |row| {
+                                        row.child(
+                                            self.assistant_button(
+                                                "assistant-fullscreen-toggle",
+                                                if self.assistant.fullscreen {
+                                                    ui.text(
+                                                        "退出全屏",
+                                                        "Salir de pantalla completa",
+                                                    )
+                                                } else {
+                                                    ui.text("全屏", "Pantalla completa")
+                                                },
+                                                Action::AssistantFullscreen,
+                                                cx,
+                                            )
+                                            .tooltip(
+                                                if self.assistant.fullscreen {
+                                                    ui.text(
+                                                        "返回右侧边栏查看（Esc）",
+                                                        "Volver al panel lateral (Esc)",
+                                                    )
+                                                } else {
+                                                    ui.text(
+                                                        "全屏展开学习助手，方便阅读长回答",
+                                                        "Expandir el asistente a pantalla completa",
+                                                    )
+                                                },
+                                            ),
+                                        )
+                                    })
+                                    .child(self.assistant_button(
+                                        "close-assistant",
+                                        if mount == Mount::Column || self.assistant.fullscreen {
+                                            ui.text("收起", "Ocultar")
+                                        } else if matches!(
+                                            self.page.as_str(),
+                                            "video" | "listening"
+                                        ) {
+                                            ui.text("返回字幕", "Volver a los subtítulos")
                                         } else {
-                                            ui.text("全屏", "Pantalla completa")
+                                            ui.text("返回学习", "Volver al estudio")
                                         },
-                                        Action::AssistantFullscreen,
+                                        Action::Assistant,
                                         cx,
-                                    )
-                                    .tooltip(
-                                        if self.assistant.fullscreen {
-                                            ui.text(
-                                                "返回右侧边栏查看（Esc）",
-                                                "Volver al panel lateral (Esc)",
-                                            )
-                                        } else {
-                                            ui.text(
-                                                "全屏展开学习助手，方便阅读长回答",
-                                                "Expandir el asistente a pantalla completa",
-                                            )
-                                        },
-                                    ),
-                                )
-                            })
-                            .child(self.assistant_button(
-                                "close-assistant",
-                                if mount == Mount::Column || self.assistant.fullscreen {
-                                    ui.text("收起", "Ocultar")
-                                } else if matches!(self.page.as_str(), "video" | "listening") {
-                                    ui.text("返回字幕", "Volver a los subtítulos")
-                                } else {
-                                    ui.text("返回学习", "Volver al estudio")
-                                },
-                                Action::Assistant,
-                                cx,
-                            )),
-                    ),
-            )
-            .child(
-                div()
-                    .text_xs()
-                    .text_color(cx.theme().muted_foreground)
-                    .child(if self.assistant.legacy {
-                        ui.text("当前材料的历史会话", "Conversaciones sobre este material")
-                    } else {
-                        ui.text(
-                            "全局对话 · 切换栏目继续聊",
-                            "Conversación general · Continúa desde cualquier pantalla",
-                        )
-                    }),
-            )
-            .child(
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .gap_2()
-                    .child(self.assistant_button(
-                        "chat-history",
-                        ui.text("历史", "Historial"),
-                        Action::AssistantSessions,
-                        cx,
-                    ))
-                    .child(
-                        self.assistant_button(
-                            "chat-new",
-                            ui.text("新对话", "Nueva conversación"),
-                            Action::ChatSession(String::new()),
-                            cx,
-                        )
-                        .disabled(self.chat.running || self.chat.is_loading()),
+                                    )),
+                            ),
                     )
-                    .when(!self.assistant.fullscreen, |row| {
-                        row.child(self.assistant_button(
-                            "assistant-wide",
-                            match self.assistant.width_mode {
-                                ColumnWidth::Default => ui.text("加宽", "Ampliar"),
-                                ColumnWidth::Wide => ui.text("紧凑", "Reducir"),
-                            },
-                            Action::AssistantWide,
-                            cx,
-                        ))
+                    .when(self.assistant.legacy, |v| {
+                        v.child(ui.text("当前材料的历史会话", "Conversaciones sobre este material"))
                     })
                     .child(
-                        self.assistant_button(
-                            "assistant-templates-toggle",
-                            if prompt_templates::default_template(
-                                &self.assistant.templates,
-                                ui,
-                                target,
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .gap_2()
+                            .child(self.assistant_button(
+                                "chat-history",
+                                ui.text("历史", "Historial"),
+                                Action::AssistantSessions,
+                                cx,
+                            ))
+                            .child(
+                                self.assistant_button(
+                                    "chat-new",
+                                    ui.text("新对话", "Nueva conversación"),
+                                    Action::ChatSession(String::new()),
+                                    cx,
+                                )
+                                .disabled(self.chat.running || self.chat.is_loading()),
                             )
-                            .is_some()
-                            {
-                                ui.text("模板 · 默认", "Plantillas · Auto")
-                            } else {
-                                ui.text("模板", "Plantillas")
-                            },
-                            Action::AssistantTemplatesToggle,
-                            cx,
-                        ),
+                            .when(!self.assistant.fullscreen, |row| {
+                                row.child(self.assistant_button(
+                                    "assistant-wide",
+                                    match self.assistant.width_mode {
+                                        ColumnWidth::Default => ui.text("加宽", "Ampliar"),
+                                        ColumnWidth::Wide => ui.text("紧凑", "Reducir"),
+                                    },
+                                    Action::AssistantWide,
+                                    cx,
+                                ))
+                            })
+                            .child(
+                                self.assistant_button(
+                                    "assistant-templates-toggle",
+                                    if prompt_templates::default_template(
+                                        &self.assistant.templates,
+                                        ui,
+                                        target,
+                                    )
+                                    .is_some()
+                                    {
+                                        ui.text("模板 · 默认", "Plantillas · Auto")
+                                    } else {
+                                        ui.text("模板", "Plantillas")
+                                    },
+                                    Action::AssistantTemplatesToggle,
+                                    cx,
+                                ),
+                            ),
                     ),
             );
         if self.assistant.sessions_open {

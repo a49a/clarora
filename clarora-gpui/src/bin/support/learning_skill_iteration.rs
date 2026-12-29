@@ -299,7 +299,7 @@ pub fn run(root: &Path, results: &mut Vec<Value>) -> Result<()> {
             "summary": "REWRITTEN-SUMMARY",
             "examples": ["改写例句 1"],
             "patterns": ["rewritten pattern"],
-            "sources": [1]
+            "sources": ["Iteration note"]
         }))?,
         // 7: optimize contract
         serde_json::to_string(&json!({
@@ -619,7 +619,7 @@ pub fn run(root: &Path, results: &mut Vec<Value>) -> Result<()> {
         summary: "DRAFT-ORIGINAL-SUMMARY".into(),
         examples: vec!["DRAFT-ORIGINAL-EXAMPLE".into()],
         patterns: vec!["draft pattern".into()],
-        sources: vec!["Draft source".into()],
+        sources: vec!["Iteration note".into()],
         enabled: true,
     };
     let target_existing = Skill {
@@ -664,6 +664,7 @@ pub fn run(root: &Path, results: &mut Vec<Value>) -> Result<()> {
             && rewrite_user.contains("DRAFT-ORIGINAL-SUMMARY")
             && rewrite_user.contains("TARGET-SKILL-TITLE")
             && rewrite_user.contains("TARGET-EXISTING-SUMMARY")
+            && !rewrite_user.contains("Target source")
             && rewrite_user.contains("target_skill")
             && rewrite_user.contains("例句带中文，并补上动词变形")
             && rewrite_user.contains("Our reference desk helps students find books"),
