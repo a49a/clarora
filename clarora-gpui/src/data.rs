@@ -211,7 +211,7 @@ impl Library {
     pub fn db(&self) -> Result<Connection> {
         let db = Connection::open(self.root.join("clarora.db"))?;
         db.busy_timeout(std::time::Duration::from_secs(10))?;
-        db.execute_batch("PRAGMA foreign_keys=ON;")?;
+        db.execute_batch("PRAGMA foreign_keys=ON; PRAGMA secure_delete=ON;")?;
         Ok(db)
     }
     pub fn rows(&self, query: &str, values: &[SqlValue]) -> Result<Vec<Row>> {
