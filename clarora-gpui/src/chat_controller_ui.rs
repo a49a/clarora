@@ -325,6 +325,7 @@ impl AppView {
                 }
                 #[cfg(feature = "probes")]
                 self.diagnostic_closing(window, cx);
+                self.telemetry_shutdown();
                 window.remove_window();
                 true
             }

@@ -3,6 +3,9 @@ use super::*;
 pub(super) enum Command {
     ChatGpt(chatgpt_ui::Command),
     SelectTab(app_state::SettingsTab),
+    TelemetryEnabled(bool),
+    TelemetryPreview,
+    TelemetryReset,
     ToggleDisclosure(app_state::SettingsDisclosure),
     SaveAi,
     SaveAiProfile,
@@ -61,6 +64,11 @@ impl Command {
         cx: &mut Context<AppView>,
     ) -> Result<()> {
         match self {
+            Command::TelemetryEnabled(enabled) => app.request_telemetry_change(Some(enabled))?,
+            Command::TelemetryPreview => {
+                app.telemetry_ui.preview_open = !app.telemetry_ui.preview_open;
+            }
+            Command::TelemetryReset => app.request_telemetry_change(None)?,
             Command::SelectTab(tab) => {
                 app.settings.active_tab = tab;
             }

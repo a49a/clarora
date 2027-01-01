@@ -65,6 +65,7 @@ mod subtitle_text_ui;
 mod task_controller;
 mod task_status;
 mod task_ui;
+mod telemetry_ui;
 mod ui;
 mod video_controller;
 mod video_discover_ui;
@@ -218,6 +219,8 @@ struct AppView {
     #[cfg(feature = "probes")]
     diagnostic: Option<diagnostics::Active>,
     lib: Library,
+    telemetry: clarora_gpui::telemetry::Client,
+    telemetry_ui: telemetry_ui::State,
     ui_lang: UiLang,
     data: clarora_gpui::view_data::State,
     loads: data_controller::Loads,
@@ -360,7 +363,12 @@ impl AppView {
         cx.notify();
     }
 
-    fn new(lib: Library, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    fn new(
+        lib: Library,
+        telemetry: clarora_gpui::telemetry::Client,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         cx.on_release(|this: &mut Self, cx| {
             this.flush_audio_sense_progress_on_release();
             let _ = this.exit_audio_sense_groups(false);
@@ -432,6 +440,8 @@ impl AppView {
         let mut this = Self {
             #[cfg(feature = "probes")]
             diagnostic: None,
+            telemetry,
+            telemetry_ui: Default::default(),
             data: Default::default(),
             loads: Default::default(),
             settings: app_state::SettingsState::new(&lib),
@@ -874,6 +884,7 @@ impl AppView {
         // the first matching snapshot arrives instead of playing card zero.
         this.restore_flashcard_position = this.page == "flashcard";
         this.navigation_open = this.lib.setting("navigation_open").ok().as_deref() != Some("false");
+        this.telemetry_start(window);
         for key in [
             InputKey::Reference,
             InputKey::SpeakingTitle,
@@ -1150,6 +1161,7 @@ impl AppView {
                 .unwrap_or(true)
         });
         cx.on_app_quit(|this, cx| {
+            this.telemetry_shutdown();
             this.close_floating_window(false, cx);
             if !this
                 .tasks
@@ -2658,7 +2670,16 @@ fn main() -> Result<()> {
                     *ctor_main_slot.borrow_mut() = Some(window.window_handle().window_id());
                     let view = cx.new(|cx| {
                         #[allow(unused_mut)]
-                        let mut view = AppView::new(library, window, cx);
+                        let mut view = AppView::new(
+                            library,
+                            if interactive {
+                                Default::default()
+                            } else {
+                                clarora_gpui::telemetry::Client::disabled()
+                            },
+                            window,
+                            cx,
+                        );
                         #[cfg(feature = "probes")]
                         if let Some(launch) = &diagnostic {
                             view.diagnostic = Some(launch.start());
@@ -2827,6 +2848,7 @@ fn report_startup_error(error: &anyhow::Error) {
 
 impl Drop for AppView {
     fn drop(&mut self) {
+        self.telemetry_shutdown();
         if let Some(cancel) = self.tasks.foreground.cancel_token() {
             cancel.store(true, Ordering::SeqCst);
         }

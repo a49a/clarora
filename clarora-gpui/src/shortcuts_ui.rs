@@ -3,7 +3,13 @@ use super::*;
 
 impl AppView {
     pub(super) fn show_shortcuts(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.telemetry_track(
+            clarora_gpui::telemetry::Name::ModalOrPanel,
+            serde_json::json!({"panel": "shortcuts", "open": true}),
+        );
+        let owner = cx.entity().downgrade();
         window.open_alert_dialog(cx, move |dialog, window, cx| {
+            let owner = owner.clone();
             let modifier = if cfg!(target_os = "macos") {
                 "Cmd / Ctrl"
             } else {
@@ -59,6 +65,14 @@ impl AppView {
             dialog
                 .title("键盘快捷键")
                 .confirm()
+                .on_close(move |_, _, cx| {
+                    let _ = owner.update(cx, |this, _| {
+                        this.telemetry_track(
+                            clarora_gpui::telemetry::Name::ModalOrPanel,
+                            serde_json::json!({"panel": "shortcuts", "open": false}),
+                        );
+                    });
+                })
                 .w((window.viewport_size().width - px(32.)).min(px(520.)))
                 .button_props(DialogButtonProps::default().ok_text("知道了"))
                 .child(list)

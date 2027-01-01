@@ -31,6 +31,7 @@ pub mod recording;
 pub mod runtime;
 pub mod subtitles;
 pub mod task_runtime;
+pub mod telemetry;
 pub mod view_data;
 
 pub mod waveform;

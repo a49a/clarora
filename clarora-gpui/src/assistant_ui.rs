@@ -568,6 +568,10 @@ impl AppView {
     }
     pub(super) fn open_assistant(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !self.assistant_open {
+            self.telemetry_track(
+                clarora_gpui::telemetry::Name::UiAction,
+                serde_json::json!({"action": "assistant.open"}),
+            );
             self.assistant.return_focus = window.focused(cx);
         }
         self.assistant.enabled = true;

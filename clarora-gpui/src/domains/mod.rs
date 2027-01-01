@@ -303,6 +303,9 @@ pub(super) enum Action {
     FocusNotesAll,
     Shortcuts,
     SettingsTab(app_state::SettingsTab),
+    TelemetryEnabled(bool),
+    TelemetryPreview,
+    TelemetryReset,
     SettingsToggle(app_state::SettingsDisclosure),
     SaveAi,
     SaveAiProfile,
@@ -815,6 +818,11 @@ impl From<Action> for Command {
             }
             Action::FocusNotesAll => Routed::Shell(shell::Command::FocusNotesAll),
             Action::Shortcuts => Routed::Shell(shell::Command::Shortcuts),
+            Action::TelemetryEnabled(enabled) => {
+                Routed::Settings(settings::Command::TelemetryEnabled(enabled))
+            }
+            Action::TelemetryPreview => Routed::Settings(settings::Command::TelemetryPreview),
+            Action::TelemetryReset => Routed::Settings(settings::Command::TelemetryReset),
             Action::SettingsTab(tab) => Routed::Settings(settings::Command::SelectTab(tab)),
             Action::SettingsToggle(disclosure) => {
                 Routed::Settings(settings::Command::ToggleDisclosure(disclosure))

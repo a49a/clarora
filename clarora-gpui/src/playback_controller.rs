@@ -42,6 +42,7 @@ impl AppView {
     }
 
     pub(super) fn tick(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.telemetry_refresh_preview(window, cx);
         let focus_changed = self.poll_focus_mode(window, cx);
         let data_changed = self.poll_data(window, cx);
         self.media.preloader.set_video_target(0, 0, false);

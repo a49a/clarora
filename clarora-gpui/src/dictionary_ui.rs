@@ -103,6 +103,10 @@ impl AppView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Result<()> {
+        self.telemetry_track(
+            clarora_gpui::telemetry::Name::UiAction,
+            serde_json::json!({"action": "dict.lookup"}),
+        );
         let Some(info) = self.dictionary.info.clone() else {
             self.settings.active_tab = app_state::SettingsTab::Dictionary;
             if self.page != "settings" {

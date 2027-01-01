@@ -139,6 +139,7 @@ impl Render for AppView {
         } else {
             0
         };
+        self.telemetry_observe(window, cx, self.assistant_open && assistant_embedded_target);
         if fullscreen {
             return self.render_fullscreen_video(
                 window,
@@ -582,7 +583,7 @@ impl AppView {
                     })
                     .on_click(cx.listener(move |this, _, window, cx| {
                         if let Some(target) = this.sidebar_click_target(&key) {
-                            this.handle(Action::Page(target), window, cx);
+                            this.telemetry_navigate(target, "sidebar_click", window, cx);
                         }
                     })),
             );
@@ -823,7 +824,7 @@ impl AppView {
             this.handle(Action::Shortcuts, window, cx);
         }))
         .on_action(cx.listener(|this, _: &OpenSettings, window, cx| {
-            this.handle(Action::Page("settings".into()), window, cx);
+            this.telemetry_navigate("settings".into(), "shortcut", window, cx);
         }))
         .on_action(cx.listener(|this, _: &DownloadLocalModel, window, cx| {
             if this.page == "settings" {
@@ -861,7 +862,7 @@ impl AppView {
         }))
         .on_action(cx.listener(|this, _: &ComposeSentence, window, cx| {
             if this.page != "flashcard" {
-                this.handle(Action::Page("flashcard".into()), window, cx);
+                this.telemetry_navigate("flashcard".into(), "shortcut", window, cx);
             }
             if this.editing.is_some() || this.composer_open {
                 // Reuse the open composer and its draft; never clear typed text.
@@ -1173,7 +1174,7 @@ impl AppView {
                 && index >= 1
                 && index <= PAGES.len()
             {
-                self.handle(Action::Page(PAGES[index - 1].0.into()), window, cx);
+                self.telemetry_navigate(PAGES[index - 1].0.into(), "shortcut", window, cx);
                 return;
             }
             return;

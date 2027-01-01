@@ -1826,8 +1826,101 @@ impl AppView {
             .min_w_0()
             .child(media)
             .child(credential)
+            .child(self.settings_telemetry_card(cx))
             .child(runtime)
             .into_any_element()
+    }
+
+    fn settings_telemetry_card(&self, cx: &mut Context<Self>) -> AnyElement {
+        let ui = self.ui_lang;
+        let enabled = self.telemetry.enabled();
+        let mut card = panel(cx)
+            .child(settings_card_header(
+                cx,
+                ui.text("匿名界面统计", "Estadísticas anónimas de interfaz"),
+                ui.text(
+                    "仅采集界面布局与交互的结构化信息，默认关闭。绝不会发送文件、字幕、闪卡内容、提示词或密钥。",
+                    "Solo se recopilan datos estructurados de diseño e interacción. Desactivado por defecto. Nunca se envían archivos, subtítulos, contenido de tarjetas, instrucciones de IA ni claves.",
+                ),
+                None,
+            ))
+            .child(
+                Switch::new("telemetry-enabled")
+                    .label(ui.text("启用匿名界面统计", "Activar estadísticas anónimas"))
+                    .checked(enabled)
+                    .disabled(self.telemetry.forced_off() || self.telemetry_ui.pending_change.is_some())
+                    .on_click(cx.listener(|this, checked: &bool, window, cx| {
+                        this.handle(Action::TelemetryEnabled(*checked), window, cx);
+                    })),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .gap_2()
+                    .child(
+                        self.button(
+                            "telemetry-preview",
+                            ui.text("查看最近采集的原始 JSON", "Ver JSON reciente"),
+                            Action::TelemetryPreview,
+                            cx,
+                        )
+                        .outline()
+                        .small()
+                        .aria_expanded(self.telemetry_ui.preview_open),
+                    )
+                    .child(
+                        self.button(
+                            "telemetry-reset",
+                            ui.text("重置匿名设备 ID", "Restablecer ID anónimo"),
+                            Action::TelemetryReset,
+                            cx,
+                        )
+                        .outline()
+                        .small()
+                        .disabled(!enabled || self.telemetry_ui.pending_change.is_some()),
+                    ),
+            );
+        if self.telemetry.forced_off() {
+            card = card.child(div().text_xs().child(ui.text(
+                "CLARORA_NO_TELEMETRY / DO_NOT_TRACK 已强制关闭统计。",
+                "CLARORA_NO_TELEMETRY / DO_NOT_TRACK desactiva las estadísticas.",
+            )));
+        } else if !self.telemetry.has_endpoint() {
+            card = card.child(div().text_xs().child(ui.text(
+                "未配置上报地址，启用后仅在本机记录预览。",
+                "Sin dirección de envío. Al activar, solo se registra una vista previa local.",
+            )));
+        }
+        if self.telemetry_ui.preview_open {
+            let recent = self.telemetry.recent_json_preview(10);
+            if recent.is_empty() {
+                card = card.child(
+                    div()
+                        .text_xs()
+                        .child(ui.text("暂无采集事件", "No hay eventos registrados")),
+                );
+            } else {
+                card =
+                    card.child(
+                        div()
+                            .id("telemetry-recent-json")
+                            .w_full()
+                            .min_w_0()
+                            .overflow_x_scroll()
+                            .child(div().flex().flex_col().gap_2().children(
+                                recent.into_iter().map(|event| {
+                                    div()
+                                        .text_xs()
+                                        .font_family("ui-monospace")
+                                        .whitespace_nowrap()
+                                        .child(event)
+                                }),
+                            )),
+                    );
+            }
+        }
+        card.into_any_element()
     }
 
     fn settings_form_cell(&self, key: crate::InputKey, label: &str, compact: bool) -> Div {

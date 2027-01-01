@@ -84,6 +84,19 @@ impl AppView {
             return;
         }
         let action_retry = self.feedback.retry_candidate.clone();
+        let nav_source = self.telemetry_ui.nav_source;
+        if matches!(&action, Action::NavigateBack | Action::NavigateForward) {
+            self.telemetry_ui.nav_source = "back_stack";
+        }
+        let telemetry_action = match &action {
+            Action::AudioBlind(_) => Some("audio.blind_mode"),
+            Action::AudioClipMode => Some("audio.ab_clip"),
+            Action::Clip if self.page == "listening" => Some("audio.clip_save"),
+            Action::Clip if self.page == "video" => Some("video.clip_save"),
+            Action::VideoCaptions => Some("video.sub_toggle"),
+            Action::Grade(_) => Some("flashcard.grade"),
+            _ => None,
+        };
         let command = domains::Command::from(action);
         let effects = command.effects(self);
         effects.before(self);
@@ -94,6 +107,14 @@ impl AppView {
             self.feedback.attach_retry(action_retry);
         }
         effects.after(self, success, window, cx);
+        self.telemetry_page_changed(window);
+        self.telemetry_ui.nav_source = nav_source;
+        if success && let Some(action) = telemetry_action {
+            self.telemetry_track(
+                clarora_gpui::telemetry::Name::UiAction,
+                serde_json::json!({"action": action}),
+            );
+        }
         cx.notify();
     }
 }

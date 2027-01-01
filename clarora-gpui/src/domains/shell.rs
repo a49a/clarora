@@ -242,6 +242,7 @@ pub(crate) fn navigate(
     tasks::leave(app);
     media::leave(app, previous != page);
     app.page = page;
+    app.telemetry_page_changed(window);
     if matches!(app.page.as_str(), "plan" | "stats") {
         app.plan_stats_tab = app.page.clone();
     }
