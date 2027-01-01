@@ -512,11 +512,16 @@ impl AppView {
                 .repeat_start
                 .unwrap_or_else(|| card.start.max(0.))
                 .clamp(card.start.max(0.), snapshot.duration);
-            let end = if card.end > card.start {
+            let card_end = if card.end > card.start {
                 card.end.min(snapshot.duration)
             } else {
                 snapshot.duration
             };
+            let end = self
+                .card_playback
+                .repeat_end
+                .map(|end| end.min(card_end))
+                .unwrap_or(card_end);
             if end <= start + 0.001 {
                 return false;
             }
@@ -665,7 +670,7 @@ impl AppView {
                 if card.kind == kind.as_str() && card.id == id.as_str()
         );
         if !active {
-            return false;
+            return true;
         }
         let position = self.media.snapshot.position + delta;
         self.handle_card_seek_to(position)

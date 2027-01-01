@@ -163,6 +163,7 @@ pub(crate) struct Flow {
     replay_index: usize,
     replay_revealed: bool,
     replay_revision: u64,
+    late_pause_retry: Option<u64>,
     paused_position: f64,
     replay_resumed_noted: bool,
     paused_replay_started: Option<Instant>,
@@ -199,6 +200,7 @@ impl Flow {
             replay_index: 0,
             replay_revealed: false,
             replay_revision: 0,
+            late_pause_retry: None,
             paused_position: 0.,
             replay_resumed_noted: false,
             paused_replay_started: None,
@@ -728,14 +730,29 @@ impl Flow {
             15 => {
                 let state = app.media.player.snapshot();
                 if state.path != self.replay_path.to_string_lossy()
-                    || state.paused
-                    || state.position < 1.65
+                    || self.late_pause_retry == Some(state.load_revision)
+                    || state.position < 1.3
                 {
                     return Ok(false);
                 }
+                // Space replays near EOF. If a delayed frame missed the pause
+                // window, re-arm the fixture once and wait for a fresh load.
+                if state.position >= 1.9 || state.eof {
+                    ensure!(
+                        self.late_pause_retry.is_none(),
+                        "missed pause window twice at {}",
+                        state.position
+                    );
+                    self.late_pause_retry = Some(state.load_revision);
+                    app.play_card_manual();
+                    return Ok(false);
+                }
+                if state.paused {
+                    return Ok(false);
+                }
                 ensure!(
-                    state.position < 2.2 && state.duration > 3.9,
-                    "playback fixture did not start inside bounded clip"
+                    state.duration > 3.9,
+                    "playback fixture has invalid duration"
                 );
                 self.replay_revision = state.load_revision;
                 Self::keys(window, cx, &["space"]);
@@ -745,9 +762,22 @@ impl Flow {
                     return Ok(false);
                 }
                 let state = app.media.player.snapshot();
+                if !state.paused
+                    && state.load_revision == self.replay_revision
+                    && self.stage_started.elapsed() < Duration::from_secs(2)
+                {
+                    return Ok(false);
+                }
                 ensure!(
-                    state.path == self.replay_path.to_string_lossy() && state.paused,
-                    "Space did not pause the active card clip"
+                    state.path == self.replay_path.to_string_lossy()
+                        && state.paused
+                        && !state.eof
+                        && state.position < 2.05
+                        && state.load_revision == self.replay_revision,
+                    "Space did not pause the active card clip at {} (load {} vs {})",
+                    state.position,
+                    state.load_revision,
+                    self.replay_revision
                 );
                 self.same_replay_card(app)?;
                 self.replay_note(

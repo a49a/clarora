@@ -487,7 +487,6 @@ impl AppView {
         } else {
             "分心想法记录"
         };
-        let distractions = self.timer.distractions();
         let primary_label = self.focus_control_label().to_string();
         let primary_action = self.focus_control_primary_action();
         let label = div()
@@ -599,17 +598,11 @@ impl AppView {
                             Action::FloatingWindow,
                         ));
                         if active_round {
-                            menu = menu
-                                .item(Self::focus_menu_item(
-                                    view.clone(),
-                                    "结束本轮",
-                                    Action::FocusFinish,
-                                ))
-                                .item(Self::focus_menu_item(
-                                    view.clone(),
-                                    format!("记录分心（{distractions}）"),
-                                    Action::FocusDistraction,
-                                ));
+                            menu = menu.item(Self::focus_menu_item(
+                                view.clone(),
+                                "结束本轮",
+                                Action::FocusFinish,
+                            ));
                         }
                     }
                     if active_round {

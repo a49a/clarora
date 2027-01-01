@@ -52,6 +52,7 @@ pub(super) struct ErrorFeedback {
 #[derive(Default)]
 pub(super) struct FeedbackState {
     transient: Option<(String, Instant)>,
+    transient_hovered: bool,
     error: Option<ErrorFeedback>,
     last_error: Option<String>,
     media_error: String,
@@ -78,6 +79,7 @@ impl AppView {
         self.feedback.transient.is_some() || self.feedback.error.is_some()
     }
     pub(super) fn dismiss_transient_feedback(&mut self) -> bool {
+        self.feedback.transient_hovered = false;
         if self.feedback.transient.take().is_some() {
             self.feedback.dirty = true;
             true
@@ -86,6 +88,7 @@ impl AppView {
         }
     }
     pub(super) fn dismiss_all_feedback(&mut self) -> bool {
+        self.feedback.transient_hovered = false;
         let had = self.feedback.transient.take().is_some() | self.feedback.error.take().is_some();
         if had {
             self.feedback.dirty = true;
@@ -128,7 +131,7 @@ impl AppView {
                 if *error {
                     self.feedback.error = None;
                 } else {
-                    self.feedback.transient = None;
+                    self.dismiss_transient_feedback();
                 }
                 cx.notify();
                 return true;
@@ -158,11 +161,12 @@ impl AppView {
     }
 
     pub(super) fn tick_feedback(&mut self) -> bool {
-        if self
-            .feedback
-            .transient
-            .as_ref()
-            .is_some_and(|(_, at)| at.elapsed() >= Duration::from_secs(3))
+        if !self.feedback.transient_hovered
+            && self
+                .feedback
+                .transient
+                .as_ref()
+                .is_some_and(|(_, at)| at.elapsed() >= Duration::from_secs(3))
         {
             self.feedback.transient = None;
             self.feedback.dirty = true;
@@ -238,6 +242,7 @@ impl AppView {
             } else {
                 "feedback-info"
             })
+            .occlude()
             .p_4()
             .rounded_lg()
             .border_1()
@@ -248,6 +253,14 @@ impl AppView {
             .flex()
             .flex_col()
             .gap_2()
+            .when(!error, |card| {
+                card.on_hover(cx.listener(|this, hovered, _, _| {
+                    this.feedback.transient_hovered = *hovered;
+                    if !hovered && let Some((_, shown_at)) = this.feedback.transient.as_mut() {
+                        *shown_at = Instant::now();
+                    }
+                }))
+            })
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_click(cx.listener(move |this, _, window, cx| {
                 cx.stop_propagation();
@@ -296,19 +309,19 @@ impl AppView {
                                 ),
                         )
                     })
-                    .child(
-                        self.button(
-                            if error {
-                                "feedback-dismiss-error"
-                            } else {
-                                "feedback-dismiss-info"
-                            },
-                            "关闭",
-                            Action::DismissFeedback(error),
-                            cx,
-                        )
-                        .ghost(),
-                    ),
+                    .child({
+                        let id = if error {
+                            "feedback-dismiss-error"
+                        } else {
+                            "feedback-dismiss-info"
+                        };
+                        let button = self
+                            .button(id, "关闭", Action::DismissFeedback(error), cx)
+                            .ghost();
+                        #[cfg(feature = "probes")]
+                        let button = focus_mode_probe::wrap_control_bounds(id, button);
+                        button
+                    }),
             )
             .child(
                 div()

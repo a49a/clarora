@@ -243,6 +243,88 @@ pub struct CardWordSpan {
     pub end: f64,
 }
 
+/// Contextual phrase window around a clicked word for local loop practice.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct WordLoopWindow {
+    pub word_start: usize,
+    pub word_end: usize,
+    pub start: f64,
+    pub end: f64,
+}
+
+fn ends_clause(token: &str) -> bool {
+    let trimmed = token.trim_end_matches(|c: char| {
+        matches!(
+            c,
+            '"' | '\'' | ')' | ']' | '}' | '”' | '’' | '»' | '」' | '』' | '）'
+        )
+    });
+    trimmed.ends_with(|c: char| {
+        matches!(
+            c,
+            ',' | '.' | ';' | ':' | '!' | '?' | '—' | '–' | '，' | '。' | '；' | '：' | '！' | '？'
+        )
+    })
+}
+
+/// Compute a contextual phrase window around `word_index` (roughly `[i-1..=i+1]`,
+/// stopping at clause punctuation and expanding up to 5 words if shorter than
+/// 1.0s), with small pre/post padding clamped to `[card_start, card_end]`.
+pub fn contextual_word_window(
+    front: &str,
+    spans: &[CardWordSpan],
+    word_index: usize,
+    card_start: f64,
+    card_end: f64,
+) -> Option<WordLoopWindow> {
+    let tokens = front.split_whitespace().collect::<Vec<_>>();
+    if tokens.len() != spans.len() || word_index >= spans.len() {
+        return None;
+    }
+    let last = spans.len() - 1;
+    let mut lo = word_index;
+    let mut hi = word_index;
+    if lo > 0 && !ends_clause(tokens[lo - 1]) {
+        lo -= 1;
+    }
+    if hi < last && !ends_clause(tokens[hi]) {
+        hi += 1;
+    }
+    const MIN_PHRASE_SECS: f64 = 1.0;
+    const MAX_PHRASE_WORDS: usize = 5;
+    while (spans[hi].end - spans[lo].start) < MIN_PHRASE_SECS && (hi - lo + 1) < MAX_PHRASE_WORDS {
+        let can_right = hi < last && !ends_clause(tokens[hi]);
+        let can_left = lo > 0 && !ends_clause(tokens[lo - 1]);
+        if can_right {
+            hi += 1;
+        } else if can_left {
+            lo -= 1;
+        } else {
+            break;
+        }
+    }
+    let min_start = card_start.max(0.);
+    let max_end = if card_end.is_finite() && card_end > min_start {
+        card_end
+    } else {
+        spans[last].end.max(spans[hi].end)
+    };
+    let mut start = (spans[lo].start - 0.12).max(min_start);
+    let mut end = (spans[hi].end + 0.15).min(max_end);
+    if end <= start + 0.05 {
+        start = spans[lo]
+            .start
+            .clamp(min_start, (max_end - 0.05).max(min_start));
+        end = spans[hi].end.max(start + 0.05).min(max_end);
+    }
+    Some(WordLoopWindow {
+        word_start: lo,
+        word_end: hi,
+        start,
+        end,
+    })
+}
+
 fn same_media(first: &str, second: &str) -> bool {
     if first == second {
         return true;
@@ -602,4 +684,56 @@ pub fn map_audio(row: &mut Row, mapping: &HashMap<(String, String), String>) -> 
         row.insert("payload".into(), json!(serde_json::to_string(&origin)?));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod word_loop_tests {
+    use super::*;
+
+    fn make_spans(durations: &[f64]) -> Vec<CardWordSpan> {
+        let mut cursor = 0.0;
+        durations
+            .iter()
+            .map(|&d| {
+                let span = CardWordSpan {
+                    start: cursor,
+                    end: cursor + d,
+                };
+                cursor += d;
+                span
+            })
+            .collect()
+    }
+
+    #[test]
+    fn contextual_window_picks_neighbors_and_pads_within_card_bounds() {
+        let front = "It looks like it may be cold today.";
+        let spans = make_spans(&[0.3, 0.4, 0.4, 0.3, 0.4, 0.3, 0.5, 0.6]);
+        // Click "may" (index 4): neighbors [3..=5] = "it may be" (1.0s)
+        let win = contextual_word_window(front, &spans, 4, 0.0, 3.2).unwrap();
+        assert_eq!((win.word_start, win.word_end), (3, 5));
+        assert!((win.start - (spans[3].start - 0.12)).abs() < 1e-6);
+        assert!((win.end - (spans[5].end + 0.15)).abs() < 1e-6);
+    }
+
+    #[test]
+    fn contextual_window_respects_clause_punctuation() {
+        let front = "Wait, it is very good.";
+        let spans = make_spans(&[0.5, 0.3, 0.3, 0.4, 0.5]);
+        // Click "it" (index 1): must not cross "Wait,"
+        let win = contextual_word_window(front, &spans, 1, 0.0, 2.0).unwrap();
+        assert_eq!(win.word_start, 1);
+        // "it is" is 0.6s < 1.0s, so expands right to "very" (1.0s)
+        assert_eq!(win.word_end, 3);
+    }
+
+    #[test]
+    fn contextual_window_clamps_at_start_and_end_of_card() {
+        let front = "Hello world";
+        let spans = make_spans(&[0.5, 0.6]);
+        let win = contextual_word_window(front, &spans, 0, 0.0, 1.1).unwrap();
+        assert_eq!((win.word_start, win.word_end), (0, 1));
+        assert_eq!(win.start, 0.0);
+        assert_eq!(win.end, 1.1);
+    }
 }

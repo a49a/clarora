@@ -1252,24 +1252,30 @@ impl AppView {
                 "space" if !matches!(self.page.as_str(), "flashcard" | "discover") => {
                     self.handle(Action::Play, window, cx)
                 }
-                "right" if self.page != "listening" => self.handle(
-                    if ["video", "listening"].contains(&self.page.as_str()) {
-                        self.video_horizontal_action(true)
-                    } else {
-                        Action::Next
-                    },
-                    window,
-                    cx,
-                ),
-                "left" if self.page != "listening" => self.handle(
-                    if ["video", "listening"].contains(&self.page.as_str()) {
-                        self.video_horizontal_action(false)
-                    } else {
-                        Action::Previous
-                    },
-                    window,
-                    cx,
-                ),
+                "right"
+                    if !matches!(self.page.as_str(), "listening" | "flashcard" | "discover") =>
+                {
+                    self.handle(
+                        if ["video", "listening"].contains(&self.page.as_str()) {
+                            self.video_horizontal_action(true)
+                        } else {
+                            Action::Next
+                        },
+                        window,
+                        cx,
+                    )
+                }
+                "left" if !matches!(self.page.as_str(), "listening" | "flashcard" | "discover") => {
+                    self.handle(
+                        if ["video", "listening"].contains(&self.page.as_str()) {
+                            self.video_horizontal_action(false)
+                        } else {
+                            Action::Previous
+                        },
+                        window,
+                        cx,
+                    )
+                }
                 "1" if grade_shortcut_allowed => {
                     self.handle(Action::Grade("again".into()), window, cx)
                 }

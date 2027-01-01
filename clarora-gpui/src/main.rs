@@ -2110,7 +2110,7 @@ impl AppView {
         options: Vec<MenuOption>,
         cx: &Context<Self>,
     ) -> impl IntoElement {
-        self.menu_control(key, label, vec![(String::new(), options)], false, None, cx)
+        self.menu_control(key, label, vec![(String::new(), options)], false, cx)
     }
     fn player_grouped_menu(
         &self,
@@ -2119,7 +2119,7 @@ impl AppView {
         groups: Vec<MenuGroup>,
         cx: &Context<Self>,
     ) -> impl IntoElement {
-        self.menu_control(key, label, groups, false, None, cx)
+        self.menu_control(key, label, groups, false, cx)
     }
     fn surface_menu(
         &self,
@@ -2128,26 +2128,7 @@ impl AppView {
         options: Vec<MenuOption>,
         cx: &Context<Self>,
     ) -> impl IntoElement {
-        self.menu_control(key, label, vec![(String::new(), options)], true, None, cx)
-    }
-    /// A surface menu with an explicit button style, used where the menu sits
-    /// on a colored surface that the theme does not describe (video fullscreen).
-    fn surface_menu_styled(
-        &self,
-        key: impl Into<SharedString>,
-        label: String,
-        options: Vec<MenuOption>,
-        style: ButtonCustomVariant,
-        cx: &Context<Self>,
-    ) -> impl IntoElement {
-        self.menu_control(
-            key,
-            label,
-            vec![(String::new(), options)],
-            true,
-            Some(style),
-            cx,
-        )
+        self.menu_control(key, label, vec![(String::new(), options)], true, cx)
     }
     fn menu_control(
         &self,
@@ -2155,49 +2136,35 @@ impl AppView {
         label: String,
         groups: Vec<MenuGroup>,
         surface: bool,
-        style: Option<ButtonCustomVariant>,
         cx: &Context<Self>,
     ) -> impl IntoElement {
         let view = cx.entity().downgrade();
         let focus = self.focus.clone();
-        let variant = if let Some(style) = style {
-            style
-        } else {
-            let theme_colors = surface || self.page == "listening" || self.page == "library";
-            let variant = ButtonCustomVariant::new(cx)
-                .foreground(if theme_colors {
-                    cx.theme().foreground
-                } else {
-                    rgb(0xe8f0eb).into()
-                })
-                .hover(if theme_colors {
-                    cx.theme().accent
-                } else {
-                    rgb(0x303c38).into()
-                })
-                .active(if theme_colors {
-                    cx.theme().accent
-                } else {
-                    rgb(0x41554b).into()
-                });
-            if surface {
-                variant.color(cx.theme().background)
+        let theme_colors = matches!(self.page.as_str(), "listening" | "library");
+        let variant = ButtonCustomVariant::new(cx)
+            .foreground(if theme_colors {
+                cx.theme().foreground
             } else {
-                variant
-            }
-        };
-        // The menu is transient; the checked value is rebuilt from current playback state.
-        let use_outline = surface && style.is_none();
+                rgb(0xe8f0eb).into()
+            })
+            .hover(if theme_colors {
+                cx.theme().accent
+            } else {
+                rgb(0x303c38).into()
+            })
+            .active(if theme_colors {
+                cx.theme().accent
+            } else {
+                rgb(0x41554b).into()
+            });
         let button = Button::new(key.into())
             .label(label)
             .small()
             .when(surface, |button| button.h(px(32.)).px_3());
-        let button = if use_outline {
+        let button = if surface {
             button.outline()
         } else {
-            button.custom(variant).when(surface, |button| {
-                button.border_1().border_color(rgba(0xd8ddd938))
-            })
+            button.custom(variant)
         };
         button.dropdown_menu_with_anchor(Anchor::BottomRight, move |mut menu, _, _| {
             menu = menu.action_context(focus.clone());

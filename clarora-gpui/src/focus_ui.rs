@@ -50,45 +50,46 @@ impl AppView {
     }
 
     pub(super) fn computer_focus_control(&self, cx: &Context<Self>) -> AnyElement {
+        let note_label = if self.focus_note_open {
+            "收起记录"
+        } else {
+            "分心想法记录"
+        };
         if !self.focus_mode.active() {
             let timer = self.focus_mode_button(cx);
             if self.video.fullscreen || !self.timer.active_round() {
                 return timer;
             }
+            let note_button = self
+                .button("focus-note-toggle", note_label, Action::FocusNoteToggle, cx)
+                .with_size(gpui_component::Size::Medium)
+                .h(px(34.))
+                .px_3()
+                .outline()
+                .selected(self.focus_note_open)
+                .tooltip("记录分心时的念头，计时继续");
+            let distraction_button = self
+                .focus_distraction_button("focus-distraction", cx)
+                .with_size(gpui_component::Size::Medium)
+                .h(px(34.))
+                .px_3();
+            #[cfg(feature = "probes")]
+            let distraction_button =
+                focus_mode_probe::wrap_control_bounds("focus-distraction", distraction_button);
             return div()
                 .flex()
                 .items_center()
                 .flex_wrap()
                 .gap_2()
                 .child(timer)
-                .child(
-                    self.button(
-                        "focus-note-toggle",
-                        "分心想法记录",
-                        Action::FocusNoteToggle,
-                        cx,
-                    )
-                    .outline()
-                    .selected(self.focus_note_open)
-                    .tooltip("记录分心时的念头，计时继续"),
-                )
+                .child(note_button)
+                .child(distraction_button)
                 .into_any_element();
         }
         let primary: Hsla = if self.video.fullscreen {
             rgb(0x6ab397).into()
         } else {
             cx.theme().primary
-        };
-        let distractions = self.timer.distractions();
-        let distraction_label = if distractions == 0 {
-            "分心 +1".to_string()
-        } else {
-            format!("分心 {distractions} +1")
-        };
-        let note_label = if self.focus_note_open {
-            "收起记录"
-        } else {
-            "分心想法记录"
         };
         let mut row = div()
             .id("computer-focus-control")
@@ -136,17 +137,10 @@ impl AppView {
                 .selected(self.focus_note_open)
                 .tooltip("电脑专注中随时记录、查看或编辑想法");
             let distraction_button = self
-                .button(
-                    "computer-focus-distraction",
-                    distraction_label,
-                    Action::FocusDistraction,
-                    cx,
-                )
+                .focus_distraction_button("computer-focus-distraction", cx)
                 .with_size(gpui_component::Size::Medium)
                 .h(px(34.))
-                .px_3()
-                .outline()
-                .tooltip("记录一次分心 +1");
+                .px_3();
             #[cfg(feature = "probes")]
             let note_el =
                 focus_mode_probe::wrap_control_bounds("computer-focus-note-toggle", note_button);
@@ -170,6 +164,18 @@ impl AppView {
             );
         }
         row.child(self.focus_mode_button(cx)).into_any_element()
+    }
+
+    fn focus_distraction_button(&self, id: &'static str, cx: &Context<Self>) -> Button {
+        let count = self.timer.distractions();
+        let label = if count == 0 {
+            "分心 +1".into()
+        } else {
+            format!("分心 {count} +1")
+        };
+        self.button(id, label, Action::FocusDistraction, cx)
+            .outline()
+            .tooltip("记录一次分心 +1")
     }
 
     pub(super) fn focus_pending_review(&self, cx: &Context<Self>) -> Option<AnyElement> {
@@ -300,23 +306,13 @@ impl AppView {
                 }
             })
             .when(self.timer.active_round(), |row| {
-                let more = format!("更多 · 分心 {}", self.timer.distractions());
-                let options = vec![(
-                    "记录一次分心 +1".into(),
-                    Action::FocusDistraction,
-                    false,
-                    !self.timer.active_round(),
-                )];
-                let menu = if fullscreen {
-                    self.surface_menu_styled("focus-more", more, options, bar_button(false), cx)
-                        .into_any_element()
-                } else {
-                    self.surface_menu("focus-more", more, options, cx)
-                        .into_any_element()
-                };
+                let button = self
+                    .focus_distraction_button("focus-distraction", cx)
+                    .h(px(32.))
+                    .when(fullscreen, |button| button.custom(bar_button(false)));
                 #[cfg(feature = "probes")]
-                let menu = focus_mode_probe::wrap_control_bounds("focus-more", menu);
-                row.child(menu)
+                let button = focus_mode_probe::wrap_control_bounds("focus-distraction", button);
+                row.child(button)
             });
         let row = div()
             .w_full()

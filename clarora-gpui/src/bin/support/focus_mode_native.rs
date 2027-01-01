@@ -26,6 +26,8 @@ pub fn run(root: &Path, results: &mut Vec<Value>) -> Result<()> {
         .as_array()
         .context("missing native focus cases")?;
     let required_cases = [
+        "feedback close stays away from the header and does not open the learning assistant",
+        "ordinary focus renders a direct distraction button and persists one click",
         "active computer focus renders clickable note and distraction controls and persists both",
         "AppKit deactivation releases restrictions and pauses the timer",
         "occupied global shortcut leaves the desktop and ordinary timer usable",

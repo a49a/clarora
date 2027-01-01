@@ -408,6 +408,69 @@ impl Command {
                 app.media.apply_playback_volume();
                 app.media.player.set("speed", app.media.rate);
                 let mode = app.card_play_mode;
+                let is_repeating_word_loop = matches!(
+                    mode,
+                    clarora_gpui::flashcard_play_mode::FlashcardPlayMode::Loop
+                        | clarora_gpui::flashcard_play_mode::FlashcardPlayMode::ChineseFirstLoop
+                        | clarora_gpui::flashcard_play_mode::FlashcardPlayMode::ChineseFirstPasses(
+                            _
+                        )
+                        | clarora_gpui::flashcard_play_mode::FlashcardPlayMode::Passes(_)
+                );
+                // Clicking the same anchor word again exits local phrase loop
+                // and restores full-card playback.
+                if is_repeating_word_loop
+                    && app.card_playback.target == target_key
+                    && app.card_playback.focus_anchor == Some(word_index)
+                {
+                    app.media.preloaded_index = None;
+                    app.play_card_manual();
+                    return Ok(());
+                }
+                if is_repeating_word_loop
+                    && let Some(win) = clip_marks::contextual_word_window(
+                        &card.front,
+                        &spans,
+                        word_index,
+                        card_start,
+                        card_end,
+                    )
+                {
+                    let mut win_start = win.start.max(0.);
+                    let mut win_end = win.end.max(win_start + 0.05);
+                    if duration > 0. {
+                        win_start = win_start.min((duration - 0.05).max(0.));
+                        win_end = win_end.min(duration).max((win_start + 0.05).min(duration));
+                    }
+                    app.card_playback.prepare_word_loop(
+                        &target_key,
+                        mode,
+                        win_start,
+                        win_end,
+                        (win.word_start, win.word_end),
+                        word_index,
+                    );
+                    if loaded {
+                        // Let poll_card_playback install one fresh bounded repeat
+                        // over [win_start, win_end].
+                        app.media.session.end_handled = false;
+                        return Ok(());
+                    }
+                    let path = PathBuf::from(&card.media);
+                    app.media.open(
+                        PlaybackOwner::Card {
+                            kind: card.kind,
+                            id: card.id,
+                        },
+                        path,
+                        win_start,
+                        win_end,
+                        false,
+                        PlaybackMode::Normal,
+                    );
+                    app.media.session.end_handled = false;
+                    return Ok(());
+                }
                 let active_repeat = snapshot.sentence_repeat.as_ref().filter(|repeat| {
                     !repeat.finished
                         && clarora_gpui::video_progress::same_media_path(
@@ -433,15 +496,7 @@ impl Command {
                     return Ok(());
                 }
                 app.card_playback.prepare_seek(&target_key, mode, target);
-                if loaded
-                    && matches!(
-                        mode,
-                        clarora_gpui::flashcard_play_mode::FlashcardPlayMode::Loop
-                            | clarora_gpui::flashcard_play_mode::FlashcardPlayMode::ChineseFirstLoop
-                            | clarora_gpui::flashcard_play_mode::FlashcardPlayMode::ChineseFirstPasses(_)
-                            | clarora_gpui::flashcard_play_mode::FlashcardPlayMode::Passes(_)
-                    )
-                {
+                if loaded && is_repeating_word_loop {
                     // Let poll_card_playback install one fresh repeat at repeat_start;
                     // issuing a direct seek here would be followed by a second seek.
                     app.media.session.end_handled = false;

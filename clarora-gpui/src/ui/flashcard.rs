@@ -1050,19 +1050,37 @@ impl AppView {
             design::skill_accent(cx)
         };
         let audio_playback = !card.media.is_empty() && card.kind != "video";
+        let target_key = clarora_gpui::flashcard_play_mode::target_key(&card.kind, &card.id);
+        let focus_words = audio_playback
+            .then(|| self.card_playback.focus_words_for(&target_key))
+            .flatten();
+        let repeating_word_loop = matches!(
+            self.card_play_mode,
+            clarora_gpui::flashcard_play_mode::FlashcardPlayMode::Loop
+                | clarora_gpui::flashcard_play_mode::FlashcardPlayMode::ChineseFirstLoop
+                | clarora_gpui::flashcard_play_mode::FlashcardPlayMode::ChineseFirstPasses(_)
+                | clarora_gpui::flashcard_play_mode::FlashcardPlayMode::Passes(_)
+        );
         let play_tip = audio_playback.then(|| {
-            self.ui_lang
-                .text(
-                    "点击从该词位置播放",
-                    "Haz clic para reproducir desde esta palabra",
-                )
-                .to_string()
+            if repeating_word_loop {
+                self.ui_lang
+                    .text(
+                        "点击循环附近意群（再点恢复整句）",
+                        "Haz clic para repetir la frase cercana (clic de nuevo para la oración completa)",
+                    )
+                    .to_string()
+            } else {
+                self.ui_lang
+                    .text(
+                        "点击从该词位置播放",
+                        "Haz clic para reproducir desde esta palabra",
+                    )
+                    .to_string()
+            }
         });
+        let center_front = !over_video && !self.revealed && card.front.chars().count() < 100;
         let mut line = div()
-            .when(
-                !over_video && !self.revealed && card.front.chars().count() < 100,
-                |v| v.justify_center(),
-            )
+            .when(center_front, |v| v.justify_center())
             .w_full()
             .flex()
             .flex_wrap()
@@ -1070,6 +1088,7 @@ impl AppView {
             .gap_x_1()
             .gap_y_1();
         for (word_index, word) in words.into_iter().enumerate() {
+            let in_focus = focus_words.is_some_and(|(lo, hi)| word_index >= lo && word_index <= hi);
             let annotation = spans
                 .iter()
                 .find(|(range, _)| word.start < range.end && word.end > range.start)
@@ -1087,6 +1106,9 @@ impl AppView {
                 .id(("card-front-word", word_index))
                 .border_b_2()
                 .border_color(gpui::transparent_black())
+                .when(in_focus, |cell| {
+                    cell.bg(cx.theme().primary.opacity(0.16)).rounded_sm()
+                })
                 .when(skill_matched, |cell| {
                     cell.underline()
                         .text_decoration_2()
@@ -1168,6 +1190,35 @@ impl AppView {
             } else {
                 line = line.child(cell);
             }
+        }
+        if focus_words.is_some() && !over_video {
+            let ui = self.ui_lang;
+            return div()
+                .w_full()
+                .flex()
+                .flex_col()
+                .gap_2()
+                .child(line)
+                .child(
+                    div()
+                        .w_full()
+                        .flex()
+                        .when(center_front, |v| v.justify_center())
+                        .child(
+                            Button::new("card-word-loop-reset")
+                                .xsmall()
+                                .ghost()
+                                .label(ui.text(
+                                    "局部意群循环中 · 恢复整句",
+                                    "Repitiendo frase · Volver a la oración",
+                                ))
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    cx.stop_propagation();
+                                    this.handle(Action::ReplayCard, window, cx);
+                                })),
+                        ),
+                )
+                .into_any_element();
         }
         line.into_any_element()
     }
@@ -1692,7 +1743,7 @@ impl AppView {
             || modifiers.control
             || modifiers.platform
             || modifiers.alt
-            || modifiers.shift
+            || (modifiers.shift && !matches!(event.keystroke.key.as_str(), "left" | "right"))
         {
             return false;
         }
@@ -1726,13 +1777,30 @@ impl AppView {
                     }
                     return false;
                 }
-                "left" | "right" if self.cards_ready() && !self.cards.is_empty() => {
-                    let action = if event.keystroke.key == "left" {
-                        Action::Previous
-                    } else {
-                        Action::Next
-                    };
-                    self.handle(action, window, cx);
+                "left" | "right" if modifiers.shift => {
+                    if self.cards_ready() && !self.cards.is_empty() {
+                        let action = if event.keystroke.key == "left" {
+                            Action::Previous
+                        } else {
+                            Action::Next
+                        };
+                        self.handle(action, window, cx);
+                    }
+                    return true;
+                }
+                "left" | "right" => {
+                    if self.cards_ready()
+                        && self
+                            .current_card()
+                            .is_some_and(|card| !card.media.is_empty())
+                    {
+                        let delta = if event.keystroke.key == "left" {
+                            -clarora_gpui::media::SEEK_STEP
+                        } else {
+                            clarora_gpui::media::SEEK_STEP
+                        };
+                        self.handle(Action::Seek(delta), window, cx);
+                    }
                     return true;
                 }
                 "r" if self.cards_ready() && self.current_card().is_some() => {
@@ -2322,12 +2390,17 @@ impl AppView {
             let free_browse_revealed = !self.due && self.revealed && !self.cards.is_empty();
             let next_button = self
                 .button("next", ui.text("下一张 →", "Siguiente →"), Action::Next, cx)
-                .disabled(self.cards.is_empty());
+                .disabled(self.cards.is_empty())
+                .tooltip(if free_browse_revealed {
+                    ui.text(
+                        "已看到答案，前往下一张（Shift + →）",
+                        "Respuesta visible; pasa a la siguiente (Shift + →)",
+                    )
+                } else {
+                    ui.text("下一张卡片（Shift + →）", "Siguiente tarjeta (Shift + →)")
+                });
             let next_button = if free_browse_revealed {
-                next_button.primary().tooltip(ui.text(
-                    "已看到答案，前往下一张",
-                    "Respuesta visible; pasa a la siguiente",
-                ))
+                next_button.primary()
             } else {
                 next_button
             };
@@ -2344,7 +2417,10 @@ impl AppView {
                             Action::Previous,
                             cx,
                         )
-                        .disabled(self.cards.is_empty()),
+                        .disabled(self.cards.is_empty())
+                        .tooltip(
+                            ui.text("上一张卡片（Shift + ←）", "Tarjeta anterior (Shift + ←)"),
+                        ),
                     )
                     .child(next_button)
                     .when(discover, |row| {
@@ -2379,6 +2455,39 @@ impl AppView {
                         },
                         self.cards.len()
                     )),
+            );
+        }
+        if !summary_open && let Some(card) = self.current_card() {
+            let has_media = !card.media.is_empty();
+            let shortcut_hint = match (ui, has_media, !discover && self.due) {
+                (UiLang::Zh, true, true) => {
+                    "快捷键：空格 播放/暂停 · ← / → 音轨快退/快进 · Shift + ← / → 切换卡片 · Enter 翻面 · R 重播 · 1 / 2 / 3 评分"
+                }
+                (UiLang::Zh, true, false) => {
+                    "快捷键：空格 播放/暂停 · ← / → 音轨快退/快进 · Shift + ← / → 切换卡片 · Enter 翻面 · R 重播"
+                }
+                (UiLang::Zh, false, true) => {
+                    "快捷键：空格 / Enter 翻面 · Shift + ← / → 切换卡片 · 1 / 2 / 3 评分"
+                }
+                (UiLang::Zh, false, false) => "快捷键：空格 / Enter 翻面 · Shift + ← / → 切换卡片",
+                (UiLang::Es, true, true) => {
+                    "Atajos: Espacio reproducir/pausar · ← / → retroceder/avanzar audio · Shift + ← / → cambiar tarjeta · Enter girar · R repetir · 1 / 2 / 3 calificar"
+                }
+                (UiLang::Es, true, false) => {
+                    "Atajos: Espacio reproducir/pausar · ← / → retroceder/avanzar audio · Shift + ← / → cambiar tarjeta · Enter girar · R repetir"
+                }
+                (UiLang::Es, false, true) => {
+                    "Atajos: Espacio / Enter girar · Shift + ← / → cambiar tarjeta · 1 / 2 / 3 calificar"
+                }
+                (UiLang::Es, false, false) => {
+                    "Atajos: Espacio / Enter girar · Shift + ← / → cambiar tarjeta"
+                }
+            };
+            content = content.child(
+                div()
+                    .text_xs()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(shortcut_hint),
             );
         }
         if discover {

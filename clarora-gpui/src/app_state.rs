@@ -1109,6 +1109,13 @@ pub(super) struct CardPlaybackState {
     /// Optional click-to-play start inside the card media; None replays the
     /// whole saved clip range from `card.start`.
     pub(super) repeat_start: Option<f64>,
+    /// Optional click-to-loop end inside the card media; None repeats to `card.end`.
+    pub(super) repeat_end: Option<f64>,
+    /// Active inclusive word index range `(lo, hi)` highlighted for local phrase loop.
+    pub(super) focus_words: Option<(usize, usize)>,
+    /// Clicked word index anchoring the active local phrase loop; clicking it
+    /// again restores full-card playback.
+    pub(super) focus_anchor: Option<usize>,
 }
 impl CardPlaybackState {
     pub(super) fn begin(
@@ -1122,6 +1129,32 @@ impl CardPlaybackState {
         self.repeat_pending = mode.repeats();
         self.repeat_armed = false;
         self.repeat_start = None;
+        self.repeat_end = None;
+        self.focus_words = None;
+        self.focus_anchor = None;
+    }
+    /// Prepare a local contextual phrase loop around a clicked word.
+    pub(super) fn prepare_word_loop(
+        &mut self,
+        target: &str,
+        mode: clarora_gpui::flashcard_play_mode::FlashcardPlayMode,
+        start: f64,
+        end: f64,
+        words: (usize, usize),
+        anchor: usize,
+    ) {
+        if self.target != target {
+            self.begin(target.to_string(), mode);
+        } else {
+            self.mode = mode;
+        }
+        self.repeat_pending = true;
+        self.repeat_armed = false;
+        self.repeat_start = Some(start);
+        self.repeat_end = Some(end);
+        self.focus_words = Some(words);
+        self.focus_anchor = Some(anchor);
+        self.progress.restart_passes();
     }
     /// Prepare a click-to-play seek without discarding a visible BlindThenReveal
     /// phase. Only Loop keeps repeating from the clicked position.
@@ -1136,6 +1169,9 @@ impl CardPlaybackState {
         } else {
             self.mode = mode;
         }
+        self.repeat_end = None;
+        self.focus_words = None;
+        self.focus_anchor = None;
         match mode {
             clarora_gpui::flashcard_play_mode::FlashcardPlayMode::Loop
             | clarora_gpui::flashcard_play_mode::FlashcardPlayMode::ChineseFirstLoop
@@ -1161,6 +1197,13 @@ impl CardPlaybackState {
     }
     pub(super) fn clear(&mut self) {
         *self = Self::default();
+    }
+    pub(super) fn focus_words_for(&self, target: &str) -> Option<(usize, usize)> {
+        if self.target == target {
+            self.focus_words
+        } else {
+            None
+        }
     }
     pub(super) fn progress_for(
         &self,

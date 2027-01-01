@@ -120,6 +120,7 @@ pub(crate) struct Probe {
     out: PathBuf,
     stage: usize,
     started: Instant,
+    feedback_hover_since: Option<Instant>,
     cases: Vec<Value>,
     baseline: usize,
     layouts: LayoutResult,
@@ -135,6 +136,7 @@ impl Probe {
             out: out.into(),
             stage: 0,
             started: Instant::now(),
+            feedback_hover_since: None,
             cases: vec![],
             baseline: 0,
             layouts: Arc::new(Mutex::new(None)),
@@ -723,6 +725,109 @@ impl Probe {
                     Theme::change(mode, None, cx);
                     design::apply(cx);
                 }
+                app.handle(Action::Page("writing".into()), w, cx);
+                app.handle(Action::TimerReset, w, cx);
+                app.handle(Action::TimerPause, w, cx);
+                ensure!(app.timer.is_running() && !app.focus_mode.active());
+                reset_control_bounds();
+                Self::keys(w, cx, &[]);
+                self.stage = 22;
+            }
+            22 => {
+                let Some(bounds) = control_bounds("focus-distraction") else {
+                    return Ok(false);
+                };
+                let center = bounds.center();
+                ensure!(
+                    Bounds {
+                        origin: Point::default(),
+                        size: w.viewport_size()
+                    }
+                    .contains(&center)
+                );
+                let handle = w.window_handle();
+                cx.defer(move |cx| {
+                    let _ = handle.update(cx, |_, w, cx| {
+                        w.draw(cx).clear(cx);
+                        probe_mouse_click(w, cx, center);
+                    });
+                });
+                self.stage = 23;
+            }
+            23 => {
+                let saved = focus_timer::Timer::load(&app.lib, focus_timer::now_ms())?.timer;
+                ensure!(
+                    app.timer.distractions() == 1
+                        && saved.distractions() == 1
+                        && app.timer.is_running(),
+                    "ordinary focus distraction click must save exactly once without pausing"
+                );
+                self.note(
+                    "ordinary focus renders a direct distraction button and persists one click",
+                    app,
+                )?;
+                if app.assistant_open {
+                    app.handle(Action::Assistant, w, cx);
+                }
+                reset_control_bounds();
+                app.dismiss_all_feedback();
+                app.report_status(FeedbackKind::Info, "Dismissal pointer fixture".into());
+                cx.notify();
+                Self::keys(w, cx, &[]);
+                self.stage = 24;
+            }
+            24 => {
+                let Some(close) = control_bounds("feedback-dismiss-info") else {
+                    return Ok(false);
+                };
+                let center = close.center();
+                ensure!(
+                    center.y > w.viewport_size().height / 2.,
+                    "feedback close overlaps the header"
+                );
+                if let Some(since) = self.feedback_hover_since {
+                    if since.elapsed() < Duration::from_millis(3150) {
+                        return Ok(false);
+                    }
+                    app.tick_feedback();
+                    ensure!(
+                        app.has_feedback(),
+                        "feedback expired while the pointer was on Close"
+                    );
+                } else {
+                    let handle = w.window_handle();
+                    cx.defer(move |cx| {
+                        let _ = handle.update(cx, |_, w, cx| {
+                            w.dispatch_event(
+                                PlatformInput::MouseMove(MouseMoveEvent {
+                                    position: center,
+                                    pressed_button: None,
+                                    modifiers: Modifiers::default(),
+                                }),
+                                cx,
+                            );
+                        });
+                    });
+                    self.feedback_hover_since = Some(Instant::now());
+                    return Ok(false);
+                }
+                let handle = w.window_handle();
+                cx.defer(move |cx| {
+                    let _ = handle.update(cx, |_, w, cx| {
+                        w.draw(cx).clear(cx);
+                        probe_mouse_click(w, cx, center);
+                    });
+                });
+                self.stage = 25;
+            }
+            25 => {
+                ensure!(
+                    !app.has_feedback() && !app.assistant_open,
+                    "feedback still visible: {}, assistant open: {}",
+                    app.has_feedback(),
+                    app.assistant_open
+                );
+                self.note("feedback close stays away from the header and does not open the learning assistant", app)?;
                 return Ok(true);
             }
             _ => {}
