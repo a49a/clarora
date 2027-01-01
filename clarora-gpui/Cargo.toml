@@ -48,6 +48,7 @@ markup5ever_rcdom = "0.3"
 tar = "0.4"
 bzip2 = "0.6"
 flate2 = "=1.1.10"
+rquickjs = { version = "=0.15.0", default-features = false, features = ["std"] }
 
 [target.'cfg(windows)'.build-dependencies]
 embed-resource = "3"

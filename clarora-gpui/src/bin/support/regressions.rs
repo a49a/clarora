@@ -233,6 +233,7 @@ pub fn run(output: &Path, results: &mut Vec<Value>) -> Result<()> {
             patterns: vec!["qualifies as".into(), "café".into()],
             sources: vec!["regression-fixture".into()],
             enabled: true,
+            ..Default::default()
         };
         let book = empty.upsert(&skill_root, &created)?;
         let saved = book
@@ -273,6 +274,7 @@ pub fn run(output: &Path, results: &mut Vec<Value>) -> Result<()> {
             patterns: target_patterns.clone(),
             sources: vec![],
             enabled: true,
+            ..Default::default()
         };
         let draft = Skill {
             id: String::new(),
@@ -282,8 +284,9 @@ pub fn run(output: &Path, results: &mut Vec<Value>) -> Result<()> {
             patterns: vec!["desk".into(), "new desk".into(), "other desk".into()],
             sources: vec!["new source".into()],
             enabled: true,
+            ..Default::default()
         };
-        let merged = learning_skill_extract::append(&target, &draft);
+        let merged = learning_skill_extract::append(&target, &draft)?;
         let last_example = learning_skill_extract::MAX_EXAMPLES - 1;
         let last_pattern = learning_skill_extract::MAX_PATTERNS - 1;
         ensure!(
@@ -373,6 +376,7 @@ pub fn run(output: &Path, results: &mut Vec<Value>) -> Result<()> {
                 patterns: vec!["take ... aback".into()],
                 sources: vec!["backup-fixture".into()],
                 enabled: true,
+                ..Default::default()
             },
         )?;
         let archive_path = root.join(format!("skills-backup-{}.zip", data::id()));
@@ -398,6 +402,7 @@ pub fn run(output: &Path, results: &mut Vec<Value>) -> Result<()> {
                 patterns: vec!["old skill".into()],
                 sources: vec![],
                 enabled: true,
+                ..Default::default()
             },
         )?;
         clarora_gpui::backup::import_local(&existing_dst, &archive_path)?;

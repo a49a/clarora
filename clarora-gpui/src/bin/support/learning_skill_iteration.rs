@@ -203,6 +203,7 @@ fn skill(id: &str, title: &str, summary: &str, pattern: &str) -> Skill {
         patterns: vec![pattern.into()],
         sources: vec![format!("{title} source")],
         enabled: true,
+        ..Default::default()
     }
 }
 
@@ -396,6 +397,7 @@ pub fn run(root: &Path, results: &mut Vec<Value>) -> Result<()> {
             .collect(),
         sources: vec!["keep source".into(), "dup source".into()],
         enabled: false,
+        ..Default::default()
     };
     let mut draft = Skill {
         id: String::new(),
@@ -413,8 +415,9 @@ pub fn run(root: &Path, results: &mut Vec<Value>) -> Result<()> {
         ],
         sources: vec!["dup source".into(), "new source".into()],
         enabled: true,
+        ..Default::default()
     };
-    let merged = learning_skill_extract::append(&target, &draft);
+    let merged = learning_skill_extract::append(&target, &draft)?;
     ensure!(
         merged.title == target.title
             && !merged.enabled
@@ -429,7 +432,7 @@ pub fn run(root: &Path, results: &mut Vec<Value>) -> Result<()> {
     );
     target.enabled = true;
     draft.summary = "第二行说明。".into();
-    let unchanged = learning_skill_extract::append(&target, &draft);
+    let unchanged = learning_skill_extract::append(&target, &draft)?;
     ensure!(
         unchanged.summary.starts_with("第一行说明\n\n第二行说明。"),
         "append lost multiline structure: {:?}",
@@ -621,6 +624,7 @@ pub fn run(root: &Path, results: &mut Vec<Value>) -> Result<()> {
         patterns: vec!["draft pattern".into()],
         sources: vec!["Iteration note".into()],
         enabled: true,
+        ..Default::default()
     };
     let target_existing = Skill {
         id: "target-existing-id".into(),
@@ -630,6 +634,7 @@ pub fn run(root: &Path, results: &mut Vec<Value>) -> Result<()> {
         patterns: vec!["target pattern".into()],
         sources: vec!["Target source".into()],
         enabled: true,
+        ..Default::default()
     };
     let rewrite_exemplars = learning_skill_extract::collect_exemplars(&lib, book.skills(), None);
     let rewritten = learning_skill_extract::rewrite_draft(
@@ -679,6 +684,7 @@ pub fn run(root: &Path, results: &mut Vec<Value>) -> Result<()> {
         patterns: vec!["old pattern".into()],
         sources: vec!["Source A".into(), "Source B".into(), "Source A".into()],
         enabled: false,
+        ..Default::default()
     };
     let optimize_exemplars = vec![
         optimize_skill.clone(),

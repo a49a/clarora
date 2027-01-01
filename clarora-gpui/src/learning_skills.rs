@@ -14,7 +14,88 @@ pub const FILE_NAME: &str = "learning-skills.md";
 
 const PROVISIONAL_NAMESPACE: Uuid = Uuid::from_u128(0x7c1e_5a42_9b8d_4f3a_a6e2_1d94_8c57_3f60);
 
-/// A single learning skill. `patterns` are the only text used for matching.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MatchMode {
+    #[default]
+    Lexical,
+    Grammar,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum GrammarPrefilter {
+    #[default]
+    #[serde(rename = "any")]
+    Any,
+    #[serde(rename = "en_v_ing")]
+    EnPresentParticiple,
+    #[serde(rename = "en_v_ed")]
+    EnPastParticiple,
+    #[serde(rename = "en_clause")]
+    EnClause,
+}
+
+impl MatchMode {
+    pub fn tag(self) -> &'static str {
+        match self {
+            Self::Lexical => "lexical",
+            Self::Grammar => "grammar",
+        }
+    }
+}
+
+impl GrammarPrefilter {
+    pub fn tag(self) -> &'static str {
+        match self {
+            Self::Any => "any",
+            Self::EnPresentParticiple => "en_v_ing",
+            Self::EnPastParticiple => "en_v_ed",
+            Self::EnClause => "en_clause",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HeuristicStatus {
+    #[default]
+    None,
+    Ready,
+    LlmFallback,
+    Disabled,
+}
+
+impl HeuristicStatus {
+    pub fn tag(self) -> &'static str {
+        match self {
+            Self::None => "none",
+            Self::Ready => "ready",
+            Self::LlmFallback => "llm_fallback",
+            Self::Disabled => "disabled",
+        }
+    }
+
+    pub fn from_tag(tag: &str) -> Option<Self> {
+        match tag.trim() {
+            "none" => Some(Self::None),
+            "ready" => Some(Self::Ready),
+            "llm_fallback" => Some(Self::LlmFallback),
+            "disabled" => Some(Self::Disabled),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct HeuristicMatcher {
+    pub status: HeuristicStatus,
+    pub compiler_version: u16,
+    pub source_hash: String,
+    pub eval_summary: String,
+    pub script: String,
+}
+
+/// A single learning skill with lexical or grammar matching.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Skill {
     pub id: String,
@@ -24,6 +105,59 @@ pub struct Skill {
     pub patterns: Vec<String>,
     pub sources: Vec<String>,
     pub enabled: bool,
+    pub match_mode: MatchMode,
+    pub prefilter: GrammarPrefilter,
+    pub anti_examples: Vec<String>,
+    pub heuristic: HeuristicMatcher,
+}
+
+impl Skill {
+    pub fn grammar_revision(&self) -> String {
+        use sha2::{Digest, Sha256};
+        // Older scans could cache malformed model replies as negative results.
+        let data = serde_json::to_vec(&(
+            2_u8,
+            self.match_mode,
+            self.prefilter,
+            &self.title,
+            &self.summary,
+            &self.examples,
+            &self.anti_examples,
+        ))
+        .expect("serializable skill");
+        hex::encode(Sha256::digest(data))
+    }
+
+    pub fn heuristic_revision(&self) -> String {
+        use sha2::{Digest, Sha256};
+        let data = serde_json::to_vec(&(
+            self.heuristic.compiler_version,
+            self.heuristic.status,
+            &self.heuristic.script,
+        ))
+        .expect("serializable heuristic");
+        hex::encode(Sha256::digest(data))
+    }
+
+    pub fn heuristic_source_hash(&self) -> String {
+        use sha2::{Digest, Sha256};
+        let data = serde_json::to_vec(&(
+            self.match_mode,
+            self.prefilter,
+            &self.title,
+            &self.summary,
+            &self.examples,
+            &self.anti_examples,
+            &self.patterns,
+        ))
+        .expect("serializable skill source");
+        hex::encode(Sha256::digest(data))
+    }
+
+    pub fn heuristic_is_stale(&self) -> bool {
+        self.heuristic.status != HeuristicStatus::None
+            && self.heuristic.source_hash != self.heuristic_source_hash()
+    }
 }
 
 /// A phrase occurrence in the supplied text, using UTF-8 byte offsets.
@@ -505,8 +639,10 @@ pub struct SkillBook {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum SectionKind {
     Examples,
+    AntiExamples,
     Patterns,
     Sources,
+    Heuristic,
     Other,
 }
 
@@ -607,11 +743,24 @@ impl SkillBook {
             bail!("learning-skills.md changed while applying update");
         }
 
+        if skill.anti_examples.len() > 5
+            || skill
+                .anti_examples
+                .iter()
+                .any(|text| text.trim().chars().count() > 180)
+        {
+            bail!("反例最多 5 条，每条最多 180 个字符");
+        }
         let normalized = normalize_skill(skill);
         if normalized.title.is_empty() {
             bail!("skill title must not be empty");
         }
         validate_generated_summary(&normalized.summary)?;
+        if normalized.heuristic.status != HeuristicStatus::None
+            && normalized.heuristic.script.len() > MAX_HEURISTIC_SCRIPT_BYTES
+        {
+            bail!("本地匹配脚本超过 8 KiB 限制");
+        }
 
         let mut effective_id = normalized.id.clone();
         let mut target_index = None;
@@ -689,7 +838,14 @@ impl SkillBook {
         }
 
         if result_raw != self.raw || !self.existed {
-            write_atomic(root, &result_raw, || self.check_disk_version(root))?;
+            let invalidate = target_index
+                .filter(|&index| {
+                    self.skills[index].grammar_revision() != updated_skill.grammar_revision()
+                })
+                .map(|_| effective_id.as_str());
+            write_with_cache(root, &result_raw, invalidate, || {
+                self.check_disk_version(root)
+            })?;
         }
         Ok(candidate)
     }
@@ -741,7 +897,9 @@ impl SkillBook {
         }
 
         if result_raw != self.raw {
-            write_atomic(root, &result_raw, || self.check_disk_version(root))?;
+            write_with_cache(root, &result_raw, Some(id), || {
+                self.check_disk_version(root)
+            })?;
         }
         Ok(candidate)
     }
@@ -778,7 +936,7 @@ impl SkillBook {
 
         let mut matcher = PatternMatcher::default();
         for skill in &skills {
-            if !skill.enabled {
+            if !skill.enabled || skill.match_mode == MatchMode::Grammar {
                 continue;
             }
             for pattern in &skill.patterns {
@@ -817,7 +975,7 @@ impl SkillBook {
 }
 
 fn normalize_skill(skill: &Skill) -> Skill {
-    Skill {
+    let mut normalized = Skill {
         id: skill.id.trim().to_string(),
         title: clean_inline(&skill.title),
         summary: skill
@@ -830,7 +988,33 @@ fn normalize_skill(skill: &Skill) -> Skill {
         patterns: normalize_items(&skill.patterns),
         sources: normalize_items(&skill.sources),
         enabled: skill.enabled,
+        match_mode: skill.match_mode,
+        prefilter: if skill.match_mode == MatchMode::Lexical && skill.anti_examples.is_empty() {
+            GrammarPrefilter::Any
+        } else {
+            skill.prefilter
+        },
+        anti_examples: normalize_items(&skill.anti_examples),
+        heuristic: skill.heuristic.clone(),
+    };
+    if normalized.heuristic.status == HeuristicStatus::None {
+        normalized.heuristic = HeuristicMatcher::default();
+    } else {
+        normalized.heuristic.script = normalized
+            .heuristic
+            .script
+            .replace("\r\n", "\n")
+            .replace('\r', "\n");
+        normalized.heuristic.eval_summary = clean_inline(&normalized.heuristic.eval_summary);
+        normalized.heuristic.source_hash = normalized.heuristic.source_hash.trim().to_string();
+        if normalized.heuristic.compiler_version == 0 {
+            normalized.heuristic.compiler_version = 1;
+        }
+        if normalized.heuristic.source_hash.is_empty() {
+            normalized.heuristic.source_hash = normalized.heuristic_source_hash();
+        }
     }
+    normalized
 }
 
 fn validate_generated_summary(summary: &str) -> Result<()> {
@@ -932,6 +1116,7 @@ fn analyze_entry(raw: &str) -> Result<EntryLayout> {
         }
         if let Some(meta) = parse_metadata_line(line) {
             match meta {
+                Meta::Mode(_) | Meta::Prefilter(_) => {}
                 Meta::Id(value) => {
                     if saw_id_comment {
                         bail!("duplicate skill-id metadata comment in one section");
@@ -995,6 +1180,8 @@ fn skill_from_layout(raw: &str, layout: &EntryLayout) -> Result<Skill> {
         .unwrap_or_default();
 
     let preamble_body = &raw[layout.heading_next.min(raw.len())..layout.preamble_end];
+    let mut match_mode = MatchMode::default();
+    let mut prefilter = GrammarPrefilter::default();
     let mut summary_lines = Vec::new();
     let mut fence = None;
     for &(start, end, _) in &line_spans(preamble_body) {
@@ -1003,7 +1190,12 @@ fn skill_from_layout(raw: &str, layout: &EntryLayout) -> Result<Skill> {
             summary_lines.push(line);
             continue;
         }
-        if parse_metadata_line(line).is_some() {
+        if let Some(meta) = parse_metadata_line(line) {
+            match meta {
+                Meta::Mode(value) => match_mode = value,
+                Meta::Prefilter(value) => prefilter = value,
+                _ => {}
+            }
             continue;
         }
         summary_lines.push(line);
@@ -1011,20 +1203,28 @@ fn skill_from_layout(raw: &str, layout: &EntryLayout) -> Result<Skill> {
     let summary = summary_lines.join("\n").trim().to_string();
 
     let mut examples = Vec::new();
+    let mut anti_examples = Vec::new();
     let mut patterns = Vec::new();
     let mut sources = Vec::new();
+    let mut heuristic = HeuristicMatcher::default();
     for section in &layout.sections {
         let content = &raw[section.content_start..section.content_end];
         match section.kind {
             SectionKind::Examples => examples = parse_section_list(content),
+            SectionKind::AntiExamples => anti_examples = parse_section_list(content),
             SectionKind::Patterns => patterns = parse_section_list(content),
             SectionKind::Sources => sources = parse_section_list(content),
+            SectionKind::Heuristic => {
+                if let Some(parsed) = parse_heuristic_section(content) {
+                    heuristic = parsed;
+                }
+            }
             SectionKind::Other => {}
         }
     }
 
     let enabled = !matches!(layout.enabled_comment, Some((_, _, false)));
-    Ok(Skill {
+    let mut skill = Skill {
         id: String::new(),
         title,
         summary,
@@ -1032,16 +1232,136 @@ fn skill_from_layout(raw: &str, layout: &EntryLayout) -> Result<Skill> {
         patterns,
         sources,
         enabled,
-    })
+        match_mode,
+        prefilter,
+        anti_examples,
+        heuristic,
+    };
+    if skill.heuristic.status != HeuristicStatus::None && skill.heuristic.source_hash.is_empty() {
+        skill.heuristic.source_hash = skill.heuristic_source_hash();
+    }
+    Ok(skill)
 }
 
 fn classify_section(title: &str) -> SectionKind {
     match title {
+        "反例" | "Anti-examples" => SectionKind::AntiExamples,
         "例句" => SectionKind::Examples,
         "匹配写法" => SectionKind::Patterns,
         "来源" => SectionKind::Sources,
+        "匹配规则" => SectionKind::Heuristic,
         _ => SectionKind::Other,
     }
+}
+
+const MAX_HEURISTIC_SCRIPT_BYTES: usize = 8 * 1024;
+
+fn longest_backtick_run(text: &str) -> usize {
+    let mut longest = 0usize;
+    let mut current = 0usize;
+    for ch in text.chars() {
+        if ch == '`' {
+            current += 1;
+            longest = longest.max(current);
+        } else {
+            current = 0;
+        }
+    }
+    longest
+}
+
+fn render_heuristic_section(heuristic: &HeuristicMatcher, nl: &str) -> String {
+    let fence = "`".repeat(longest_backtick_run(&heuristic.script).max(2) + 1);
+    let mut out = String::new();
+    out.push_str("### 匹配规则");
+    out.push_str(nl);
+    out.push_str(&format!("- 状态: {}", heuristic.status.tag()));
+    out.push_str(nl);
+    out.push_str(&format!("- 版本: {}", heuristic.compiler_version));
+    out.push_str(nl);
+    out.push_str(&format!("- 摘要: {}", heuristic.eval_summary));
+    out.push_str(nl);
+    out.push_str(&format!("- 哈希: {}", heuristic.source_hash));
+    out.push_str(nl);
+    out.push_str(&format!("{fence}js skill-matcher"));
+    out.push_str(nl);
+    out.push_str(&heuristic.script);
+    out.push_str(nl);
+    out.push_str(&fence);
+    out.push_str(nl);
+    out
+}
+
+fn parse_heuristic_section(content: &str) -> Option<HeuristicMatcher> {
+    let mut status = None;
+    let mut version = 1u16;
+    let mut summary = String::new();
+    let mut source_hash = String::new();
+    let mut fence: Option<(char, usize, usize)> = None;
+    for &(start, end, next) in &line_spans(content) {
+        let line = &content[start..end];
+        if let Some((ch, count, script_start)) = fence {
+            let spaces = line.bytes().take_while(|b| *b == b' ').count();
+            let rest = &line[spaces.min(line.len())..];
+            let run = rest.chars().take_while(|c| *c == ch).count();
+            if run >= count && rest[run..].trim().is_empty() {
+                let raw_script = &content[script_start..start];
+                let script = raw_script
+                    .strip_suffix("\r\n")
+                    .or_else(|| raw_script.strip_suffix('\n'))
+                    .unwrap_or(raw_script)
+                    .to_string();
+                if script.len() > MAX_HEURISTIC_SCRIPT_BYTES {
+                    return None;
+                }
+                let status = status?;
+                return Some(HeuristicMatcher {
+                    status,
+                    compiler_version: version,
+                    source_hash,
+                    eval_summary: summary,
+                    script,
+                });
+            }
+            continue;
+        }
+        if let Some((ch, count)) = open_fence_info(line) {
+            fence = Some((ch, count, next));
+            continue;
+        }
+        if let Some(item) = parse_bullet(line)
+            && let Some((key, value)) = item.split_once(':')
+        {
+            let value = value.trim();
+            match key.trim() {
+                "状态" => status = HeuristicStatus::from_tag(value),
+                "版本" => version = value.parse().ok()?,
+                "摘要" => summary = value.to_string(),
+                "哈希" => source_hash = value.to_string(),
+                _ => {}
+            }
+        }
+    }
+    None
+}
+
+fn open_fence_info(line: &str) -> Option<(char, usize)> {
+    let spaces = line.bytes().take_while(|b| *b == b' ').count();
+    if spaces > 3 {
+        return None;
+    }
+    let rest = &line[spaces..];
+    let Some(first) = rest.chars().next() else {
+        return None;
+    };
+    if first != '`' && first != '~' {
+        return None;
+    }
+    let run = rest.chars().take_while(|c| *c == first).count();
+    if run < 3 || !rest[run..].contains("skill-matcher") {
+        return None;
+    }
+    Some((first, run))
 }
 
 fn parse_section_list(content: &str) -> Vec<String> {
@@ -1073,21 +1393,36 @@ fn parse_bullet(line: &str) -> Option<String> {
 enum Meta {
     Id(String),
     Enabled(bool),
+    Mode(MatchMode),
+    Prefilter(GrammarPrefilter),
 }
 
 fn is_machine_metadata_prefix(line: &str) -> bool {
     let trimmed = line.trim_start();
-    trimmed.starts_with("<!-- skill-id:") || trimmed.starts_with("<!-- skill-enabled:")
+    [
+        "<!-- skill-id:",
+        "<!-- skill-enabled:",
+        "<!-- match_mode:",
+        "<!-- prefilter:",
+    ]
+    .iter()
+    .any(|prefix| trimmed.starts_with(prefix))
 }
 
 fn parse_metadata_line(line: &str) -> Option<Meta> {
     let trimmed = line.trim();
-    if !trimmed.starts_with("<!-- skill-id:") && !trimmed.starts_with("<!-- skill-enabled:") {
+    if !is_machine_metadata_prefix(trimmed) {
         return None;
     }
     let inner = trimmed.strip_prefix("<!--")?.strip_suffix("-->")?.trim();
     let (key, value) = inner.split_once(':')?;
     match key.trim() {
+        "match_mode" => serde_json::from_value(serde_json::json!(value.trim()))
+            .ok()
+            .map(Meta::Mode),
+        "prefilter" => serde_json::from_value(serde_json::json!(value.trim()))
+            .ok()
+            .map(Meta::Prefilter),
         "skill-id" => Some(Meta::Id(value.trim().to_string())),
         "skill-enabled" => {
             let value = value.trim().to_ascii_lowercase();
@@ -1119,10 +1454,19 @@ fn update_entry_raw(
     let new_examples = normalize_items(&updated.examples);
     let new_patterns = normalize_items(&updated.patterns);
     let new_sources = normalize_items(&updated.sources);
+    let heuristic_changed = original.heuristic != updated.heuristic;
+    let existing_heuristic = layout
+        .sections
+        .iter()
+        .find(|section| section.kind == SectionKind::Heuristic);
 
     let mut replacements: Vec<(usize, usize, String)> = Vec::new();
 
-    if summary_changed {
+    if summary_changed
+        || original.match_mode != updated.match_mode
+        || original.prefilter != updated.prefilter
+        || original.anti_examples.is_empty() != updated.anti_examples.is_empty()
+    {
         let heading = if title_changed {
             format!("## {new_title}")
         } else {
@@ -1132,6 +1476,7 @@ fn update_entry_raw(
         if !updated.enabled {
             lines.push("<!-- skill-enabled: false -->".to_string());
         }
+        lines.extend(grammar_metadata(updated));
         if !new_summary.is_empty() {
             lines.push(String::new());
             lines.push(new_summary.to_string());
@@ -1213,7 +1558,27 @@ fn update_entry_raw(
         &mut replacements,
     );
 
+    apply_section_updates(
+        raw,
+        &layout,
+        SectionKind::AntiExamples,
+        &original.anti_examples,
+        &updated.anti_examples,
+        &nl,
+        &mut replacements,
+    );
+    if heuristic_changed {
+        if let Some(section) = existing_heuristic {
+            let replacement = if updated.heuristic.status == HeuristicStatus::None {
+                String::new()
+            } else {
+                render_heuristic_section(&updated.heuristic, &nl)
+            };
+            replacements.push((section.heading_start, section.content_end, replacement));
+        }
+    }
     let missing = [
+        (SectionKind::AntiExamples, "反例", &updated.anti_examples),
         (SectionKind::Examples, "例句", &new_examples),
         (SectionKind::Patterns, "匹配写法", &new_patterns),
         (SectionKind::Sources, "来源", &new_sources),
@@ -1227,6 +1592,15 @@ fn update_entry_raw(
             appended_sections.push_str(&nl);
         }
         appended_sections.push_str(&render_section(heading, items, &nl));
+    }
+    if heuristic_changed
+        && updated.heuristic.status != HeuristicStatus::None
+        && existing_heuristic.is_none()
+    {
+        if !appended_sections.is_empty() {
+            appended_sections.push_str(&nl);
+        }
+        appended_sections.push_str(&render_heuristic_section(&updated.heuristic, &nl));
     }
     if !appended_sections.is_empty() {
         let mut prefix = String::new();
@@ -1278,7 +1652,12 @@ fn apply_section_updates(
     if let Some(section) = first_section {
         let content = &raw[section.content_start..section.content_end];
         let replacement = render_list_content(content, updated, nl);
-        replacements.push((section.content_start, section.content_end, replacement));
+        if kind == SectionKind::AntiExamples && updated.is_empty() && replacement.trim().is_empty()
+        {
+            replacements.push((section.heading_start, section.content_end, String::new()));
+        } else {
+            replacements.push((section.content_start, section.content_end, replacement));
+        }
         // Any duplicate sections of the same kind also get the updated list.
         let mut skipped_first = false;
         for section in &layout.sections {
@@ -1364,6 +1743,16 @@ fn render_section(heading: &str, items: &[String], nl: &str) -> String {
     out
 }
 
+fn grammar_metadata(skill: &Skill) -> Vec<String> {
+    if skill.match_mode == MatchMode::Lexical && skill.anti_examples.is_empty() {
+        return Vec::new();
+    }
+    vec![
+        format!("<!-- match_mode: {} -->", skill.match_mode.tag()),
+        format!("<!-- prefilter: {} -->", skill.prefilter.tag()),
+    ]
+}
+
 fn render_new_entry(skill: &Skill, nl: &str) -> String {
     let mut lines = vec![
         format!("## {}", clean_inline(&skill.title)),
@@ -1372,6 +1761,7 @@ fn render_new_entry(skill: &Skill, nl: &str) -> String {
     if !skill.enabled {
         lines.push("<!-- skill-enabled: false -->".to_string());
     }
+    lines.extend(grammar_metadata(skill));
     let summary = skill.summary.trim();
     if !summary.is_empty() {
         lines.push(String::new());
@@ -1379,6 +1769,7 @@ fn render_new_entry(skill: &Skill, nl: &str) -> String {
     }
     for (heading, items) in [
         ("例句", &skill.examples),
+        ("反例", &skill.anti_examples),
         ("匹配写法", &skill.patterns),
         ("来源", &skill.sources),
     ] {
@@ -1394,6 +1785,12 @@ fn render_new_entry(skill: &Skill, nl: &str) -> String {
     }
     let mut out = lines.join(nl);
     out.push_str(nl);
+    if skill.heuristic.status != HeuristicStatus::None {
+        if !out.ends_with(&format!("{nl}{nl}")) && !out.ends_with("\n\n") {
+            out.push_str(nl);
+        }
+        out.push_str(&render_heuristic_section(&skill.heuristic, nl));
+    }
     out
 }
 
@@ -1430,6 +1827,33 @@ fn ensure_entry_separation(raw: &mut String, nl: &str) {
     if !raw.ends_with("\n\n") && !raw.ends_with(&format!("{nl}{nl}")) {
         raw.push_str(nl);
     }
+}
+
+fn write_with_cache(
+    root: &Path,
+    contents: &str,
+    invalidate: Option<&str>,
+    verify_version: impl FnOnce() -> Result<()>,
+) -> Result<()> {
+    let Some(id) = invalidate.filter(|_| root.join("clarora.db").is_file()) else {
+        return write_atomic(root, contents, verify_version);
+    };
+    let mut db = crate::data::Library {
+        root: root.to_path_buf(),
+    }
+    .db()?;
+    let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+    tx.execute(
+        "DELETE FROM skill_grammar_matches WHERE skill_id = ?1",
+        [id],
+    )?;
+    tx.execute(
+        "UPDATE skill_grammar_cache_state SET revision = revision + 1 WHERE id = 1",
+        [],
+    )?;
+    write_atomic(root, contents, verify_version)?;
+    tx.commit()?;
+    Ok(())
 }
 
 fn write_atomic<F>(root: &Path, contents: &str, verify_version: F) -> Result<()>
@@ -1639,4 +2063,152 @@ fn is_cjk(ch: char) -> bool {
             | '\u{2A700}'..='\u{2EBEF}'
             | '\u{30000}'..='\u{3134F}'
     )
+}
+
+#[cfg(test)]
+mod grammar_tests {
+    use super::*;
+
+    #[test]
+    fn grammar_markdown_round_trip_and_edit() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let grammar = Skill {
+            title: "noun + present participle".into(),
+            summary: "A participial phrase modifying a noun.".into(),
+            examples: vec!["The man standing there.".into()],
+            anti_examples: vec!["He is standing there.".into()],
+            match_mode: MatchMode::Grammar,
+            prefilter: GrammarPrefilter::EnPresentParticiple,
+            enabled: true,
+            ..Default::default()
+        };
+        let book = SkillBook::load(dir.path())?.upsert(dir.path(), &grammar)?;
+        let mut saved = book.skills()[0].clone();
+        assert_eq!(saved.match_mode, MatchMode::Grammar);
+        assert_eq!(saved.prefilter, grammar.prefilter);
+        assert_eq!(saved.anti_examples, grammar.anti_examples);
+        assert!(saved.patterns.is_empty());
+        for invalid in [vec!["x".repeat(181)], vec!["example".to_string(); 6]] {
+            let mut edited = saved.clone();
+            edited.anti_examples = invalid;
+            assert!(book.upsert(dir.path(), &edited).is_err());
+            assert_eq!(SkillBook::load(dir.path())?.skills()[0], saved);
+        }
+        let original_revision = saved.grammar_revision();
+        let raw = fs::read_to_string(dir.path().join(FILE_NAME))?;
+        assert!(raw.contains("<!-- match_mode: grammar -->"));
+        assert!(raw.contains("<!-- prefilter: en_v_ing -->"));
+        assert!(raw.contains("### 反例"));
+        saved.prefilter = GrammarPrefilter::Any;
+        saved.anti_examples.push("I enjoy swimming.".into());
+        let book = book.upsert(dir.path(), &saved)?;
+        assert_eq!(book.skills()[0], saved);
+        assert_ne!(saved.grammar_revision(), original_revision);
+        saved.match_mode = MatchMode::Lexical;
+        saved.anti_examples.clear();
+        let book = book.upsert(dir.path(), &saved)?;
+        assert_eq!(book.skills()[0], saved);
+        let raw = fs::read_to_string(dir.path().join(FILE_NAME))?;
+        assert!(!raw.contains("match_mode"));
+        assert!(!raw.contains("prefilter"));
+        assert!(!raw.contains("### 反例"));
+        Ok(())
+    }
+
+    #[test]
+    fn heuristic_markdown_round_trip_and_legacy_compatibility() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let legacy = "## café\r\n<!-- skill-id: legacy -->\r\n\r\nA drink.\r\n\r\n### 匹配写法\r\n\r\n- café\r\n";
+        fs::write(dir.path().join(FILE_NAME), legacy)?;
+        let book = SkillBook::load(dir.path())?;
+        let skill = book.skills()[0].clone();
+        assert_eq!(skill.heuristic, HeuristicMatcher::default());
+        book.upsert(dir.path(), &skill)?;
+        assert_eq!(fs::read_to_string(dir.path().join(FILE_NAME))?, legacy);
+
+        let mut grammar = Skill {
+            title: "Postmodifier".into(),
+            summary: "A participial phrase modifying a noun.".into(),
+            examples: vec!["The man standing there.".into()],
+            anti_examples: vec!["He is standing there.".into()],
+            match_mode: MatchMode::Grammar,
+            prefilter: GrammarPrefilter::EnPresentParticiple,
+            enabled: true,
+            ..Default::default()
+        };
+        let script = "function match(text, ctx) {\n  // `````````\n  return [];\n}";
+        grammar.heuristic = HeuristicMatcher {
+            status: HeuristicStatus::Ready,
+            compiler_version: 1,
+            source_hash: String::new(),
+            eval_summary: "1/1 examples, 0/1 anti_examples, 0% sample".into(),
+            script: script.into(),
+        };
+        let book = SkillBook::load(dir.path())?.upsert(dir.path(), &grammar)?;
+        assert_eq!(book.skills().len(), 2);
+        let saved = book.skills().last().unwrap().clone();
+        assert_eq!(saved.heuristic.status, HeuristicStatus::Ready);
+        assert_eq!(saved.heuristic.script, script);
+        assert!(!saved.heuristic.source_hash.is_empty());
+        let raw = fs::read_to_string(dir.path().join(FILE_NAME))?;
+        assert!(raw.contains("### 匹配规则"));
+        assert!(raw.contains("- 状态: ready"));
+        assert!(raw.contains("- 版本: 1"));
+        assert!(raw.contains("- 摘要: 1/1 examples, 0/1 anti_examples, 0% sample"));
+        assert!(raw.contains("js skill-matcher"));
+        let reloaded = SkillBook::load(dir.path())?
+            .skills()
+            .last()
+            .unwrap()
+            .clone();
+        assert_eq!(reloaded, saved);
+
+        let mut edited = reloaded.clone();
+        edited.heuristic.status = HeuristicStatus::Disabled;
+        edited.heuristic.script =
+            "function match(text, ctx) { return [{ startToken: 0, endToken: 0 }]; }".into();
+        let old_revision = saved.heuristic_revision();
+        let book = book.upsert(dir.path(), &edited)?;
+        let target = book.skills().last().unwrap();
+        assert_eq!(target, &edited);
+        assert_ne!(edited.heuristic_revision(), old_revision);
+        assert_eq!(
+            &SkillBook::load(dir.path())?.skills().last().unwrap(),
+            &&edited
+        );
+
+        edited.heuristic = HeuristicMatcher::default();
+        let book = book.upsert(dir.path(), &edited)?;
+        let target = book.skills().last().unwrap();
+        assert_eq!(target, &edited);
+        let raw = fs::read_to_string(dir.path().join(FILE_NAME))?;
+        assert!(!raw.contains("匹配规则"));
+
+        // Unknown sections from newer files are ignored safely.
+        let unknown = "## Future\n<!-- skill-id: future -->\n\nNote.\n\n### 未来字段\n\n- x\n";
+        let book = SkillBook::from_raw(unknown.into(), true)?;
+        assert_eq!(book.skills().len(), 1);
+        Ok(())
+    }
+
+    #[test]
+    fn lexical_markdown_unchanged_and_english_anti_examples() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let raw = "## café\r\n<!-- skill-id: legacy -->\r\n\r\nA drink.\r\n\r\n### 匹配写法\r\n\r\n- café\r\n";
+        fs::write(dir.path().join(FILE_NAME), raw)?;
+        let book = SkillBook::load(dir.path())?;
+        let skill = &book.skills()[0];
+        assert_eq!(skill.match_mode, MatchMode::Lexical);
+        assert_eq!(skill.prefilter, GrammarPrefilter::Any);
+        assert_eq!(render_new_entry(skill, "\r\n"), raw);
+        book.upsert(dir.path(), skill)?;
+        assert_eq!(fs::read_to_string(dir.path().join(FILE_NAME))?, raw);
+        let english = SkillBook::from_raw(
+            "## Structure\n<!-- match_mode: grammar -->\n### Anti-examples\n- Wrong structure\n"
+                .into(),
+            true,
+        )?;
+        assert_eq!(english.skills()[0].anti_examples, ["Wrong structure"]);
+        Ok(())
+    }
 }

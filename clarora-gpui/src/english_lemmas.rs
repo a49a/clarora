@@ -244,6 +244,26 @@ fn irregular_map() -> &'static HashMap<&'static str, Vec<&'static str>> {
     })
 }
 
+/// Distinguish irregular verb forms from productive suffix guesses and
+/// the noun/adjective entries shared with the lexical matcher.
+pub(crate) fn has_irregular_verb_lemma(word: &str) -> bool {
+    !matches!(
+        word,
+        "children"
+            | "men"
+            | "women"
+            | "people"
+            | "feet"
+            | "teeth"
+            | "mice"
+            | "better"
+            | "best"
+            | "worse"
+            | "worst"
+    ) && irregular_map().contains_key(word)
+        && lemma_candidates(word).iter().any(|lemma| lemma != word)
+}
+
 fn push_unique(out: &mut Vec<String>, candidate: String) {
     if !candidate.is_empty() && !out.iter().any(|existing| existing == &candidate) {
         out.push(candidate);

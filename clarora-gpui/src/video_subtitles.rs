@@ -627,6 +627,65 @@ pub fn save_for_instance(
     save_inner(lib, video, cues, cancel, Some(instance), Some(expected))
 }
 
+// Settings triggers normally invalidate every path bound to the changed track.
+// Temporarily detach just that binding inside the save transaction when the
+// persisted original lines and time ranges are identical. Errors roll back both.
+fn update_track_settings(
+    tx: &rusqlite::Transaction<'_>,
+    lib: &Library,
+    setting: &str,
+    cues: &[Cue],
+    write: impl FnOnce() -> Result<()>,
+) -> Result<()> {
+    let mut stmt = tx.prepare("SELECT path FROM skill_grammar_video_keys WHERE setting=?")?;
+    let paths = stmt
+        .query_map([setting], |row| row.get::<_, String>(0))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    if paths.is_empty() {
+        return write();
+    }
+    let old = tx
+        .query_row(
+            "SELECT value FROM app_settings WHERE key=?",
+            [setting],
+            |row| row.get::<_, String>(0),
+        )
+        .optional()?;
+    let Some(old) = old else {
+        return write();
+    };
+    let Ok(Some(bytes)) = cache_bytes(lib, &old) else {
+        return write();
+    };
+    let Ok(body) = std::str::from_utf8(&bytes) else {
+        return write();
+    };
+    let originals = |items: &[Cue]| {
+        items
+            .iter()
+            .filter_map(|cue| {
+                let text = subtitles::languages(std::slice::from_ref(cue)).0;
+                (!text.trim().is_empty()).then_some((cue.start, cue.end, text))
+            })
+            .collect::<Vec<_>>()
+    };
+    if originals(&subtitles::parse_saved(body, &old)) != originals(cues) {
+        return write();
+    }
+    tx.execute(
+        "DELETE FROM skill_grammar_video_keys WHERE setting=?",
+        [setting],
+    )?;
+    write()?;
+    for path in paths {
+        tx.execute(
+            "INSERT INTO skill_grammar_video_keys(setting,path) VALUES(?,?)",
+            [setting, &path],
+        )?;
+    }
+    Ok(())
+}
+
 fn save_inner(
     lib: &Library,
     video: &Path,
@@ -712,20 +771,23 @@ fn save_inner(
         {
             previous_values.insert(old);
         }
-        tx.execute(
+        update_track_settings(tx, lib, &key, cues, || {
+            tx.execute(
             "INSERT INTO app_settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
             rusqlite::params![key, value],
         )?;
-        if let Some((rev_key, active_key, revision)) = &v2_rev_key {
-            tx.execute(
+            if let Some((rev_key, active_key, revision)) = &v2_rev_key {
+                tx.execute(
                 "INSERT INTO app_settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
                 rusqlite::params![rev_key, value],
             )?;
-            tx.execute(
+                tx.execute(
                 "INSERT INTO app_settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
                 rusqlite::params![active_key, revision],
             )?;
-        }
+            }
+            Ok(())
+        })?;
         stale_files.clear();
         for old in previous_values {
             let path = std::path::PathBuf::from(&old);
@@ -1171,18 +1233,20 @@ fn translate_snapshot_with_target(
             "英文字幕已替换，未覆盖较新的字幕"
         );
         ensure!(!cancel.load(Ordering::SeqCst), "已取消");
-        if base_override.is_none() {
-            tx.execute("INSERT INTO app_settings(key,value) VALUES (?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",rusqlite::params![identity,path.to_string_lossy()])?;
-        }
-        if instance_override != *identity {
-            tx.execute("INSERT INTO app_settings(key,value) VALUES (?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",rusqlite::params![instance_override,path.to_string_lossy()])?;
-        }
-        if let Some(base) = &base_override {
-            let revision = track_revision(&translated);
-            tx.execute("INSERT INTO app_settings(key,value) VALUES (?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", rusqlite::params![format!("{base}:{revision}"), path.to_string_lossy()])?;
-            tx.execute("INSERT INTO app_settings(key,value) VALUES (?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", rusqlite::params![format!("{base}:active"), revision])?;
-        }
-        Ok(())
+        update_track_settings(tx, lib, &instance_override, &translated, || {
+            if base_override.is_none() {
+                tx.execute("INSERT INTO app_settings(key,value) VALUES (?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",rusqlite::params![identity,path.to_string_lossy()])?;
+            }
+            if instance_override != *identity {
+                tx.execute("INSERT INTO app_settings(key,value) VALUES (?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",rusqlite::params![instance_override,path.to_string_lossy()])?;
+            }
+            if let Some(base) = &base_override {
+                let revision = track_revision(&translated);
+                tx.execute("INSERT INTO app_settings(key,value) VALUES (?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", rusqlite::params![format!("{base}:{revision}"), path.to_string_lossy()])?;
+                tx.execute("INSERT INTO app_settings(key,value) VALUES (?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", rusqlite::params![format!("{base}:active"), revision])?;
+            }
+            Ok(())
+        })
     });
     if let Err(error) = saved {
         let _ = fs::remove_file(&staged);

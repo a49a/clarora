@@ -3,10 +3,16 @@ use super::*;
 use crate::audio_player_ui::card_menu_action_item;
 use crate::domains::skills::Command;
 use clarora_gpui::learning_skill_extract;
+use clarora_gpui::learning_skill_grammar::{self as grammar, GrammarPreview, GrammarProgress};
+use clarora_gpui::learning_skill_heuristic::{
+    self as heuristic, HeuristicRuntime, SkillHeuristicSpec,
+};
 use clarora_gpui::learning_skill_occurrences::{
     self as occurrences, OccurrenceKind, OccurrenceTarget, ScanResult,
 };
-use clarora_gpui::learning_skills::{self, Skill, SkillBook};
+use clarora_gpui::learning_skills::{
+    self, GrammarPrefilter, HeuristicStatus, MatchMode, Skill, SkillBook,
+};
 use clarora_gpui::sentence_search::{Audition, Hit};
 use gpui_component::StyledExt;
 
@@ -47,7 +53,33 @@ fn normalize_pattern_lines(value: &str) -> Vec<String> {
         .collect()
 }
 
+pub(super) fn match_mode_label(mode: MatchMode, ui: UiLang) -> &'static str {
+    match mode {
+        MatchMode::Lexical => ui.text("词汇/搭配", "Vocabulario"),
+        MatchMode::Grammar => ui.text("语法结构 (AI)", "Gramática (IA)"),
+    }
+}
+
+pub(super) fn prefilter_label(prefilter: GrammarPrefilter, ui: UiLang) -> &'static str {
+    match prefilter {
+        GrammarPrefilter::EnPresentParticiple => {
+            ui.text("现在分词 (-ing)", "Participio presente (-ing)")
+        }
+        GrammarPrefilter::EnPastParticiple => ui.text("过去分词 (-ed)", "Participio pasado (-ed)"),
+        GrammarPrefilter::EnClause => ui.text("从句/句型", "Cláusulas"),
+        GrammarPrefilter::Any => ui.text("全部句子", "Todas las frases"),
+    }
+}
+
 fn detail_occurrence_key(skill: &Skill) -> String {
+    if skill.match_mode == MatchMode::Grammar {
+        return format!(
+            "{}:grammar:{}:{}",
+            skill.id,
+            skill.grammar_revision(),
+            skill.heuristic_revision()
+        );
+    }
     format!("{}:{}", skill.id, skill.patterns.join("\u{1f}"))
 }
 
@@ -66,9 +98,43 @@ pub(super) fn selectable_plain_text(id: impl Into<SharedString>, text: &str) -> 
         .into_any_element()
 }
 
+enum GrammarEvent {
+    Progress(GrammarProgress),
+    Done(Result<GrammarPreview, String>, String),
+}
+
+struct GrammarJob {
+    cancel: Cancel,
+    rx: mpsc::Receiver<GrammarEvent>,
+    verifying: bool,
+}
+
+impl Drop for GrammarJob {
+    fn drop(&mut self) {
+        self.cancel.store(true, Ordering::SeqCst);
+    }
+}
+
+pub(super) struct HeuristicJob {
+    pub(super) skill_id: String,
+    pub(super) root: PathBuf,
+    pub(super) cancel: Cancel,
+    pub(super) manual: bool,
+    pub(super) rx: mpsc::Receiver<std::result::Result<(Skill, bool), String>>,
+}
+
+impl Drop for HeuristicJob {
+    fn drop(&mut self) {
+        self.cancel.store(true, Ordering::SeqCst);
+    }
+}
+
 #[derive(Default)]
 pub(super) struct DetailOccurrences {
     pub(super) controller: occurrences::Controller,
+    grammar_job: Option<GrammarJob>,
+    grammar_preview: Option<GrammarPreview>,
+    grammar_progress: Option<GrammarProgress>,
     pub(super) key: String,
     pub(super) scanning: bool,
     pub(super) result: Option<ScanResult>,
@@ -145,9 +211,10 @@ impl OptimizationState {
 /// explicit actions only; rendering reads this state.
 pub(super) struct State {
     pub(super) book: SkillBook,
-    match_cache: std::cell::RefCell<
-        std::collections::HashMap<String, std::sync::Arc<[learning_skills::SkillMatch]>>,
-    >,
+    match_cache: heuristic::HeuristicMatchCache,
+    pub(super) heuristic_runtime: HeuristicRuntime,
+    pub(super) heuristic_job: Option<HeuristicJob>,
+    pub(super) heuristic_script_open: bool,
     /// Currently open clickable purple-underlined word popover ID.
     /// Controlled so drag-to-select can refuse opening and video playback
     /// can pause cleanly without losing the popover mid-read.
@@ -157,6 +224,8 @@ pub(super) struct State {
     pub(super) editing: bool,
     pub(super) draft_id: String,
     pub(super) draft_sources: Option<Vec<String>>,
+    pub(super) draft_mode: MatchMode,
+    pub(super) draft_prefilter: GrammarPrefilter,
     pub(super) confirm_delete: bool,
     pub(super) notice: String,
     pub(super) exemplar_ids: Vec<String>,
@@ -171,12 +240,17 @@ impl State {
         let mut state = Self {
             book: SkillBook::default(),
             match_cache: Default::default(),
+            heuristic_runtime: HeuristicRuntime::spawn(),
+            heuristic_job: None,
+            heuristic_script_open: false,
             open_word_popover: None,
             error: String::new(),
             selected: None,
             editing: false,
             draft_id: String::new(),
             draft_sources: None,
+            draft_mode: MatchMode::Lexical,
+            draft_prefilter: GrammarPrefilter::Any,
             confirm_delete: false,
             notice: String::new(),
             exemplar_ids: Vec::new(),
@@ -216,6 +290,9 @@ impl State {
 
     pub(super) fn clear_detail_scan(&mut self) {
         self.detail.controller.cancel();
+        self.detail.grammar_job = None;
+        self.detail.grammar_preview = None;
+        self.detail.grammar_progress = None;
         self.detail.key.clear();
         self.detail.scanning = false;
         self.detail.result = None;
@@ -360,8 +437,14 @@ impl State {
     }
 
     pub(super) fn set_book(&mut self, book: SkillBook) {
+        let specs = book
+            .skills()
+            .iter()
+            .filter_map(SkillHeuristicSpec::from_skill)
+            .collect::<Vec<_>>();
+        self.heuristic_runtime.sync_skills(specs);
         self.book = book;
-        self.match_cache.borrow_mut().clear();
+        self.match_cache.clear();
         self.open_word_popover = None;
     }
 
@@ -369,19 +452,13 @@ impl State {
         &self,
         text: &str,
     ) -> std::sync::Arc<[learning_skills::SkillMatch]> {
-        if self.book.skills().is_empty() || text.is_empty() {
-            return std::sync::Arc::from([]);
-        }
-        if let Some(cached) = self.match_cache.borrow().get(text) {
-            return cached.clone();
-        }
-        let found: std::sync::Arc<[learning_skills::SkillMatch]> = self.book.matches(text).into();
-        let mut cache = self.match_cache.borrow_mut();
-        if cache.len() >= 2048 {
-            cache.clear();
-        }
-        cache.insert(text.to_string(), found.clone());
-        found
+        self.match_cache
+            .cached_matches_arc(&self.book, &self.heuristic_runtime, text)
+    }
+
+    pub(super) fn poll_heuristic_events(&mut self) -> bool {
+        self.match_cache
+            .poll_heuristic_events(&self.book, &self.heuristic_runtime)
     }
 
     pub(super) fn cached_matches(&self, text: &str) -> Vec<learning_skills::SkillMatch> {
@@ -516,12 +593,26 @@ impl AppView {
         {
             return;
         }
-        self.learning_skills.stop_audition();
+        self.learning_skills.clear_detail_scan();
         self.learning_skills.detail.kind_filter = None;
         self.learning_skills.detail.expanded = false;
         self.learning_skills.detail.error.clear();
         self.learning_skills.detail.result = None;
         self.learning_skills.detail.key = key.clone();
+        if skill.match_mode == MatchMode::Grammar {
+            if let Some(spec) = SkillHeuristicSpec::from_skill(&skill) {
+                self.learning_skills.detail.scanning = true;
+                self.learning_skills.detail.controller.request_heuristic(
+                    &self.lib,
+                    key,
+                    spec,
+                    self.learning_skills.heuristic_runtime.clone(),
+                );
+                return;
+            }
+            self.start_grammar_job(skill, false);
+            return;
+        }
         if skill.patterns.is_empty() {
             self.learning_skills.detail.controller.cancel();
             self.learning_skills.detail.key.clear();
@@ -534,6 +625,408 @@ impl AppView {
             .detail
             .controller
             .request(&lib, key, skill.patterns.clone());
+    }
+
+    fn start_grammar_job(&mut self, skill: Skill, verifying: bool) {
+        let lib = self.lib.clone();
+        let cancel: Cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let worker_cancel = cancel.clone();
+        let (tx, rx) = mpsc::channel();
+        let detail = &mut self.learning_skills.detail;
+        detail.scanning = true;
+        detail.error.clear();
+        detail.grammar_progress = None;
+        let spawned = std::thread::Builder::new()
+            .name("skill-grammar".into())
+            .spawn(move || {
+                let result = if verifying {
+                    grammar::scan_with_llm(&lib, &skill, &worker_cancel, |progress| {
+                        let _ = tx.send(GrammarEvent::Progress(progress));
+                    })
+                } else {
+                    grammar::preview(&lib, &skill, &worker_cancel)
+                };
+                // Completed batches survive errors and cancellation. Refresh them locally.
+                let (preview, error) = match result {
+                    Ok(preview) => (Ok(preview), String::new()),
+                    Err(error) if verifying => {
+                        let message = if worker_cancel.load(Ordering::SeqCst) {
+                            String::new()
+                        } else {
+                            format!("{error:#}")
+                        };
+                        let refresh_cancel =
+                            std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+                        (
+                            grammar::preview(&lib, &skill, &refresh_cancel)
+                                .map_err(|e| format!("{e:#}")),
+                            message,
+                        )
+                    }
+                    Err(error) => (Err(format!("{error:#}")), String::new()),
+                };
+                let _ = tx.send(GrammarEvent::Done(preview, error));
+            });
+        match spawned {
+            Ok(_) => {
+                detail.grammar_job = Some(GrammarJob {
+                    cancel,
+                    rx,
+                    verifying,
+                })
+            }
+            Err(error) => {
+                detail.scanning = false;
+                detail.error = error.to_string();
+            }
+        }
+    }
+
+    pub(super) fn learning_skill_verify_grammar(&mut self, cx: &mut Context<Self>) {
+        if self.learning_skills.detail.grammar_job.is_some() || self.learning_skills.editing {
+            return;
+        }
+        let Some(skill) = self
+            .learning_skills
+            .book
+            .skills()
+            .iter()
+            .find(|skill| {
+                Some(&skill.id) == self.learning_skills.selected.as_ref()
+                    && skill.match_mode == MatchMode::Grammar
+            })
+            .cloned()
+        else {
+            return;
+        };
+        self.learning_skills.stop_audition();
+        self.start_grammar_job(skill, true);
+        cx.notify();
+    }
+
+    pub(super) fn learning_skill_cancel_grammar(&mut self, cx: &mut Context<Self>) {
+        if let Some(job) = &self.learning_skills.detail.grammar_job {
+            job.cancel.store(true, Ordering::SeqCst);
+        }
+        cx.notify();
+    }
+
+    pub(super) fn maybe_auto_compile_heuristic(&mut self, skill: &Skill, cx: &mut Context<Self>) {
+        if (skill.match_mode != MatchMode::Grammar && skill.anti_examples.is_empty())
+            || skill.examples.is_empty()
+            || skill.heuristic.status == HeuristicStatus::Disabled
+            || (skill.heuristic.status != HeuristicStatus::None && !skill.heuristic_is_stale())
+        {
+            return;
+        }
+        self.learning_skill_start_heuristic_compile(skill.clone(), false, cx);
+    }
+
+    fn learning_skill_start_heuristic_compile(
+        &mut self,
+        skill: Skill,
+        manual: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if self
+            .learning_skills
+            .heuristic_job
+            .as_ref()
+            .is_some_and(|job| job.skill_id == skill.id)
+        {
+            return;
+        }
+        if let Some(old) = self.learning_skills.heuristic_job.take() {
+            old.cancel.store(true, Ordering::SeqCst);
+        }
+        let lib = self.lib.clone();
+        let root = self.lib.root.clone();
+        let job_root = root.clone();
+        let cancel = process::cancel_token();
+        let worker_cancel = cancel.clone();
+        let job_skill = skill.clone();
+        let (tx, rx) = mpsc::channel();
+        let spawned = std::thread::Builder::new()
+            .name("clarora-skill-heuristic".into())
+            .spawn(move || {
+                let result = (|| -> std::result::Result<(Skill, bool), String> {
+                    let matcher =
+                        heuristic::compile_heuristic_matcher(&lib, &job_skill, &worker_cancel)
+                            .map_err(|error| format!("{error:#}"))?;
+                    if worker_cancel.load(Ordering::SeqCst) {
+                        return Err("已取消".into());
+                    }
+                    let book = SkillBook::load(&job_root).map_err(|error| format!("{error:#}"))?;
+                    let mut saved_skill = book
+                        .skills()
+                        .iter()
+                        .find(|saved| saved.id == job_skill.id)
+                        .cloned()
+                        .ok_or_else(|| "Skill 已不存在，编译结果未保存".to_string())?;
+                    if saved_skill.heuristic_source_hash() != job_skill.heuristic_source_hash() {
+                        return Err("Skill 已改变，编译结果未保存".into());
+                    }
+                    let old_status = saved_skill.heuristic.status;
+                    let old_script = saved_skill.heuristic.script.clone();
+                    saved_skill.heuristic = matcher;
+                    let preserved = matches!(
+                        old_status,
+                        HeuristicStatus::Ready | HeuristicStatus::Disabled
+                    ) && saved_skill.heuristic.script == old_script
+                        && saved_skill.heuristic.status == old_status;
+                    let saved_book = book
+                        .upsert(&job_root, &saved_skill)
+                        .map_err(|error| format!("{error:#}"))?;
+                    let saved = saved_book
+                        .skills()
+                        .iter()
+                        .find(|saved| saved.id == job_skill.id)
+                        .cloned()
+                        .unwrap_or(saved_skill);
+                    Ok((saved, preserved))
+                })();
+                let _ = tx.send(result);
+            });
+        match spawned {
+            Ok(_) => {
+                self.learning_skills.heuristic_job = Some(HeuristicJob {
+                    skill_id: skill.id,
+                    root,
+                    cancel,
+                    manual,
+                    rx,
+                });
+                if manual {
+                    self.learning_skills.notice = self
+                        .ui_lang
+                        .text("正在编译本地规则…", "Compilando regla local…")
+                        .into();
+                }
+            }
+            Err(error) => {
+                if manual {
+                    self.learning_skills.notice = match self.ui_lang {
+                        UiLang::Zh => format!("无法启动本地规则编译：{error}"),
+                        UiLang::Es => format!("No se pudo compilar la regla local: {error}"),
+                    }
+                    .into();
+                }
+            }
+        }
+        cx.notify();
+    }
+
+    pub(super) fn learning_skill_recompile_heuristic(
+        &mut self,
+        cx: &mut Context<Self>,
+    ) -> Result<()> {
+        if self.learning_skills.editing {
+            return Ok(());
+        }
+        let Some(skill) = self
+            .learning_skills
+            .selected
+            .as_deref()
+            .and_then(|id| {
+                self.learning_skills
+                    .book
+                    .skills()
+                    .iter()
+                    .find(|skill| skill.id == id)
+            })
+            .cloned()
+        else {
+            return Ok(());
+        };
+        self.learning_skill_start_heuristic_compile(skill, true, cx);
+        Ok(())
+    }
+
+    pub(super) fn learning_skill_toggle_heuristic_enabled(
+        &mut self,
+        cx: &mut Context<Self>,
+    ) -> Result<()> {
+        let Some(id) = self.learning_skills.selected.clone() else {
+            return Ok(());
+        };
+        let Some(mut skill) = self
+            .learning_skills
+            .book
+            .skills()
+            .iter()
+            .find(|skill| skill.id == id)
+            .cloned()
+        else {
+            return Ok(());
+        };
+        skill.heuristic.status = match skill.heuristic.status {
+            HeuristicStatus::Ready => HeuristicStatus::Disabled,
+            HeuristicStatus::Disabled => HeuristicStatus::Ready,
+            _ => return Ok(()),
+        };
+        let enabled = skill.heuristic.status == HeuristicStatus::Ready;
+        let saved = self.learning_skills.book.upsert(&self.lib.root, &skill)?;
+        self.learning_skills.set_book(saved);
+        self.learning_skills.notice = if enabled {
+            self.ui_lang.text("已启用本地规则", "Regla local activada")
+        } else {
+            self.ui_lang
+                .text("已停用本地规则", "Regla local desactivada")
+        }
+        .into();
+        self.learning_skills.clear_detail_scan();
+        self.sync_learning_skill_detail_scan();
+        cx.notify();
+        Ok(())
+    }
+
+    pub(super) fn learning_skill_toggle_heuristic_script(&mut self, cx: &mut Context<Self>) {
+        self.learning_skills.heuristic_script_open = !self.learning_skills.heuristic_script_open;
+        cx.notify();
+    }
+
+    pub(super) fn learning_skill_mark_anti_example(
+        &mut self,
+        skill_id: &str,
+        sentence: &str,
+        cx: &mut Context<Self>,
+    ) -> Result<()> {
+        let sentence = sentence.trim();
+        if sentence.is_empty() || sentence.chars().count() > 180 {
+            return Ok(());
+        }
+        let Some(mut skill) = self
+            .learning_skills
+            .book
+            .skills()
+            .iter()
+            .find(|skill| skill.id == skill_id)
+            .cloned()
+        else {
+            return Ok(());
+        };
+        if skill
+            .anti_examples
+            .iter()
+            .any(|anti| anti.trim() == sentence)
+        {
+            return Ok(());
+        }
+        if skill.anti_examples.len() >= 5 {
+            let notice = self
+                .ui_lang
+                .text("反例最多 5 条", "Máximo 5 contraejemplos")
+                .to_string();
+            self.learning_skills.notice = notice.clone();
+            self.report_status(FeedbackKind::Info, notice);
+            cx.notify();
+            return Ok(());
+        }
+        skill.anti_examples.push(sentence.to_string());
+        let saved = self.learning_skills.book.upsert(&self.lib.root, &skill)?;
+        self.learning_skills.set_book(saved);
+        let notice = self
+            .ui_lang
+            .text(
+                "已标记为反例，正在优化本地规则",
+                "Marcado como contraejemplo; optimizando la regla local",
+            )
+            .to_string();
+        self.learning_skills.notice = notice.clone();
+        self.report_status(FeedbackKind::Info, notice);
+        if let Some(saved) = self
+            .learning_skills
+            .book
+            .skills()
+            .iter()
+            .find(|saved| saved.id == skill_id)
+            .cloned()
+        {
+            self.maybe_auto_compile_heuristic(&saved, cx);
+        }
+        cx.notify();
+        Ok(())
+    }
+
+    fn poll_learning_skill_heuristic_job(&mut self) -> bool {
+        let received = {
+            let Some(job) = self.learning_skills.heuristic_job.as_ref() else {
+                return false;
+            };
+            match job.rx.try_recv() {
+                Ok(result) => result,
+                Err(mpsc::TryRecvError::Empty) => return false,
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    Err("本地规则编译任务意外中断".to_string())
+                }
+            }
+        };
+        let Some(job) = self.learning_skills.heuristic_job.take() else {
+            return false;
+        };
+        if job.cancel.load(Ordering::SeqCst) || self.lib.root != job.root {
+            return true;
+        }
+        match received {
+            Ok((saved, preserved)) if saved.id == job.skill_id => {
+                if let Ok(book) = SkillBook::load(&self.lib.root) {
+                    self.learning_skills.set_book(book);
+                    if self.learning_skills.selected.as_deref() == Some(job.skill_id.as_str()) {
+                        self.learning_skills.clear_detail_scan();
+                        self.sync_learning_skill_detail_scan();
+                    }
+                    if job.manual {
+                        self.learning_skills.notice = if preserved {
+                            self.ui_lang
+                                .text("已保留原有可用规则", "Se mantuvo la regla anterior")
+                        } else if saved.heuristic.status == HeuristicStatus::Ready {
+                            self.ui_lang.text("本地规则已就绪", "Regla local lista")
+                        } else if saved.heuristic.status == HeuristicStatus::LlmFallback {
+                            self.ui_lang.text(
+                                "本地规则未达标，已切换 AI 复核模式",
+                                "Regla local no aprobada; usando verificación con IA",
+                            )
+                        } else {
+                            self.ui_lang
+                                .text("本地规则已更新", "Regla local actualizada")
+                        }
+                        .into();
+                    }
+                }
+            }
+            Ok(_) => {
+                if job.manual {
+                    self.learning_skills.notice = self
+                        .ui_lang
+                        .text(
+                            "编译结果与当前 Skill 不匹配，已丢弃",
+                            "Resultado descartado",
+                        )
+                        .into();
+                }
+            }
+            Err(error) => {
+                if job.manual && error != "已取消" {
+                    self.learning_skills.notice = match self.ui_lang {
+                        UiLang::Zh => format!("编译失败：{error}"),
+                        UiLang::Es => format!("Error de compilación: {error}"),
+                    }
+                    .into();
+                }
+            }
+        }
+        true
+    }
+
+    pub(super) fn learning_skill_set_match_mode(
+        &mut self,
+        mode: MatchMode,
+        cx: &mut Context<Self>,
+    ) {
+        self.learning_skills.draft_mode = mode;
+        let raw = self.value(InputKey::SkillPatterns, cx);
+        self.learning_skill_draft_input_changed(&raw, cx);
+        cx.notify();
     }
 
     /// Called when entering the knowledge page: editor drafts resume their
@@ -575,7 +1068,7 @@ impl AppView {
         draft.result = None;
         draft.error.clear();
         draft.expanded = false;
-        if patterns.is_empty() {
+        if patterns.is_empty() || self.learning_skills.draft_mode == MatchMode::Grammar {
             draft.pending = None;
         } else {
             let key = draft_occurrence_key(&patterns);
@@ -585,7 +1078,44 @@ impl AppView {
     }
 
     pub(super) fn poll_learning_skill_occurrences(&mut self, _cx: &mut Context<Self>) -> bool {
-        let mut changed = false;
+        let mut changed = self.poll_learning_skill_heuristic_job();
+        changed |= self.learning_skills.poll_heuristic_events();
+        let detail = &mut self.learning_skills.detail;
+        if let Some(job) = &detail.grammar_job {
+            let mut done = None;
+            loop {
+                match job.rx.try_recv() {
+                    Ok(GrammarEvent::Progress(progress)) => {
+                        detail.grammar_progress = Some(progress);
+                        changed = true;
+                    }
+                    Ok(GrammarEvent::Done(result, error)) => {
+                        done = Some((result, error));
+                        break;
+                    }
+                    Err(mpsc::TryRecvError::Empty) => break,
+                    Err(mpsc::TryRecvError::Disconnected) => {
+                        done = Some((Err("Grammar worker disconnected".into()), String::new()));
+                        break;
+                    }
+                }
+            }
+            if let Some((result, error)) = done {
+                detail.grammar_job = None;
+                detail.grammar_progress = None;
+                detail.scanning = false;
+                detail.error = error;
+                match result {
+                    Ok(preview) => {
+                        detail.result = Some(preview.scan.clone());
+                        detail.grammar_preview = Some(preview);
+                        detail.kind_filter = None;
+                    }
+                    Err(error) => detail.error = error,
+                }
+                changed = true;
+            }
+        }
         if let Some(response) = self.learning_skills.detail.controller.poll()
             && response.key == self.learning_skills.detail.key
         {
@@ -684,6 +1214,9 @@ impl AppView {
         self.set(InputKey::SkillTitle, "", window, cx);
         self.set(InputKey::SkillBody, "", window, cx);
         self.set(InputKey::SkillExamples, "", window, cx);
+        self.learning_skills.draft_mode = MatchMode::Lexical;
+        self.learning_skills.draft_prefilter = GrammarPrefilter::Any;
+        self.set(InputKey::SkillAntiExamples, "", window, cx);
         self.set(InputKey::SkillPatterns, "", window, cx);
         self.learning_skill_draft_input_changed("", cx);
         cx.notify();
@@ -722,6 +1255,7 @@ impl AppView {
         self.learning_skills.draft_sources = None;
         self.learning_skills.confirm_delete = false;
         self.learning_skills.notice.clear();
+        self.learning_skills.heuristic_script_open = false;
         self.learning_skills.optimization.cancel();
         self.learning_skills.clear_detail_scan();
         self.learning_skills.clear_draft_scan();
@@ -766,11 +1300,7 @@ impl AppView {
         self.learning_skills.confirm_delete = false;
         self.learning_skills.notice.clear();
         self.learning_skills.optimization.cancel();
-        self.learning_skills.stop_audition();
-        self.learning_skills.detail.controller.cancel();
-        self.learning_skills.detail.scanning = false;
-        self.learning_skills.detail.result = None;
-        self.learning_skills.detail.error.clear();
+        self.learning_skills.clear_detail_scan();
         self.learning_skills.clear_draft_scan();
         self.knowledge.selected = Some(knowledge_ui::Selection::Skill(
             self.learning_skills.selected.clone().unwrap(),
@@ -794,12 +1324,20 @@ impl AppView {
         cx.notify();
     }
 
-    fn load_learning_skill_fields(
-        &self,
+    pub(super) fn load_learning_skill_fields(
+        &mut self,
         skill: &Skill,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.learning_skills.draft_mode = skill.match_mode;
+        self.learning_skills.draft_prefilter = skill.prefilter;
+        self.set(
+            InputKey::SkillAntiExamples,
+            skill.anti_examples.join("\n"),
+            window,
+            cx,
+        );
         self.set(InputKey::SkillTitle, skill.title.clone(), window, cx);
         self.set(InputKey::SkillBody, skill.summary.clone(), window, cx);
         self.set(
@@ -817,6 +1355,16 @@ impl AppView {
     }
 
     fn draft_skill(&self, cx: &Context<Self>) -> Skill {
+        let existing = self
+            .learning_skills
+            .book
+            .skills()
+            .iter()
+            .find(|skill| skill.id == self.learning_skills.draft_id);
+        let heuristic = existing
+            .filter(|skill| skill.match_mode == self.learning_skills.draft_mode)
+            .map(|skill| skill.heuristic.clone())
+            .unwrap_or_default();
         Skill {
             id: self.learning_skills.draft_id.clone(),
             title: self.value(InputKey::SkillTitle, cx).trim().to_string(),
@@ -825,6 +1373,10 @@ impl AppView {
             patterns: normalize_pattern_lines(&self.value(InputKey::SkillPatterns, cx)),
             sources: Vec::new(),
             enabled: true,
+            match_mode: self.learning_skills.draft_mode,
+            prefilter: self.learning_skills.draft_prefilter,
+            anti_examples: normalize_pattern_lines(&self.value(InputKey::SkillAntiExamples, cx)),
+            heuristic,
         }
     }
 
@@ -881,6 +1433,7 @@ impl AppView {
                 .cloned()
         {
             self.load_learning_skill_fields(&saved, window, cx);
+            self.maybe_auto_compile_heuristic(&saved, cx);
         }
         self.sync_learning_skill_detail_scan();
         cx.notify();
@@ -1110,7 +1663,8 @@ impl AppView {
             .spawn(move || {
                 let result = {
                     let mut samples = samples;
-                    if samples.is_empty()
+                    if job_skill.match_mode == MatchMode::Lexical
+                        && samples.is_empty()
                         && !job_skill.patterns.is_empty()
                         && !job_cancel.load(Ordering::SeqCst)
                         && let Ok(scan) = occurrences::scan(&lib, &job_skill.patterns, &job_cancel)
@@ -1263,6 +1817,9 @@ impl AppView {
             summary: proposed.summary,
             examples: proposed.examples,
             patterns: proposed.patterns,
+            match_mode: proposed.match_mode,
+            prefilter: proposed.prefilter,
+            anti_examples: proposed.anti_examples,
             ..current.clone()
         };
         let saved = self.learning_skills.book.upsert(&self.lib.root, &updated)?;
@@ -1277,6 +1834,16 @@ impl AppView {
             .into();
         self.learning_skills.clear_detail_scan();
         self.learning_skills.clear_draft_scan();
+        if let Some(saved) = self
+            .learning_skills
+            .book
+            .skills()
+            .iter()
+            .find(|skill| skill.id == target_id)
+            .cloned()
+        {
+            self.maybe_auto_compile_heuristic(&saved, cx);
+        }
         self.sync_learning_skill_detail_scan();
         cx.notify();
         Ok(())
@@ -1307,11 +1874,7 @@ impl AppView {
         self.learning_skills.editing = true;
         self.learning_skills.confirm_delete = false;
         self.learning_skills.notice.clear();
-        self.learning_skills.stop_audition();
-        self.learning_skills.detail.controller.cancel();
-        self.learning_skills.detail.scanning = false;
-        self.learning_skills.detail.result = None;
-        self.learning_skills.detail.error.clear();
+        self.learning_skills.clear_detail_scan();
         self.learning_skills.clear_draft_scan();
         self.knowledge.selected = Some(knowledge_ui::Selection::Skill(target_id));
         self.load_learning_skill_fields(&proposed, window, cx);
@@ -1475,6 +2038,7 @@ impl AppView {
             popover_id,
             skills,
             matched_phrases,
+            original,
             annotation,
             trigger,
             false,
@@ -1524,6 +2088,7 @@ impl AppView {
         hint_key: String,
         skills: Vec<Skill>,
         matched_phrases: Vec<String>,
+        original: &str,
         annotation: Option<PopoverAnnotation>,
         trigger: impl IntoElement + 'static,
         stop_mouse_down: bool,
@@ -1534,6 +2099,7 @@ impl AppView {
         let ui = self.ui_lang;
         let purple = design::skill_accent(cx);
         let ann_accent = design::annotation_accent(cx);
+        let original_sentence = original.trim().to_string();
         let view = cx.entity().downgrade();
         let open_view = view.clone();
         let open_id = hint_key.clone();
@@ -1715,6 +2281,18 @@ impl AppView {
                             let pause_id = skill.id.clone();
                             let view = view.clone();
                             let pause_view = view.clone();
+                            let mark_view = view.clone();
+                            let mark_id = skill.id.clone();
+                            let mark_sentence = original_sentence.clone();
+                            let can_mark = !mark_sentence.is_empty()
+                                && mark_sentence.chars().count() <= 180
+                                && skill.anti_examples.len() < 5
+                                && !skill
+                                    .anti_examples
+                                    .iter()
+                                    .any(|anti| anti.trim() == mark_sentence)
+                                && (skill.match_mode == MatchMode::Grammar
+                                    || !skill.anti_examples.is_empty());
                             div()
                                 .flex()
                                 .flex_col()
@@ -1802,7 +2380,33 @@ impl AppView {
                                                     });
                                                 }
                                             }),
-                                        ),
+                                        )
+                                        .when(can_mark, |row| {
+                                            row.child(
+                                                Button::new(SharedString::from(format!(
+                                                    "{hint_key}-false-positive-{mark_id}"
+                                                )))
+                                                .label(ui.text("这里不算", "No contar"))
+                                                .small()
+                                                .ghost()
+                                                .on_click(move |_, window, cx| {
+                                                    if let Some(view) = mark_view.upgrade() {
+                                                        view.update(cx, |this, cx| {
+                                                            this.handle(
+                                                                Action::Skill(
+                                                                    crate::domains::skills::Command::MarkAntiExample(
+                                                                        mark_id.clone(),
+                                                                        mark_sentence.clone(),
+                                                                    ),
+                                                                ),
+                                                                window,
+                                                                cx,
+                                                            );
+                                                        });
+                                                    }
+                                                }),
+                                            )
+                                        }),
                                 )
                         }))
                     }),
@@ -1861,6 +2465,7 @@ impl AppView {
             hint_key,
             skills,
             matched_phrases,
+            original,
             None,
             trigger,
             true,
@@ -2390,45 +2995,61 @@ impl AppView {
                             .into_any_element()
                     }),
             )
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_1()
-                    .child(
-                        div()
-                            .text_xs()
-                            .font_semibold()
-                            .text_color(cx.theme().muted_foreground)
-                            .child(ui.text("匹配写法", "Formas de coincidencia")),
-                    )
-                    .child(if skill.patterns.is_empty() {
-                        div()
-                            .text_sm()
-                            .text_color(cx.theme().muted_foreground)
-                            .child("—")
-                            .into_any_element()
-                    } else {
-                        div()
-                            .flex()
-                            .flex_wrap()
-                            .gap_1p5()
-                            .children(skill.patterns.iter().enumerate().map(|(idx, pattern)| {
-                                div()
-                                    .px_2p5()
-                                    .py_1()
-                                    .rounded_full()
-                                    .bg(cx.theme().accent)
-                                    .text_xs()
-                                    .text_color(cx.theme().foreground)
-                                    .child(selectable_plain_text(
-                                        format!("skill-detail-{skill_id}-pattern-{idx}"),
-                                        pattern,
-                                    ))
-                            }))
-                            .into_any_element()
-                    }),
+            .when(skill.match_mode == MatchMode::Lexical, |view| {
+                view.child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap_1()
+                        .child(
+                            div()
+                                .text_xs()
+                                .font_semibold()
+                                .text_color(cx.theme().muted_foreground)
+                                .child(ui.text("匹配写法", "Formas de coincidencia")),
+                        )
+                        .child(if skill.patterns.is_empty() {
+                            div()
+                                .text_sm()
+                                .text_color(cx.theme().muted_foreground)
+                                .child("—")
+                                .into_any_element()
+                        } else {
+                            div()
+                                .flex()
+                                .flex_wrap()
+                                .gap_1p5()
+                                .children(skill.patterns.iter().enumerate().map(
+                                    |(idx, pattern)| {
+                                        div()
+                                            .px_2p5()
+                                            .py_1()
+                                            .rounded_full()
+                                            .bg(cx.theme().accent)
+                                            .text_xs()
+                                            .text_color(cx.theme().foreground)
+                                            .child(selectable_plain_text(
+                                                format!("skill-detail-{skill_id}-pattern-{idx}"),
+                                                pattern,
+                                            ))
+                                    },
+                                ))
+                                .into_any_element()
+                        }),
+                )
+            })
+            .when(
+                skill.match_mode == MatchMode::Grammar
+                    || skill.heuristic.status != HeuristicStatus::None,
+                |view| view.child(self.learning_skill_heuristic_section(skill, cx)),
             )
+            .when(!skill.anti_examples.is_empty(), |view| {
+                view.child(list(
+                    "anti-examples",
+                    ui.text("反例", "Contraejemplos"),
+                    &skill.anti_examples,
+                ))
+            })
             .child(
                 div()
                     .border_t_1()
@@ -2836,6 +3457,21 @@ impl AppView {
                     ),
             )
             .child(field(
+                ui.text("匹配模式", "Modo"),
+                match_mode_label(old.match_mode, ui).into(),
+                match_mode_label(proposed.match_mode, ui).into(),
+            ))
+            .child(field(
+                ui.text("预筛", "Prefiltro"),
+                prefilter_label(old.prefilter, ui).into(),
+                prefilter_label(proposed.prefilter, ui).into(),
+            ))
+            .child(field(
+                ui.text("反例", "Contraejemplos"),
+                list_text(&old.anti_examples),
+                list_text(&proposed.anti_examples),
+            ))
+            .child(field(
                 ui.text("标题", "Título"),
                 old.title.clone(),
                 proposed.title.clone(),
@@ -2925,10 +3561,183 @@ impl AppView {
             .into_any_element()
     }
 
+    fn learning_skill_heuristic_section(&self, skill: &Skill, cx: &Context<Self>) -> AnyElement {
+        let ui = self.ui_lang;
+        let state = &self.learning_skills;
+        let compiling = state
+            .heuristic_job
+            .as_ref()
+            .is_some_and(|job| job.skill_id == skill.id);
+        let h = &skill.heuristic;
+        let muted = cx.theme().muted_foreground;
+        let (status_dot, status_color, status_label) = if compiling {
+            (
+                "◌",
+                cx.theme().primary,
+                ui.text("正在编译本地规则（QuickJS）…", "Compilando regla local…")
+                    .to_string(),
+            )
+        } else {
+            match h.status {
+                HeuristicStatus::Ready => {
+                    let summary = if h.eval_summary.is_empty() {
+                        String::new()
+                    } else {
+                        format!(" · {}", h.eval_summary)
+                    };
+                    (
+                        "●",
+                        cx.theme().primary,
+                        format!(
+                            "{}{}",
+                            ui.text("本地规则已就绪（0 token 离线匹配）", "Regla local lista"),
+                            summary
+                        ),
+                    )
+                }
+                HeuristicStatus::LlmFallback => (
+                    "○",
+                    muted,
+                    ui.text(
+                        "本地规则未达标 · 当前使用 AI 复核模式",
+                        "Usando verificación con IA",
+                    )
+                    .to_string(),
+                ),
+                HeuristicStatus::Disabled => (
+                    "○",
+                    muted,
+                    ui.text("本地规则已停用", "Regla local desactivada")
+                        .to_string(),
+                ),
+                HeuristicStatus::None => (
+                    "○",
+                    muted,
+                    ui.text(
+                        "尚未生成本地规则 · 当前使用 AI 复核模式",
+                        "Sin regla local · usando IA",
+                    )
+                    .to_string(),
+                ),
+            }
+        };
+        let can_compile = !state.editing && !skill.examples.is_empty();
+        let can_toggle = matches!(h.status, HeuristicStatus::Ready | HeuristicStatus::Disabled);
+        let can_view = h.status != HeuristicStatus::None
+            && (!h.script.is_empty() || !h.eval_summary.is_empty());
+        let mut actions = div().flex().items_center().gap_2().flex_wrap();
+        if can_compile {
+            let label = if h.status == HeuristicStatus::None {
+                ui.text("生成本地规则", "Generar regla local")
+            } else {
+                ui.text("重新编译", "Recompilar")
+            };
+            let btn = self
+                .button(
+                    format!("skill-heuristic-recompile-{}", skill.id),
+                    label,
+                    Action::Skill(Command::RecompileHeuristic),
+                    cx,
+                )
+                .small()
+                .disabled(compiling);
+            let btn = if h.status == HeuristicStatus::None {
+                btn.primary()
+            } else {
+                btn.outline()
+            };
+            actions = actions.child(btn);
+        }
+        if can_view {
+            actions = actions.child(
+                self.button(
+                    format!("skill-heuristic-script-{}", skill.id),
+                    if state.heuristic_script_open {
+                        ui.text("收起脚本", "Ocultar script")
+                    } else {
+                        ui.text("查看脚本", "Ver script")
+                    },
+                    Action::Skill(Command::ToggleHeuristicScript),
+                    cx,
+                )
+                .small()
+                .outline(),
+            );
+        }
+        if can_toggle {
+            actions = actions.child(
+                self.button(
+                    format!("skill-heuristic-toggle-enabled-{}", skill.id),
+                    if h.status == HeuristicStatus::Ready {
+                        ui.text("停用", "Desactivar")
+                    } else {
+                        ui.text("启用", "Activar")
+                    },
+                    Action::Skill(Command::ToggleHeuristicEnabled),
+                    cx,
+                )
+                .small()
+                .outline()
+                .disabled(compiling),
+            );
+        }
+        let header_row = div()
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap_3()
+            .flex_wrap()
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_1p5()
+                    .text_xs()
+                    .text_color(status_color)
+                    .child(status_dot)
+                    .child(status_label),
+            )
+            .when(can_compile || can_toggle || can_view, |row| {
+                row.child(actions)
+            });
+        let mut section = div()
+            .p_3()
+            .rounded_lg()
+            .border_1()
+            .border_color(cx.theme().border)
+            .bg(cx.theme().muted.opacity(0.35))
+            .flex()
+            .flex_col()
+            .gap_2p5()
+            .child(header_row);
+        if state.heuristic_script_open && can_view {
+            if !h.eval_summary.is_empty() {
+                section = section.child(div().text_xs().text_color(muted).child(
+                    selectable_plain_text(
+                        format!("skill-heuristic-summary-{}", skill.id),
+                        &h.eval_summary,
+                    ),
+                ));
+            }
+            if !h.script.is_empty() {
+                section = section.child(div().p_2().rounded_md().bg(cx.theme().muted).child(
+                    selectable_plain_text(
+                        format!("skill-heuristic-script-text-{}", skill.id),
+                        &h.script,
+                    ),
+                ));
+            }
+        }
+        section.into_any_element()
+    }
+
     fn learning_skill_occurrences_section(&self, skill: &Skill, cx: &Context<Self>) -> AnyElement {
         let ui = self.ui_lang;
         let state = &self.learning_skills;
-        let patterns_empty = skill.patterns.is_empty();
+        let grammar_mode = skill.match_mode == MatchMode::Grammar;
+        let local_ready = skill.heuristic.status == HeuristicStatus::Ready
+            && !skill.heuristic.script.trim().is_empty();
+        let patterns_empty = !grammar_mode && skill.patterns.is_empty();
         let kinds = state.detail_occurrence_kinds();
         let mut header = div()
             .flex()
@@ -2990,6 +3799,69 @@ impl AppView {
             header = header.child(filters);
         }
         let mut section = div().flex().flex_col().gap_2().child(header);
+        if grammar_mode && !local_ready {
+            if let Some(preview) = &state.detail.grammar_preview {
+                section = section.child(div().text_xs().child(match ui {
+                    UiLang::Zh => format!(
+                        "预筛 {} 句候选 · 已缓存 {} 句 · 待 AI 识别 {} 句",
+                        preview.total_candidates,
+                        preview.cached_checked,
+                        preview.uncached_candidates
+                    ),
+                    UiLang::Es => format!(
+                        "{} candidatas · {} verificadas · {} pendientes de IA",
+                        preview.total_candidates,
+                        preview.cached_checked,
+                        preview.uncached_candidates
+                    ),
+                }));
+            }
+            if let Some(job) = &state.detail.grammar_job {
+                if job.verifying {
+                    let progress = state
+                        .detail
+                        .grammar_progress
+                        .map(|p| format!("{}/{}", p.checked, p.total))
+                        .unwrap_or_default();
+                    section = section.child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(div().text_xs().child(format!(
+                                "{} {progress}",
+                                ui.text("AI 识别中…", "Verificando con IA…")
+                            )))
+                            .child(
+                                self.button(
+                                    "skill-grammar-cancel",
+                                    ui.text("取消", "Cancelar"),
+                                    Action::Skill(Command::CancelGrammar),
+                                    cx,
+                                )
+                                .disabled(job.cancel.load(Ordering::SeqCst)),
+                            ),
+                    );
+                }
+            } else {
+                section = section.child(
+                    self.button(
+                        "skill-grammar-verify",
+                        ui.text("AI 识别语法例句", "Verificar ejemplos gramaticales con IA"),
+                        Action::Skill(Command::VerifyGrammar),
+                        cx,
+                    )
+                    .disabled(
+                        state
+                            .detail
+                            .grammar_preview
+                            .as_ref()
+                            .is_some_and(|p| p.uncached_candidates == 0),
+                    ),
+                );
+            }
+        }
+
         if patterns_empty {
             return section
                 .child(
@@ -3014,13 +3886,14 @@ impl AppView {
                 .into_any_element();
         }
         if !state.detail.error.is_empty() {
-            return section
-                .child(div().text_sm().text_color(cx.theme().danger).child(format!(
-                    "{}: {}",
-                    ui.text("扫描失败", "Error de escaneo"),
-                    state.detail.error
-                )))
-                .into_any_element();
+            section = section.child(div().text_sm().text_color(cx.theme().danger).child(format!(
+                "{}: {}",
+                ui.text("扫描失败", "Error de escaneo"),
+                state.detail.error
+            )));
+            if !grammar_mode || state.detail.result.is_none() {
+                return section.into_any_element();
+            }
         }
         let Some(result) = &state.detail.result else {
             return section
@@ -3038,10 +3911,22 @@ impl AppView {
                     div()
                         .text_sm()
                         .text_color(cx.theme().muted_foreground)
-                        .child(ui.text(
+                        .child(if local_ready {
+                            ui.text(
+                                "本地规则暂未在资料中命中",
+                                "La regla local aún no coincide en tus materiales",
+                            )
+                        } else if grammar_mode {
+                            ui.text(
+                                "暂无已验证语法例句",
+                                "Aún no hay ejemplos gramaticales verificados",
+                            )
+                        } else {
+                            ui.text(
                         "当前写法暂未在本地资料中命中，可补充常见变形写法",
                         "Sin coincidencias locales por ahora; puedes añadir variantes frecuentes",
-                    )),
+                    )
+                        }),
                 )
                 .into_any_element();
         }
@@ -3151,6 +4036,18 @@ impl AppView {
             .border_1()
             .border_color(cx.theme().border)
             .child(meta)
+            .when(!occurrence.reason.is_empty(), |row| {
+                row.child(
+                    div()
+                        .text_xs()
+                        .px_2()
+                        .py_1()
+                        .rounded_md()
+                        .bg(cx.theme().accent)
+                        .text_color(cx.theme().muted_foreground)
+                        .child(occurrence.reason.clone()),
+                )
+            })
             .child(
                 div()
                     .flex()
@@ -3169,6 +4066,7 @@ impl AppView {
         cx: &Context<Self>,
     ) -> AnyElement {
         let ui = self.ui_lang;
+        let grammar_mode = self.learning_skills.draft_mode == MatchMode::Grammar;
         let patterns_empty = self.value(InputKey::SkillPatterns, cx).trim().is_empty();
         let draft_busy = self.learning_skills.draft_busy();
         let draft_has_hits = self
@@ -3251,6 +4149,48 @@ impl AppView {
                 draft_panel = draft_panel.child(list);
             }
         }
+        let mode_controls = div()
+            .flex()
+            .flex_wrap()
+            .gap_2()
+            .child(
+                self.button(
+                    "skill-mode-lexical",
+                    match_mode_label(MatchMode::Lexical, ui),
+                    Action::Skill(Command::SetMatchMode(MatchMode::Lexical)),
+                    cx,
+                )
+                .selected(!grammar_mode),
+            )
+            .child(
+                self.button(
+                    "skill-mode-grammar",
+                    match_mode_label(MatchMode::Grammar, ui),
+                    Action::Skill(Command::SetMatchMode(MatchMode::Grammar)),
+                    cx,
+                )
+                .selected(grammar_mode),
+            );
+        let mut prefilter_controls = div().flex().flex_wrap().gap_2();
+        if grammar_mode {
+            for prefilter in [
+                GrammarPrefilter::EnPresentParticiple,
+                GrammarPrefilter::EnPastParticiple,
+                GrammarPrefilter::EnClause,
+                GrammarPrefilter::Any,
+            ] {
+                let label = prefilter_label(prefilter, ui);
+                prefilter_controls = prefilter_controls.child(
+                    self.button(
+                        format!("skill-prefilter-{}", prefilter.tag()),
+                        label,
+                        Action::Skill(Command::SetGrammarPrefilter(prefilter)),
+                        cx,
+                    )
+                    .selected(self.learning_skills.draft_prefilter == prefilter),
+                );
+            }
+        }
         panel(cx)
             .gap_3()
             .child(div().text_xl().font_semibold().child(
@@ -3260,6 +4200,14 @@ impl AppView {
                     ui.text("编辑 Skill", "Editar Skill")
                 },
             ))
+            .child(mode_controls)
+            .when(grammar_mode, |editor| editor.child(prefilter_controls))
+            .when(grammar_mode || !self.value(InputKey::SkillAntiExamples, cx).trim().is_empty(), |editor| {
+                editor.child(self.field(
+                    InputKey::SkillAntiExamples,
+                    ui.text("反例（排除易混句型）", "Contraejemplos (estructuras confundibles)"),
+                ))
+            })
             .child(self.field(InputKey::SkillTitle, ui.text("标题", "Título")))
             .child(self.field(
                 InputKey::SkillBody,
@@ -3269,14 +4217,14 @@ impl AppView {
                 InputKey::SkillExamples,
                 ui.text("例句（0–5 条，每行一条）", "Ejemplos (0–5, uno por línea)"),
             ))
-            .child(self.field(
+            .when(!grammar_mode, |editor| editor.child(self.field(
                 InputKey::SkillPatterns,
                 ui.text(
                     "匹配写法，每行一条（仅这些参与标记）",
                     "Formas de coincidencia, una por línea (solo estas se marcan)",
                 ),
-            ))
-            .when(patterns_empty, |editor| {
+            )))
+            .when(!grammar_mode && patterns_empty, |editor| {
                 editor.child(
                     div()
                         .text_xs()
@@ -3287,7 +4235,7 @@ impl AppView {
                         )),
                 )
             })
-            .when(!patterns_empty, |editor| editor.child(draft_panel))
+            .when(!grammar_mode && !patterns_empty, |editor| editor.child(draft_panel))
             .child(
                 div()
                     .flex()

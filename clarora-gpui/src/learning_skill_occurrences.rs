@@ -4,6 +4,7 @@
 use crate::{
     annotations, audio_tools,
     data::{Library, text},
+    learning_skill_heuristic::{HeuristicRuntime, SkillHeuristicSpec},
     learning_skills::PatternMatcher,
     process::Cancel,
     sentence_search::{Hit, Scope},
@@ -86,6 +87,7 @@ pub struct SkillOccurrence {
     pub material_label: String,
     pub location_label: String,
     pub text: String,
+    pub reason: String,
     pub matched_ranges: Vec<Range<usize>>,
     pub target: OccurrenceTarget,
     pub audition: Option<Hit>,
@@ -124,7 +126,7 @@ fn registered(path: &Path, kind: u8, seen: &mut BTreeSet<(u8, PathBuf)>) -> bool
 
 #[allow(clippy::too_many_arguments)]
 fn record(
-    out: &mut ScanResult,
+    out: &mut dyn FnMut(SkillOccurrence),
     kind: OccurrenceKind,
     material_label: String,
     location_label: String,
@@ -137,11 +139,8 @@ fn record(
     if matched_ranges.is_empty() {
         return;
     }
-    out.total_hits += 1;
-    if out.occurrences.len() >= MAX_HITS {
-        return;
-    }
-    out.occurrences.push(SkillOccurrence {
+    out(SkillOccurrence {
+        reason: String::new(),
         kind,
         material_label,
         location_label,
@@ -160,20 +159,74 @@ pub fn scan(lib: &Library, patterns: &[String], cancel: &Cancel) -> Result<ScanR
     if matcher.is_empty() {
         return Ok(out);
     }
-    scan_audio(lib, &matcher, cancel, &mut out)?;
-    scan_video(lib, &matcher, cancel, &mut out)?;
-    scan_cards(lib, &matcher, cancel, &mut out)?;
-    scan_annotations(lib, &matcher, cancel, &mut out)?;
+    visit(
+        lib,
+        &|text| matcher.find_ranges(text),
+        cancel,
+        false,
+        &mut |occurrence| {
+            out.total_hits += 1;
+            if out.occurrences.len() < MAX_HITS {
+                out.occurrences.push(occurrence);
+            }
+        },
+    )?;
     check(cancel)?;
     out.truncated = out.total_hits > out.occurrences.len();
     Ok(out)
 }
 
+pub fn scan_heuristic(
+    lib: &Library,
+    spec: &SkillHeuristicSpec,
+    runtime: &HeuristicRuntime,
+    cancel: &Cancel,
+) -> Result<ScanResult> {
+    check(cancel)?;
+    let mut out = ScanResult::default();
+    visit(
+        lib,
+        &|text| {
+            if cancel.load(Ordering::SeqCst) {
+                return Vec::new();
+            }
+            runtime
+                .eval_text_sync(spec, text)
+                .unwrap_or_else(|_| Vec::new())
+        },
+        cancel,
+        false,
+        &mut |occurrence| {
+            out.total_hits += 1;
+            if out.occurrences.len() < MAX_HITS {
+                out.occurrences.push(occurrence);
+            }
+        },
+    )?;
+    check(cancel)?;
+    out.truncated = out.total_hits > out.occurrences.len();
+    Ok(out)
+}
+
+pub(crate) fn visit(
+    lib: &Library,
+    matcher: &dyn Fn(&str) -> Vec<Range<usize>>,
+    cancel: &Cancel,
+    prefer_annotation_cue: bool,
+    out: &mut dyn FnMut(SkillOccurrence),
+) -> Result<()> {
+    scan_audio(lib, matcher, cancel, out)?;
+    scan_video(lib, matcher, cancel, out)?;
+    scan_cards(lib, matcher, cancel, out)?;
+    scan_annotations(lib, matcher, cancel, prefer_annotation_cue, out)?;
+    check(cancel)
+}
+
 fn scan_audio(
     lib: &Library,
-    matcher: &PatternMatcher,
+    matcher: &dyn Fn(&str) -> Vec<Range<usize>>,
     cancel: &Cancel,
-    out: &mut ScanResult,
+    out: &mut dyn FnMut(SkillOccurrence),
 ) -> Result<()> {
     let groups: BTreeMap<_, _> = lib
         .list("listening_practices")?
@@ -259,7 +312,7 @@ fn scan_audio(
             if original.trim().is_empty() {
                 continue;
             }
-            let ranges = matcher.find_ranges(&original);
+            let ranges = matcher(&original);
             if ranges.is_empty() {
                 continue;
             }
@@ -296,9 +349,9 @@ fn scan_audio(
 
 fn scan_video(
     lib: &Library,
-    matcher: &PatternMatcher,
+    matcher: &dyn Fn(&str) -> Vec<Range<usize>>,
     cancel: &Cancel,
-    out: &mut ScanResult,
+    out: &mut dyn FnMut(SkillOccurrence),
 ) -> Result<()> {
     let Ok(collection) = video_library::Collection::load_read_only(lib) else {
         return Ok(());
@@ -384,7 +437,7 @@ fn scan_video(
             if original.trim().is_empty() {
                 continue;
             }
-            let ranges = matcher.find_ranges(&original);
+            let ranges = matcher(&original);
             if ranges.is_empty() {
                 continue;
             }
@@ -419,9 +472,9 @@ fn scan_video(
 
 fn scan_cards(
     lib: &Library,
-    matcher: &PatternMatcher,
+    matcher: &dyn Fn(&str) -> Vec<Range<usize>>,
     cancel: &Cancel,
-    out: &mut ScanResult,
+    out: &mut dyn FnMut(SkillOccurrence),
 ) -> Result<()> {
     let audio_names: BTreeMap<String, String> = lib
         .rows("SELECT audio_uri,name FROM listening_audios", &[])?
@@ -439,7 +492,7 @@ fn scan_cards(
         check(cancel)?;
         let id = text(&row, "id");
         let text_value = text(&row, "en_text");
-        let ranges = matcher.find_ranges(&text_value);
+        let ranges = matcher(&text_value);
         if ranges.is_empty() {
             continue;
         }
@@ -499,7 +552,7 @@ fn scan_cards(
         check(cancel)?;
         let id = text(&row, "id");
         let text_value = text(&row, "text");
-        let ranges = matcher.find_ranges(&text_value);
+        let ranges = matcher(&text_value);
         if ranges.is_empty() {
             continue;
         }
@@ -525,7 +578,7 @@ fn scan_cards(
         check(cancel)?;
         let id = text(&row, "id");
         let text_value = text(&row, "question");
-        let ranges = matcher.find_ranges(&text_value);
+        let ranges = matcher(&text_value);
         if ranges.is_empty() {
             continue;
         }
@@ -549,9 +602,10 @@ fn scan_cards(
 
 fn scan_annotations(
     lib: &Library,
-    matcher: &PatternMatcher,
+    matcher: &dyn Fn(&str) -> Vec<Range<usize>>,
     cancel: &Cancel,
-    out: &mut ScanResult,
+    prefer_cue: bool,
+    out: &mut dyn FnMut(SkillOccurrence),
 ) -> Result<()> {
     let audio_names: BTreeMap<String, String> = lib
         .rows("SELECT id,name FROM listening_audios", &[])?
@@ -568,16 +622,15 @@ fn scan_annotations(
         else {
             continue;
         };
-        let quote_ranges = matcher.find_ranges(&annotation.quote);
-        let (text_value, ranges) = if !quote_ranges.is_empty() {
-            (annotation.quote.clone(), quote_ranges)
-        } else if !annotation.cue_text.is_empty() {
-            let cue_ranges = matcher.find_ranges(&annotation.cue_text);
-            if cue_ranges.is_empty() {
-                continue;
-            }
-            (annotation.cue_text.clone(), cue_ranges)
+        let texts = if prefer_cue {
+            [&annotation.cue_text, &annotation.quote]
         } else {
+            [&annotation.quote, &annotation.cue_text]
+        };
+        let Some((text_value, ranges)) = texts.into_iter().find_map(|text| {
+            let ranges = matcher(text);
+            (!ranges.is_empty()).then(|| (text.clone(), ranges))
+        }) else {
             continue;
         };
         let material_label = match annotation.target_kind.as_str() {
@@ -615,11 +668,17 @@ fn scan_annotations(
 
 type Response = std::result::Result<ScanResult, String>;
 
+enum ScanQuery {
+    Patterns(Vec<String>),
+    Heuristic(SkillHeuristicSpec),
+}
+
 struct Job {
     generation: u64,
     lib: Library,
     key: String,
-    patterns: Vec<String>,
+    query: ScanQuery,
+    runtime: Option<HeuristicRuntime>,
     cancel: Cancel,
 }
 
@@ -656,6 +715,26 @@ pub struct Controller {
 
 impl Controller {
     pub fn request(&mut self, lib: &Library, key: String, patterns: Vec<String>) {
+        self.enqueue(lib, key, ScanQuery::Patterns(patterns), None);
+    }
+
+    pub fn request_heuristic(
+        &mut self,
+        lib: &Library,
+        key: String,
+        spec: SkillHeuristicSpec,
+        runtime: HeuristicRuntime,
+    ) {
+        self.enqueue(lib, key, ScanQuery::Heuristic(spec), Some(runtime));
+    }
+
+    fn enqueue(
+        &mut self,
+        lib: &Library,
+        key: String,
+        query: ScanQuery,
+        runtime: Option<HeuristicRuntime>,
+    ) {
         self.cancel();
         let generation = self.generation;
         self.wanted = Some(generation);
@@ -671,7 +750,8 @@ impl Controller {
                 generation,
                 lib: lib.clone(),
                 key,
-                patterns,
+                query,
+                runtime,
                 cancel,
             });
         }
@@ -768,8 +848,14 @@ fn worker(shared: Arc<Shared>) {
             }
             mailbox.pending.take().unwrap()
         };
-        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            scan(&job.lib, &job.patterns, &job.cancel)
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match &job.query {
+            ScanQuery::Patterns(patterns) => scan(&job.lib, patterns, &job.cancel),
+            ScanQuery::Heuristic(spec) => {
+                let Some(runtime) = &job.runtime else {
+                    anyhow::bail!("本地规则运行器不可用");
+                };
+                scan_heuristic(&job.lib, spec, runtime, &job.cancel)
+            }
         }))
         .map_err(|_| "扫描线程异常，请重试".to_string())
         .and_then(|result| result.map_err(|error| format!("{error:#}")));

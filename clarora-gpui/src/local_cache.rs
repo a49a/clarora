@@ -133,7 +133,14 @@ impl DeletePlan {
         let previous = lib.setting(DELETED_KEY)?;
         let mut deleted = deleted_records(&previous)?;
         deleted.insert(deleted_id(&path));
-        lib.set_setting(DELETED_KEY, &serde_json::to_string(&deleted)?)?;
+        let mut db = lib.db()?;
+        let tx = db.transaction()?;
+        tx.execute("INSERT INTO app_settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",rusqlite::params![DELETED_KEY,serde_json::to_string(&deleted)?])?;
+        match &self.target {
+            DeleteTarget::Audio(id) => tx.execute("DELETE FROM skill_grammar_matches WHERE source_kind='audio' AND json_extract(source_key,'$[0]')=?", [id])?,
+            DeleteTarget::Video(_, selected) => tx.execute("DELETE FROM skill_grammar_matches WHERE source_kind='video' AND json_extract(source_key,'$[0]') IN (?,?,?)", rusqlite::params![path.to_string_lossy(),normalized.to_string_lossy(),selected.to_string_lossy()])?,
+        };
+        tx.commit()?;
         let attempt = (|| -> Result<()> {
             // Windows can hold the file briefly while mpv finishes stopping.
             let retry_until = std::time::Instant::now() + std::time::Duration::from_millis(250);

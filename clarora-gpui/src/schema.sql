@@ -194,3 +194,226 @@ CREATE TABLE IF NOT EXISTS audio_sense_group_jobs (
     state TEXT NOT NULL CHECK (state IN ('running', 'interrupted')),
     started_at_ms INTEGER NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS skill_grammar_matches (
+    skill_id TEXT NOT NULL,
+    skill_rev TEXT NOT NULL,
+    source_kind TEXT NOT NULL,
+    source_key TEXT NOT NULL,
+    cue_hash TEXT NOT NULL,
+    matched INTEGER NOT NULL,
+    span_text TEXT NOT NULL DEFAULT '',
+    reason TEXT NOT NULL DEFAULT '',
+    updated_ms INTEGER NOT NULL,
+    PRIMARY KEY (skill_id, skill_rev, source_kind, source_key, cue_hash)
+);
+CREATE INDEX IF NOT EXISTS skill_grammar_matches_lookup
+    ON skill_grammar_matches (skill_id, skill_rev, matched);
+
+-- Invalidate saved and in-flight grammar verdicts when their sources change.
+CREATE TABLE IF NOT EXISTS skill_grammar_cache_state (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    revision INTEGER NOT NULL
+);
+DELETE FROM skill_grammar_matches WHERE NOT EXISTS (SELECT 1 FROM skill_grammar_cache_state);
+INSERT OR IGNORE INTO skill_grammar_cache_state VALUES (1, 0);
+
+CREATE TRIGGER IF NOT EXISTS skill_grammar_sentence_cards_delete
+AFTER DELETE ON sentence_cards
+BEGIN
+    DELETE FROM skill_grammar_matches WHERE source_kind = 'card' AND source_key = json_array('sentence', OLD.id);
+    UPDATE skill_grammar_cache_state SET revision = revision + 1 WHERE id = 1;
+END;
+
+CREATE TRIGGER IF NOT EXISTS skill_grammar_sentence_cards_update
+AFTER UPDATE OF text ON sentence_cards
+WHEN OLD.text IS NOT NEW.text
+BEGIN
+    DELETE FROM skill_grammar_matches WHERE source_kind = 'card' AND source_key = json_array('sentence', OLD.id);
+    UPDATE skill_grammar_cache_state SET revision = revision + 1 WHERE id = 1;
+END;
+
+CREATE TRIGGER IF NOT EXISTS skill_grammar_clip_cards_delete
+AFTER DELETE ON clip_cards
+BEGIN
+    DELETE FROM skill_grammar_matches WHERE source_kind = 'card' AND source_key = json_array('clip', OLD.id);
+    UPDATE skill_grammar_cache_state SET revision = revision + 1 WHERE id = 1;
+END;
+
+CREATE TRIGGER IF NOT EXISTS skill_grammar_clip_cards_update
+AFTER UPDATE OF en_text ON clip_cards
+WHEN OLD.en_text IS NOT NEW.en_text
+BEGIN
+    DELETE FROM skill_grammar_matches WHERE source_kind = 'card' AND source_key = json_array('clip', OLD.id);
+    UPDATE skill_grammar_cache_state SET revision = revision + 1 WHERE id = 1;
+END;
+
+CREATE TRIGGER IF NOT EXISTS skill_grammar_ai_cards_delete
+AFTER DELETE ON ai_cards
+BEGIN
+    DELETE FROM skill_grammar_matches WHERE source_kind = 'card' AND source_key = json_array('ai', OLD.id);
+    UPDATE skill_grammar_cache_state SET revision = revision + 1 WHERE id = 1;
+END;
+
+CREATE TRIGGER IF NOT EXISTS skill_grammar_ai_cards_update
+AFTER UPDATE OF question ON ai_cards
+WHEN OLD.question IS NOT NEW.question
+BEGIN
+    DELETE FROM skill_grammar_matches WHERE source_kind = 'card' AND source_key = json_array('ai', OLD.id);
+    UPDATE skill_grammar_cache_state SET revision = revision + 1 WHERE id = 1;
+END;
+
+CREATE TRIGGER IF NOT EXISTS skill_grammar_listening_audios_delete
+AFTER DELETE ON listening_audios
+BEGIN
+    DELETE FROM skill_grammar_matches WHERE source_kind = 'audio' AND json_extract(source_key, '$[0]') = OLD.id;
+    UPDATE skill_grammar_cache_state SET revision = revision + 1 WHERE id = 1;
+END;
+
+CREATE TRIGGER IF NOT EXISTS skill_grammar_listening_audios_update
+AFTER UPDATE OF subtitle_uri ON listening_audios
+WHEN OLD.subtitle_uri IS NOT NEW.subtitle_uri
+BEGIN
+    DELETE FROM skill_grammar_matches WHERE source_kind = 'audio' AND json_extract(source_key, '$[0]') = OLD.id;
+    UPDATE skill_grammar_cache_state SET revision = revision + 1 WHERE id = 1;
+END;
+
+SAVEPOINT skill_grammar_source_triggers;
+DROP TRIGGER IF EXISTS skill_grammar_ai_records_delete;
+DROP TRIGGER IF EXISTS skill_grammar_ai_records_update;
+
+CREATE TRIGGER IF NOT EXISTS skill_grammar_annotation_delete
+AFTER DELETE ON ai_records
+WHEN OLD.kind = 'media_annotations'
+BEGIN
+    DELETE FROM skill_grammar_matches WHERE source_kind = 'annotation'
+        AND source_key = json_array(substr(OLD.id, length('annotation:') + 1));
+    UPDATE skill_grammar_cache_state SET revision = revision + 1 WHERE id = 1;
+END;
+
+CREATE TRIGGER IF NOT EXISTS skill_grammar_annotation_text_update
+AFTER UPDATE OF payload ON ai_records
+WHEN OLD.kind = 'media_annotations' AND CASE
+    WHEN OLD.payload IS NEW.payload THEN 0
+    WHEN NOT json_valid(OLD.payload) OR NOT json_valid(NEW.payload) THEN 1
+    ELSE coalesce(json_extract(OLD.payload, '$.cue_text'), '') IS NOT coalesce(json_extract(NEW.payload, '$.cue_text'), '')
+        OR json_extract(OLD.payload, '$.quote') IS NOT json_extract(NEW.payload, '$.quote')
+END
+BEGIN
+    DELETE FROM skill_grammar_matches WHERE source_kind = 'annotation'
+        AND source_key = json_array(substr(OLD.id, length('annotation:') + 1));
+    UPDATE skill_grammar_cache_state SET revision = revision + 1 WHERE id = 1;
+END;
+
+-- Older cache rows have no subtitle identity. Retire them once on upgrade.
+DROP TRIGGER IF EXISTS skill_grammar_video_subtitles_insert;
+DROP TRIGGER IF EXISTS skill_grammar_video_subtitles_update;
+DROP TRIGGER IF EXISTS skill_grammar_video_subtitles_delete;
+UPDATE skill_grammar_cache_state SET revision = revision + 1 WHERE id = 1
+    AND NOT EXISTS (SELECT 1 FROM sqlite_schema WHERE name = 'skill_grammar_video_keys');
+DELETE FROM skill_grammar_matches WHERE source_kind = 'video'
+    AND NOT EXISTS (SELECT 1 FROM sqlite_schema WHERE name = 'skill_grammar_video_keys');
+CREATE TABLE IF NOT EXISTS skill_grammar_video_keys (
+    setting TEXT NOT NULL,
+    path TEXT NOT NULL,
+    PRIMARY KEY (setting, path)
+);
+CREATE INDEX IF NOT EXISTS skill_grammar_video_keys_path ON skill_grammar_video_keys(path);
+CREATE INDEX IF NOT EXISTS skill_grammar_video_path ON skill_grammar_matches(json_extract(source_key, '$[0]')) WHERE source_kind = 'video';
+
+CREATE TRIGGER IF NOT EXISTS skill_grammar_video_forget_path
+AFTER DELETE ON skill_grammar_matches
+WHEN OLD.source_kind = 'video'
+BEGIN
+    DELETE FROM skill_grammar_video_keys WHERE path = json_extract(OLD.source_key, '$[0]')
+        AND NOT EXISTS (SELECT 1 FROM skill_grammar_matches WHERE source_kind = 'video'
+            AND json_extract(source_key, '$[0]') = json_extract(OLD.source_key, '$[0]'));
+END;
+
+CREATE TRIGGER IF NOT EXISTS skill_grammar_track_delete
+AFTER DELETE ON app_settings
+WHEN (OLD.key GLOB 'video_subtitles_*' OR OLD.key GLOB 'sub:v2:*')
+BEGIN
+    DELETE FROM skill_grammar_matches WHERE source_kind = 'video'
+        AND json_extract(source_key, '$[0]') IN (
+            SELECT path FROM skill_grammar_video_keys WHERE setting = CASE
+                WHEN OLD.key GLOB 'sub:v2:*' THEN 'video_subtitles_instance_' || substr(OLD.key, 8, instr(substr(OLD.key, 8), ':') - 1)
+                ELSE OLD.key END
+        );
+    UPDATE skill_grammar_cache_state SET revision = revision + 1 WHERE id = 1;
+END;
+
+CREATE TRIGGER IF NOT EXISTS skill_grammar_track_update
+AFTER UPDATE ON app_settings
+WHEN (OLD.key GLOB 'video_subtitles_*' OR OLD.key GLOB 'sub:v2:*') AND OLD.value IS NOT NEW.value
+BEGIN
+    DELETE FROM skill_grammar_matches WHERE source_kind = 'video'
+        AND json_extract(source_key, '$[0]') IN (
+            SELECT path FROM skill_grammar_video_keys WHERE setting = CASE
+                WHEN OLD.key GLOB 'sub:v2:*' THEN 'video_subtitles_instance_' || substr(OLD.key, 8, instr(substr(OLD.key, 8), ':') - 1)
+                ELSE OLD.key END
+        );
+    UPDATE skill_grammar_cache_state SET revision = revision + 1 WHERE id = 1;
+END;
+
+CREATE TRIGGER IF NOT EXISTS skill_grammar_track_insert
+AFTER INSERT ON app_settings
+WHEN (NEW.key GLOB 'video_subtitles_*' OR NEW.key GLOB 'sub:v2:*')
+BEGIN
+    DELETE FROM skill_grammar_matches WHERE source_kind = 'video'
+        AND json_extract(source_key, '$[0]') IN (
+            SELECT path FROM skill_grammar_video_keys WHERE setting = CASE
+                WHEN NEW.key GLOB 'sub:v2:*' THEN 'video_subtitles_instance_' || substr(NEW.key, 8, instr(substr(NEW.key, 8), ':') - 1)
+                ELSE NEW.key END
+        );
+    UPDATE skill_grammar_cache_state SET revision = revision + 1 WHERE id = 1;
+END;
+
+RELEASE skill_grammar_source_triggers;
+
+-- Local deletion markers contain path hashes. DeletePlan invalidates the specific
+-- source in the same transaction. Marker changes still fence in-flight scans.
+DROP TRIGGER IF EXISTS skill_grammar_video_locations_delete;
+DROP TRIGGER IF EXISTS skill_grammar_video_locations_update;
+DROP TRIGGER IF EXISTS skill_grammar_video_favorites_delete;
+DROP TRIGGER IF EXISTS skill_grammar_deleted_local_media;
+DROP TRIGGER IF EXISTS skill_grammar_deleted_local_media_insert;
+CREATE TRIGGER IF NOT EXISTS skill_grammar_video_locations_delete
+AFTER DELETE ON video_locations
+BEGIN
+    DELETE FROM skill_grammar_matches WHERE source_kind = 'video' AND json_extract(source_key, '$[0]') = OLD.device_path;
+    UPDATE skill_grammar_cache_state SET revision = revision + 1 WHERE id = 1;
+END;
+
+CREATE TRIGGER IF NOT EXISTS skill_grammar_video_locations_update
+AFTER UPDATE OF device_path ON video_locations
+WHEN OLD.device_path IS NOT NEW.device_path
+BEGIN
+    DELETE FROM skill_grammar_matches WHERE source_kind = 'video' AND json_extract(source_key, '$[0]') = OLD.device_path;
+    UPDATE skill_grammar_cache_state SET revision = revision + 1 WHERE id = 1;
+END;
+
+CREATE TRIGGER IF NOT EXISTS skill_grammar_video_favorites_delete
+BEFORE DELETE ON video_favorites
+BEGIN
+    DELETE FROM skill_grammar_matches WHERE source_kind = 'video'
+        AND json_extract(source_key, '$[0]') IN (
+            SELECT l.device_path FROM video_locations l JOIN video_favorite_parts p USING(instance_id)
+            WHERE p.favorite_id = OLD.favorite_id
+        );
+    UPDATE skill_grammar_cache_state SET revision = revision + 1 WHERE id = 1;
+END;
+
+CREATE TRIGGER IF NOT EXISTS skill_grammar_deleted_local_media
+AFTER UPDATE OF value ON app_settings
+WHEN OLD.key = 'deleted_local_media_v1' AND OLD.value IS NOT NEW.value
+BEGIN
+    UPDATE skill_grammar_cache_state SET revision = revision + 1 WHERE id = 1;
+END;
+
+CREATE TRIGGER IF NOT EXISTS skill_grammar_deleted_local_media_insert
+AFTER INSERT ON app_settings
+WHEN NEW.key = 'deleted_local_media_v1'
+BEGIN
+    UPDATE skill_grammar_cache_state SET revision = revision + 1 WHERE id = 1;
+END;

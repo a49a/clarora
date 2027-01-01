@@ -17,6 +17,8 @@ pub mod ebook;
 mod english_lemmas;
 pub mod language;
 pub mod learning_skill_extract;
+pub mod learning_skill_grammar;
+pub mod learning_skill_heuristic;
 pub mod learning_skill_occurrences;
 pub mod learning_skills;
 pub mod media;

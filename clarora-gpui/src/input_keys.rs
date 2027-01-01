@@ -74,6 +74,7 @@ pub(crate) enum InputKey {
     SkillBody,
     SkillExamples,
     SkillPatterns,
+    SkillAntiExamples,
     SkillPromptConstraints,
     SkillRewriteFeedback,
     TemplateName,
@@ -81,7 +82,7 @@ pub(crate) enum InputKey {
 }
 
 impl InputKey {
-    const ALL: [Self; 67] = [
+    const ALL: [Self; 68] = [
         Self::Search,
         Self::LibrarySearch,
         Self::AudioDiscoverSearch,
@@ -145,6 +146,7 @@ impl InputKey {
         Self::SkillBody,
         Self::SkillExamples,
         Self::SkillPatterns,
+        Self::SkillAntiExamples,
         Self::SkillPromptConstraints,
         Self::SkillRewriteFeedback,
         Self::TemplateName,
@@ -450,6 +452,7 @@ impl InputKey {
                 true,
                 false,
             ),
+            Self::SkillAntiExamples => (ui.text("反例（排除易混句型）", "Contraejemplos (estructuras confundibles)"), true, false),
             Self::SkillPatterns => (
                 ui.text(
                     "匹配写法，每行一条（仅这些参与标记）",

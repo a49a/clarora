@@ -342,6 +342,7 @@ impl Probe {
                         patterns: vec!["smoke phrase".into(), "phrase".into()],
                         sources: vec![],
                         enabled: false,
+                        ..Default::default()
                     },
                 )?;
                 let skill_id = saved
@@ -1044,6 +1045,7 @@ impl Probe {
                             patterns: vec![pattern.into()],
                             sources: vec!["Iteration fixture source".into()],
                             enabled: true,
+                            ..Default::default()
                         },
                     )?;
                 }
@@ -1057,6 +1059,7 @@ impl Probe {
                         patterns: vec!["smoke phrase".into()],
                         sources: vec!["Original source marker".into()],
                         enabled: false,
+                        ..Default::default()
                     },
                 )?;
                 let find_id = |book: &clarora_gpui::learning_skills::SkillBook, title: &str| {

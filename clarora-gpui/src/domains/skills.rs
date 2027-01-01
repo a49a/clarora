@@ -39,6 +39,14 @@ pub(crate) enum Command {
     DismissBackground,
     OpenDraftPreview,
     ToggleEnabledById(String),
+    SetMatchMode(clarora_gpui::learning_skills::MatchMode),
+    SetGrammarPrefilter(clarora_gpui::learning_skills::GrammarPrefilter),
+    VerifyGrammar,
+    CancelGrammar,
+    RecompileHeuristic,
+    ToggleHeuristicEnabled,
+    ToggleHeuristicScript,
+    MarkAntiExample(String, String),
     OccurrencesToggleExpand,
     OccurrenceFilter(String),
     DraftPreviewToggle,
@@ -123,6 +131,19 @@ impl Command {
             Command::DismissBackground => app.learning_skill_generation_dismiss_background(cx),
             Command::OpenDraftPreview => app.learning_skill_generation_open_pending(cx),
             Command::ToggleEnabledById(id) => app.learning_skill_toggle_enabled_by_id(&id, cx)?,
+            Command::SetMatchMode(mode) => app.learning_skill_set_match_mode(mode, cx),
+            Command::SetGrammarPrefilter(prefilter) => {
+                app.learning_skills.draft_prefilter = prefilter;
+                cx.notify();
+            }
+            Command::VerifyGrammar => app.learning_skill_verify_grammar(cx),
+            Command::CancelGrammar => app.learning_skill_cancel_grammar(cx),
+            Command::RecompileHeuristic => app.learning_skill_recompile_heuristic(cx)?,
+            Command::ToggleHeuristicEnabled => app.learning_skill_toggle_heuristic_enabled(cx)?,
+            Command::ToggleHeuristicScript => app.learning_skill_toggle_heuristic_script(cx),
+            Command::MarkAntiExample(skill_id, sentence) => {
+                app.learning_skill_mark_anti_example(&skill_id, &sentence, cx)?
+            }
             Command::OccurrencesToggleExpand => app.learning_skill_toggle_occurrences_expand(cx),
             Command::OccurrenceFilter(tag) => app.learning_skill_set_occurrence_filter(&tag, cx),
             Command::DraftPreviewToggle => app.learning_skill_toggle_draft_preview(cx),

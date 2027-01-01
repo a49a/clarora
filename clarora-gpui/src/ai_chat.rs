@@ -514,6 +514,40 @@ pub(crate) fn chat_messages_with_target(
     }
 }
 
+/// Capture the current service once for operations that send multiple requests.
+pub(crate) fn bind_chat(
+    lib: &Library,
+) -> Result<impl Fn(Vec<Value>, &Cancel) -> Result<ChatReply>> {
+    enum Route {
+        ChatGpt(crate::chatgpt::Client),
+        Api(ai::Config, String),
+    }
+
+    let snapshot = crate::chatgpt::snapshot(lib)?;
+    let route = if snapshot.enabled {
+        let profile = snapshot.current().context("请先登录 ChatGPT")?;
+        ensure!(!profile.model.is_empty(), "请先选择 ChatGPT 模型");
+        Route::ChatGpt(crate::chatgpt::Client::for_target(
+            lib,
+            profile.id.clone(),
+            profile.model.clone(),
+            profile.reasoning_effort.clone(),
+        ))
+    } else {
+        let (config, key) = ai::load_chat(lib)?;
+        Route::Api(config, key)
+    };
+    Ok(move |messages, cancel: &Cancel| {
+        ensure!(!cancel.load(Ordering::SeqCst), "已取消");
+        match &route {
+            Route::ChatGpt(client) => client.stream(messages, cancel, |_| {}),
+            Route::Api(config, key) => {
+                openai_compatible_chat(config, key, messages, cancel, |_| {})
+            }
+        }
+    })
+}
+
 pub(crate) fn chat_messages(
     lib: &Library,
     messages: Vec<Value>,

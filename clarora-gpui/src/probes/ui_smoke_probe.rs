@@ -309,6 +309,7 @@ pub(crate) fn prepare(out: &Path) -> Result<Library> {
             patterns: vec!["smoke phrase".into()],
             sources: vec!["UI smoke source".into()],
             enabled: true,
+            ..Default::default()
         },
     )?;
     let video_clip_path = lib.root.join("media").join("ui-smoke-clip.mp4");
@@ -1280,6 +1281,7 @@ impl Probe {
                             patterns: vec![pattern.into()],
                             sources: vec![],
                             enabled: true,
+                            ..Default::default()
                         },
                     )?;
                 }
@@ -1447,6 +1449,7 @@ impl Probe {
                         patterns: vec!["in niche".into()],
                         sources: vec![],
                         enabled: true,
+                        ..Default::default()
                     },
                 )?;
                 let loaded = clarora_gpui::learning_skills::SkillBook::load(&skill_dir)?;
@@ -1606,6 +1609,7 @@ impl Probe {
                         patterns: vec!["expect".into()],
                         sources: vec![],
                         enabled: true,
+                        ..Default::default()
                     },
                 )?;
                 app.learning_skills

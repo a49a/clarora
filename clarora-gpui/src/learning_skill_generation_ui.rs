@@ -1271,7 +1271,7 @@ impl AppView {
                 cx.notify();
                 return Err(anyhow::anyhow!(message));
             };
-            (learning_skill_extract::append(&target, &draft), id)
+            (learning_skill_extract::append(&target, &draft)?, id)
         } else {
             let mut skill = draft;
             skill.id.clear();
@@ -1300,20 +1300,9 @@ impl AppView {
         if self.page != "skills" {
             self.handle(Action::Page("skills".into()), window, cx);
         }
-        self.set(InputKey::SkillTitle, skill.title, window, cx);
-        self.set(InputKey::SkillBody, skill.summary, window, cx);
-        self.set(
-            InputKey::SkillExamples,
-            skill.examples.join("\n"),
-            window,
-            cx,
-        );
-        self.set(
-            InputKey::SkillPatterns,
-            skill.patterns.join("\n"),
-            window,
-            cx,
-        );
+        self.load_learning_skill_fields(&skill, window, cx);
+        let raw = self.value(InputKey::SkillPatterns, cx);
+        self.learning_skill_draft_input_changed(&raw, cx);
         self.report_status(
             FeedbackKind::Info,
             ui.text("已载入草稿到编辑器", "Borrador cargado en el editor")
@@ -1345,7 +1334,8 @@ impl AppView {
                     )
                     .to_string());
             };
-            let merged = learning_skill_extract::append(&target, draft);
+            let merged =
+                learning_skill_extract::append(&target, draft).map_err(|e| e.to_string())?;
             let saved_id = target.id.clone();
             let target_title = if target.title.trim().is_empty() {
                 ui.text("未命名", "Sin título").to_string()
@@ -1478,6 +1468,16 @@ impl AppView {
             self.clear_skill_notice_if_idle();
             self.learning_skills.draft_sources = None;
             self.learning_skill_select(&saved_id, window, cx);
+            if let Some(saved_skill) = self
+                .learning_skills
+                .book
+                .skills()
+                .iter()
+                .find(|skill| skill.id == saved_id)
+                .cloned()
+            {
+                self.maybe_auto_compile_heuristic(&saved_skill, cx);
+            }
             self.learning_skills.notice = notice;
         }
         cx.notify();
@@ -2620,6 +2620,18 @@ impl AppView {
                 };
                 body = body
                     .child(field(ui.text("标题", "Título"), draft.title.clone()))
+                    .child(field(
+                        ui.text("匹配模式", "Modo"),
+                        crate::learning_skill_ui::match_mode_label(draft.match_mode, ui).into(),
+                    ))
+                    .child(field(
+                        ui.text("预筛", "Prefiltro"),
+                        crate::learning_skill_ui::prefilter_label(draft.prefilter, ui).into(),
+                    ))
+                    .child(field(
+                        ui.text("反例", "Contraejemplos"),
+                        list_text(&draft.anti_examples),
+                    ))
                     .child(field(ui.text("用法", "Uso"), draft.summary.clone()))
                     .child(field(
                         ui.text("例句（0–5 条）", "Ejemplos (0–5)"),
@@ -2674,20 +2686,29 @@ impl AppView {
                     target_id.is_none(),
                     false,
                 ))
-                .chain(self.learning_skills.book.skills().iter().map(|skill| {
-                    let id = skill.id.clone();
-                    let label = if skill.title.trim().is_empty() {
-                        ui.text("未命名", "Sin título").to_string()
-                    } else {
-                        skill.title.clone()
-                    };
-                    (
-                        label,
-                        Action::Skill(crate::domains::skills::Command::PreviewTarget(id.clone())),
-                        target_id.as_deref() == Some(id.as_str()),
-                        false,
-                    )
-                }))
+                .chain(
+                    self.learning_skills
+                        .book
+                        .skills()
+                        .iter()
+                        .filter(|skill| learning_skill_extract::compatible_target(skill, draft))
+                        .map(|skill| {
+                            let id = skill.id.clone();
+                            let label = if skill.title.trim().is_empty() {
+                                ui.text("未命名", "Sin título").to_string()
+                            } else {
+                                skill.title.clone()
+                            };
+                            (
+                                label,
+                                Action::Skill(crate::domains::skills::Command::PreviewTarget(
+                                    id.clone(),
+                                )),
+                                target_id.as_deref() == Some(id.as_str()),
+                                false,
+                            )
+                        }),
+                )
                 .collect::<Vec<_>>();
                 let selected_target = target_id.as_deref().and_then(|id| {
                     self.learning_skills

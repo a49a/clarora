@@ -328,6 +328,7 @@ pub fn run(root: &Path, results: &mut Vec<Value>) -> Result<()> {
             patterns: vec!["orchid phrase".into()],
             sources: vec![],
             enabled: false,
+            ..Default::default()
         },
     )?;
     let paused_skill = paused_book
