@@ -808,8 +808,7 @@ impl AppView {
                     self.learning_skills.notice = match self.ui_lang {
                         UiLang::Zh => format!("无法启动本地规则编译：{error}"),
                         UiLang::Es => format!("No se pudo compilar la regla local: {error}"),
-                    }
-                    .into();
+                    };
                 }
             }
         }
@@ -1010,8 +1009,7 @@ impl AppView {
                     self.learning_skills.notice = match self.ui_lang {
                         UiLang::Zh => format!("编译失败：{error}"),
                         UiLang::Es => format!("Error de compilación: {error}"),
-                    }
-                    .into();
+                    };
                 }
             }
         }

@@ -1351,9 +1351,7 @@ fn open_fence_info(line: &str) -> Option<(char, usize)> {
         return None;
     }
     let rest = &line[spaces..];
-    let Some(first) = rest.chars().next() else {
-        return None;
-    };
+    let first = rest.chars().next()?;
     if first != '`' && first != '~' {
         return None;
     }
@@ -1567,15 +1565,13 @@ fn update_entry_raw(
         &nl,
         &mut replacements,
     );
-    if heuristic_changed {
-        if let Some(section) = existing_heuristic {
-            let replacement = if updated.heuristic.status == HeuristicStatus::None {
-                String::new()
-            } else {
-                render_heuristic_section(&updated.heuristic, &nl)
-            };
-            replacements.push((section.heading_start, section.content_end, replacement));
-        }
+    if heuristic_changed && let Some(section) = existing_heuristic {
+        let replacement = if updated.heuristic.status == HeuristicStatus::None {
+            String::new()
+        } else {
+            render_heuristic_section(&updated.heuristic, &nl)
+        };
+        replacements.push((section.heading_start, section.content_end, replacement));
     }
     let missing = [
         (SectionKind::AntiExamples, "反例", &updated.anti_examples),

@@ -242,7 +242,7 @@ impl CandidateHarness {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 pub struct EvaluationReport {
     pub passed: bool,
     pub positive_hits: usize,
@@ -263,32 +263,6 @@ pub struct EvaluationReport {
     pub errors: Vec<String>,
     pub summary: String,
     pub score: (usize, i64, i64, i64),
-}
-
-impl Default for EvaluationReport {
-    fn default() -> Self {
-        Self {
-            passed: false,
-            positive_hits: 0,
-            positive_total: 0,
-            false_positives: 0,
-            anti_total: 0,
-            runtime_errors: 0,
-            missed_examples: Vec::new(),
-            false_positive_examples: Vec::new(),
-            runtime_error_examples: Vec::new(),
-            sample_hits: 0,
-            sample_total: 0,
-            sample_hit_examples: Vec::new(),
-            overbroad: false,
-            overbroad_penalty: 0,
-            whole_sentence: Vec::new(),
-            hardcoded: false,
-            errors: Vec::new(),
-            summary: String::new(),
-            score: (0, 0, 0, 0),
-        }
-    }
 }
 
 struct InterruptState {
@@ -910,7 +884,7 @@ fn whole_sentence_match(text: &str, ranges: &[Range<usize>]) -> bool {
 }
 
 fn sample_percent(hits: usize, total: usize) -> usize {
-    if total == 0 { 0 } else { hits * 100 / total }
+    hits.saturating_mul(100).checked_div(total).unwrap_or(0)
 }
 
 fn finalize_report(report: &mut EvaluationReport, harness: &CandidateHarness) {
@@ -2074,7 +2048,7 @@ mod tests {
         assert!(good_item.error.is_none());
 
         let items = runtime.eval_batch_sync(2, vec!["good".into()], vec!["again".into()]);
-        assert_eq!(items[0].ranges, vec![0..5]);
+        assert_eq!(items[0].ranges, std::iter::once(0..5).collect::<Vec<_>>());
         assert!(items[0].error.is_none());
 
         let sandbox = Sandbox::new().unwrap();
@@ -2086,7 +2060,7 @@ mod tests {
             sandbox
                 .eval_script(good_script, "hello", CANDIDATE_TIMEOUT)
                 .unwrap()
-                == vec![0..5]
+                == std::iter::once(0..5).collect::<Vec<_>>()
         );
     }
 
