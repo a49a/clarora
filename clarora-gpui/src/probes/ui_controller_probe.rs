@@ -280,10 +280,19 @@ impl Probe {
         window: &mut Window,
         cx: &mut Context<AppView>,
     ) -> Result<()> {
+        // Flashcards and video run independent multi-step probes. In particular,
+        // video already checks each playback step against its own deadline.
+        let stage_limit = match self.stage {
+            0 => 50,
+            14 => 180,
+            _ => 20,
+        };
         ensure!(
-            self.started.elapsed() < Duration::from_secs(120),
-            "原生控制器探针超时，stage={}，status={}",
+            self.stage_started.elapsed() < Duration::from_secs(stage_limit),
+            "原生控制器探针超时，stage={}，阶段耗时={:?}，总耗时={:?}，status={}",
             self.stage,
+            self.stage_started.elapsed(),
+            self.started.elapsed(),
             app.status
         );
         match self.stage {

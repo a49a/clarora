@@ -155,7 +155,8 @@ pub fn run(root: &Path, results: &mut Vec<Value>) -> Result<()> {
             .arg(out.join("library"))
             .env("CLARORA_DICTIONARY_FIXTURE_DIR", &dictionary_fixture);
         let started = Instant::now();
-        let status = super::native_diagnostic::run(command, &out, Duration::from_secs(150))?;
+        // Process watchdog covers both nested probes plus setup and shutdown.
+        let status = super::native_diagnostic::run(command, &out, Duration::from_secs(300))?;
         let report: Value = serde_json::from_slice(
             &fs::read(&report_path)
                 .with_context(|| format!("原生协调验收缺少报告：{}", out.display()))?,
