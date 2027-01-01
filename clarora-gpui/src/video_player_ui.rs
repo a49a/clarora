@@ -859,6 +859,8 @@ impl AppView {
             let mode = match self.media.session.mode {
                 PlaybackMode::Track => ui.text("单集循环", "Repetir vídeo"),
                 PlaybackMode::Ab => ui.text("A–B 循环", "Repetir A–B"),
+                PlaybackMode::Group => ui.text("组内循环", "Repetir grupo"),
+                PlaybackMode::AcrossGroups => ui.text("跨组循环", "Repetir todos los grupos"),
                 _ => ui.text("正常播放", "Reproducción normal"),
             };
             if self.video.pending_start.is_some() {
@@ -996,6 +998,14 @@ impl AppView {
                 (ui.text("关闭循环", "Desactivar repetición"), 0),
                 (ui.text("单集循环", "Repetir vídeo"), 1),
                 (ui.text("A–B 片段循环", "Repetir fragmento A–B"), 2),
+                (
+                    ui.text("组内循环", "Repetir grupo"),
+                    PlaybackMode::Group.index(),
+                ),
+                (
+                    ui.text("跨组循环", "Repetir todos los grupos"),
+                    PlaybackMode::AcrossGroups.index(),
+                ),
             ]
             .into_iter()
             .map(|(label, mode)| {

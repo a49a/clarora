@@ -1121,10 +1121,11 @@ impl Effects {
         }
         if success && app.page == "video" && app.media.session.is_video() {
             // File-bound A/B is never a page preference.
-            app.video.repeat_mode = if app.media.session.mode == PlaybackMode::Track {
-                PlaybackMode::Track
-            } else {
-                PlaybackMode::Normal
+            app.video.repeat_mode = match app.media.session.mode {
+                PlaybackMode::Track | PlaybackMode::Group | PlaybackMode::AcrossGroups => {
+                    app.media.session.mode
+                }
+                _ => PlaybackMode::Normal,
             };
         }
         if self.refresh_data {
@@ -1175,14 +1176,18 @@ pub(super) fn complete(
         Outcome::AudioSceneArt(v0) => {
             audio::Completed::AudioSceneArt(v0).apply(app, context, window, cx)
         }
-        Outcome::ClipSaved => audio::Completed::ClipSaved.apply(app, context, window, cx),
+        Outcome::ClipSaved(export) => {
+            audio::Completed::ClipSaved(export).apply(app, context, window, cx)
+        }
         Outcome::AudioDirectoryImported(v0) => {
             audio::Completed::AudioDirectoryImported(v0).apply(app, context, window, cx)
         }
         Outcome::PodcastEpisodeImported(v0) => {
             audio::Completed::PodcastEpisodeImported(v0).apply(app, context, window, cx)
         }
-        Outcome::VideoClipSaved => video::Completed::ClipSaved.apply(app, context, window, cx),
+        Outcome::VideoClipSaved(export) => {
+            video::Completed::ClipSaved(export).apply(app, context, window, cx)
+        }
         Outcome::Issue(v0) => tasks::Completed::Issue(v0).apply(app, context, window, cx),
         Outcome::Parts(v0) => video::Completed::Parts(v0).apply(app, context, window, cx),
         Outcome::PartVideo {

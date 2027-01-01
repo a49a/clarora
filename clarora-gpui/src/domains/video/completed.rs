@@ -34,7 +34,7 @@ pub(in crate::domains) enum Completed {
         group: String,
         origin: u64,
     },
-    ClipSaved,
+    ClipSaved(crate::task_controller::ClipExportState),
 }
 impl Completed {
     pub(in crate::domains) fn apply(
@@ -389,35 +389,19 @@ impl Completed {
                 }
             }
 
-            Completed::ClipSaved => {
+            Completed::ClipSaved(export) => {
+                if app.page != "video"
+                    || export != crate::task_controller::ClipExportState::capture(app, cx)
+                {
+                    app.report_status(FeedbackKind::Info, "片段已存为闪卡".into());
+                    return;
+                }
                 let start = app.media.session.loop_a;
+                app.video.precision = false;
                 app.media.session.loop_a = None;
                 app.media.session.loop_b = None;
-                let restored_mode = app
-                    .video
-                    .clip_saved_repeat_mode
-                    .take()
-                    .filter(|mode| *mode != PlaybackMode::Ab)
-                    .unwrap_or(PlaybackMode::Normal);
-                if app.media.session.mode == PlaybackMode::Ab {
-                    app.media.session.mode = restored_mode;
-                }
-                app.video.repeat_mode = if app.media.session.mode == PlaybackMode::Track {
-                    PlaybackMode::Track
-                } else {
-                    PlaybackMode::Normal
-                };
                 app.clear_audio_clip_draft(window, cx);
-                if let Some(start) = start {
-                    app.media.player.command([
-                        "seek".into(),
-                        start.to_string(),
-                        "absolute+exact".into(),
-                    ]);
-                }
-                if let Some(Some(total)) = app.video.clip_saved_sentence_repeat.take() {
-                    let _ = app.start_video_sentence_repeat(None, Some(total));
-                }
+                app.restore_video_repeat_after_clip(start);
                 app.report_status(FeedbackKind::Info, "片段已存为闪卡，字幕已加下划线".into());
             }
 

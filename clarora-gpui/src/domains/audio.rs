@@ -1134,7 +1134,7 @@ impl AppView {
 
 // Completion policy belongs to this domain: cancellation may race a durable commit.
 pub(super) enum Completed {
-    ClipSaved,
+    ClipSaved(crate::task_controller::ClipExportState),
     KeyPoints(String, Vec<ai::KeyPoint>),
     TtsReady(Row),
     AudioMerged(clarora_gpui::audio_tools::Merged),
@@ -1249,7 +1249,13 @@ impl Completed {
                 app.report_status(FeedbackKind::Info, msg);
             }
 
-            Completed::ClipSaved => {
+            Completed::ClipSaved(export) => {
+                if app.page != "listening"
+                    || export != crate::task_controller::ClipExportState::capture(app, cx)
+                {
+                    app.report_status(FeedbackKind::Info, "片段已存为闪卡".into());
+                    return;
+                }
                 let start = app.media.session.loop_a;
                 app.audio.clip_mode = false;
                 app.media.session.loop_a = None;

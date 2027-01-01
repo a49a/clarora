@@ -129,6 +129,8 @@ impl Probe {
                 app.lib.set_setting("flashcard_filter", "clip")?;
                 app.card_filter = "clip".into();
                 app.handle(Action::Page("flashcard".into()), window, cx);
+                // Earlier scenarios may have a saved position on an audio clip.
+                app.pending_card_focus = Some("resume-same-video-clip".into());
                 self.advance();
             }
             7 => {

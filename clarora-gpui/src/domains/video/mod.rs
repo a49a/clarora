@@ -97,11 +97,7 @@ impl Command {
                         | Command::VideoSentence(..)
                         | Command::VideoPlayCue(..)
                 )),
-            leave_video_sentence: match self {
-                Command::VideoTranscribe | Command::VideoTranscribeStronger => false,
-                Command::VideoClearLoop => true,
-                _ => false,
-            },
+            leave_video_sentence: false,
             ..Effects::default()
         }
     }
@@ -268,6 +264,7 @@ impl Command {
             Command::VideoPrecision => {
                 app.video.precision = !app.video.precision;
                 if app.video.precision && app.media.session.is_video() {
+                    app.remember_video_repeat_before_clip();
                     let has_range = app
                         .media
                         .session
@@ -307,15 +304,17 @@ impl Command {
                             }
                         }
                     }
+                } else if !app.video.precision && app.media.session.is_video() {
+                    app.media.session.loop_a = None;
+                    app.media.session.loop_b = None;
+                    app.restore_video_repeat_after_clip(None);
                 }
             }
 
             Command::VideoClearLoop => {
                 app.media.session.loop_a = None;
                 app.media.session.loop_b = None;
-                if app.media.session.mode == PlaybackMode::Ab {
-                    app.media.session.mode = PlaybackMode::Normal;
-                }
+                app.restore_video_repeat_after_clip(None);
             }
 
             Command::VideoRepeatCue => {

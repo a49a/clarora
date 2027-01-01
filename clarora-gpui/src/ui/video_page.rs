@@ -1010,7 +1010,8 @@ impl AppView {
             });
             let follow = self.video.follow
                 && !self.has_subtitle_selection()
-                && !self.subtitle_text.borrow().selecting_video();
+                && !self.subtitle_text.borrow().selecting_video()
+                && !self.video.precision;
             let focused = self.video.center.focused(self.video.active, follow);
             let transcript = centered_list(
                 &self.video.center,

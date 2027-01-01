@@ -31,12 +31,13 @@ impl AppView {
         }
         self.subtitle_text.borrow_mut().clear();
         self.assistant.offer = None;
-        if self.page == "listening" && self.audio.follow {
+        if self.page == "listening" && self.audio.follow && !self.audio.clip_mode {
             if let Some(i) = self.audio.active {
                 self.audio.center.request(i);
             }
         } else if self.page == "video"
             && self.video.follow
+            && !self.video.precision
             && let Some(i) = self.video.active
         {
             self.video.center.request(i);
@@ -258,15 +259,7 @@ impl Command {
                 if app.page == "listening" {
                     app.remember_audio_repeat_before_clip();
                 } else if app.page == "video" {
-                    if app.video.clip_saved_repeat_mode.is_none()
-                        && app.media.session.mode != PlaybackMode::Ab
-                    {
-                        app.video.clip_saved_repeat_mode = Some(app.media.session.mode);
-                    }
-                    if app.video.clip_saved_sentence_repeat.is_none() {
-                        app.video.clip_saved_sentence_repeat = Some(app.video.sentence_repeat);
-                    }
-                    app.clear_video_sentence_repeat();
+                    app.remember_video_repeat_before_clip();
                 }
                 let time = time.clamp(0., app.media.snapshot.duration.max(time));
                 if start {
@@ -330,7 +323,7 @@ impl Command {
                     app.set_audio_repeat_mode(mode)?;
                     return Ok(());
                 }
-                ensure!(mode <= 2, "循环模式无效");
+                ensure!(matches!(mode, 0 | 1 | 2 | 3 | 10), "循环模式无效");
                 if mode == 2 {
                     ensure!(
                         app.media
@@ -364,15 +357,7 @@ impl Command {
                 if app.page == "listening" {
                     app.remember_audio_repeat_before_clip();
                 } else if app.page == "video" {
-                    if app.video.clip_saved_repeat_mode.is_none()
-                        && app.media.session.mode != PlaybackMode::Ab
-                    {
-                        app.video.clip_saved_repeat_mode = Some(app.media.session.mode);
-                    }
-                    if app.video.clip_saved_sentence_repeat.is_none() {
-                        app.video.clip_saved_sentence_repeat = Some(app.video.sentence_repeat);
-                    }
-                    app.clear_video_sentence_repeat();
+                    app.remember_video_repeat_before_clip();
                 }
                 if app.page == "video" || app.page == "listening" {
                     ensure!(
@@ -492,6 +477,7 @@ impl Command {
             Command::SavedClips(saved) => app.show_saved_clips(saved, window, cx),
 
             Command::Clip => {
+                ensure!(!app.tasks.foreground.is_running(), "请等待当前任务完成");
                 ensure!(
                     !app.audio_preview_active() && !app.video_preview_active(),
                     "请先导入媒体再保存片段"
@@ -508,6 +494,7 @@ impl Command {
                 let (a, b) = app.clip_range().context("请先设置 A 点")?;
                 let is_audio = app.page == "listening";
                 if is_audio {
+                    app.remember_audio_repeat_before_clip();
                     app.media.session.loop_a = Some(a);
                     app.media.session.loop_b = Some(b);
                     app.media.session.mode = PlaybackMode::Ab;
@@ -558,17 +545,21 @@ impl Command {
                 } else {
                     clip_marks::Source::video_for(&app.lib, &path)
                 };
-                app.begin_scoped(
-                    TaskScope::Application,
-                    "正在导出片段…",
-                    move |lib, cancel, _| {
-                        clip_marks::save(&lib, source, &path, a, b, &front, &back, &cancel)?;
-                        Ok(if is_audio {
-                            Outcome::ClipSaved
-                        } else {
-                            Outcome::VideoClipSaved
-                        })
-                    },
+                let export = crate::task_controller::ClipExportState::capture(app, cx);
+                ensure!(
+                    app.begin_scoped(
+                        TaskScope::Application,
+                        "正在导出片段…",
+                        move |lib, cancel, _| {
+                            clip_marks::save(&lib, source, &path, a, b, &front, &back, &cancel)?;
+                            Ok(if is_audio {
+                                Outcome::ClipSaved(export)
+                            } else {
+                                Outcome::VideoClipSaved(export)
+                            })
+                        },
+                    ),
+                    "无法启动片段导出"
                 );
             }
 

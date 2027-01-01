@@ -1925,11 +1925,15 @@ impl AppView {
             && !self.audio.clip_mode;
         let selecting =
             self.has_subtitle_selection() || self.subtitle_text.borrow().selecting_audio();
-        let follow = self.audio.follow && !selecting;
-        // Keep row metrics frozen only while selecting text or during silent
-        // gaps; manual scrolling (`!audio.follow`) should still enlarge the
-        // currently playing English sentence.
-        let focused = self.audio.center.focused(self.audio.active, !selecting);
+        let clip_locked = self.audio.clip_mode;
+        let follow = self.audio.follow && !selecting && !clip_locked;
+        // Keep row metrics frozen while selecting text, during A-B clipping,
+        // or during silent gaps so dragging A/B handles across lines never
+        // jumps the transcript vertically.
+        let focused = self
+            .audio
+            .center
+            .focused(self.audio.active, !selecting && !clip_locked);
         let transcript=centered_list(
             &self.audio.center,
             self.audio.scroll.clone(),

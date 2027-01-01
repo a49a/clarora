@@ -297,14 +297,23 @@ impl AppView {
             self.video.sentence_repeat,
             keep_sentence_repeat,
         );
-        let mode = item
-            .as_ref()
-            .map(|item| match item.repeat_mode {
-                1 => PlaybackMode::Track,
-                2 => PlaybackMode::Ab,
-                _ => PlaybackMode::Normal,
-            })
-            .unwrap_or(PlaybackMode::Normal);
+        let mode = if keep_sentence_repeat
+            && matches!(
+                self.video.repeat_mode,
+                PlaybackMode::Group | PlaybackMode::AcrossGroups
+            ) {
+            self.video.repeat_mode
+        } else {
+            item.as_ref()
+                .map(|item| match item.repeat_mode {
+                    1 => PlaybackMode::Track,
+                    2 => PlaybackMode::Ab,
+                    3 => PlaybackMode::Group,
+                    10 => PlaybackMode::AcrossGroups,
+                    _ => PlaybackMode::Normal,
+                })
+                .unwrap_or(PlaybackMode::Normal)
+        };
         self.video.sentence_repeat = repeat;
         // Sentence repeat always runs in normal mode; only a file opened
         // without it may keep its own track-loop preference.

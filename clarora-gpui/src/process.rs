@@ -1528,6 +1528,75 @@ fn is_audio_only_source(source: &Path) -> bool {
         })
 }
 
+fn audio_clip_args(source: &Path, destination: &Path, start: f64, duration: f64) -> Vec<String> {
+    let is_mp3 = source
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("mp3"));
+    let src = source.to_string_lossy().into_owned();
+    let dst = destination.to_string_lossy().into_owned();
+    if is_mp3 {
+        // VBR MP3 without a Xing seek table can drift under pure input seeking.
+        // Hybrid seek jumps within 3s before the target, then decodes precisely
+        // so long podcasts clip in ~150ms instead of decoding from 00:00.
+        const MP3_PRE_SEEK_GUARD: f64 = 3.0;
+        if start > MP3_PRE_SEEK_GUARD {
+            return vec![
+                "-nostdin".into(),
+                "-v".into(),
+                "error".into(),
+                "-y".into(),
+                "-ss".into(),
+                format!("{:.3}", start - MP3_PRE_SEEK_GUARD),
+                "-i".into(),
+                src,
+                "-ss".into(),
+                format!("{MP3_PRE_SEEK_GUARD:.3}"),
+                "-t".into(),
+                format!("{duration:.3}"),
+                "-vn".into(),
+                "-c:a".into(),
+                "aac".into(),
+                dst,
+            ];
+        }
+        return vec![
+            "-nostdin".into(),
+            "-v".into(),
+            "error".into(),
+            "-y".into(),
+            "-i".into(),
+            src,
+            "-ss".into(),
+            format!("{start:.3}"),
+            "-t".into(),
+            format!("{duration:.3}"),
+            "-vn".into(),
+            "-c:a".into(),
+            "aac".into(),
+            dst,
+        ];
+    }
+    // Indexed audio containers (m4a, mp4, wav, flac, ogg, opus) seek accurately
+    // with `-ss` before `-i`.
+    vec![
+        "-nostdin".into(),
+        "-v".into(),
+        "error".into(),
+        "-y".into(),
+        "-ss".into(),
+        format!("{start:.3}"),
+        "-i".into(),
+        src,
+        "-t".into(),
+        format!("{duration:.3}"),
+        "-vn".into(),
+        "-c:a".into(),
+        "aac".into(),
+        dst,
+    ]
+}
+
 pub fn clip(
     source: &Path,
     destination: &Path,
@@ -1539,26 +1608,8 @@ pub fn clip(
         start.is_finite() && end.is_finite() && start >= 0. && end > start,
         "请先设置有效 A/B 范围"
     );
-    // Audio sources (especially VBR MP3 without a Xing seek table) can drift by
-    // several seconds under fast input seeking (`-ss` before `-i`). Decode to
-    // the exact output timestamp for audio-only files.
     let args: Vec<String> = if is_audio_only_source(source) {
-        vec![
-            "-nostdin".into(),
-            "-v".into(),
-            "error".into(),
-            "-y".into(),
-            "-i".into(),
-            source.to_string_lossy().into(),
-            "-ss".into(),
-            start.to_string(),
-            "-t".into(),
-            (end - start).to_string(),
-            "-vn".into(),
-            "-c:a".into(),
-            "aac".into(),
-            destination.to_string_lossy().into(),
-        ]
+        audio_clip_args(source, destination, start, end - start)
     } else {
         vec![
             "-nostdin".into(),
@@ -1586,4 +1637,43 @@ pub fn clip(
     }
     ensure!(fs::metadata(destination)?.len() > 0, "导出片段为空");
     Ok(())
+}
+
+#[cfg(test)]
+mod clip_tests {
+    use super::*;
+
+    #[test]
+    fn audio_clip_uses_fast_seek_for_m4a_and_hybrid_seek_for_mp3() {
+        let dst = Path::new("/tmp/out.mp4");
+        let m4a = audio_clip_args(Path::new("/tmp/merged.m4a"), dst, 43.25, 3.5);
+        let ss_pos = m4a.iter().position(|a| a == "-ss").unwrap();
+        let i_pos = m4a.iter().position(|a| a == "-i").unwrap();
+        assert!(ss_pos < i_pos, "m4a should put -ss before -i: {m4a:?}");
+        assert_eq!(m4a[ss_pos + 1], "43.250");
+
+        let mp3_far = audio_clip_args(Path::new("/tmp/podcast.mp3"), dst, 43.25, 3.5);
+        let ss_positions: Vec<_> = mp3_far
+            .iter()
+            .enumerate()
+            .filter_map(|(idx, a)| (a == "-ss").then_some(idx))
+            .collect();
+        let i_pos = mp3_far.iter().position(|a| a == "-i").unwrap();
+        assert_eq!(
+            ss_positions.len(),
+            2,
+            "far mp3 should hybrid seek: {mp3_far:?}"
+        );
+        assert!(ss_positions[0] < i_pos && ss_positions[1] > i_pos);
+        assert_eq!(mp3_far[ss_positions[0] + 1], "40.250");
+        assert_eq!(mp3_far[ss_positions[1] + 1], "3.000");
+
+        let mp3_near = audio_clip_args(Path::new("/tmp/podcast.mp3"), dst, 1.5, 2.0);
+        let ss_pos = mp3_near.iter().position(|a| a == "-ss").unwrap();
+        let i_pos = mp3_near.iter().position(|a| a == "-i").unwrap();
+        assert!(
+            ss_pos > i_pos,
+            "near mp3 should decode from 0: {mp3_near:?}"
+        );
+    }
 }

@@ -1336,6 +1336,195 @@ pub fn matches_group(video: &Video, filter: &str) -> bool {
         video.group == filter
     }
 }
+
+/// Choose the next `(video_id, group)` for automatic video progression.
+/// `loop_mode`: `0` = single-pass sequential, `3` = wrap within `current_group`,
+/// `10` = wrap across all groups (`groups` + `UNGROUPED`).
+pub fn next_video_in_loop(
+    items: &[Video],
+    groups: &[String],
+    current_group: &str,
+    current_id: Option<&str>,
+    current_path: &Path,
+    loop_mode: usize,
+    is_visible: impl Fn(&Video) -> bool,
+    is_playable: impl Fn(&Video) -> bool,
+) -> Option<(String, String)> {
+    let group_items = |group: &str| -> Vec<&Video> {
+        items
+            .iter()
+            .filter(|v| matches_group(v, group) && is_visible(v))
+            .collect()
+    };
+    let visible = group_items(current_group);
+    let current_index = current_id
+        .and_then(|id| visible.iter().position(|video| video.id == id))
+        .or_else(|| {
+            visible
+                .iter()
+                .position(|video| crate::video_progress::same_media_path(&video.path, current_path))
+        });
+    if let Some(index) = current_index
+        && let Some(video) = visible.iter().skip(index + 1).find(|v| is_playable(v))
+    {
+        return Some((video.id.clone(), current_group.to_string()));
+    }
+    match loop_mode {
+        3 => visible
+            .iter()
+            .find(|v| is_playable(v))
+            .map(|video| (video.id.clone(), current_group.to_string())),
+        10 => {
+            let mut order = groups.to_vec();
+            if !order.iter().any(|g| g == UNGROUPED) {
+                order.push(UNGROUPED.to_string());
+            }
+            if !order.iter().any(|g| g == current_group) {
+                order.push(current_group.to_string());
+            }
+            let start = order.iter().position(|g| g == current_group).unwrap_or(0);
+            for offset in 1..order.len() {
+                let group = &order[(start + offset) % order.len()];
+                if let Some(video) = group_items(group).into_iter().find(|v| is_playable(v)) {
+                    return Some((video.id.clone(), group.clone()));
+                }
+            }
+            visible
+                .iter()
+                .find(|v| is_playable(v))
+                .map(|video| (video.id.clone(), current_group.to_string()))
+        }
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod loop_tests {
+    use super::*;
+
+    fn video(id: &str, group: &str) -> Video {
+        Video {
+            id: id.into(),
+            title: id.into(),
+            path: PathBuf::from(format!("/tmp/{id}.mp4")),
+            series: None,
+            origin: None,
+            keep_local: false,
+            group: group.into(),
+        }
+    }
+
+    #[test]
+    fn video_group_and_across_group_loop_selection() {
+        let items = vec![
+            video("a1", "A"),
+            video("a2", "A"),
+            video("b1", "B"),
+            video("u1", ""),
+        ];
+        let groups = vec!["A".into(), "Empty".into(), "B".into()];
+        let all = |_: &Video| true;
+
+        // Sequential stops at end of group A.
+        assert_eq!(
+            next_video_in_loop(
+                &items,
+                &groups,
+                "A",
+                Some("a2"),
+                Path::new("/tmp/a2.mp4"),
+                0,
+                all,
+                all
+            ),
+            None
+        );
+        // Group loop wraps from a2 back to a1.
+        assert_eq!(
+            next_video_in_loop(
+                &items,
+                &groups,
+                "A",
+                Some("a2"),
+                Path::new("/tmp/a2.mp4"),
+                3,
+                all,
+                all
+            ),
+            Some(("a1".into(), "A".into()))
+        );
+        // Across-groups skips Empty and moves from a2 to b1.
+        assert_eq!(
+            next_video_in_loop(
+                &items,
+                &groups,
+                "A",
+                Some("a2"),
+                Path::new("/tmp/a2.mp4"),
+                10,
+                all,
+                all
+            ),
+            Some(("b1".into(), "B".into()))
+        );
+        // Across-groups moves from B to UNGROUPED (u1), then wraps back to A (a1).
+        assert_eq!(
+            next_video_in_loop(
+                &items,
+                &groups,
+                "B",
+                Some("b1"),
+                Path::new("/tmp/b1.mp4"),
+                10,
+                all,
+                all
+            ),
+            Some(("u1".into(), UNGROUPED.into()))
+        );
+        assert_eq!(
+            next_video_in_loop(
+                &items,
+                &groups,
+                UNGROUPED,
+                Some("u1"),
+                Path::new("/tmp/u1.mp4"),
+                10,
+                all,
+                all
+            ),
+            Some(("a1".into(), "A".into()))
+        );
+        // Respects star_only filter: only a2 and u1 are visible.
+        let starred = |v: &Video| matches!(v.id.as_str(), "a2" | "u1");
+        assert_eq!(
+            next_video_in_loop(
+                &items,
+                &groups,
+                "A",
+                Some("a2"),
+                Path::new("/tmp/a2.mp4"),
+                10,
+                starred,
+                all
+            ),
+            Some(("u1".into(), UNGROUPED.into()))
+        );
+        // Single playable video in group loops back to itself.
+        assert_eq!(
+            next_video_in_loop(
+                &items,
+                &groups,
+                "A",
+                Some("a2"),
+                Path::new("/tmp/a2.mp4"),
+                3,
+                starred,
+                all
+            ),
+            Some(("a2".into(), "A".into()))
+        );
+    }
+}
 impl Collection {
     /// Resolve the concrete library file behind a stored source path.
     ///

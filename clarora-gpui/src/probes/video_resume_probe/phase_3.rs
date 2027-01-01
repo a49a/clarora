@@ -11,7 +11,13 @@ impl Probe {
     ) -> Result<bool> {
         match self.stage {
             71 => {
-                if app.chat.is_loading() || app.chat.context != clarora_gpui::assistant::CONTEXT {
+                // Stopping sentence repeat asynchronously restores the paused position.
+                // Capture the keyboard baseline only after that seek settles.
+                if !self.stable()
+                    || !Self::at(app, &path, POSITION)
+                    || app.chat.is_loading()
+                    || app.chat.context != clarora_gpui::assistant::CONTEXT
+                {
                     return Ok(false);
                 }
                 app.set(crate::InputKey::Question, "KeyboardProbe", window, cx);

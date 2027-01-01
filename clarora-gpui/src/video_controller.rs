@@ -48,7 +48,11 @@ impl AppView {
     /// `self.media.snapshot`, which may still describe the file being left.
     pub(super) fn can_auto_advance_video(&self, snapshot: &Playback) -> bool {
         self.video_section() == app_state::VideoSection::Study
-            && self.video.auto_next_part
+            && (self.video.auto_next_part
+                || matches!(
+                    self.media.session.mode,
+                    PlaybackMode::Group | PlaybackMode::AcrossGroups
+                ))
             && snapshot.error.is_empty()
             && !self.tasks.foreground.is_running()
             && self
@@ -58,8 +62,9 @@ impl AppView {
                 .as_ref()
                 .is_some_and(|path| Self::same_media_path(path, Path::new(&snapshot.path)))
     }
-    /// Open the next part, then the next video in the current list. Returns
-    /// whether a switch was started; the sentence-repeat mode is preserved.
+    /// Open the next part, then the next video in the current list (wrapping
+    /// within the group or across all groups when loop mode requires it).
+    /// Returns whether a switch was started; the sentence-repeat mode is preserved.
     pub(super) fn advance_video_auto(&mut self) -> bool {
         let Some(current_path) = self.media.session.path.clone() else {
             return false;
@@ -73,9 +78,28 @@ impl AppView {
             self.start_part_next(next);
             return true;
         }
-        let Some(next_id) = self.next_video_in_collection(&current_path) else {
+        let mode = self.media.session.mode;
+        let current_group = self.playing_video_group().to_string();
+        let Some((next_id, next_group)) = self.next_video_in_collection(&current_path, mode) else {
             return false;
         };
+        let same_video = self.video.collection.selected.as_deref() == Some(next_id.as_str());
+        if same_video {
+            if self
+                .video
+                .series
+                .as_ref()
+                .is_some_and(|series| series.parts.len() > 1)
+            {
+                self.start_part_next(0);
+                return true;
+            }
+            if !self.open_auto_next(current_path) {
+                return false;
+            }
+            self.video.tools_open = false;
+            return true;
+        }
         let Ok(mut videos) = video_library::Collection::load(&self.lib) else {
             return false;
         };
@@ -86,6 +110,10 @@ impl AppView {
             return false;
         }
         self.video.collection = videos;
+        let crossed_group = next_group != current_group;
+        if crossed_group && !self.video.group.is_empty() {
+            self.video.group = next_group;
+        }
         let Some(next_path) = video.resume_path() else {
             return false;
         };
@@ -95,7 +123,11 @@ impl AppView {
         self.video.tools_open = false;
         self.report_status(
             FeedbackKind::Info,
-            format!("已自动播放下一视频：{}", video.title),
+            if crossed_group {
+                format!("已跨组播放下一视频：{}", video.title)
+            } else {
+                format!("已自动播放下一视频：{}", video.title)
+            },
         );
         true
     }
@@ -120,30 +152,24 @@ impl AppView {
             .iter()
             .filter(move |v| video_library::matches_group(v, group))
     }
-    fn next_video_in_collection(&self, current_path: &Path) -> Option<String> {
-        let visible: Vec<_> = self
-            .video_queue()
-            .filter(|video| {
+    fn next_video_in_collection(
+        &self,
+        current_path: &Path,
+        mode: PlaybackMode,
+    ) -> Option<(String, String)> {
+        video_library::next_video_in_loop(
+            &self.video.collection.items,
+            &self.video.collection.groups,
+            self.playing_video_group(),
+            self.video.collection.selected.as_deref(),
+            current_path,
+            mode.index(),
+            |video| {
                 !self.video.star_only
                     || clarora_gpui::video_stars::video_starred_in(&self.video.starred_keys, video)
-            })
-            .collect();
-        let current_index = self
-            .video
-            .collection
-            .selected
-            .as_deref()
-            .and_then(|id| visible.iter().position(|video| video.id == id))
-            .or_else(|| {
-                visible
-                    .iter()
-                    .position(|video| Self::same_media_path(&video.path, current_path))
-            })?;
-        visible
-            .iter()
-            .skip(current_index + 1)
-            .find(|video| video.resume_path().is_some())
-            .map(|video| video.id.clone())
+            },
+            |video| video.resume_path().is_some(),
+        )
     }
     fn start_part_with(&mut self, index: usize, from_end: bool, resume: bool) {
         self.video.part_confirmation = None;
@@ -427,11 +453,13 @@ impl AppView {
             self.video.parts_series_key = parts_key;
             self.restore_parts_anchor(self.video.parts_series_key.as_deref());
         }
-        // Only this video's track-loop policy survives another video load.
+        // Persistent video loop policies survive loading another video.
         let mode = if self.video.sentence_repeat.is_none()
-            && self.video.repeat_mode == PlaybackMode::Track
-        {
-            PlaybackMode::Track
+            && matches!(
+                self.video.repeat_mode,
+                PlaybackMode::Track | PlaybackMode::Group | PlaybackMode::AcrossGroups
+            ) {
+            self.video.repeat_mode
         } else {
             PlaybackMode::Normal
         };
@@ -638,6 +666,42 @@ impl AppView {
     pub(super) fn clear_video_sentence_repeat(&mut self) {
         self.reset_video_sentence_request();
         self.video.sentence_repeat = None;
+    }
+    pub(super) fn remember_video_repeat_before_clip(&mut self) {
+        if self.video.clip_saved_repeat_mode.is_none()
+            && self.media.session.mode != PlaybackMode::Ab
+        {
+            self.video.clip_saved_repeat_mode = Some(self.media.session.mode);
+        }
+        if self.video.clip_saved_sentence_repeat.is_none() {
+            self.video.clip_saved_sentence_repeat = Some(self.video.sentence_repeat);
+        }
+        self.clear_video_sentence_repeat();
+    }
+    pub(super) fn restore_video_repeat_after_clip(&mut self, seek_pos: Option<f64>) {
+        let restored_mode = self
+            .video
+            .clip_saved_repeat_mode
+            .take()
+            .filter(|mode| *mode != PlaybackMode::Ab)
+            .unwrap_or(PlaybackMode::Normal);
+        if self.media.session.mode == PlaybackMode::Ab {
+            self.media.session.mode = restored_mode;
+        }
+        self.video.repeat_mode = match self.media.session.mode {
+            PlaybackMode::Track | PlaybackMode::Group | PlaybackMode::AcrossGroups => {
+                self.media.session.mode
+            }
+            _ => PlaybackMode::Normal,
+        };
+        if let Some(start) = seek_pos {
+            self.media
+                .player
+                .command(["seek".into(), start.to_string(), "absolute+exact".into()]);
+        }
+        if let Some(Some(total)) = self.video.clip_saved_sentence_repeat.take() {
+            let _ = self.start_video_sentence_repeat(None, Some(total));
+        }
     }
     pub(super) fn reset_video_sentence_request(&mut self) {
         self.video.part_confirmation = None;

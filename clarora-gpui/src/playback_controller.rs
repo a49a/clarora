@@ -114,11 +114,11 @@ impl AppView {
                 audio_active_changed = true;
                 if self.audio.follow
                     && !self.has_subtitle_selection()
+                    && !self.audio.clip_mode
                     && let Some(i) = active
                 {
                     if self.media.snapshot.paused
                         || self.audio.layout != crate::app_state::AudioLayout::Immersive
-                        || self.audio.clip_mode
                         || self.audio.blind.enabled
                     {
                         self.audio.center.request(i);
@@ -159,6 +159,7 @@ impl AppView {
                 video_active_changed = true;
                 if self.video.follow
                     && !self.has_subtitle_selection()
+                    && !self.video.precision
                     && let Some(i) = active
                 {
                     if self.media.snapshot.paused
@@ -373,7 +374,10 @@ impl AppView {
         }
         if self.page == "video"
             && self.media.session.is_video()
-            && self.media.session.mode == PlaybackMode::Normal
+            && matches!(
+                self.media.session.mode,
+                PlaybackMode::Normal | PlaybackMode::Group | PlaybackMode::AcrossGroups
+            )
             && self.media.session.video_sentence().is_none()
             && self.video.sentence_repeat.is_none()
         {

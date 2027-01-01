@@ -1,5 +1,34 @@
 //! Foreground delivery and lifecycle; domain controllers apply completed results.
 use super::*;
+#[derive(PartialEq)]
+pub(super) struct ClipExportState {
+    revision: u64,
+    range: (Option<f64>, Option<f64>),
+    draft_source: Option<(String, u64, u64)>,
+    mode: PlaybackMode,
+    front: String,
+    back: String,
+    editing: bool,
+}
+
+impl ClipExportState {
+    pub(super) fn capture(app: &AppView, cx: &Context<AppView>) -> Self {
+        Self {
+            revision: app.media.session.revision(),
+            range: (app.media.session.loop_a, app.media.session.loop_b),
+            draft_source: app.audio.clip_draft_source.clone(),
+            mode: app.media.session.mode,
+            front: app.value(InputKey::ClipFront, cx),
+            back: app.value(InputKey::ClipBack, cx),
+            editing: if app.page == "listening" {
+                app.audio.clip_mode
+            } else {
+                app.video.precision
+            },
+        }
+    }
+}
+
 pub(super) enum Outcome {
     CredentialMode(bool),
     /// Chat service metadata after a successful save so the settings badge can
@@ -9,8 +38,8 @@ pub(super) enum Outcome {
     Message(String),
     StudyPlanCreated(Box<clarora_gpui::study_plan::StudyPlan>),
     AudioSceneArt(Box<clarora_gpui::audio_scene_art::SceneArt>),
-    ClipSaved,
-    VideoClipSaved,
+    ClipSaved(ClipExportState),
+    VideoClipSaved(ClipExportState),
     Issue(String),
     Parts(bilibili::Series),
     PartVideo {
