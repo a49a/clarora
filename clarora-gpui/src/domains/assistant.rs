@@ -16,7 +16,6 @@ pub(super) enum Command {
     AssistantReferenceDetails,
     AssistantTurnReference(usize),
     AssistantSessions,
-    AssistantWide,
     AssistantFullscreen,
     AssistantLegacy,
     AssistantCompareToggle,
@@ -229,7 +228,6 @@ impl Command {
                 }
             }
 
-            Command::AssistantWide => app.assistant.width_mode = app.assistant.width_mode.next(),
             Command::AssistantFullscreen => {
                 app.assistant.fullscreen = !app.assistant.fullscreen;
             }

@@ -649,7 +649,12 @@ impl AppView {
         }))
         .capture_any_mouse_up(cx.listener(|this, event: &MouseUpEvent, window, cx| {
             this.audio.text_edge_drag = None;
-            if event.button == MouseButton::Left && this.assistant.dragging {
+            let assistant_word_select = this.assistant.last_source
+                == assistant_ui::SelectionSource::Assistant
+                && event.click_count >= 2;
+            if event.button == MouseButton::Left
+                && (this.assistant.dragging || assistant_word_select)
+            {
                 this.offer_assistant_selection(event.position, window, cx);
             } else if event.button == MouseButton::Left {
                 this.assistant.offer = None;

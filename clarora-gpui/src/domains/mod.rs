@@ -209,7 +209,6 @@ pub(super) enum Action {
     AssistantReferenceDetails,
     AssistantTurnReference(usize),
     AssistantSessions,
-    AssistantWide,
     AssistantFullscreen,
     AssistantLegacy,
     AssistantCompareToggle,
@@ -686,7 +685,6 @@ impl From<Action> for Command {
                 Routed::Assistant(assistant::Command::AssistantTurnReference(v0))
             }
             Action::AssistantSessions => Routed::Assistant(assistant::Command::AssistantSessions),
-            Action::AssistantWide => Routed::Assistant(assistant::Command::AssistantWide),
             Action::AssistantFullscreen => {
                 Routed::Assistant(assistant::Command::AssistantFullscreen)
             }

@@ -840,6 +840,9 @@ impl AppView {
             .ok()?;
         let line = lines.first()?;
         let local = point(position.x - bounds.left(), position.y - bounds.top());
+        if local.y >= line.size(px(24.)).height {
+            return Some((paragraph, text.len()));
+        }
         let byte = match line.index_for_position(local, px(24.)) {
             Ok(byte) | Err(byte) => byte,
         }

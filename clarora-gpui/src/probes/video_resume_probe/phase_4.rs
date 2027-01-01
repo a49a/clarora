@@ -568,11 +568,8 @@ impl Probe {
                     .transcript_scroll
                     .bounds_for_item(151)
                     .context("第 152 段没有行边界")?;
-                let start = point(first.left() + px(20.), first.top() + first.size.height / 2.);
-                let end = point(
-                    second.left() + px(140.),
-                    second.top() + second.size.height / 2.,
-                );
+                let start = point(first.left() + px(20.), first.top() + px(12.));
+                let end = point(second.left() + px(140.), second.top() + px(12.));
                 native_probe_input::send(
                     window,
                     cx,
@@ -740,14 +737,8 @@ impl Probe {
                     Self::draw(app, window, cx);
                     return Ok(false);
                 };
-                let start = point(
-                    second.left() + px(40.),
-                    second.top() + second.size.height / 2.,
-                );
-                let end = point(
-                    first.left() + first.size.width * 0.2,
-                    first.top() + first.size.height / 2.,
-                );
+                let start = point(second.left() + px(40.), second.top() + px(12.));
+                let end = point(first.left() + first.size.width * 0.2, first.top() + px(12.));
                 native_probe_input::send(
                     window,
                     cx,
@@ -796,18 +787,9 @@ impl Probe {
                     Self::draw(app, window, cx);
                     return Ok(false);
                 };
-                let start = point(
-                    first.left() + px(100.),
-                    first.top() + first.size.height / 2.,
-                );
-                let cross = point(
-                    second.left() + px(100.),
-                    second.top() + second.size.height / 2.,
-                );
-                let back = point(
-                    first.right() - px(80.),
-                    first.top() + first.size.height / 2.,
-                );
+                let start = point(first.left() + px(100.), first.top() + px(12.));
+                let cross = point(second.left() + px(100.), second.top() + px(12.));
+                let back = point(first.right() - px(80.), first.top() + px(12.));
                 native_probe_input::send(
                     window,
                     cx,
