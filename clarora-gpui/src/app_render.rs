@@ -1036,6 +1036,16 @@ impl AppView {
             cx.stop_propagation();
             return;
         }
+        if self.page == "listening"
+            && self.audio.note_open
+            && self.audio.note_fullscreen
+            && event.keystroke.key == "escape"
+            && !window.has_active_dialog(cx)
+        {
+            self.handle(Action::AudioNoteFullscreen, window, cx);
+            cx.stop_propagation();
+            return;
+        }
         if self.focus_note_preview.is_some() && event.keystroke.key == "escape" {
             self.handle(Action::FocusNotePreviewClose, window, cx);
             cx.stop_propagation();
@@ -1164,6 +1174,19 @@ impl AppView {
                 .any(|context| context.contains("Input") || context.contains("PopupMenu"))
         {
             self.handle(Action::PasteOcrImage, window, cx);
+            cx.stop_propagation();
+            return;
+        }
+        if self.page == "listening"
+            && self.audio.note_open
+            && event.keystroke.key == "s"
+            && !event.keystroke.modifiers.alt
+            && !event.keystroke.modifiers.shift
+            && (event.keystroke.modifiers.control
+                || (cfg!(target_os = "macos") && event.keystroke.modifiers.platform))
+            && !window.has_active_dialog(cx)
+        {
+            self.handle(Action::AudioNoteSave, window, cx);
             cx.stop_propagation();
             return;
         }

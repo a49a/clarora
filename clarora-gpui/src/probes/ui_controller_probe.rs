@@ -390,17 +390,43 @@ impl Probe {
                     "A音频重点缓存错材料"
                 );
                 app.handle(Action::AudioNote, window, cx);
-                ensure!(app.audio.note_open, "音频笔记未打开");
+                ensure!(
+                    app.audio.note_open && !app.audio.note_preview,
+                    "空音频笔记应以编辑态打开"
+                );
                 app.set(crate::InputKey::AudioNote, "原生音频笔记", window, cx);
                 app.handle(Action::AudioNoteSave, window, cx);
                 ensure!(
-                    !app.audio.note_open
+                    app.audio.note_open
                         && app.lib.list("listening_audios")?.iter().any(|row| {
                             text(row, "id") == AUDIO_A && text(row, "note") == "原生音频笔记"
                         }),
-                    "音频笔记未保存或面板未收起"
+                    "音频笔记保存后应落盘并保持面板打开"
                 );
-                self.note("原生音频笔记打开/保存/收起", app)?;
+                app.handle(Action::AudioNotePreview(true), window, cx);
+                ensure!(app.audio.note_preview, "音频笔记未切换到阅读模式");
+                app.handle(Action::AudioNoteInsertTimestamp, window, cx);
+                ensure!(
+                    !app.audio.note_preview
+                        && app.value(crate::InputKey::AudioNote, cx).contains("[00:"),
+                    "插入时间戳未切回编辑态或未写入"
+                );
+                app.handle(Action::AudioNote, window, cx);
+                ensure!(
+                    !app.audio.note_open
+                        && app.lib.list("listening_audios")?.iter().any(|row| {
+                            text(row, "id") == AUDIO_A && text(row, "note").contains("[00:")
+                        }),
+                    "收起音频笔记时未自动保存未提交修改"
+                );
+                app.handle(Action::AudioNote, window, cx);
+                ensure!(
+                    app.audio.note_open && app.audio.note_preview,
+                    "已有内容的音频笔记应默认以阅读模式打开"
+                );
+                app.handle(Action::AudioNote, window, cx);
+                ensure!(!app.audio.note_open, "音频笔记面板未收起");
+                self.note("原生音频笔记打开/保存/预览/插入时间戳/自动保存收起", app)?;
                 self.highlights_revision = Some(app.data.revision);
                 app.handle(Action::Refresh, window, cx);
                 app.handle(Action::ClearHighlights, window, cx);

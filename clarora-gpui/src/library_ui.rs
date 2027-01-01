@@ -117,8 +117,31 @@ impl AppView {
             || self.tasks.audio_subtitles.lane.is_running()
             || group_missing
             || group_total <= hidden_sources;
+        let scanning_short_merge = self
+            .audio
+            .short_merge_scan
+            .as_ref()
+            .is_some_and(|scan| scan.group == self.audio.practice_id);
+        let short_merge_disabled = busy
+            || scanning_short_merge
+            || group_missing
+            || group_total.saturating_sub(hidden_sources) < 2;
         toolbar = toolbar
             .child(div().flex_1())
+            .child(
+                self.button(
+                    "library-short-merge",
+                    if scanning_short_merge {
+                        self.ui_lang.text("扫描短音频…", "Buscando cortos…")
+                    } else {
+                        self.ui_lang.text("合并短音频", "Combinar cortos")
+                    },
+                    Action::ScanShortAudioMerge,
+                    cx,
+                )
+                .outline()
+                .disabled(short_merge_disabled),
+            )
             .child(self.button_menu(
                 "library-group-actions",
                 "组设置 ▾".into(),
@@ -139,7 +162,7 @@ impl AppView {
                         "检查短音频合并（≤10秒）".into(),
                         Action::ScanShortAudioMerge,
                         false,
-                        busy || group_missing || group_total.saturating_sub(hidden_sources) < 2,
+                        short_merge_disabled,
                     ),
                     (
                         "新建组".into(),
@@ -458,15 +481,13 @@ impl AppView {
                     .child("合并按当前列表排序进行；原音频和字幕保留，学习时自动隐藏原条目。"),
             );
         }
-        if let Some(suggestion) = self
-            .audio
-            .library
-            .short_merge
-            .as_ref()
-            .filter(|s| s.group == self.audio.practice_id && !s.dismissed && s.items.len() >= 2)
+        if let Some(suggestion) =
+            self.audio.library.short_merge.as_ref().filter(|s| {
+                s.group == self.audio.practice_id && !s.dismissed && s.short_count() >= 2
+            })
         {
-            let count = suggestion.items.len();
-            let total_seconds: f64 = suggestion.items.iter().map(|item| item.duration).sum();
+            let count = suggestion.short_count();
+            let total_seconds = suggestion.short_duration();
             list_head = list_head.child(
                 div()
                     .w_full()
@@ -939,6 +960,7 @@ impl AppView {
                 };
                 let selected_count = suggestion.selected_count();
                 let total_count = suggestion.items.len();
+                let short_count = suggestion.short_count();
                 let selected_duration = suggestion.selected_duration();
                 let mixed_subtitles = suggestion.has_mixed_subtitles();
                 let can_confirm = !busy && (2..=500).contains(&selected_count);
@@ -947,14 +969,14 @@ impl AppView {
                         div()
                             .text_lg()
                             .font_weight(FontWeight::SEMIBOLD)
-                            .child("核对短音频合并（≤ 10 秒）"),
+                            .child("核对音频合并（默认勾选 ≤ 10 秒短音频）"),
                     )
                     .child(
                         div()
                             .text_xs()
                             .text_color(cx.theme().muted_foreground)
                             .child(format!(
-                                "已选 {selected_count} / {total_count} 条 · 预计总长 {} · 按文件名顺序合并，不加额外静音；原音频和字幕全部保留。",
+                                "已选 {selected_count} / {total_count} 条（短音频 {short_count} 条）· 预计总长 {} · 组内长音频也已按顺序展示，可按需勾选合并；原音频和字幕全部保留。",
                                 format_short_duration(selected_duration)
                             )),
                     )
@@ -1099,6 +1121,317 @@ impl AppView {
                 );
                 return detail.child(card);
             }
+            "merge-manage" => {
+                let mut card = panel(cx).child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap_2()
+                        .child(
+                            div()
+                                .text_lg()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .child("管理合并片段"),
+                        )
+                        .child(
+                            self.button(
+                                "merge-manage-close-top",
+                                "关闭",
+                                Action::CloseMergeManage,
+                                cx,
+                            )
+                            .ghost(),
+                        ),
+                );
+                let Some(manage) = self.audio.library.merge_manage.as_ref() else {
+                    return detail.child(
+                        card.child(
+                            div()
+                                .text_sm()
+                                .text_color(cx.theme().muted_foreground)
+                                .child("正在读取合并音频的子片段与字幕预览…"),
+                        ),
+                    );
+                };
+                let total = manage.items.len();
+                card = card
+                    .child(
+                        div()
+                            .text_sm()
+                            .font_weight(FontWeight::MEDIUM)
+                            .child(manage.target_name.clone()),
+                    )
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(cx.theme().muted_foreground)
+                            .child(format!(
+                                "共 {total} 条 · 点 ▶ 试听；点「移出合并」或「彻底删除」后再点一次确认生效。"
+                            )),
+                    );
+                let mut rows_list = div().flex().flex_col().gap_1p5().w_full().min_w_0();
+                for (idx, item) in manage.items.iter().enumerate() {
+                    let pending_remove = manage.is_pending(
+                        &item.id,
+                        clarora_gpui::audio_tools::MergeMemberDecision::RemoveFromMerge,
+                    );
+                    let pending_delete = manage.is_pending(
+                        &item.id,
+                        clarora_gpui::audio_tools::MergeMemberDecision::DeletePermanently,
+                    );
+                    let is_active = manage.active_source_id.as_deref() == Some(item.id.as_str());
+                    let is_previewing = manage.previewing_id.as_deref() == Some(item.id.as_str());
+                    let border_color = if pending_delete {
+                        cx.theme().danger.opacity(0.65)
+                    } else if pending_remove || is_active {
+                        cx.theme().primary.opacity(0.55)
+                    } else {
+                        cx.theme().border
+                    };
+                    let bg_color = if pending_delete {
+                        cx.theme().danger.opacity(0.06)
+                    } else if pending_remove || is_active {
+                        cx.theme().primary.opacity(0.06)
+                    } else {
+                        cx.theme().background
+                    };
+                    let id_preview = item.id.clone();
+                    let id_remove = item.id.clone();
+                    let id_delete = item.id.clone();
+                    let id_cancel = item.id.clone();
+                    let dur_label = if item.duration > 0. {
+                        format!("{:.1}s", item.duration)
+                    } else {
+                        "—".to_string()
+                    };
+                    let preview_line = if !item.preview_text.is_empty() {
+                        item.preview_text.clone()
+                    } else if item.has_subtitle {
+                        "（有字幕）".to_string()
+                    } else {
+                        "（无字幕）".to_string()
+                    };
+                    let action_row = if pending_remove {
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_1p5()
+                            .child(
+                                Button::new(SharedString::from(format!(
+                                    "merge-member-confirm-remove-{idx}"
+                                )))
+                                .xsmall()
+                                .primary()
+                                .label(if total <= 2 {
+                                    "再次点击确认移出（将解散合并）"
+                                } else {
+                                    "再次点击确认移出"
+                                })
+                                .disabled(busy)
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    this.handle(
+                                        Action::SetMergeMemberDecision {
+                                            id: id_remove.clone(),
+                                            decision: clarora_gpui::audio_tools::MergeMemberDecision::RemoveFromMerge,
+                                        },
+                                        window,
+                                        cx,
+                                    );
+                                })),
+                            )
+                            .child(
+                                Button::new(SharedString::from(format!(
+                                    "merge-member-cancel-{idx}"
+                                )))
+                                .xsmall()
+                                .ghost()
+                                .label("取消")
+                                .disabled(busy)
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    this.handle(
+                                        Action::SetMergeMemberDecision {
+                                            id: id_cancel.clone(),
+                                            decision: clarora_gpui::audio_tools::MergeMemberDecision::Keep,
+                                        },
+                                        window,
+                                        cx,
+                                    );
+                                })),
+                            )
+                    } else if pending_delete {
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_1p5()
+                            .child(
+                                Button::new(SharedString::from(format!(
+                                    "merge-member-confirm-delete-{idx}"
+                                )))
+                                .xsmall()
+                                .danger()
+                                .label(if total <= 2 {
+                                    "再次点击确认彻底删除（将解散合并）"
+                                } else {
+                                    "再次点击确认彻底删除"
+                                })
+                                .disabled(busy)
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    this.handle(
+                                        Action::SetMergeMemberDecision {
+                                            id: id_delete.clone(),
+                                            decision: clarora_gpui::audio_tools::MergeMemberDecision::DeletePermanently,
+                                        },
+                                        window,
+                                        cx,
+                                    );
+                                })),
+                            )
+                            .child(
+                                Button::new(SharedString::from(format!(
+                                    "merge-member-cancel-{idx}"
+                                )))
+                                .xsmall()
+                                .ghost()
+                                .label("取消")
+                                .disabled(busy)
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    this.handle(
+                                        Action::SetMergeMemberDecision {
+                                            id: id_cancel.clone(),
+                                            decision: clarora_gpui::audio_tools::MergeMemberDecision::Keep,
+                                        },
+                                        window,
+                                        cx,
+                                    );
+                                })),
+                            )
+                    } else {
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_1p5()
+                            .child(
+                                Button::new(SharedString::from(format!(
+                                    "merge-member-remove-{idx}"
+                                )))
+                                .xsmall()
+                                .outline()
+                                .label("移出合并")
+                                .disabled(busy)
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    this.handle(
+                                        Action::SetMergeMemberDecision {
+                                            id: id_remove.clone(),
+                                            decision: clarora_gpui::audio_tools::MergeMemberDecision::RemoveFromMerge,
+                                        },
+                                        window,
+                                        cx,
+                                    );
+                                })),
+                            )
+                            .child(
+                                Button::new(SharedString::from(format!(
+                                    "merge-member-delete-{idx}"
+                                )))
+                                .xsmall()
+                                .ghost()
+                                .label("彻底删除")
+                                .disabled(busy)
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    this.handle(
+                                        Action::SetMergeMemberDecision {
+                                            id: id_delete.clone(),
+                                            decision: clarora_gpui::audio_tools::MergeMemberDecision::DeletePermanently,
+                                        },
+                                        window,
+                                        cx,
+                                    );
+                                })),
+                            )
+                    };
+                    rows_list =
+                        rows_list.child(
+                            div()
+                                .id(SharedString::from(format!("merge-member-row-{idx}")))
+                                .w_full()
+                                .min_w_0()
+                                .p_2p5()
+                                .rounded_md()
+                                .border_1()
+                                .border_color(border_color)
+                                .bg(bg_color)
+                                .flex()
+                                .flex_col()
+                                .gap_1p5()
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .gap_2()
+                                        .min_w_0()
+                                        .child(
+                                            Button::new(SharedString::from(format!(
+                                                "merge-member-preview-{idx}"
+                                            )))
+                                            .xsmall()
+                                            .when(is_previewing, |b| b.primary().label("⏹ 停止"))
+                                            .when(!is_previewing, |b| b.outline().label("▶ 试听"))
+                                            .disabled(
+                                                busy || (!item.file_exists
+                                                    && item.merged_start.is_none()),
+                                            )
+                                            .on_click(cx.listener(move |this, _, window, cx| {
+                                                this.handle(
+                                                    Action::PreviewMergeMember(id_preview.clone()),
+                                                    window,
+                                                    cx,
+                                                );
+                                            })),
+                                        )
+                                        .child(
+                                            div()
+                                                .flex_1()
+                                                .min_w_0()
+                                                .truncate()
+                                                .text_sm()
+                                                .font_weight(FontWeight::MEDIUM)
+                                                .child(item.name.clone()),
+                                        )
+                                        .when(is_active, |row| {
+                                            row.child(
+                                                div()
+                                                    .flex_shrink_0()
+                                                    .px_1p5()
+                                                    .py_0p5()
+                                                    .rounded_full()
+                                                    .bg(cx.theme().primary.opacity(0.14))
+                                                    .text_xs()
+                                                    .text_color(cx.theme().primary)
+                                                    .child("当前播放"),
+                                            )
+                                        })
+                                        .child(
+                                            div()
+                                                .flex_shrink_0()
+                                                .text_xs()
+                                                .text_color(cx.theme().muted_foreground)
+                                                .child(dur_label),
+                                        ),
+                                )
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .truncate()
+                                        .text_color(cx.theme().muted_foreground)
+                                        .child(preview_line),
+                                )
+                                .child(action_row),
+                        );
+                }
+                card = card.child(rows_list);
+                return detail.child(card);
+            }
             "group-new" | "group-rename" => {
                 let title = match self.audio.library.tool.as_str() {
                     "group-new" => "新建练习组",
@@ -1235,7 +1568,20 @@ impl AppView {
                         .outline()
                         .selected(starred)
                         .disabled(busy),
-                    ),
+                    )
+                    .when(self.audio.library.merges.source_count(&key) > 0, |row| {
+                        let count = self.audio.library.merges.flatten_sources(&key).0.len();
+                        row.child(
+                            self.button(
+                                "library-manage-merge",
+                                format!("管理合并片段（{count} 条）"),
+                                Action::OpenMergeManage(key.clone()),
+                                cx,
+                            )
+                            .outline()
+                            .disabled(busy),
+                        )
+                    }),
             )
             .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).child(
                 if self.audio.library.subtitle_count > 0 {
@@ -1347,7 +1693,7 @@ impl AppView {
             rx,
         });
         std::thread::spawn(move || {
-            let result = clarora_gpui::audio_tools::scan_short_audios(
+            let result = clarora_gpui::audio_tools::scan_group_merge_candidates(
                 &lib,
                 &group_owned,
                 clarora_gpui::audio_tools::SHORT_AUDIO_MAX_SECONDS,
@@ -1380,7 +1726,8 @@ impl AppView {
         }
         match result {
             Ok(candidates) => {
-                if candidates.len() >= 2 {
+                let short_count = candidates.iter().filter(|item| item.is_short).count();
+                if candidates.len() >= 2 && (scan.open_drawer || short_count >= 2) {
                     self.audio.library.short_merge = Some(
                         audio_library::ShortMergeSuggestion::new(scan.group.clone(), candidates),
                     );
@@ -1392,7 +1739,7 @@ impl AppView {
                     if scan.open_drawer {
                         self.report_status(
                             FeedbackKind::Info,
-                            "当前组内没有可合并的短音频（≤ 10 秒至少需要 2 条）".into(),
+                            "当前组内可合并音频不足 2 条".into(),
                         );
                     }
                 }
@@ -1401,6 +1748,120 @@ impl AppView {
                 if scan.open_drawer {
                     self.report_status(FeedbackKind::Error, format!("扫描短音频失败：{error}"));
                 }
+            }
+        }
+        true
+    }
+
+    pub(super) fn stop_merge_member_preview(&mut self) {
+        if let Some(manage) = self.audio.library.merge_manage.as_mut() {
+            manage.previewing_id = None;
+        }
+        if self.media.session.owner() == Some(&PlaybackOwner::AudioPreview)
+            && self.audio.discover.preview_active.is_none()
+        {
+            self.media.player.command(["stop"]);
+            self.media.release();
+        }
+    }
+
+    pub(super) fn start_merge_manage_scan(
+        &mut self,
+        target_id: &str,
+        target_name: &str,
+        group: &str,
+        active_time: Option<f64>,
+    ) {
+        self.audio.merge_manage_scan_seq = self.audio.merge_manage_scan_seq.wrapping_add(1);
+        let id = self.audio.merge_manage_scan_seq;
+        let cancel = process::cancel_token();
+        let worker_cancel = cancel.clone();
+        let lib = self.lib.clone();
+        let target_owned = target_id.to_string();
+        let name_owned = target_name.to_string();
+        let group_owned = group.to_string();
+        let (tx, rx) = mpsc::channel();
+        self.audio.merge_manage_scan = Some(app_state::MergeManageScan {
+            id,
+            target_id: target_owned.clone(),
+            target_name: name_owned,
+            group: group_owned.clone(),
+            active_time,
+            cancel,
+            rx,
+        });
+        std::thread::spawn(move || {
+            let result = clarora_gpui::audio_tools::inspect_merge_members(
+                &lib,
+                &target_owned,
+                &group_owned,
+                &worker_cancel,
+            )
+            .map_err(|error| format!("{error:#}"));
+            let _ = tx.send(result);
+        });
+    }
+
+    pub(super) fn poll_merge_manage_scan(&mut self, _cx: &mut Context<Self>) -> bool {
+        let mut changed = false;
+        if let Some(manage) = self.audio.library.merge_manage.as_mut()
+            && manage.previewing_id.is_some()
+        {
+            let still_previewing = self.media.session.owner() == Some(&PlaybackOwner::AudioPreview)
+                && !self.media.snapshot.eof;
+            if !still_previewing {
+                manage.previewing_id = None;
+                changed = true;
+            }
+        }
+        let result = match self
+            .audio
+            .merge_manage_scan
+            .as_ref()
+            .map(|scan| scan.rx.try_recv())
+        {
+            Some(Ok(result)) => result,
+            Some(Err(mpsc::TryRecvError::Empty)) | None => return changed,
+            Some(Err(mpsc::TryRecvError::Disconnected)) => {
+                self.audio.merge_manage_scan = None;
+                return changed;
+            }
+        };
+        let Some(scan) = self.audio.merge_manage_scan.take() else {
+            return changed;
+        };
+        if scan.id != self.audio.merge_manage_scan_seq {
+            return changed;
+        }
+        match result {
+            Ok(items) => {
+                let active_source_id = scan.active_time.and_then(|t| {
+                    items
+                        .iter()
+                        .find(|item| {
+                            item.merged_start.is_some_and(|s| t >= s)
+                                && item.merged_end.is_some_and(|e| t < e)
+                        })
+                        .or_else(|| {
+                            items
+                                .last()
+                                .filter(|item| item.merged_start.is_some_and(|s| t >= s))
+                        })
+                        .map(|item| item.id.clone())
+                });
+                self.audio.library.merge_manage = Some(audio_library::MergeManageState::new(
+                    scan.target_id.clone(),
+                    scan.target_name.clone(),
+                    scan.group.clone(),
+                    items,
+                    active_source_id,
+                ));
+            }
+            Err(error) => {
+                if self.audio.library.tool == "merge-manage" {
+                    self.audio.library.tool.clear();
+                }
+                self.report_status(FeedbackKind::Error, format!("读取合并片段失败：{error}"));
             }
         }
         true

@@ -389,11 +389,31 @@ pub enum AudioLayout {
     Reading,
 }
 
+pub(super) struct MergeManageScan {
+    pub(super) id: u64,
+    pub(super) target_id: String,
+    pub(super) target_name: String,
+    pub(super) group: String,
+    pub(super) active_time: Option<f64>,
+    pub(super) cancel: Cancel,
+    pub(super) rx: mpsc::Receiver<
+        std::result::Result<Vec<clarora_gpui::audio_tools::MergeMemberItem>, String>,
+    >,
+}
+
+impl Drop for MergeManageScan {
+    fn drop(&mut self) {
+        self.cancel.store(true, Ordering::SeqCst);
+    }
+}
+
 pub(super) struct AudioState {
     pub(super) library: audio_library::State,
     pub(super) discover: AudioDiscoverState,
     pub(super) short_merge_scan: Option<ShortMergeScan>,
     pub(super) short_merge_scan_seq: u64,
+    pub(super) merge_manage_scan: Option<MergeManageScan>,
+    pub(super) merge_manage_scan_seq: u64,
     pub(super) rename_subscription: Option<Subscription>,
     pub(super) library_scroll: ScrollHandle,
     pub(super) practices: Vec<Row>,
@@ -429,6 +449,9 @@ pub(super) struct AudioState {
     pub(super) clip_draft_source: Option<(String, u64, u64)>,
     pub(super) tools_open: bool,
     pub(super) note_open: bool,
+    pub(super) note_preview: bool,
+    pub(super) note_fullscreen: bool,
+    pub(super) note_font_size: u8,
     pub(super) layout: AudioLayout,
     pub(super) show_current: bool,
     pub(super) current_scroll: ScrollHandle,
@@ -465,6 +488,8 @@ impl AudioState {
             discover: Default::default(),
             short_merge_scan: None,
             short_merge_scan_seq: 0,
+            merge_manage_scan: None,
+            merge_manage_scan_seq: 0,
             rename_subscription: None,
             library_scroll: ScrollHandle::new(),
             practices: vec![],
@@ -494,6 +519,14 @@ impl AudioState {
             clip_draft_source: None,
             tools_open: false,
             note_open: false,
+            note_preview: false,
+            note_fullscreen: false,
+            note_font_size: lib
+                .setting("audio_note_font_size")
+                .ok()
+                .and_then(|v| v.parse::<u8>().ok())
+                .map(|v| v.clamp(14, 24))
+                .unwrap_or(17),
             copied_at: None,
             original_subtitles_only: false,
             layout: AudioLayout::Immersive,

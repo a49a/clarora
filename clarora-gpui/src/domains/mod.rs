@@ -50,6 +50,11 @@ pub(super) enum Action {
     AudioTools,
     AudioNote,
     AudioNoteSave,
+    AudioNotePreview(bool),
+    AudioNoteFullscreen,
+    AudioNoteFontSize(i8),
+    AudioNoteInsertTimestamp,
+    AudioNoteInsertCue,
     AudioAnnotate,
     AudioAnnotationView(String, Point<Pixels>),
     AudioAnnotationEdit(String, Option<Point<Pixels>>),
@@ -365,6 +370,13 @@ pub(super) enum Action {
     SelectAllShortAudioCandidates(bool),
     DismissShortAudioMerge,
     ConfirmShortAudioMerge,
+    OpenMergeManage(String),
+    CloseMergeManage,
+    SetMergeMemberDecision {
+        id: String,
+        decision: clarora_gpui::audio_tools::MergeMemberDecision,
+    },
+    PreviewMergeMember(String),
     AudioDiscoverOpen,
     AudioDiscoverToggle,
     DiscoverCategory(clarora_gpui::audio_discover::Category),
@@ -470,6 +482,17 @@ impl From<Action> for Command {
             Action::AudioTools => Routed::Audio(audio::Command::AudioTools),
             Action::AudioNote => Routed::Audio(audio::Command::AudioNote),
             Action::AudioNoteSave => Routed::Audio(audio::Command::AudioNoteSave),
+            Action::AudioNotePreview(preview) => {
+                Routed::Audio(audio::Command::AudioNotePreview(preview))
+            }
+            Action::AudioNoteFullscreen => Routed::Audio(audio::Command::AudioNoteFullscreen),
+            Action::AudioNoteFontSize(delta) => {
+                Routed::Audio(audio::Command::AudioNoteFontSize(delta))
+            }
+            Action::AudioNoteInsertTimestamp => {
+                Routed::Audio(audio::Command::AudioNoteInsertTimestamp)
+            }
+            Action::AudioNoteInsertCue => Routed::Audio(audio::Command::AudioNoteInsertCue),
             Action::AudioAnnotate => Routed::Audio(audio::Command::AudioAnnotate),
             Action::AudioAnnotationView(v0, v1) => {
                 Routed::Audio(audio::Command::AudioAnnotationView(v0, v1))
@@ -915,6 +938,14 @@ impl From<Action> for Command {
             Action::ConfirmShortAudioMerge => {
                 Routed::Library(library::Command::ConfirmShortAudioMerge)
             }
+            Action::OpenMergeManage(v0) => Routed::Library(library::Command::OpenMergeManage(v0)),
+            Action::CloseMergeManage => Routed::Library(library::Command::CloseMergeManage),
+            Action::SetMergeMemberDecision { id, decision } => {
+                Routed::Library(library::Command::SetMergeMemberDecision { id, decision })
+            }
+            Action::PreviewMergeMember(v0) => {
+                Routed::Library(library::Command::PreviewMergeMember(v0))
+            }
             Action::AudioDiscoverOpen => Routed::Library(library::Command::AudioDiscoverOpen),
             Action::AudioDiscoverToggle => Routed::Library(library::Command::AudioDiscoverToggle),
             Action::DiscoverCategory(v0) => Routed::Library(library::Command::DiscoverCategory(v0)),
@@ -1309,6 +1340,9 @@ pub(super) fn complete(
         Outcome::SpeakingDraftAudio(path) => app.finish_speaking_draft_audio(path, cx),
         Outcome::AudioMerged(v0) => {
             audio::Completed::AudioMerged(v0).apply(app, context, window, cx)
+        }
+        Outcome::AudioMergeRecomposed(v0) => {
+            audio::Completed::AudioMergeRecomposed(v0).apply(app, context, window, cx)
         }
         Outcome::LearningSkillSources {
             request_id,

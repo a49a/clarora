@@ -20,6 +20,11 @@ pub(super) enum Command {
     AudioTools,
     AudioNote,
     AudioNoteSave,
+    AudioNotePreview(bool),
+    AudioNoteFullscreen,
+    AudioNoteFontSize(i8),
+    AudioNoteInsertTimestamp,
+    AudioNoteInsertCue,
     AudioAnnotate,
     AudioAnnotationView(String, Point<Pixels>),
     AudioAnnotationEdit(String, Option<Point<Pixels>>),
@@ -191,6 +196,9 @@ impl Command {
                 let _ = app.exit_audio_sense_groups(false);
                 app.reset_audio_sentence_request();
                 app.invalidate_blind();
+                if app.audio.note_open {
+                    let _ = app.save_audio_note_if_dirty(cx);
+                }
                 app.audio.note_open = false;
                 app.audio.starred_review = false;
                 ensure!(
@@ -636,16 +644,14 @@ impl Command {
             Command::AudioNote => {
                 ensure!(!app.audio.current_id.is_empty(), "请先选择音频");
                 if app.audio.note_open {
+                    let _ = app.save_audio_note_if_dirty(cx);
                     app.audio.note_open = false;
+                    app.audio.note_fullscreen = false;
                 } else {
-                    let note = app
-                        .audio
-                        .audios
-                        .iter()
-                        .find(|row| text(row, "id") == app.audio.current_id)
-                        .map(|row| text(row, "note"))
-                        .unwrap_or_default();
+                    let note = app.current_audio_saved_note();
+                    let has_note = !note.trim().is_empty();
                     app.set(crate::InputKey::AudioNote, note, window, cx);
+                    app.audio.note_preview = has_note;
                     app.audio.note_open = true;
                 }
             }
@@ -654,9 +660,63 @@ impl Command {
                 ensure!(!app.audio.current_id.is_empty(), "请先选择音频");
                 let note = app.value(crate::InputKey::AudioNote, cx);
                 app.lib.set_audio_note(&app.audio.current_id, &note)?;
-                app.audio.note_open = false;
-                app.refresh();
+                app.sync_saved_audio_note(&app.audio.current_id.clone(), &note);
                 app.report_status(FeedbackKind::Info, "音频笔记已保存".into());
+            }
+
+            Command::AudioNotePreview(preview) => {
+                ensure!(!app.audio.current_id.is_empty(), "请先选择音频");
+                if preview {
+                    let _ = app.save_audio_note_if_dirty(cx);
+                }
+                app.audio.note_preview = preview;
+            }
+
+            Command::AudioNoteFullscreen => {
+                ensure!(app.audio.note_open, "请先打开音频笔记");
+                app.audio.note_fullscreen = !app.audio.note_fullscreen;
+            }
+
+            Command::AudioNoteFontSize(delta) => {
+                let next =
+                    (i16::from(app.audio.note_font_size) + i16::from(delta)).clamp(14, 24) as u8;
+                app.audio.note_font_size = next;
+                let _ = app
+                    .lib
+                    .set_setting("audio_note_font_size", &next.to_string());
+            }
+
+            Command::AudioNoteInsertTimestamp => {
+                ensure!(!app.audio.current_id.is_empty(), "请先选择音频");
+                let pos = app.media.snapshot.position.max(0.);
+                let stamp = format!("[{:02}:{:02}] ", (pos as u64) / 60, (pos as u64) % 60);
+                app.append_audio_note_snippet(&stamp, window, cx);
+            }
+
+            Command::AudioNoteInsertCue => {
+                ensure!(!app.audio.current_id.is_empty(), "请先选择音频");
+                let cue = app
+                    .audio
+                    .cues
+                    .iter()
+                    .find(|c| {
+                        app.media.snapshot.position >= c.start
+                            && app.media.snapshot.position <= c.end
+                    })
+                    .or_else(|| {
+                        app.audio
+                            .cues
+                            .iter()
+                            .rev()
+                            .find(|c| c.start <= app.media.snapshot.position)
+                    })
+                    .context("当前位置没有可插入的字幕句")?;
+                let (orig, _) = subtitles::languages(std::slice::from_ref(cue));
+                let text = orig.trim();
+                ensure!(!text.is_empty(), "当前字幕句为空");
+                let t = cue.start.max(0.) as u64;
+                let snippet = format!("- [{:02}:{:02}] {text}\n", t / 60, t % 60);
+                app.append_audio_note_snippet(&snippet, window, cx);
             }
 
             Command::AudioAnnotate => {
@@ -1078,6 +1138,7 @@ pub(super) enum Completed {
     KeyPoints(String, Vec<ai::KeyPoint>),
     TtsReady(Row),
     AudioMerged(clarora_gpui::audio_tools::Merged),
+    AudioMergeRecomposed(clarora_gpui::audio_tools::RecomposeOutcome),
     AudioDirectoryImported(clarora_gpui::data::AudioDirectoryImport),
     PodcastEpisodeImported(clarora_gpui::audio_discover::ImportedEpisode),
     AudioSceneArt(Box<clarora_gpui::audio_scene_art::SceneArt>),
@@ -1227,6 +1288,71 @@ impl Completed {
                         }
                     ),
                 );
+            }
+
+            Completed::AudioMergeRecomposed(outcome) => {
+                context.cancelled = false;
+                let keep_panel_open = app.audio.library.tool == "merge-manage";
+                app.stop_merge_member_preview();
+                app.audio.merge_manage_scan = None;
+                app.audio.library.merge_manage = None;
+                match outcome {
+                    clarora_gpui::audio_tools::RecomposeOutcome::Rebuilt {
+                        merged,
+                        removed_count,
+                        deleted_count,
+                    } => {
+                        let new_id = text(&merged.row, "id");
+                        let new_name = text(&merged.row, "name");
+                        let practice_id = text(&merged.row, "practice_id");
+                        if app.audio.practice_id == practice_id {
+                            app.audio.library.selected = new_id.clone();
+                        }
+                        app.refresh();
+                        if keep_panel_open && app.audio.practice_id == practice_id {
+                            app.audio.library.tool = "merge-manage".into();
+                            app.start_merge_manage_scan(&new_id, &new_name, &practice_id, None);
+                        } else if app.audio.library.tool == "merge-manage" {
+                            app.audio.library.tool.clear();
+                        }
+                        app.report_status(
+                            FeedbackKind::Info,
+                            format!(
+                                "已重新合并剩余 {} 条音频（移出 {} 条、彻底删除 {} 条）。{}",
+                                merged.sources,
+                                removed_count,
+                                deleted_count,
+                                if merged.subtitles_complete {
+                                    "字幕已同步更新。"
+                                } else {
+                                    "部分音频缺少字幕。"
+                                }
+                            ),
+                        );
+                    }
+                    clarora_gpui::audio_tools::RecomposeOutcome::Dissolved {
+                        practice_id,
+                        remaining_id,
+                        removed_count,
+                        deleted_count,
+                    } => {
+                        if app.audio.library.tool == "merge-manage" {
+                            app.audio.library.tool.clear();
+                        }
+                        if app.audio.practice_id == practice_id {
+                            app.audio.library.selected = remaining_id.unwrap_or_default();
+                        }
+                        app.audio.current_id.clear();
+                        app.refresh();
+                        app.report_status(
+                            FeedbackKind::Info,
+                            format!(
+                                "剩余不足 2 条，已解散合并（移出 {} 条、彻底删除 {} 条）。",
+                                removed_count, deleted_count
+                            ),
+                        );
+                    }
+                }
             }
 
             Completed::TtsReady(row) => {

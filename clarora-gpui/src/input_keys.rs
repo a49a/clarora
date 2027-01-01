@@ -183,8 +183,8 @@ impl InputKey {
             Self::LibraryName => (ui.text("输入名称", "Introduce un nombre"), false, false),
             Self::AudioNote => (
                 ui.text(
-                    "这条音频的笔记、目标、生词…",
-                    "Notas, objetivos o vocabulario…",
+                    "记录题目、选项、答案、生词与文稿要点（支持 Markdown）…",
+                    "Escribe preguntas, respuestas, vocabulario y notas (admite Markdown)…",
                 ),
                 true,
                 false,
@@ -522,7 +522,7 @@ impl AppInputs {
                         } else if key == InputKey::Reference {
                             input.rows(3).soft_wrap(true)
                         } else if key == InputKey::AudioNote {
-                            input.rows(5)
+                            input.auto_grow(18, 48).soft_wrap(true)
                         } else if key == InputKey::SkillPromptConstraints {
                             input.auto_grow(12, 26).soft_wrap(true)
                         } else if matches!(key, InputKey::CardNote | InputKey::TemplateBody) {

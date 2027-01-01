@@ -76,6 +76,7 @@ pub(super) enum Outcome {
     SpeakingReviewed(String, clarora_gpui::writing::Review),
     SpeakingDraftAudio(PathBuf),
     AudioMerged(clarora_gpui::audio_tools::Merged),
+    AudioMergeRecomposed(clarora_gpui::audio_tools::RecomposeOutcome),
     AudioDirectoryImported(clarora_gpui::data::AudioDirectoryImport),
     PodcastEpisodeImported(clarora_gpui::audio_discover::ImportedEpisode),
     LearningSkillSources {

@@ -89,12 +89,12 @@ fn reading_paragraph_with_skill(text: AnyElement, hint: Option<AnyElement>) -> A
 }
 
 impl AppView {
-    fn skill_marked_paragraph_html(&self, text: &str) -> String {
+    pub(super) fn skill_marked_paragraph_html(&self, text: &str) -> String {
         let matches = self.learning_skills.cached_matches(text);
         marked_paragraph_html(text, &matches)
     }
 
-    fn reading_skill_underline_style(
+    pub(super) fn reading_skill_underline_style(
         &self,
         window: &Window,
         font_size: Pixels,

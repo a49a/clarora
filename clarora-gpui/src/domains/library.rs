@@ -31,6 +31,13 @@ pub(super) enum Command {
     SelectAllShortAudioCandidates(bool),
     DismissShortAudioMerge,
     ConfirmShortAudioMerge,
+    OpenMergeManage(String),
+    CloseMergeManage,
+    SetMergeMemberDecision {
+        id: String,
+        decision: clarora_gpui::audio_tools::MergeMemberDecision,
+    },
+    PreviewMergeMember(String),
     AudioDiscoverOpen,
     AudioDiscoverToggle,
     DiscoverCategory(clarora_gpui::audio_discover::Category),
@@ -516,6 +523,185 @@ impl Command {
                         )?))
                     },
                 );
+            }
+
+            Command::OpenMergeManage(target_id) => {
+                ensure!(
+                    app.audio.library.merges.source_count(&target_id) > 0,
+                    "所选音频不是合并音频"
+                );
+                let row = app
+                    .audio
+                    .audios
+                    .iter()
+                    .find(|r| text(r, "id") == target_id)
+                    .cloned()
+                    .context("合并音频已不存在")?;
+                let group = text(&row, "practice_id");
+                let target_name = text(&row, "name");
+                // Capture current playback timestamp if this merged audio is currently loaded.
+                let active_time = if app.audio.current_id == target_id
+                    && app.media.session.is_audio(&target_id)
+                {
+                    let pos = app.media.player.snapshot().position;
+                    (pos.is_finite() && pos >= 0.).then_some(pos)
+                } else {
+                    None
+                };
+                app.stop_merge_member_preview();
+                if app.audio.practice_id != group {
+                    app.audio.practice_id = group.clone();
+                }
+                if app.page != "library" {
+                    app.page = "library".into();
+                }
+                app.audio.library.selected = target_id.clone();
+                app.audio.library.tool = "merge-manage".into();
+                app.audio.library.merge_manage = None;
+                app.start_merge_manage_scan(&target_id, &target_name, &group, active_time);
+            }
+
+            Command::CloseMergeManage => {
+                app.stop_merge_member_preview();
+                app.audio.merge_manage_scan = None;
+                app.audio.library.merge_manage = None;
+                if app.audio.library.tool == "merge-manage" {
+                    app.audio.library.tool.clear();
+                }
+            }
+
+            Command::SetMergeMemberDecision { id, decision } => {
+                if decision == clarora_gpui::audio_tools::MergeMemberDecision::Keep {
+                    if let Some(manage) = app.audio.library.merge_manage.as_mut() {
+                        manage.pending_action = None;
+                    }
+                    return Ok(());
+                }
+                let confirmed = app
+                    .audio
+                    .library
+                    .merge_manage
+                    .as_ref()
+                    .is_some_and(|m| m.is_pending(&id, decision));
+                if !confirmed {
+                    if let Some(manage) = app.audio.library.merge_manage.as_mut() {
+                        manage.pending_action = Some((id, decision));
+                    }
+                    return Ok(());
+                }
+                ensure!(
+                    !app.tasks.foreground.is_running(),
+                    "请完成或取消当前任务后再操作"
+                );
+                let (target_id, group, keep_ids, delete_ids) = {
+                    let manage = app
+                        .audio
+                        .library
+                        .merge_manage
+                        .as_mut()
+                        .context("当前未打开合并片段管理")?;
+                    manage.pending_action = None;
+                    let keep_ids: Vec<String> = manage
+                        .items
+                        .iter()
+                        .filter(|item| item.id != id)
+                        .map(|item| item.id.clone())
+                        .collect();
+                    let delete_ids = if decision
+                        == clarora_gpui::audio_tools::MergeMemberDecision::DeletePermanently
+                    {
+                        vec![id]
+                    } else {
+                        vec![]
+                    };
+                    (
+                        manage.target_id.clone(),
+                        manage.group.clone(),
+                        keep_ids,
+                        delete_ids,
+                    )
+                };
+                app.stop_merge_member_preview();
+                if app.media.session.is_audio(&target_id) {
+                    app.media.player.command(["stop"]);
+                    app.media.release();
+                }
+                let label = if keep_ids.len() >= 2 {
+                    if delete_ids.is_empty() {
+                        "正在移出该片段并重新合并…"
+                    } else {
+                        "正在彻底删除该片段并重新合并…"
+                    }
+                } else {
+                    "正在解散合并并更新音频…"
+                };
+                app.begin_scoped(TaskScope::Application, label, move |lib, cancel, _| {
+                    Ok(Outcome::AudioMergeRecomposed(
+                        clarora_gpui::audio_tools::recompose_merge(
+                            &lib,
+                            &target_id,
+                            &group,
+                            &keep_ids,
+                            &delete_ids,
+                            &cancel,
+                        )?,
+                    ))
+                });
+            }
+
+            Command::PreviewMergeMember(member_id) => {
+                let (target_id, already_previewing, item) = {
+                    let manage = app
+                        .audio
+                        .library
+                        .merge_manage
+                        .as_ref()
+                        .context("当前未打开合并片段管理")?;
+                    let already = manage.previewing_id.as_deref() == Some(member_id.as_str());
+                    let item = manage
+                        .items
+                        .iter()
+                        .find(|i| i.id == member_id)
+                        .cloned()
+                        .context("找不到该子音频")?;
+                    (manage.target_id.clone(), already, item)
+                };
+                if already_previewing {
+                    app.stop_merge_member_preview();
+                    return Ok(());
+                }
+                app.stop_merge_member_preview();
+                app.media.preloaded_index = None;
+                app.media.apply_playback_volume();
+                app.media.player.set("speed", app.media.rate);
+                if item.file_exists {
+                    app.media.open(
+                        PlaybackOwner::AudioPreview,
+                        PathBuf::from(&item.audio_uri),
+                        0.0,
+                        0.0,
+                        false,
+                        PlaybackMode::Normal,
+                    );
+                } else if let (Some(start), Some(end)) = (item.merged_start, item.merged_end)
+                    && let Some(merged_row) =
+                        app.audio.audios.iter().find(|r| text(r, "id") == target_id)
+                {
+                    app.media.open(
+                        PlaybackOwner::AudioPreview,
+                        PathBuf::from(text(merged_row, "audio_uri")),
+                        start,
+                        end,
+                        false,
+                        PlaybackMode::Normal,
+                    );
+                } else {
+                    anyhow::bail!("原音频文件缺失，无法试听");
+                }
+                app.media.session.end_handled = false;
+                if let Some(manage) = app.audio.library.merge_manage.as_mut() {
+                    manage.previewing_id = Some(member_id);
+                }
             }
 
             Command::AudioDiscoverOpen => {

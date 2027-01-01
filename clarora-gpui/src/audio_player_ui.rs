@@ -591,10 +591,81 @@ impl AppView {
         self.audio_selector(true, width, title, options, cx)
     }
 
+    pub(super) fn current_audio_saved_note(&self) -> String {
+        self.audio
+            .audios
+            .iter()
+            .find(|row| text(row, "id") == self.audio.current_id)
+            .map(|row| text(row, "note"))
+            .unwrap_or_default()
+    }
+
+    pub(super) fn sync_saved_audio_note(&mut self, id: &str, note: &str) {
+        if let Some(row) = self
+            .audio
+            .audios
+            .iter_mut()
+            .find(|row| text(row, "id") == id)
+        {
+            row.insert("note".into(), Value::String(note.to_string()));
+        }
+        self.refresh_view_data();
+    }
+
+    pub(super) fn save_audio_note_if_dirty(&mut self, cx: &Context<Self>) -> Result<bool> {
+        if self.audio.current_id.is_empty() {
+            return Ok(false);
+        }
+        let current = self.value(crate::InputKey::AudioNote, cx);
+        if current == self.current_audio_saved_note() {
+            return Ok(false);
+        }
+        let id = self.audio.current_id.clone();
+        self.lib.set_audio_note(&id, &current)?;
+        self.sync_saved_audio_note(&id, &current);
+        Ok(true)
+    }
+
+    pub(super) fn append_audio_note_snippet(
+        &mut self,
+        snippet: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let mut current = self.value(crate::InputKey::AudioNote, cx);
+        if !current.is_empty() && !current.ends_with('\n') && snippet.starts_with("- [") {
+            current.push('\n');
+        }
+        current.push_str(snippet);
+        self.set(crate::InputKey::AudioNote, current, window, cx);
+        self.audio.note_preview = false;
+    }
+
+    pub(super) fn audio_note_docked(&self, window: &Window) -> bool {
+        if self.audio.note_fullscreen {
+            return false;
+        }
+        let avail =
+            f32::from(window.viewport_size().width) - if self.navigation_open { 224. } else { 0. };
+        avail >= 960. && !self.assistant_open
+    }
+
+    pub(super) fn audio_note_column_width(&self, window: &Window) -> f32 {
+        if self.audio_note_docked(window) {
+            let avail = f32::from(window.viewport_size().width)
+                - if self.navigation_open { 224. } else { 0. };
+            (avail * 0.45).clamp(440., 680.)
+        } else {
+            (f32::from(window.viewport_size().width) - 24.).clamp(360., 580.)
+        }
+    }
+
     pub(super) fn audio_note_panel(&self, window: &Window, cx: &Context<Self>) -> AnyElement {
         let ui = self.ui_lang;
-        let width = (f32::from(window.viewport_size().width) - 16.)
-            .clamp(280., clarora_gpui::assistant::DEFAULT_COLUMN);
+        let fullscreen = self.audio.note_fullscreen;
+        let docked = self.audio_note_docked(window);
+        let width = self.audio_note_column_width(window);
+        let note_font = f32::from(self.audio.note_font_size);
         let audio = self
             .audio
             .audios
@@ -602,24 +673,29 @@ impl AppView {
             .find(|row| text(row, "id") == self.audio.current_id)
             .map(|row| text(row, "name"))
             .unwrap_or_default();
+        let draft = self.value(crate::InputKey::AudioNote, cx);
+        let saved = self.current_audio_saved_note();
+        let dirty = draft != saved;
+        let preview = self.audio.note_preview;
+        let has_cues = !self.audio.cues.is_empty();
         let header = div()
             .flex_shrink_0()
             .px_5()
-            .py_4()
+            .py_3p5()
             .border_b_1()
             .border_color(cx.theme().border)
             .flex()
             .items_center()
-            .gap_3()
+            .gap_2()
             .child(
                 div()
                     .flex()
                     .flex_col()
-                    .gap_1()
+                    .gap_0p5()
                     .min_w_0()
                     .child(
                         div()
-                            .text_lg()
+                            .text_base()
                             .font_weight(FontWeight::SEMIBOLD)
                             .child(ui.text("音频笔记", "Notas del audio")),
                     )
@@ -628,6 +704,7 @@ impl AppView {
                             div()
                                 .text_xs()
                                 .text_color(cx.theme().muted_foreground)
+                                .truncate()
                                 .child(audio),
                         )
                     }),
@@ -649,26 +726,206 @@ impl AppView {
             )
             .child(
                 self.button(
+                    "audio-note-fullscreen",
+                    if fullscreen {
+                        ui.text("退出全屏", "Salir de pantalla completa")
+                    } else {
+                        ui.text("全屏", "Pantalla completa")
+                    },
+                    Action::AudioNoteFullscreen,
+                    cx,
+                )
+                .ghost()
+                .tooltip(if fullscreen {
+                    ui.text("返回侧边栏笔记（Esc）", "Volver al panel lateral (Esc)")
+                } else {
+                    ui.text(
+                        "全屏展开大编辑区，方便记录题目、答案与长笔记",
+                        "Abrir en pantalla completa para escribir notas largas",
+                    )
+                }),
+            )
+            .child(
+                self.button(
                     "audio-note-close",
                     ui.text("收起", "Ocultar"),
                     Action::AudioNote,
                     cx,
                 )
-                .outline(),
+                .ghost(),
             );
-        div()
+        let note_toolbar = div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .justify_between()
+            .gap_2()
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .child(
+                        self.button(
+                            "audio-note-mode-edit",
+                            ui.text("编辑", "Editar"),
+                            Action::AudioNotePreview(false),
+                            cx,
+                        )
+                        .ghost()
+                        .small()
+                        .selected(!preview),
+                    )
+                    .child(
+                        self.button(
+                            "audio-note-mode-preview",
+                            ui.text("阅读", "Leer"),
+                            Action::AudioNotePreview(true),
+                            cx,
+                        )
+                        .ghost()
+                        .small()
+                        .selected(preview),
+                    )
+                    .child(
+                        div()
+                            .pl_2()
+                            .flex()
+                            .items_center()
+                            .gap_1()
+                            .child(
+                                self.button(
+                                    "audio-note-font-smaller",
+                                    "A-",
+                                    Action::AudioNoteFontSize(-1),
+                                    cx,
+                                )
+                                .ghost()
+                                .xsmall()
+                                .disabled(self.audio.note_font_size <= 14),
+                            )
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(cx.theme().muted_foreground)
+                                    .child(format!("{}px", self.audio.note_font_size)),
+                            )
+                            .child(
+                                self.button(
+                                    "audio-note-font-larger",
+                                    "A+",
+                                    Action::AudioNoteFontSize(1),
+                                    cx,
+                                )
+                                .ghost()
+                                .xsmall()
+                                .disabled(self.audio.note_font_size >= 24),
+                            ),
+                    ),
+            )
+            .when(!preview, |bar| {
+                bar.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_1()
+                        .child(
+                            self.button(
+                                "audio-note-insert-ts",
+                                ui.text("＋时间戳", "+Tiempo"),
+                                Action::AudioNoteInsertTimestamp,
+                                cx,
+                            )
+                            .ghost()
+                            .small(),
+                        )
+                        .when(has_cues, |row| {
+                            row.child(
+                                self.button(
+                                    "audio-note-insert-cue",
+                                    ui.text("＋当前句", "+Frase"),
+                                    Action::AudioNoteInsertCue,
+                                    cx,
+                                )
+                                .ghost()
+                                .small(),
+                            )
+                        }),
+                )
+            });
+        let min_editor_h = if fullscreen { px(520.) } else { px(380.) };
+        let note_body: AnyElement = if preview {
+            if draft.trim().is_empty() {
+                div()
+                    .min_h(min_editor_h)
+                    .px_4()
+                    .py_5()
+                    .rounded_md()
+                    .border_1()
+                    .border_color(cx.theme().border)
+                    .text_size(px(note_font))
+                    .text_color(cx.theme().muted_foreground)
+                    .child(ui.text(
+                        "还没有写笔记，切到「编辑」即可记录题目、答案与文稿要点（支持 Markdown）。",
+                        "Aún no hay notas. Cambia a Editar para escribir (admite Markdown).",
+                    ))
+                    .into_any_element()
+            } else {
+                div()
+                    .min_h(min_editor_h)
+                    .px_5()
+                    .py_4()
+                    .rounded_md()
+                    .border_1()
+                    .border_color(cx.theme().border)
+                    .bg(cx.theme().secondary.opacity(0.25))
+                    .child(
+                        TextView::markdown("audio-note-markdown", draft.clone())
+                            .selectable(true)
+                            .text_size(px(note_font)),
+                    )
+                    .into_any_element()
+            }
+        } else {
+            div()
+                .min_h(min_editor_h)
+                .text_size(px(note_font))
+                .child(
+                    Textarea::new(self.inputs.textarea(crate::InputKey::AudioNote))
+                        .min_h(min_editor_h)
+                        .text_size(px(note_font)),
+                )
+                .into_any_element()
+        };
+        let scroll_inner = div()
+            .w_full()
+            .when(fullscreen, |v| v.max_w(px(860.)).mx_auto())
+            .flex()
+            .flex_col()
+            .gap_5()
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_2p5()
+                    .child(note_toolbar)
+                    .child(note_body),
+            )
+            .child(self.audio_annotations_section(cx));
+        let panel = div()
             .id("audio-note")
-            .absolute()
-            .top_0()
-            .right_0()
+            .when(fullscreen, |v| v.absolute().inset_0().w_full())
+            .when(!fullscreen && !docked, |v| {
+                v.absolute().top_0().right_0().w(px(width)).shadow_lg()
+            })
+            .when(!fullscreen && docked, |v| v.flex_shrink_0().w(px(width)))
             .h_full()
-            .w(px(width))
             .flex()
             .flex_col()
             .bg(cx.theme().background)
-            .border_l_1()
-            .border_color(cx.theme().border)
-            .shadow_lg()
+            .when(!fullscreen, |v| {
+                v.border_l_1().border_color(cx.theme().border)
+            })
             .overflow_hidden()
             .on_any_mouse_down(|_, _, cx| cx.stop_propagation())
             .child(header)
@@ -679,32 +936,13 @@ impl AppView {
                     .min_h_0()
                     .overflow_y_scroll()
                     .p_5()
-                    .flex()
-                    .flex_col()
-                    .gap_5()
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap_2()
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(cx.theme().muted_foreground)
-                                    .child(ui.text("整篇总结", "Resumen completo")),
-                            )
-                            .child(Textarea::new(
-                                self.inputs.textarea(crate::InputKey::AudioNote),
-                            )),
-                    )
-                    .child(self.audio_annotations_section(cx)),
+                    .child(scroll_inner),
             )
             .child(
                 div()
                     .flex_shrink_0()
                     .px_5()
-                    .py_4()
+                    .py_3()
                     .border_t_1()
                     .border_color(cx.theme().border)
                     .flex()
@@ -714,24 +952,35 @@ impl AppView {
                         div()
                             .flex_1()
                             .text_xs()
-                            .text_color(cx.theme().muted_foreground)
-                            .child(ui.text(
-                                "保存后写入当前音频，并随备份同步。",
-                                "Las notas se guardan con el audio y se incluyen en las copias.",
-                            )),
+                            .text_color(if dirty {
+                                cx.theme().primary
+                            } else {
+                                cx.theme().muted_foreground
+                            })
+                            .child(if dirty {
+                                ui.text(
+                                    "有未保存修改 · ⌘S / Ctrl+S 保存（收起时自动保存）",
+                                    "Cambios sin guardar · ⌘S / Ctrl+S para guardar",
+                                )
+                            } else {
+                                ui.text(
+                                    "已保存 · 随备份同步",
+                                    "Guardado · incluido en copias de seguridad",
+                                )
+                            }),
                     )
                     .child(
                         self.button(
                             "audio-save-note",
-                            ui.text("保存音频笔记", "Guardar notas"),
+                            ui.text("保存", "Guardar"),
                             Action::AudioNoteSave,
                             cx,
                         )
                         .primary()
-                        .disabled(self.tasks.foreground.is_running()),
+                        .disabled(!dirty || self.tasks.foreground.is_running()),
                     ),
-            )
-            .into_any_element()
+            );
+        panel.into_any_element()
     }
 
     pub(super) fn audio_study(
@@ -752,6 +1001,11 @@ impl AppView {
                 self.assistant_width
             } else {
                 0.
+            }
+            - if self.audio.note_open && self.audio_note_docked(window) {
+                self.audio_note_column_width(window)
+            } else {
+                0.
             })
         .max(320.);
         if audios.is_empty()
@@ -769,7 +1023,7 @@ impl AppView {
         let active = video_subtitles::active(&self.audio.cues, self.media.snapshot.position);
         let practice = self.sense_active();
         let transcript = if !previewing && !practice && !self.audio.cues.is_empty() {
-            Some(self.audio_study_transcript(ui, cx))
+            Some(self.audio_study_transcript(ui, window, cx))
         } else {
             None
         };
@@ -1043,34 +1297,62 @@ impl AppView {
             .when(!self.sense_active(), |row| {
                 row.child(self.audio_learning_mode(available, cx))
             })
-            .child(
-                self.button(
-                    "audio-note",
-                    if self.audio.note_open {
-                        match (ui, self.audio.annotations.is_empty()) {
-                            (UiLang::Zh, true) => "收起笔记".to_string(),
-                            (UiLang::Es, true) => "Ocultar notas".to_string(),
-                            (UiLang::Zh, false) => {
-                                format!("收起笔记 · {}", self.audio.annotations.len())
-                            }
-                            (UiLang::Es, false) => {
-                                format!("Ocultar notas · {}", self.audio.annotations.len())
-                            }
-                        }
-                    } else if self.audio.annotations.is_empty() {
-                        ui.text("笔记", "Notas").to_string()
-                    } else {
-                        match ui {
-                            UiLang::Zh => format!("笔记 · {}", self.audio.annotations.len()),
-                            UiLang::Es => format!("Notas · {}", self.audio.annotations.len()),
-                        }
-                    },
-                    Action::AudioNote,
-                    cx,
-                )
-                .ghost()
-                .selected(self.audio.note_open)
-                .disabled(self.audio.current_id.is_empty()),
+            .child({
+                let has_summary = !self.current_audio_saved_note().trim().is_empty();
+                let ann_count = self.audio.annotations.len();
+                let label = if self.audio.note_open {
+                    match (ui, ann_count) {
+                        (UiLang::Zh, 0) => "收起笔记".to_string(),
+                        (UiLang::Es, 0) => "Ocultar notas".to_string(),
+                        (UiLang::Zh, n) => format!("收起笔记 · {n}"),
+                        (UiLang::Es, n) => format!("Ocultar notas · {n}"),
+                    }
+                } else {
+                    match (ui, has_summary, ann_count) {
+                        (UiLang::Zh, false, 0) => "笔记".to_string(),
+                        (UiLang::Es, false, 0) => "Notas".to_string(),
+                        (UiLang::Zh, true, 0) => "笔记 · 已写".to_string(),
+                        (UiLang::Es, true, 0) => "Notas · •".to_string(),
+                        (UiLang::Zh, false, n) => format!("笔记 · {n}"),
+                        (UiLang::Es, false, n) => format!("Notas · {n}"),
+                        (UiLang::Zh, true, n) => format!("笔记 · 已写+{n}"),
+                        (UiLang::Es, true, n) => format!("Notas · •+{n}"),
+                    }
+                };
+                self.button("audio-note", label, Action::AudioNote, cx)
+                    .ghost()
+                    .selected(self.audio.note_open)
+                    .disabled(self.audio.current_id.is_empty())
+            })
+            .when(
+                self.audio
+                    .library
+                    .merges
+                    .source_count(&self.audio.current_id)
+                    > 0,
+                |row| {
+                    let count = self
+                        .audio
+                        .library
+                        .merges
+                        .flatten_sources(&self.audio.current_id)
+                        .0
+                        .len();
+                    let id = self.audio.current_id.clone();
+                    row.child(
+                        self.button(
+                            "audio-manage-merge",
+                            match ui {
+                                UiLang::Zh => format!("管理片段 · {count}"),
+                                UiLang::Es => format!("Fragmentos · {count}"),
+                            },
+                            Action::OpenMergeManage(id),
+                            cx,
+                        )
+                        .ghost()
+                        .disabled(busy),
+                    )
+                },
             )
             .when(
                 available && !self.audio.blind.enabled && self.audio.cues.is_empty(),
@@ -1440,7 +1722,200 @@ impl AppView {
             })
     }
 
-    fn audio_study_transcript(&self, ui: UiLang, cx: &mut Context<Self>) -> AnyElement {
+    fn audio_reading_transcript(
+        &self,
+        ui: UiLang,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let paragraphs = group_cues_into_paragraphs(&self.audio.cues);
+        let english_only = self.audio.original_subtitles_only;
+        let font = f32::from(self.audio.font_size);
+        let font_size = px(font);
+        let zh_font_size = px((font - 2.).max(13.));
+        let muted = cx.theme().muted_foreground;
+        let audio_id = self.audio.current_id.clone();
+        let title = self
+            .audio
+            .audios
+            .iter()
+            .find(|row| text(row, "id") == self.audio.current_id)
+            .map(|row| text(row, "title"))
+            .filter(|t| !t.trim().is_empty())
+            .unwrap_or_else(|| ui.text("音频全文", "Transcripción").to_string());
+        let full_text = paragraphs
+            .iter()
+            .map(|p| {
+                if english_only || p.chinese.is_empty() {
+                    p.english.clone()
+                } else {
+                    format!("{}\n{}", p.english, p.chinese)
+                }
+            })
+            .collect::<Vec<_>>()
+            .join("\n\n");
+        let mut column = div()
+            .w_full()
+            .max_w(px(740.))
+            .mx_auto()
+            .flex()
+            .flex_col()
+            .gap_5()
+            .pb_10()
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .pb_3()
+                    .border_b_1()
+                    .border_color(cx.theme().border)
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap_3()
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .text_xl()
+                                    .font_weight(FontWeight::BOLD)
+                                    .child(title),
+                            )
+                            .child(
+                                self.button(
+                                    "audio-reading-copy-all",
+                                    ui.text("复制全文", "Copiar texto"),
+                                    Action::CopySelection(full_text),
+                                    cx,
+                                )
+                                .ghost(),
+                            ),
+                    )
+                    .child(div().text_xs().text_color(muted).child(match (ui, english_only) {
+                        (UiLang::Zh, true) => format!(
+                            "纯文本阅读 · 仅英文 · 共 {} 段 · 拖选词句可查词典或问 AI，悬停段落可定位播放",
+                            paragraphs.len()
+                        ),
+                        (UiLang::Zh, false) => format!(
+                            "纯文本阅读 · 双语对照 · 共 {} 段 · 拖选词句可查词典或问 AI，悬停段落可定位播放",
+                            paragraphs.len()
+                        ),
+                        (UiLang::Es, true) => format!(
+                            "Lectura de texto · Solo inglés · {} párrafos · Selecciona texto para diccionario o IA",
+                            paragraphs.len()
+                        ),
+                        (UiLang::Es, false) => format!(
+                            "Lectura de texto · Bilingüe · {} párrafos · Selecciona texto para diccionario o IA",
+                            paragraphs.len()
+                        ),
+                    })),
+            );
+        for (idx, p) in paragraphs.into_iter().enumerate() {
+            let active = self
+                .audio
+                .active
+                .is_some_and(|i| i >= p.start_cue && i <= p.end_cue);
+            let start_time = p.start_time;
+            let show_zh = !english_only && !p.chinese.is_empty();
+            let hint = self.learning_skill_hint(
+                &format!("audio-reading-{audio_id}-{idx}"),
+                &p.english,
+                cx,
+            );
+            let mut block = div()
+                .id(("audio-reading-para", idx))
+                .group("audio-reading-para")
+                .w_full()
+                .flex()
+                .flex_col()
+                .gap_2()
+                .pl_4()
+                .pr_2()
+                .py_2()
+                .rounded_r_md()
+                .border_l_2()
+                .border_color(if active {
+                    cx.theme().primary
+                } else {
+                    gpui::transparent_black()
+                })
+                .when(active, |v| v.bg(cx.theme().accent.opacity(0.35)))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .child(
+                            div()
+                                .id(("audio-reading-jump", idx))
+                                .cursor_pointer()
+                                .text_xs()
+                                .text_color(if active { cx.theme().primary } else { muted })
+                                .when(!active, |v| {
+                                    v.opacity(0.35)
+                                        .group_hover("audio-reading-para", |v| v.opacity(1.0))
+                                })
+                                .hover(|v| v.underline())
+                                .child(format!("▶ {}", clock(start_time)))
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    cx.stop_propagation();
+                                    this.handle(Action::SeekTo(start_time), window, cx);
+                                })),
+                        )
+                        .when_some(hint, |v, hint| v.child(hint)),
+                );
+            if !p.english.is_empty() {
+                block = block.child(
+                    TextView::html(
+                        SharedString::from(format!("audio-reading-en-{audio_id}-{idx}")),
+                        self.skill_marked_paragraph_html(&p.english),
+                    )
+                    .inline_code_style(self.reading_skill_underline_style(window, font_size, cx))
+                    .selectable(true)
+                    .text_size(font_size),
+                );
+            }
+            if show_zh {
+                block = block.child(
+                    div().text_color(muted).child(
+                        TextView::html(
+                            SharedString::from(format!("audio-reading-zh-{audio_id}-{idx}")),
+                            escape_reading_html(&p.chinese),
+                        )
+                        .selectable(true)
+                        .text_size(zh_font_size),
+                    ),
+                );
+            }
+            column = column.child(block);
+        }
+        div()
+            .id("audio-reading-scroll")
+            .flex_1()
+            .min_h_0()
+            .w_full()
+            .overflow_y_scroll()
+            .px_6()
+            .py_5()
+            .child(column)
+            .into_any_element()
+    }
+
+    fn audio_study_transcript(
+        &self,
+        ui: UiLang,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        if self.audio.layout == crate::app_state::AudioLayout::Reading
+            && !self.audio.blind.enabled
+            && !self.audio.clip_mode
+        {
+            return self.audio_reading_transcript(ui, window, cx);
+        }
         // Do not disable `audio.follow` on pointer/trackpad wheel scroll:
         // users routinely glance up/down during a sentence and expect the next
         // sentence (or seek/step) to re-center automatically. Explicit pause
@@ -3105,4 +3580,98 @@ impl AppView {
                 .ghost(),
             )
     }
+}
+
+struct AudioReadingParagraph {
+    start_cue: usize,
+    end_cue: usize,
+    start_time: f64,
+    english: String,
+    chinese: String,
+}
+
+fn ends_sentence(text: &str) -> bool {
+    let trimmed = text.trim_end_matches(|c: char| {
+        c.is_whitespace() || matches!(c, '"' | '\'' | '”' | '’' | ')' | '）' | ']')
+    });
+    trimmed.ends_with(['.', '?', '!', '。', '？', '！'])
+}
+
+fn append_reading_piece(dst: &mut String, piece: &str, cjk_join: bool) {
+    let piece = piece.trim();
+    if piece.is_empty() {
+        return;
+    }
+    if !dst.is_empty() {
+        let needs_space = if cjk_join {
+            dst.chars()
+                .last()
+                .is_some_and(|c| c.is_ascii_alphanumeric())
+                && piece
+                    .chars()
+                    .next()
+                    .is_some_and(|c| c.is_ascii_alphanumeric())
+        } else {
+            true
+        };
+        if needs_space {
+            dst.push(' ');
+        }
+    }
+    dst.push_str(piece);
+}
+
+fn group_cues_into_paragraphs(cues: &[subtitles::Cue]) -> Vec<AudioReadingParagraph> {
+    let mut paragraphs = Vec::new();
+    let mut current: Option<AudioReadingParagraph> = None;
+    for (idx, cue) in cues.iter().enumerate() {
+        let (en, zh) = subtitles::languages(std::slice::from_ref(cue));
+        let en = en.trim();
+        let zh = zh.trim();
+        if en.is_empty() && zh.is_empty() {
+            continue;
+        }
+        let para = current.get_or_insert_with(|| AudioReadingParagraph {
+            start_cue: idx,
+            end_cue: idx,
+            start_time: cue.start,
+            english: String::new(),
+            chinese: String::new(),
+        });
+        para.end_cue = idx;
+        append_reading_piece(&mut para.english, en, false);
+        append_reading_piece(&mut para.chinese, zh, true);
+
+        let next_gap = cues
+            .get(idx + 1)
+            .map(|next| next.start - cue.end)
+            .unwrap_or(0.0);
+        let en_chars = para.english.chars().count();
+        let should_break =
+            next_gap >= 1.8 || (en_chars >= 320 && ends_sentence(en)) || en_chars >= 600;
+        if should_break && let Some(finished) = current.take() {
+            paragraphs.push(finished);
+        }
+    }
+    if let Some(finished) = current {
+        paragraphs.push(finished);
+    }
+    paragraphs
+}
+
+fn escape_reading_html(text: &str) -> String {
+    let mut out = String::with_capacity(text.len() + 16);
+    out.push_str("<p>");
+    for ch in text.chars() {
+        match ch {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\n' => out.push_str("<br/>"),
+            _ => out.push(ch),
+        }
+    }
+    out.push_str("</p>");
+    out
 }

@@ -90,13 +90,30 @@ pub struct ShortMergeSuggestion {
 
 impl ShortMergeSuggestion {
     pub fn new(group: String, items: Vec<crate::audio_tools::ShortAudioCandidate>) -> Self {
-        let selected = items.iter().take(500).map(|item| item.id.clone()).collect();
+        let selected = items
+            .iter()
+            .filter(|item| item.is_short)
+            .take(500)
+            .map(|item| item.id.clone())
+            .collect();
         Self {
             group,
             items,
             selected,
             dismissed: false,
         }
+    }
+
+    pub fn short_count(&self) -> usize {
+        self.items.iter().filter(|item| item.is_short).count()
+    }
+
+    pub fn short_duration(&self) -> f64 {
+        self.items
+            .iter()
+            .filter(|item| item.is_short)
+            .map(|item| item.duration)
+            .sum()
     }
 
     pub fn selected_count(&self) -> usize {
@@ -134,13 +151,54 @@ impl ShortMergeSuggestion {
     pub fn prune(&mut self, rows: &[Row], merges: &crate::audio_tools::Catalog) {
         self.items.retain(|item| {
             !merges.hidden(&item.id)
-                && merges.source_count(&item.id) == 0
                 && rows
                     .iter()
                     .any(|r| text(r, "id") == item.id && text(r, "practice_id") == self.group)
         });
         let valid: BTreeSet<&str> = self.items.iter().map(|item| item.id.as_str()).collect();
         self.selected.retain(|id| valid.contains(id.as_str()));
+    }
+}
+
+/// Interactive state for managing / culling segments inside a merged audio.
+#[derive(Clone, Debug)]
+pub struct MergeManageState {
+    pub target_id: String,
+    pub target_name: String,
+    pub group: String,
+    pub items: Vec<crate::audio_tools::MergeMemberItem>,
+    /// `(member_id, action)` armed by first click; clicking the same action
+    /// a second time executes immediately.
+    pub pending_action: Option<(String, crate::audio_tools::MergeMemberDecision)>,
+    /// Source audio currently playing inside the merged track when the panel was opened.
+    pub active_source_id: Option<String>,
+    /// Source audio currently being previewed inside the management panel.
+    pub previewing_id: Option<String>,
+}
+
+impl MergeManageState {
+    pub fn new(
+        target_id: String,
+        target_name: String,
+        group: String,
+        items: Vec<crate::audio_tools::MergeMemberItem>,
+        active_source_id: Option<String>,
+    ) -> Self {
+        Self {
+            target_id,
+            target_name,
+            group,
+            items,
+            pending_action: None,
+            active_source_id,
+            previewing_id: None,
+        }
+    }
+
+    pub fn is_pending(&self, id: &str, decision: crate::audio_tools::MergeMemberDecision) -> bool {
+        self.pending_action
+            .as_ref()
+            .is_some_and(|(pending_id, pending_dec)| pending_id == id && *pending_dec == decision)
     }
 }
 
@@ -161,6 +219,7 @@ pub struct State {
     pub merges: crate::audio_tools::Catalog,
     pub show_sources: bool,
     pub short_merge: Option<ShortMergeSuggestion>,
+    pub merge_manage: Option<MergeManageState>,
 }
 
 impl Default for State {
@@ -181,6 +240,7 @@ impl Default for State {
             merges: crate::audio_tools::Catalog::default(),
             show_sources: false,
             short_merge: None,
+            merge_manage: None,
         }
     }
 }

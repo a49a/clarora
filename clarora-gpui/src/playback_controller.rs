@@ -82,6 +82,9 @@ impl AppView {
         if self.poll_short_merge_scan(cx) {
             cx.notify();
         }
+        if self.poll_merge_manage_scan(cx) {
+            cx.notify();
+        }
         if self.poll_audio_discover(cx) {
             cx.notify();
         }
