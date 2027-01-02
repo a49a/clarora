@@ -118,8 +118,9 @@ impl AppView {
         }
         if self.assistant.pending_auto_template.is_some() && !self.chat.is_loading() {
             if self.chat.context == self.chat_context_key(cx) {
-                if let Some(rendered) = self.assistant.pending_auto_template.take() {
-                    if let Some(notice) = self.apply_rendered_default_template(rendered, window, cx)
+                if let Some((template_id, rendered)) = self.assistant.pending_auto_template.take() {
+                    if let Some(notice) =
+                        self.apply_rendered_default_template(template_id, rendered, window, cx)
                     {
                         self.report_status(FeedbackKind::Info, notice);
                     }
@@ -131,6 +132,7 @@ impl AppView {
             }
         }
         if self.assistant.enabled
+            && self.assistant.pending_committed
             && !self.chat.running
             && self.assistant.error.is_empty()
             && !self.chat.is_loading()
@@ -143,8 +145,9 @@ impl AppView {
             }) {
                 if self.value(crate::InputKey::Question, cx) == *question {
                     self.set(crate::InputKey::Question, String::new(), window, cx);
-                    self.assistant.auto_applied_template = None;
                 }
+                self.assistant.auto_applied_template = None;
+                self.assistant.active_template_id = None;
                 if self.assistant.references == *references {
                     self.assistant.references.clear();
                     self.assistant.auto_background = false;
@@ -158,6 +161,8 @@ impl AppView {
                     }
                 }
                 self.assistant.pending = None;
+                self.assistant.pending_committed = false;
+                changed = true;
             }
         }
         changed
@@ -268,6 +273,9 @@ impl AppView {
             revision: self.chat.draft_revision(),
             started: Instant::now(),
         });
+        if let Err(error) = self.flush_browser_usage() {
+            eprintln!("关闭前 Chrome 使用时长保存失败：{error:#}");
+        }
         cx.notify();
         false
     }
@@ -325,6 +333,9 @@ impl AppView {
                 }
                 #[cfg(feature = "probes")]
                 self.diagnostic_closing(window, cx);
+                if let Err(error) = self.flush_browser_usage() {
+                    eprintln!("关闭窗口前 Chrome 使用时长保存失败：{error:#}");
+                }
                 self.telemetry_shutdown();
                 window.remove_window();
                 true

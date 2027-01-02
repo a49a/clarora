@@ -533,7 +533,7 @@ impl Command {
                 if scope == video_qa::Scope::All {
                     app.add_material_background(text, window, cx)?;
                 } else {
-                    app.add_subtitle_question(text, true, window, cx)?;
+                    app.add_subtitle_question(text, None, true, window, cx)?;
                 }
             }
 
@@ -901,7 +901,8 @@ impl Command {
                         FeedbackKind::Info,
                         "已添加选中文字和同一视频的英文全文背景".into(),
                     );
-                    app.add_transcript_question(selected, window, cx)?;
+                    let sentence = app.transcript_selection_sentence();
+                    app.add_transcript_question(selected, sentence, window, cx)?;
                     app.video.transcript_selection = None;
                 } else {
                     // Use the exact cached English copy text. VideoAsk(All)

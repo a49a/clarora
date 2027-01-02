@@ -127,6 +127,7 @@ impl Command {
                         let transcript = app.assistant.offer_transcript.take();
                         app.add_transcript_question_frozen(
                             reference.text,
+                            reference.sentence,
                             transcript,
                             reference.source,
                             reference.revision,
@@ -153,9 +154,15 @@ impl Command {
                             .selection_matches(&key, &reference.text),
                         "字幕选区已变化，请重新选择"
                     );
-                    app.add_subtitle_question(reference.text, true, window, cx)?;
+                    app.add_subtitle_question(
+                        reference.text,
+                        reference.sentence,
+                        true,
+                        window,
+                        cx,
+                    )?;
                 } else {
-                    app.add_assistant_reference_with_template(reference, true, window, cx)?;
+                    app.add_plain_quote_with_background(reference, window, cx)?;
                 }
             }
 
@@ -174,7 +181,7 @@ impl Command {
                 }
                 let text = plain_reference(&app.reference(cx));
                 if app.page == "video" {
-                    app.add_subtitle_question(text, false, window, cx)?;
+                    app.add_subtitle_question(text, None, false, window, cx)?;
                 } else {
                     app.add_assistant_reference(
                         Reference {
@@ -194,6 +201,7 @@ impl Command {
                     app.assistant.pending_auto_background = false;
                     app.assistant.pending_auto_template = None;
                     app.assistant.draft_initialized = true;
+                    app.clear_failed_assistant_turn();
                     app.persist_assistant_references()?;
                 }
             }
@@ -205,6 +213,7 @@ impl Command {
                 app.assistant.pending_auto_background = false;
                 app.assistant.pending_auto_template = None;
                 app.assistant.draft_initialized = true;
+                app.clear_failed_assistant_turn();
                 app.persist_assistant_references()?;
             }
 
@@ -236,7 +245,9 @@ impl Command {
                 ensure!(!app.chat.running, "请先停止当前回答");
                 app.assistant.legacy = !app.assistant.legacy;
                 app.assistant.pending = None;
+                app.assistant.pending_committed = false;
                 app.assistant.auto_applied_template = None;
+                app.assistant.active_template_id = None;
                 app.assistant.pending_auto_template = None;
                 app.assistant.error.clear();
                 app.chat_requested_context.clear();
@@ -374,6 +385,7 @@ impl Command {
 
             Command::AssistantPrompt(question) => {
                 app.assistant.auto_applied_template = None;
+                app.assistant.active_template_id = None;
                 app.assistant.pending_auto_template = None;
                 app.set(crate::InputKey::Question, question, window, cx);
                 app.inputs
@@ -425,6 +437,7 @@ impl Command {
                     app.open_assistant(window, cx);
                 }
                 app.assistant.auto_applied_template = None;
+                app.assistant.active_template_id = Some(template.id.clone());
                 app.assistant.pending_auto_template = None;
                 app.assistant.templates_open = false;
                 app.assistant.template_form_error.clear();
@@ -635,6 +648,9 @@ impl Command {
                 prompt_templates::save(&app.lib, &store)?;
                 app.assistant.templates = store;
                 app.assistant.pending_auto_template = None;
+                if app.assistant.active_template_id.as_deref() == Some(id.as_str()) {
+                    app.assistant.active_template_id = None;
+                }
                 if matches!(
                     &app.assistant.template_editor,
                     crate::assistant_ui::TemplateEditorMode::Edit(editing) if editing == &id
@@ -663,6 +679,20 @@ impl Command {
                 prompt_templates::save(&app.lib, &store)?;
                 app.assistant.templates = store;
                 app.assistant.pending_auto_template = None;
+                if app
+                    .assistant
+                    .active_template_id
+                    .as_deref()
+                    .is_some_and(|active| {
+                        !app.assistant
+                            .templates
+                            .templates
+                            .iter()
+                            .any(|template| template.id == active)
+                    })
+                {
+                    app.assistant.active_template_id = None;
+                }
                 app.assistant.template_form_error.clear();
                 let restored = !app.assistant.templates.needs_builtin_restore();
                 let (kind, message) = if restored {
@@ -722,10 +752,12 @@ impl Command {
                 let draft = app.value(crate::InputKey::Question, cx);
                 app.chat.select(&session, &draft)?;
                 app.assistant.pending = None;
+                app.assistant.pending_committed = false;
                 app.assistant.error.clear();
                 app.assistant.expanded_turn = None;
                 app.assistant.sessions_open = false;
                 app.assistant.auto_applied_template = None;
+                app.assistant.active_template_id = None;
                 app.assistant.pending_auto_template = None;
                 if session.is_empty() {
                     app.assistant.references.clear();
@@ -803,10 +835,11 @@ impl Command {
                     } else {
                         None
                     };
-                app.assistant.auto_applied_template = None;
                 app.assistant.pending_auto_template = None;
+                app.assistant.pending_committed = false;
                 app.chat.output.clear();
                 app.chat.reasoning.clear();
+                app.assistant.failed_output.clear();
                 app.assistant.failed_comparison = None;
                 if let Some((a, b)) = &compare_targets {
                     app.chat.begin_comparison(
@@ -1155,8 +1188,8 @@ impl AppView {
             }
             return false;
         }
-        self.assistant.auto_applied_template = None;
         self.assistant.pending_auto_template = None;
+        self.assistant.pending_committed = !cancelled && result.is_ok();
         if self.assistant.enabled {
             if cancelled || result.is_err() {
                 self.assistant.failed_output = self.chat.output.clone();

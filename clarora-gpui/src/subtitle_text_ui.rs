@@ -83,6 +83,87 @@ impl State {
         let quote = self.selection.text().trim().to_string();
         (!quote.is_empty()).then_some(quote)
     }
+    /// Extract the sentence around the current subtitle/card selection.
+    pub(super) fn selection_sentence(&self) -> Option<String> {
+        if !self.selection.has_selection() {
+            return None;
+        }
+        let document = self.doc(self.surface);
+        let range = self.selection.range();
+        match self.surface {
+            Surface::Card => {
+                clarora_gpui::assistant::extract_enclosing_sentence(&document.text, range)
+            }
+            Surface::Audio | Surface::Focus | Surface::Video | Surface::VideoCaption => {
+                self.subtitle_selection_sentence(&document, range)
+            }
+        }
+    }
+    fn subtitle_selection_sentence(
+        &self,
+        document: &Document,
+        range: Range<usize>,
+    ) -> Option<String> {
+        let overlaps = |cue: &clarora_gpui::subtitle_selection::CueText| {
+            let start = cue.original.start.min(cue.translation.start);
+            let end = cue.original.end.max(cue.translation.end);
+            start < end && range.start < end && range.end > start
+        };
+        let first = document.cues.iter().position(overlaps)?;
+        let last = document.cues.iter().rposition(overlaps)?;
+        let use_original = document.cues[first..=last].iter().any(|cue| {
+            let start = range.start.max(cue.original.start);
+            let end = range.end.min(cue.original.end);
+            start < end
+        });
+        let window_start = first.saturating_sub(2);
+        let window_end = (last + 2).min(document.cues.len().saturating_sub(1));
+        let mut window = String::new();
+        let mut selected_start: Option<usize> = None;
+        let mut selected_end = 0usize;
+        for (index, cue) in document
+            .cues
+            .iter()
+            .enumerate()
+            .skip(window_start)
+            .take(window_end.saturating_sub(window_start) + 1)
+        {
+            let track = if use_original {
+                &cue.original
+            } else {
+                &cue.translation
+            };
+            let Some(piece) = document.text.get(track.clone()) else {
+                continue;
+            };
+            if piece.is_empty() {
+                continue;
+            }
+            let base = if window.is_empty() {
+                0
+            } else {
+                window.push(' ');
+                window.len()
+            };
+            window.push_str(piece);
+            if index >= first && index <= last {
+                let start = range.start.max(track.start);
+                let end = range.end.min(track.end);
+                if start < end {
+                    let local_start = base + (start - track.start);
+                    let local_end = base + (end - track.start);
+                    selected_start =
+                        Some(selected_start.map_or(local_start, |value| value.min(local_start)));
+                    selected_end = selected_end.max(local_end);
+                }
+            }
+        }
+        let start = selected_start?;
+        if start >= selected_end || window.get(start..selected_end).is_none() {
+            return None;
+        }
+        clarora_gpui::assistant::extract_enclosing_sentence(&window, start..selected_end)
+    }
     pub fn clear(&mut self) {
         self.selection.clear();
         self.block_click = false;

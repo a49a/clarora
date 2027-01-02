@@ -230,12 +230,14 @@ pub fn run(parent: &Library, results: &mut Vec<Value>) -> Result<()> {
         kind: ReferenceKind::SelectedSubtitle,
         source: Some("video:A:1".into()),
         revision: Some("rev-a".into()),
+        sentence: None,
     };
     let old_background = Reference {
         text: "A full material".into(),
         kind: ReferenceKind::TranscriptBackground,
         source: Some("video:A:1".into()),
         revision: Some("rev-a".into()),
+        sentence: None,
     };
     let current = assistant::with_transcript_background(
         vec![selected.clone(), old_background],
@@ -344,12 +346,14 @@ pub fn run(parent: &Library, results: &mut Vec<Value>) -> Result<()> {
         kind: ReferenceKind::SelectedSubtitle,
         source: Some("video:A:1".into()),
         revision: Some("rev-a".into()),
+        sentence: None,
     };
     let same_b = Reference {
         text: "same sentence".into(),
         kind: ReferenceKind::SelectedSubtitle,
         source: Some("video:B:1".into()),
         revision: Some("rev-b".into()),
+        sentence: None,
     };
     let grouped = vec![
         same_a,
@@ -358,6 +362,7 @@ pub fn run(parent: &Library, results: &mut Vec<Value>) -> Result<()> {
             kind: ReferenceKind::TranscriptBackground,
             source: Some("video:A:1".into()),
             revision: Some("rev-a".into()),
+            sentence: None,
         },
         same_b,
         Reference {
@@ -365,6 +370,7 @@ pub fn run(parent: &Library, results: &mut Vec<Value>) -> Result<()> {
             kind: ReferenceKind::TranscriptBackground,
             source: Some("video:B:1".into()),
             revision: Some("rev-b".into()),
+            sentence: None,
         },
     ];
     let grouped_content = assistant::messages("compare", &grouped, &[])?;
@@ -386,6 +392,7 @@ pub fn run(parent: &Library, results: &mut Vec<Value>) -> Result<()> {
             kind: ReferenceKind::TranscriptBackground,
             source: Some("video:A:1".into()),
             revision: Some(format!("rev-{index}")),
+            sentence: None,
         })
         .collect::<Vec<_>>();
     ensure!(

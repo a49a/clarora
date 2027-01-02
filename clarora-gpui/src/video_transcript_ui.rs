@@ -757,6 +757,57 @@ impl AppView {
         })
     }
 
+    pub(super) fn transcript_selection_sentence(&self) -> Option<String> {
+        let ((start_paragraph, start_byte), (end_paragraph, end_byte)) =
+            self.transcript_selection_bounds()?;
+        let paragraphs = &self.video.transcript.paragraphs;
+        if start_paragraph >= paragraphs.len()
+            || end_paragraph >= paragraphs.len()
+            || start_paragraph > end_paragraph
+        {
+            return None;
+        }
+        if start_paragraph == end_paragraph {
+            paragraphs.get(start_paragraph)?;
+            paragraphs[start_paragraph].get(start_byte..end_byte)?;
+            return clarora_gpui::assistant::extract_enclosing_sentence(
+                &paragraphs[start_paragraph],
+                start_byte..end_byte,
+            );
+        }
+        if end_paragraph - start_paragraph > 2 {
+            return None;
+        }
+        paragraphs[start_paragraph].get(start_byte..)?;
+        paragraphs[end_paragraph].get(..end_byte)?;
+        let mut joined = String::new();
+        let mut selection_start = None;
+        let mut selection_end = 0;
+        for (index, paragraph) in paragraphs
+            .iter()
+            .enumerate()
+            .take(end_paragraph + 1)
+            .skip(start_paragraph)
+        {
+            if !joined.is_empty() {
+                joined.push_str("\n\n");
+            }
+            let base = joined.len();
+            joined.push_str(paragraph);
+            if index == start_paragraph {
+                selection_start = Some(base + start_byte);
+            }
+            if index == end_paragraph {
+                selection_end = base + end_byte;
+            }
+        }
+        let selection_start = selection_start?;
+        if selection_start > selection_end {
+            return None;
+        }
+        clarora_gpui::assistant::extract_enclosing_sentence(&joined, selection_start..selection_end)
+    }
+
     pub(super) fn transcript_selection_text(&self) -> Option<String> {
         let ((start_paragraph, start_byte), (end_paragraph, end_byte)) =
             self.transcript_selection_bounds()?;

@@ -3029,6 +3029,7 @@ impl AppView {
                                                         card.kind, card.id
                                                     )),
                                                     revision: None,
+                                                    sentence: None,
                                                 },
                                             ),
                                             cx,

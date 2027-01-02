@@ -40,6 +40,11 @@ pub(super) struct State {
     /// as those subtitles arrive.
     pub(crate) pending_auto_background: bool,
     pub pending: Option<(String, Vec<Reference>)>,
+    /// A request has completed successfully and its committed user turn is
+    /// waiting to be reconciled by `poll_chat`. Failed/cancelled requests and
+    /// draft edits keep this false so the unsent question and references are
+    /// never mistaken for a committed turn.
+    pub pending_committed: bool,
     pub draft_initialized: bool,
     pub error: String,
     pub failed_output: String,
@@ -58,8 +63,12 @@ pub(super) struct State {
     /// Question text last written by the default selection template. A quote
     /// may replace it until the user edits the question box.
     pub auto_applied_template: Option<String>,
+    /// Prompt template currently applied to the question box, highlighted in
+    /// both the quick bar and template management list while it still matches
+    /// non-empty question text.
+    pub active_template_id: Option<String>,
     /// Deferred default-template application while the assistant context loads.
-    pub pending_auto_template: Option<prompt_templates::RenderedTemplate>,
+    pub pending_auto_template: Option<(String, prompt_templates::RenderedTemplate)>,
     pub width_mode: ColumnWidth,
     /// Full-page reading mode inside the workspace so long assistant answers
     /// can be read comfortably without being squeezed into the right column.
@@ -74,6 +83,9 @@ pub(super) struct State {
     pub last_source: SelectionSource,
     pub dragging: bool,
     pub offer: Option<(Reference, Point<Pixels>)>,
+    /// Whether the current offer was made from inside the assistant (reply or
+    /// composer), so quoting it must not attach page material as background.
+    pub offer_from_assistant: bool,
     /// English transcript frozen when the quote overlay was created.
     pub offer_transcript: Option<String>,
     pub return_focus: Option<FocusHandle>,
@@ -201,6 +213,7 @@ impl Default for State {
             auto_background: false,
             pending_auto_background: false,
             pending: None,
+            pending_committed: false,
             draft_initialized: false,
             error: String::new(),
             failed_output: String::new(),
@@ -215,6 +228,7 @@ impl Default for State {
             template_editor: TemplateEditorMode::Closed,
             template_form_error: String::new(),
             auto_applied_template: None,
+            active_template_id: None,
             pending_auto_template: None,
             width_mode: ColumnWidth::default(),
             fullscreen: false,
@@ -226,6 +240,7 @@ impl Default for State {
             last_source: SelectionSource::default(),
             dragging: false,
             offer: None,
+            offer_from_assistant: false,
             offer_transcript: None,
             return_focus: None,
             slide: None,
@@ -612,6 +627,7 @@ impl AppView {
                 kind: ReferenceKind::SelectedSubtitle,
                 source: source.clone(),
                 revision: revision.clone(),
+                sentence: None,
             },
             None,
             source,
@@ -669,9 +685,24 @@ impl AppView {
             if was_empty {
                 self.assistant.expanded = false;
             }
-            self.assistant.error.clear();
+            self.clear_failed_assistant_turn();
         }
         Ok(())
+    }
+
+    /// Dismiss a failed/cancelled assistant turn after the draft changes so the
+    /// history view does not keep showing its stale pending references or a
+    /// ghost saving turn. Successful commits are reconciled only by `poll_chat`
+    /// through `pending_committed`.
+    pub(super) fn clear_failed_assistant_turn(&mut self) {
+        if self.chat.running || self.assistant.error.is_empty() {
+            return;
+        }
+        self.assistant.pending = None;
+        self.assistant.pending_committed = false;
+        self.assistant.failed_output.clear();
+        self.assistant.failed_comparison = None;
+        self.assistant.error.clear();
     }
 
     pub(super) fn subtitle_source(&self) -> Option<(String, String)> {
@@ -728,6 +759,7 @@ impl AppView {
                 kind: ReferenceKind::TranscriptBackground,
                 source,
                 revision,
+                sentence: None,
             },
             window,
             cx,
@@ -775,6 +807,7 @@ impl AppView {
                 kind: ReferenceKind::TranscriptBackground,
                 source: Some(source),
                 revision: Some(revision),
+                sentence: None,
             },
             window,
             cx,
@@ -826,16 +859,17 @@ impl AppView {
             "speaking" => {
                 let question = self.value(crate::InputKey::Reference, cx);
                 let draft = self.value(crate::InputKey::SpeakingAnswerDraft, cx);
-                if question.trim().is_empty() && draft.trim().is_empty() {
-                    String::new()
-                } else {
-                    format!(
+                match (question.trim().is_empty(), draft.trim().is_empty()) {
+                    (true, true) => String::new(),
+                    (false, true) => question,
+                    (true, false) => draft,
+                    (false, false) => format!(
                         "题目：
 {question}
 
 我的作答：
 {draft}"
-                    )
+                    ),
                 }
             }
             "listening" | "video" => String::new(),
@@ -863,6 +897,7 @@ impl AppView {
     pub(super) fn add_subtitle_question(
         &mut self,
         text: String,
+        sentence: Option<String>,
         apply_template: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -877,7 +912,14 @@ impl AppView {
             .map(|cue| cue.text.as_str())
             .collect::<Vec<_>>()
             .join("\n");
-        self.add_subtitle_question_with(text, Some(transcript), apply_template, window, cx)
+        self.add_subtitle_question_with(
+            text,
+            sentence,
+            Some(transcript),
+            apply_template,
+            window,
+            cx,
+        )
     }
 
     /// Quote a selection from the English transcript view. The full background
@@ -885,6 +927,7 @@ impl AppView {
     pub(super) fn add_transcript_question(
         &mut self,
         text: String,
+        sentence: Option<String>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Result<()> {
@@ -894,6 +937,7 @@ impl AppView {
         );
         self.add_subtitle_question_with(
             text,
+            sentence,
             Some(self.video.transcript.text.clone()),
             true,
             window,
@@ -901,9 +945,11 @@ impl AppView {
         )
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn add_transcript_question_frozen(
         &mut self,
         text: String,
+        sentence: Option<String>,
         transcript: Option<String>,
         source: Option<String>,
         revision: Option<String>,
@@ -921,6 +967,7 @@ impl AppView {
                 kind: ReferenceKind::SelectedSubtitle,
                 source: source.clone(),
                 revision: revision.clone(),
+                sentence,
             },
             Some(transcript),
             source,
@@ -934,6 +981,7 @@ impl AppView {
     fn add_subtitle_question_with(
         &mut self,
         text: String,
+        sentence: Option<String>,
         transcript: Option<String>,
         apply_template: bool,
         window: &mut Window,
@@ -949,6 +997,7 @@ impl AppView {
                 kind: ReferenceKind::SelectedSubtitle,
                 source: source.clone(),
                 revision: revision.clone(),
+                sentence,
             },
             transcript,
             source,
@@ -957,6 +1006,89 @@ impl AppView {
             window,
             cx,
         )
+    }
+
+    /// Resolve the local identity of the current reading document so a quote
+    /// and its page/book text share one reference group.
+    fn current_document_source(&self) -> Option<String> {
+        if self.page != "pdf" {
+            return None;
+        }
+        if let Some(reading) = &self.reading.ebook_reading {
+            return Some(format!(
+                "document:ebook:{}:{}",
+                reading.book.path.to_string_lossy(),
+                reading.page
+            ));
+        }
+        self.reading.pdf_path.as_ref().map(|path| {
+            format!(
+                "document:pdf:{}:{}",
+                path.to_string_lossy(),
+                self.reading.pdf_page
+            )
+        })
+    }
+
+    /// Add a plain quote together with the page's full material background.
+    /// Selections inside the assistant and hidden blind material never attach
+    /// unrelated page text.
+    pub(super) fn add_plain_quote_with_background(
+        &mut self,
+        mut reference: Reference,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<()> {
+        let offered_from_assistant = self
+            .assistant
+            .offer
+            .as_ref()
+            .is_some_and(|(offered, _)| *offered == reference)
+            && self.assistant.offer_from_assistant;
+        if offered_from_assistant {
+            return self.add_assistant_reference_with_template(reference, true, window, cx);
+        }
+        let mut background = None;
+        let mut source = reference.source.clone();
+        let mut revision = reference.revision.clone();
+        match self.page.as_str() {
+            "pdf" => {
+                if let Some(document_source) = self.current_document_source() {
+                    source = Some(document_source);
+                    revision = None;
+                    reference.source = source.clone();
+                    reference.revision = revision.clone();
+                }
+                background = Some(self.current_material_text(cx, false));
+            }
+            "listening" | "video" => {
+                if let Some((subtitle_source, subtitle_revision)) = self.subtitle_source() {
+                    source = Some(subtitle_source);
+                    revision = Some(subtitle_revision);
+                    reference.source = source.clone();
+                    reference.revision = revision.clone();
+                }
+                background = Some(self.current_material_text(cx, false));
+            }
+            "flashcard" | "discover" => {
+                if let Some(card) = self.current_card()
+                    && self.revealed
+                    && !self.card_blind_active_for(&card)
+                {
+                    source = Some(format!("card:{}:{}", card.kind, card.id));
+                    revision = None;
+                    reference.source = source.clone();
+                    reference.revision = None;
+                    background = Some(self.current_material_text(cx, false));
+                }
+            }
+            "speaking" | "writing" => {
+                background = Some(self.current_material_text(cx, false));
+            }
+            _ => {}
+        }
+        let background = background.filter(|text| !text.trim().is_empty());
+        self.add_assistant_references(reference, background, source, revision, true, window, cx)
     }
     #[allow(clippy::too_many_arguments)]
     fn add_assistant_references(
@@ -971,7 +1103,31 @@ impl AppView {
     ) -> Result<()> {
         ensure!(!reference.text.trim().is_empty(), "请先用鼠标选取文字");
         let selected_text = reference.text.clone();
-        let mut next = self.assistant.references.clone();
+        let mut replace_failed_quote = false;
+        if !self.chat.running
+            && self.assistant.pending.is_some()
+            && !self.assistant.error.is_empty()
+        {
+            let failed_refs = self
+                .assistant
+                .pending
+                .as_ref()
+                .map(|(_, references)| references.clone());
+            self.clear_failed_assistant_turn();
+            if failed_refs.as_ref() == Some(&self.assistant.references)
+                && !self.assistant.references.contains(&reference)
+            {
+                // Moving on to a different word replaces the stale failed
+                // quote; re-quoting the same word keeps the existing draft
+                // (word, sentence and background) intact.
+                replace_failed_quote = true;
+            }
+        }
+        let mut next = if replace_failed_quote {
+            Vec::new()
+        } else {
+            self.assistant.references.clone()
+        };
         if !next.contains(&reference) {
             next.push(reference);
         }
@@ -986,6 +1142,7 @@ impl AppView {
                     kind: ReferenceKind::TranscriptBackground,
                     source: source.clone(),
                     revision: revision.clone(),
+                    sentence: None,
                 };
                 if background.text != selected_text && !next.contains(&background) {
                     next.push(background);
@@ -1009,7 +1166,7 @@ impl AppView {
         if was_empty {
             self.assistant.expanded = false;
         }
-        self.assistant.error.clear();
+        self.clear_failed_assistant_turn();
         self.assistant.offer = None;
         self.open_assistant(window, cx);
         let template_notice = if apply_template {
@@ -1055,18 +1212,20 @@ impl AppView {
         let target = self.settings.target_lang;
         self.assistant.pending_auto_template = None;
         let template = prompt_templates::default_template(&self.assistant.templates, ui, target)?;
+        let template_id = template.id.clone();
         let rendered =
             prompt_templates::render_template(template, Some(selected_text), ui, target)?;
         if !self.chat.is_loading() && self.chat.context == self.chat_context_key(cx) {
-            self.apply_rendered_default_template(rendered, window, cx)
+            self.apply_rendered_default_template(template_id, rendered, window, cx)
         } else {
-            self.assistant.pending_auto_template = Some(rendered);
+            self.assistant.pending_auto_template = Some((template_id, rendered));
             None
         }
     }
 
     pub(super) fn apply_rendered_default_template(
         &mut self,
+        template_id: String,
         rendered: prompt_templates::RenderedTemplate,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -1086,6 +1245,7 @@ impl AppView {
         }
         self.set(crate::InputKey::Question, rendered.text.clone(), window, cx);
         self.assistant.auto_applied_template = Some(rendered.text);
+        self.assistant.active_template_id = Some(template_id);
         rendered.selection_truncated.then(|| {
             ui.text(
                 "选中文字较长，模板内仅展示前 500 字，完整原文已附在下方引用",
@@ -1126,6 +1286,7 @@ impl AppView {
             self.assistant.last_source
         };
         let in_assistant = source == SelectionSource::Assistant;
+        let from_assistant = in_assistant || assistant_input_focused;
         let from_transcript = self.page == "video"
             && self.video.transcript_open
             && source == SelectionSource::Transcript;
@@ -1135,12 +1296,14 @@ impl AppView {
                 .map(|(source, revision)| (Some(source), Some(revision)))
                 .unwrap_or((None, None));
             self.assistant.offer_transcript = Some(self.video.transcript.text.clone());
+            self.assistant.offer_from_assistant = false;
             self.assistant.offer = Some((
                 Reference {
                     text,
                     kind: ReferenceKind::SelectedSubtitle,
                     source,
                     revision,
+                    sentence: self.transcript_selection_sentence(),
                 },
                 position,
             ));
@@ -1160,13 +1323,16 @@ impl AppView {
             let source = self
                 .current_card()
                 .map(|card| format!("card:{}:{}", card.kind, card.id));
+            let sentence = self.subtitle_text.borrow().selection_sentence();
             self.assistant.offer_transcript = None;
+            self.assistant.offer_from_assistant = false;
             self.assistant.offer = Some((
                 Reference {
                     text: selected,
                     kind: ReferenceKind::Plain,
                     source,
                     revision: None,
+                    sentence,
                 },
                 position,
             ));
@@ -1174,11 +1340,14 @@ impl AppView {
             return;
         }
         if matches!(self.page.as_str(), "video" | "listening") && !selected.is_empty() {
+            let sentence = self.subtitle_text.borrow().selection_sentence();
             self.assistant.offer_transcript = None;
+            self.assistant.offer_from_assistant = false;
             self.assistant.offer = Some((
                 Reference {
                     text: selected,
                     kind: ReferenceKind::SelectedSubtitle,
+                    sentence,
                     ..Default::default()
                 },
                 position,
@@ -1196,8 +1365,19 @@ impl AppView {
         cx.defer(move |cx| {
             let _ = handle.update(cx, move |_, window, cx| {
                 window.draw(cx).clear(cx);
-                let tv_selected = gpui_kit::base::TextSelection::selected_text(window, cx);
+                let selection_context =
+                    gpui_kit::base::TextSelection::selected_text_with_context(window, cx);
+                let tv_selected = selection_context
+                    .as_ref()
+                    .map(|context| context.selected.clone())
+                    .unwrap_or_else(|| gpui_kit::base::TextSelection::selected_text(window, cx));
                 if !tv_selected.trim().is_empty() && tv_selected.chars().count() <= 120_000 {
+                    let tv_sentence = selection_context.as_ref().and_then(|context| {
+                        clarora_gpui::assistant::extract_enclosing_sentence(
+                            &context.block_text,
+                            context.selected_range.clone(),
+                        )
+                    });
                     let _ = view.update(cx, |this, cx| {
                         if this.page == page {
                             let (kind, source, revision) = if from_transcript {
@@ -1209,13 +1389,20 @@ impl AppView {
                             } else {
                                 (ReferenceKind::Plain, None, None)
                             };
+                            let sentence = if from_transcript {
+                                this.transcript_selection_sentence()
+                            } else {
+                                tv_sentence
+                            };
                             this.assistant.offer_transcript = None;
+                            this.assistant.offer_from_assistant = from_assistant;
                             this.assistant.offer = Some((
                                 Reference {
                                     text: tv_selected,
                                     kind,
                                     source,
                                     revision,
+                                    sentence,
                                 },
                                 position,
                             ));
@@ -1254,13 +1441,25 @@ impl AppView {
                                 } else {
                                     (ReferenceKind::Plain, None, None)
                                 };
+                                let sentence = if from_transcript {
+                                    this.transcript_selection_sentence()
+                                } else if from_assistant {
+                                    None
+                                } else {
+                                    let material = this.current_material_text(cx, false);
+                                    clarora_gpui::assistant::extract_unique_sentence(
+                                        &material, &selected,
+                                    )
+                                };
                                 this.assistant.offer_transcript = None;
+                                this.assistant.offer_from_assistant = from_assistant;
                                 this.assistant.offer = Some((
                                     Reference {
                                         text: selected,
                                         kind,
                                         source,
                                         revision,
+                                        sentence,
                                     },
                                     position,
                                 ));
@@ -1498,17 +1697,35 @@ impl AppView {
         let summary = if !cited {
             ui.text("仅发送问题", "Solo tu pregunta").to_string()
         } else if refs.len() == 1 {
-            let chars = refs[0].text.chars().count();
+            let chars = refs[0].text.chars().count()
+                + refs[0]
+                    .sentence
+                    .as_deref()
+                    .map_or(0, |sentence| sentence.chars().count());
+            let has_sentence = refs[0]
+                .sentence
+                .as_deref()
+                .is_some_and(|sentence| !sentence.trim().is_empty());
             match ui {
-                UiLang::Zh => match refs[0].kind {
-                    ReferenceKind::TranscriptBackground => format!("全文背景 · {chars} 字"),
-                    ReferenceKind::SelectedSubtitle | ReferenceKind::Plain => {
+                UiLang::Zh => match (refs[0].kind, has_sentence) {
+                    (ReferenceKind::TranscriptBackground, _) => {
+                        format!("全文背景 · {chars} 字")
+                    }
+                    (ReferenceKind::SelectedSubtitle | ReferenceKind::Plain, true) => {
+                        format!("选区 + 原句 · {chars} 字")
+                    }
+                    (ReferenceKind::SelectedSubtitle | ReferenceKind::Plain, false) => {
                         format!("选区片段 · {chars} 字")
                     }
                 },
-                UiLang::Es => match refs[0].kind {
-                    ReferenceKind::TranscriptBackground => format!("Contexto · {chars} car."),
-                    ReferenceKind::SelectedSubtitle | ReferenceKind::Plain => {
+                UiLang::Es => match (refs[0].kind, has_sentence) {
+                    (ReferenceKind::TranscriptBackground, _) => {
+                        format!("Contexto · {chars} car.")
+                    }
+                    (ReferenceKind::SelectedSubtitle | ReferenceKind::Plain, true) => {
+                        format!("Selección + frase · {chars} car.")
+                    }
+                    (ReferenceKind::SelectedSubtitle | ReferenceKind::Plain, false) => {
                         format!("Fragmento · {chars} car.")
                     }
                 },
@@ -1516,7 +1733,13 @@ impl AppView {
         } else {
             let chars: usize = refs
                 .iter()
-                .map(|reference| reference.text.chars().count())
+                .map(|reference| {
+                    reference.text.chars().count()
+                        + reference
+                            .sentence
+                            .as_deref()
+                            .map_or(0, |sentence| sentence.chars().count())
+                })
                 .sum();
             match ui {
                 UiLang::Zh => format!("共 {} 份 · {chars} 字", refs.len()),
@@ -1624,7 +1847,16 @@ impl AppView {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        div()
+        let quote_html = |text: &str| {
+            format!(
+                "<p>{}</p>",
+                text.replace('&', "&amp;")
+                    .replace('<', "&lt;")
+                    .replace('>', "&gt;")
+                    .replace('\n', "<br/>")
+            )
+        };
+        let mut card = div()
             .p_3()
             .rounded_lg()
             .bg(cx.theme().muted)
@@ -1632,26 +1864,45 @@ impl AppView {
             .flex_col()
             .gap_2()
             .child(
-                TextView::html(
-                    SharedString::from(key),
-                    format!(
-                        "<p>{}</p>",
-                        reference
-                            .text
-                            .replace('&', "&amp;")
-                            .replace('<', "&lt;")
-                            .replace('>', "&gt;")
-                            .replace('\n', "<br/>")
+                TextView::html(SharedString::from(key.clone()), quote_html(&reference.text))
+                    .selectable(true),
+            );
+        if let Some(sentence) = reference
+            .sentence
+            .as_deref()
+            .filter(|sentence| !sentence.trim().is_empty())
+        {
+            card = card.child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .pt_2()
+                    .border_t_1()
+                    .border_color(cx.theme().border)
+                    .child(
+                        div()
+                            .text_xs()
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(cx.theme().muted_foreground)
+                            .child(self.ui_lang.text("所在原句", "Frase original")),
+                    )
+                    .child(
+                        TextView::html(
+                            SharedString::from(format!("{key}-sentence")),
+                            quote_html(sentence),
+                        )
+                        .selectable(true),
                     ),
-                )
-                .selectable(true),
-            )
-            .into_any_element()
+            );
+        }
+        card.into_any_element()
     }
     fn assistant_templates_panel(&self, cx: &Context<Self>) -> AnyElement {
         let ui = self.ui_lang;
         let target = self.settings.target_lang;
         let muted = cx.theme().muted_foreground;
+        let question_nonempty = !self.value(crate::InputKey::Question, cx).trim().is_empty();
         let mut panel = div()
             .id("assistant-templates-panel")
             .flex_shrink_0()
@@ -1756,17 +2007,23 @@ impl AppView {
                     let count = self.assistant.templates.templates.len();
                     for (index, template) in self.assistant.templates.templates.iter().enumerate() {
                         let is_default = default_id == Some(template.id.as_str());
+                        let is_active = question_nonempty
+                            && self.assistant.active_template_id.as_deref()
+                                == Some(template.id.as_str());
                         let name = template.effective_name(ui, target);
                         let preview = prompt_templates::preview_text(template, ui, target);
                         let mut row = div()
                             .p_2()
                             .rounded_md()
-                            .border_1()
-                            .border_color(if is_default {
+                            .border_2()
+                            .border_color(if is_active {
+                                cx.theme().primary
+                            } else if is_default {
                                 cx.theme().primary.opacity(0.65)
                             } else {
                                 cx.theme().border
                             })
+                            .when(is_active, |v| v.bg(cx.theme().primary.opacity(0.08)))
                             .flex()
                             .flex_col()
                             .gap_1()
@@ -1783,6 +2040,19 @@ impl AppView {
                                             .font_weight(FontWeight::SEMIBOLD)
                                             .child(name),
                                     )
+                                    .when(is_active, |v| {
+                                        v.child(
+                                            div()
+                                                .px_1p5()
+                                                .py_0p5()
+                                                .rounded_sm()
+                                                .bg(cx.theme().primary.opacity(0.14))
+                                                .text_xs()
+                                                .font_weight(FontWeight::SEMIBOLD)
+                                                .text_color(cx.theme().primary)
+                                                .child(ui.text("当前使用", "En uso")),
+                                        )
+                                    })
                                     .when(is_default, |v| {
                                         v.child(
                                             div()
@@ -2085,8 +2355,11 @@ impl AppView {
             let default_id =
                 prompt_templates::default_template(&self.assistant.templates, ui, target)
                     .map(|template| template.id.clone());
+            let question_nonempty = !self.value(crate::InputKey::Question, cx).trim().is_empty();
 
             for template in &self.assistant.templates.templates {
+                let is_active = question_nonempty
+                    && self.assistant.active_template_id.as_deref() == Some(template.id.as_str());
                 let label = template.effective_name(ui, target);
                 let label = if default_id.as_deref() == Some(template.id.as_str()) {
                     format!("★ {label}")
@@ -2097,14 +2370,26 @@ impl AppView {
                     .builtin_button_key()
                     .map(str::to_string)
                     .unwrap_or_else(|| format!("prompt-template-{}", template.id));
-                prompts = prompts.child(
-                    self.assistant_button(
+                let button = self
+                    .assistant_button(
                         key,
                         label,
                         Action::AssistantTemplateApply(template.id.clone()),
                         cx,
                     )
-                    .disabled(self.chat.running || self.chat.is_loading()),
+                    .disabled(self.chat.running || self.chat.is_loading())
+                    .when(is_active, |button| button.text_color(cx.theme().primary));
+                prompts = prompts.child(
+                    div()
+                        .rounded_md()
+                        .border_2()
+                        .border_color(if is_active {
+                            cx.theme().primary
+                        } else {
+                            gpui::transparent_black()
+                        })
+                        .when(is_active, |v| v.bg(cx.theme().primary.opacity(0.14)))
+                        .child(button),
                 );
             }
         }

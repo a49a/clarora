@@ -3546,6 +3546,14 @@ fn with_text_selection_mark<T>(
     }
 }
 
+/// Selected text paired with the enclosing painted block and its byte range.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SelectedTextContext {
+    pub selected: String,
+    pub block_text: String,
+    pub selected_range: Range<usize>,
+}
+
 /// Window-level operations for text selection.
 pub struct TextSelection;
 
@@ -3576,6 +3584,103 @@ impl TextSelection {
         };
         let items = state.read(cx).copy_items(cx);
         resolve_copy_items(items, cx)
+    }
+
+    /// Returns the selected text together with the painted block text and the
+    /// exact UTF-8 byte range of the selected span inside that block.
+    pub fn selected_text_with_context(
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Option<SelectedTextContext> {
+        let state = live_text_selection_state(window, cx)?;
+        let selected = Self::selected_text(window, cx);
+        let mut participants = {
+            let state = state.read(cx);
+            let participants = state.participants.borrow();
+            let mut entries = participants
+                .values()
+                .filter_map(|registration| {
+                    registration
+                        .participant
+                        .upgrade()
+                        .map(|participant| (registration.document_order, participant))
+                })
+                .collect::<Vec<_>>();
+            entries.sort_by_key(|(order, _)| *order);
+            entries
+        };
+        let mut block_text = String::new();
+        let mut selected_start: Option<usize> = None;
+        let mut selected_end = 0usize;
+        for (_, participant) in participants.drain(..) {
+            let (snapshot, runs) = {
+                let participant = participant.read(cx);
+                (participant.snapshot, participant.runs.borrow().clone())
+            };
+            if snapshot.is_none() || runs.is_empty() {
+                continue;
+            }
+            let projection = project_ranges(snapshot, &runs);
+            let mut participant_text = String::new();
+            let mut offsets = Vec::with_capacity(runs.len());
+            for run in &runs {
+                offsets.push(participant_text.len());
+                participant_text.push_str(run.text().as_str());
+            }
+            let mut participant_start: Option<usize> = None;
+            let mut participant_end = 0usize;
+            for ((run, offset), range) in runs
+                .iter()
+                .zip(offsets)
+                .zip(projection.ranges().iter())
+            {
+                let Some(range) = range.as_ref() else {
+                    continue;
+                };
+                if range.is_empty() || range.end > run.text().len() {
+                    continue;
+                }
+                if !run.text().is_char_boundary(range.start)
+                    || !run.text().is_char_boundary(range.end)
+                {
+                    continue;
+                }
+                let start = offset + range.start;
+                let end = offset + range.end;
+                participant_start = Some(participant_start.map_or(start, |value| value.min(start)));
+                participant_end = participant_end.max(end);
+            }
+            let Some(start) = participant_start else {
+                continue;
+            };
+            if start >= participant_end {
+                continue;
+            }
+            if !block_text.is_empty() {
+                block_text.push_str("\n\n");
+            }
+            let base = block_text.len();
+            block_text.push_str(&participant_text);
+            let start = base + start;
+            let end = base + participant_end;
+            selected_start = Some(selected_start.map_or(start, |value| value.min(start)));
+            selected_end = selected_end.max(end);
+        }
+        let selected_start = selected_start?;
+        let slice = block_text.get(selected_start..selected_end)?;
+        if slice.is_empty() {
+            return None;
+        }
+        let selected = if selected.trim().is_empty() {
+            slice.to_string()
+        } else {
+            selected
+        };
+        Some(SelectedTextContext {
+            selected,
+            block_text,
+            selected_range: selected_start..selected_end,
+        })
     }
 
     /// Returns whether the window has a geometry selection or any participant
