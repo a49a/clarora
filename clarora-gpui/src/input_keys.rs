@@ -76,13 +76,14 @@ pub(crate) enum InputKey {
     SkillPatterns,
     SkillAntiExamples,
     SkillPromptConstraints,
+    SkillHeuristicPrompt,
     SkillRewriteFeedback,
     TemplateName,
     TemplateBody,
 }
 
 impl InputKey {
-    const ALL: [Self; 68] = [
+    const ALL: [Self; 69] = [
         Self::Search,
         Self::LibrarySearch,
         Self::AudioDiscoverSearch,
@@ -148,6 +149,7 @@ impl InputKey {
         Self::SkillPatterns,
         Self::SkillAntiExamples,
         Self::SkillPromptConstraints,
+        Self::SkillHeuristicPrompt,
         Self::SkillRewriteFeedback,
         Self::TemplateName,
         Self::TemplateBody,
@@ -469,6 +471,14 @@ impl InputKey {
                 true,
                 false,
             ),
+            Self::SkillHeuristicPrompt => (
+                ui.text(
+                    "本地规则编译 Prompt（QuickJS），保存后下次编译立即生效",
+                    "Prompt de compilación de reglas locales (QuickJS); se aplica al recompilar",
+                ),
+                true,
+                false,
+            ),
             Self::SkillRewriteFeedback => (
                 ui.text(
                     "输入修改意见，如“例句带中文”“补上动词变形”…",
@@ -525,6 +535,8 @@ impl AppInputs {
                             input.auto_grow(18, 48).soft_wrap(true)
                         } else if key == InputKey::SkillPromptConstraints {
                             input.auto_grow(12, 26).soft_wrap(true)
+                        } else if key == InputKey::SkillHeuristicPrompt {
+                            input.auto_grow(8, 18).soft_wrap(true)
                         } else if matches!(key, InputKey::CardNote | InputKey::TemplateBody) {
                             input.rows(4).soft_wrap(true)
                         } else {

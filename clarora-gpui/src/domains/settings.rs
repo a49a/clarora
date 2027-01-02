@@ -410,6 +410,8 @@ impl Command {
             Command::SaveSkillPromptConstraints => {
                 let text = app.value(crate::InputKey::SkillPromptConstraints, cx);
                 clarora_gpui::learning_skill_extract::save_constraints(&app.lib, &text)?;
+                app.learning_skills.constraints_custom =
+                    clarora_gpui::learning_skill_extract::is_custom_constraints(&app.lib);
                 let stored = clarora_gpui::learning_skill_extract::load_constraints(&app.lib);
                 app.set(crate::InputKey::SkillPromptConstraints, stored, window, cx);
                 let ui = app.ui_lang;
@@ -433,6 +435,8 @@ impl Command {
                     clarora_gpui::learning_skill_extract::CONSTRAINTS_SETTING_KEY,
                     "",
                 )?;
+                app.learning_skills.constraints_custom =
+                    clarora_gpui::learning_skill_extract::is_custom_constraints(&app.lib);
                 app.set(
                     crate::InputKey::SkillPromptConstraints,
                     clarora_gpui::learning_skill_extract::DEFAULT_CONSTRAINTS,

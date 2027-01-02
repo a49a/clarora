@@ -11,7 +11,7 @@ use clarora_gpui::learning_skill_occurrences::{
     self as occurrences, OccurrenceKind, OccurrenceTarget, ScanResult,
 };
 use clarora_gpui::learning_skills::{
-    self, GrammarPrefilter, HeuristicStatus, MatchMode, Skill, SkillBook,
+    self, GrammarPrefilter, HeuristicStatus, MAX_ANTI_EXAMPLES, MatchMode, Skill, SkillBook,
 };
 use clarora_gpui::sentence_search::{Audition, Hit};
 use gpui_component::StyledExt;
@@ -229,6 +229,10 @@ pub(super) struct State {
     pub(super) confirm_delete: bool,
     pub(super) notice: String,
     pub(super) exemplar_ids: Vec<String>,
+    pub(super) heuristic_prompt_custom: bool,
+    pub(super) constraints_custom: bool,
+    pub(super) compiler_config: heuristic::HeuristicCompilerConfig,
+    pub(super) agy_available: bool,
     pub(super) detail: DetailOccurrences,
     pub(super) draft: DraftOccurrences,
     pub(super) optimization: OptimizationState,
@@ -254,6 +258,10 @@ impl State {
             confirm_delete: false,
             notice: String::new(),
             exemplar_ids: Vec::new(),
+            heuristic_prompt_custom: false,
+            constraints_custom: false,
+            compiler_config: heuristic::HeuristicCompilerConfig::default(),
+            agy_available: false,
             detail: DetailOccurrences::default(),
             draft: DraftOccurrences::default(),
             optimization: OptimizationState::default(),
@@ -467,6 +475,10 @@ impl State {
 
     fn reload(&mut self, lib: &Library) {
         self.exemplar_ids = learning_skill_extract::load_exemplar_ids(lib);
+        self.heuristic_prompt_custom = heuristic::is_custom_system_prompt(lib);
+        self.constraints_custom = learning_skill_extract::is_custom_constraints(lib);
+        self.compiler_config = heuristic::load_compiler_config(lib);
+        self.agy_available = heuristic::find_agy_binary().is_some();
         // Keep the snapshot the draft was opened against. A save attempts
         // against this baseline, so an external edit fails the version check
         // instead of being overwritten by the surviving draft.
@@ -911,10 +923,10 @@ impl AppView {
         {
             return Ok(());
         }
-        if skill.anti_examples.len() >= 5 {
+        if skill.anti_examples.len() >= MAX_ANTI_EXAMPLES {
             let notice = self
                 .ui_lang
-                .text("反例最多 5 条", "Máximo 5 contraejemplos")
+                .text("反例最多 10 条", "Máximo 10 contraejemplos")
                 .to_string();
             self.learning_skills.notice = notice.clone();
             self.report_status(FeedbackKind::Info, notice);
@@ -1536,7 +1548,16 @@ impl AppView {
         cx: &mut Context<Self>,
     ) {
         let stored = learning_skill_extract::load_constraints(&self.lib);
+        self.learning_skills.constraints_custom =
+            learning_skill_extract::is_custom_constraints(&self.lib);
+        self.learning_skills.heuristic_prompt_custom =
+            heuristic::is_custom_system_prompt(&self.lib);
+        self.learning_skills.compiler_config = heuristic::load_compiler_config(&self.lib);
+        self.learning_skills.agy_available = heuristic::find_agy_binary().is_some();
+        self.learning_skills.exemplar_ids = learning_skill_extract::load_exemplar_ids(&self.lib);
         self.set(InputKey::SkillPromptConstraints, stored, window, cx);
+        let prompt = heuristic::load_system_prompt(&self.lib);
+        self.set(InputKey::SkillHeuristicPrompt, prompt, window, cx);
         let owner = cx.entity().downgrade();
         let ui = self.ui_lang;
         window.open_sheet(cx, move |sheet, window, cx| {
@@ -1548,6 +1569,110 @@ impl AppView {
                 Err(_) => sheet,
             }
         });
+    }
+
+    pub(super) fn learning_skill_save_heuristic_prompt(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<()> {
+        let raw = self.value(InputKey::SkillHeuristicPrompt, cx);
+        heuristic::save_system_prompt(&self.lib, &raw)?;
+        self.learning_skills.heuristic_prompt_custom =
+            heuristic::is_custom_system_prompt(&self.lib);
+        let active = heuristic::load_system_prompt(&self.lib);
+        self.set(InputKey::SkillHeuristicPrompt, active, window, cx);
+        let notice = if raw.trim().is_empty() {
+            self.ui_lang
+                .text(
+                    "已恢复默认本地规则编译 Prompt",
+                    "Prompt de compilación restaurado",
+                )
+                .to_string()
+        } else {
+            self.ui_lang
+                .text(
+                    "本地规则编译 Prompt 已保存",
+                    "Prompt de compilación guardado",
+                )
+                .to_string()
+        };
+        self.learning_skills.notice = notice.clone();
+        self.report_status(FeedbackKind::Info, notice);
+        cx.notify();
+        Ok(())
+    }
+
+    pub(super) fn learning_skill_reset_heuristic_prompt(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<()> {
+        heuristic::save_system_prompt(&self.lib, "")?;
+        self.learning_skills.heuristic_prompt_custom =
+            heuristic::is_custom_system_prompt(&self.lib);
+        self.set(
+            InputKey::SkillHeuristicPrompt,
+            heuristic::default_system_prompt(),
+            window,
+            cx,
+        );
+        let notice = self
+            .ui_lang
+            .text(
+                "已恢复默认本地规则编译 Prompt",
+                "Prompt de compilación restaurado",
+            )
+            .to_string();
+        self.learning_skills.notice = notice.clone();
+        self.report_status(FeedbackKind::Info, notice);
+        cx.notify();
+        Ok(())
+    }
+
+    pub(super) fn learning_skill_set_heuristic_compiler_backend(
+        &mut self,
+        backend: heuristic::HeuristicCompilerBackend,
+        cx: &mut Context<Self>,
+    ) -> Result<()> {
+        let mut config = self.learning_skills.compiler_config.clone();
+        config.backend = backend;
+        heuristic::save_compiler_config(&self.lib, &config)?;
+        self.learning_skills.compiler_config = heuristic::load_compiler_config(&self.lib);
+        let notice = match backend {
+            heuristic::HeuristicCompilerBackend::DefaultAi => self.ui_lang.text(
+                "本地规则编译引擎已设为默认 AI 模型",
+                "Motor de compilación: IA predeterminada",
+            ),
+            heuristic::HeuristicCompilerBackend::AgyCli => self.ui_lang.text(
+                "本地规则编译引擎已设为本机 agy CLI",
+                "Motor de compilación: agy CLI local",
+            ),
+        }
+        .to_string();
+        self.learning_skills.notice = notice.clone();
+        self.report_status(FeedbackKind::Info, notice);
+        cx.notify();
+        Ok(())
+    }
+
+    pub(super) fn learning_skill_set_heuristic_agy_model(
+        &mut self,
+        model: String,
+        cx: &mut Context<Self>,
+    ) -> Result<()> {
+        let mut config = self.learning_skills.compiler_config.clone();
+        config.agy_model = model;
+        heuristic::save_compiler_config(&self.lib, &config)?;
+        self.learning_skills.compiler_config = heuristic::load_compiler_config(&self.lib);
+        let notice = self
+            .ui_lang
+            .text("本机 agy CLI 模型已更新", "Modelo de agy CLI actualizado")
+            .to_string();
+        self.learning_skills.notice = notice.clone();
+        self.report_status(FeedbackKind::Info, notice);
+        cx.notify();
+        Ok(())
     }
 
     pub(super) fn learning_skill_optimize_selected(
@@ -1597,6 +1722,8 @@ impl AppView {
             return Ok(());
         }
         let updated = learning_skill_extract::append_feedback_to_constraints(&self.lib, &feedback)?;
+        self.learning_skills.constraints_custom =
+            learning_skill_extract::is_custom_constraints(&self.lib);
         self.set(InputKey::SkillPromptConstraints, updated, window, cx);
         self.learning_skills.notice = self
             .ui_lang
@@ -2284,7 +2411,7 @@ impl AppView {
                             let mark_sentence = original_sentence.clone();
                             let can_mark = !mark_sentence.is_empty()
                                 && mark_sentence.chars().count() <= 180
-                                && skill.anti_examples.len() < 5
+                                && skill.anti_examples.len() < MAX_ANTI_EXAMPLES
                                 && !skill
                                     .anti_examples
                                     .iter()
@@ -2825,6 +2952,8 @@ impl AppView {
         let owner = cx.entity().downgrade();
         let expression = knowledge_ui::skill_expression(skill);
         div()
+            .w_full()
+            .min_w_0()
             .flex()
             .flex_col()
             .p_6()
@@ -3072,17 +3201,118 @@ impl AppView {
         let ui = self.ui_lang;
         let accent = design::skill_accent(cx);
         let muted = cx.theme().muted_foreground;
-        let is_custom = learning_skill_extract::is_custom_constraints(&self.lib);
+        let is_custom = self.learning_skills.constraints_custom;
+        let heuristic_prompt_custom = self.learning_skills.heuristic_prompt_custom;
         let rules_chars = self
             .value(crate::InputKey::SkillPromptConstraints, cx)
             .trim()
             .chars()
             .count();
-        let exemplars = learning_skill_extract::collect_exemplars(
-            &self.lib,
-            self.learning_skills.book.skills(),
-            None,
-        );
+        let prompt_chars = self
+            .value(crate::InputKey::SkillHeuristicPrompt, cx)
+            .trim()
+            .chars()
+            .count();
+        let exemplars = self.learning_skills.exemplars();
+        let agy_selected = self.learning_skills.compiler_config.backend
+            == heuristic::HeuristicCompilerBackend::AgyCli;
+        let agy_model = self.learning_skills.compiler_config.agy_model.clone();
+        let agy_available = self.learning_skills.agy_available;
+        let mut compiler_controls = div()
+            .flex()
+            .flex_col()
+            .gap_1p5()
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .flex_wrap()
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(muted)
+                            .child(ui.text("编译引擎", "Motor de compilación")),
+                    )
+                    .child(
+                        self.button(
+                            "knowledge-heuristic-backend-default",
+                            ui.text("默认 AI 模型", "IA predeterminada"),
+                            Action::Skill(Command::SetHeuristicCompilerBackend(
+                                heuristic::HeuristicCompilerBackend::DefaultAi,
+                            )),
+                            cx,
+                        )
+                        .selected(!agy_selected),
+                    )
+                    .child({
+                        let button = self
+                            .button(
+                                "knowledge-heuristic-backend-agy",
+                                ui.text("本机 agy CLI", "agy CLI local"),
+                                Action::Skill(Command::SetHeuristicCompilerBackend(
+                                    heuristic::HeuristicCompilerBackend::AgyCli,
+                                )),
+                                cx,
+                            )
+                            .selected(agy_selected)
+                            .disabled(!agy_available && !agy_selected);
+                        if agy_available {
+                            button
+                        } else {
+                            button.tooltip(ui.text(
+                                "未检测到本机 agy；请先安装并登录 agy（检查 PATH 与 ~/.local/bin/agy），再重新打开此面板。",
+                                "agy local no detectado; instala e inicia sesión en agy (revisa PATH y ~/.local/bin/agy) y vuelve a abrir este panel.",
+                            ))
+                        }
+                    }),
+            );
+        if !agy_available {
+            compiler_controls =
+                compiler_controls.child(div().text_xs().text_color(muted).child(ui.text(
+                    "未检测到本机 agy（检查 PATH 与 ~/.local/bin/agy）",
+                    "No se detectó agy local (revisa PATH y ~/.local/bin/agy)",
+                )));
+        }
+        if agy_selected {
+            let mut presets = div().flex().items_center().gap_1p5().flex_wrap();
+            for (index, (model, label)) in heuristic::AGY_MODEL_PRESETS.iter().enumerate() {
+                let label = if model.is_empty() {
+                    ui.text("跟随 agy 默认", "Predeterminado de agy")
+                } else {
+                    *label
+                };
+                presets = presets.child(
+                    self.button(
+                        format!("knowledge-heuristic-agy-model-{index}"),
+                        label,
+                        Action::Skill(Command::SetHeuristicAgyModel((*model).to_string())),
+                        cx,
+                    )
+                    .selected(agy_model.as_str() == *model),
+                );
+            }
+            compiler_controls = compiler_controls
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap_1()
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(muted)
+                                .child(ui.text("agy 模型", "Modelo de agy")),
+                        )
+                        .child(presets),
+                )
+                .child(
+                    div().text_xs().text_color(muted).child(ui.text(
+                        "仅用于后台编译 QuickJS 语法匹配脚本；在空临时目录运行，不影响学习助手日常问答。",
+                        "Solo se usa para compilar scripts QuickJS en segundo plano; se ejecuta en un directorio temporal vacío y no afecta al asistente de estudio.",
+                    )),
+                );
+        }
         let owner = cx.entity().downgrade();
         let candidates = self
             .learning_skills
@@ -3149,6 +3379,84 @@ impl AppView {
                             learning_skill_extract::MAX_CONSTRAINTS_CHARS
                         ),
                     })),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_1p5()
+                    .pt_2()
+                    .border_t_1()
+                    .border_color(cx.theme().border)
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap_2()
+                            .flex_wrap()
+                            .child(div().text_sm().font_semibold().child(ui.text(
+                                "本地规则编译 Prompt（QuickJS）",
+                                "Prompt de compilación local (QuickJS)",
+                            )))
+                            .child(div().text_xs().text_color(muted).child(
+                                if heuristic_prompt_custom {
+                                    ui.text("自定义", "Personalizado")
+                                } else {
+                                    ui.text("默认", "Predeterminado")
+                                },
+                            )),
+                    )
+                    .child(div().text_xs().text_color(muted).child(ui.text(
+                        "编译本地规则时发给 AI 的系统提示词；保存后下次编译立即生效。",
+                        "Instrucciones de sistema para compilar reglas locales; se aplican en la próxima compilación.",
+                    )))
+                    .child(compiler_controls)
+                    .child(self.inputs.render(crate::InputKey::SkillHeuristicPrompt))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap_2()
+                            .flex_wrap()
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap_2()
+                                    .flex_wrap()
+                                    .child(
+                                        self.button(
+                                            "knowledge-heuristic-prompt-save",
+                                            ui.text("保存 Prompt", "Guardar prompt"),
+                                            Action::Skill(Command::SaveHeuristicPrompt),
+                                            cx,
+                                        )
+                                        .primary()
+                                        .small(),
+                                    )
+                                    .child(
+                                        self.button(
+                                            "knowledge-heuristic-prompt-reset",
+                                            ui.text("恢复默认", "Restablecer"),
+                                            Action::Skill(Command::ResetHeuristicPrompt),
+                                            cx,
+                                        )
+                                        .small(),
+                                    ),
+                            )
+                            .child(div().text_xs().text_color(muted).child(match ui {
+                                UiLang::Zh => format!(
+                                    "{prompt_chars} / {} 字符 · 留空保存等同恢复默认",
+                                    heuristic::MAX_SYSTEM_PROMPT_CHARS
+                                ),
+                                UiLang::Es => format!(
+                                    "{prompt_chars} / {} caracteres · Guardar vacío restaura el valor predeterminado",
+                                    heuristic::MAX_SYSTEM_PROMPT_CHARS
+                                ),
+                            })),
+                    ),
             )
             .child(
                 div()
@@ -3626,9 +3934,9 @@ impl AppView {
         let mut actions = div().flex().items_center().gap_2().flex_wrap();
         if can_compile {
             let label = if h.status == HeuristicStatus::None {
-                ui.text("生成本地规则", "Generar regla local")
+                ui.text("生成本地匹配", "Generar coincidencia")
             } else {
-                ui.text("重新编译", "Recompilar")
+                ui.text("重新生成匹配", "Regenerar coincidencia")
             };
             let btn = self
                 .button(
@@ -3680,6 +3988,8 @@ impl AppView {
             );
         }
         let header_row = div()
+            .w_full()
+            .min_w_0()
             .flex()
             .items_center()
             .justify_between()
@@ -3688,17 +3998,27 @@ impl AppView {
             .child(
                 div()
                     .flex()
-                    .items_center()
+                    .items_start()
                     .gap_1p5()
+                    .flex_1()
+                    .min_w(px(220.))
                     .text_xs()
                     .text_color(status_color)
                     .child(status_dot)
-                    .child(status_label),
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .whitespace_normal()
+                            .child(status_label),
+                    ),
             )
             .when(can_compile || can_toggle || can_view, |row| {
                 row.child(actions)
             });
         let mut section = div()
+            .w_full()
+            .min_w_0()
             .p_3()
             .rounded_lg()
             .border_1()

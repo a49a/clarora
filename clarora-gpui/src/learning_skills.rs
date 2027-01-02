@@ -11,6 +11,7 @@ use uuid::Uuid;
 
 /// Markdown file stored at the root of each library.
 pub const FILE_NAME: &str = "learning-skills.md";
+pub const MAX_ANTI_EXAMPLES: usize = 10;
 
 const PROVISIONAL_NAMESPACE: Uuid = Uuid::from_u128(0x7c1e_5a42_9b8d_4f3a_a6e2_1d94_8c57_3f60);
 
@@ -743,13 +744,13 @@ impl SkillBook {
             bail!("learning-skills.md changed while applying update");
         }
 
-        if skill.anti_examples.len() > 5
+        if skill.anti_examples.len() > MAX_ANTI_EXAMPLES
             || skill
                 .anti_examples
                 .iter()
                 .any(|text| text.trim().chars().count() > 180)
         {
-            bail!("反例最多 5 条，每条最多 180 个字符");
+            bail!("反例最多 {MAX_ANTI_EXAMPLES} 条，每条最多 180 个字符");
         }
         let normalized = normalize_skill(skill);
         if normalized.title.is_empty() {
@@ -2084,7 +2085,10 @@ mod grammar_tests {
         assert_eq!(saved.prefilter, grammar.prefilter);
         assert_eq!(saved.anti_examples, grammar.anti_examples);
         assert!(saved.patterns.is_empty());
-        for invalid in [vec!["x".repeat(181)], vec!["example".to_string(); 6]] {
+        for invalid in [
+            vec!["x".repeat(181)],
+            vec!["example".to_string(); MAX_ANTI_EXAMPLES + 1],
+        ] {
             let mut edited = saved.clone();
             edited.anti_examples = invalid;
             assert!(book.upsert(dir.path(), &edited).is_err());

@@ -56,6 +56,10 @@ pub(crate) enum Command {
     AddExemplar(String),
     RemoveExemplar(String),
     ToggleKnowledgeRules,
+    SaveHeuristicPrompt,
+    ResetHeuristicPrompt,
+    SetHeuristicCompilerBackend(clarora_gpui::learning_skill_heuristic::HeuristicCompilerBackend),
+    SetHeuristicAgyModel(String),
     OptimizeSelected,
     OptimizeSelectedWithFeedback,
     PromoteOptimizeFeedbackToRule,
@@ -157,6 +161,16 @@ impl Command {
             Command::AddExemplar(id) => app.learning_skill_add_exemplar(&id, cx)?,
             Command::RemoveExemplar(id) => app.learning_skill_remove_exemplar(&id, cx)?,
             Command::ToggleKnowledgeRules => app.learning_skill_toggle_knowledge_rules(window, cx),
+            Command::SaveHeuristicPrompt => app.learning_skill_save_heuristic_prompt(window, cx)?,
+            Command::ResetHeuristicPrompt => {
+                app.learning_skill_reset_heuristic_prompt(window, cx)?
+            }
+            Command::SetHeuristicCompilerBackend(backend) => {
+                app.learning_skill_set_heuristic_compiler_backend(backend, cx)?
+            }
+            Command::SetHeuristicAgyModel(model) => {
+                app.learning_skill_set_heuristic_agy_model(model, cx)?
+            }
             Command::OptimizeSelected => app.learning_skill_optimize_selected(cx)?,
             Command::OptimizeSelectedWithFeedback => {
                 app.learning_skill_optimize_selected_with_feedback(cx)?
