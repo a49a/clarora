@@ -638,7 +638,13 @@ impl AppView {
         }
         current.push_str(snippet);
         self.set(crate::InputKey::AudioNote, current, window, cx);
-        self.audio.note_preview = false;
+        if self.audio.note_preview {
+            self.audio.note_preview = false;
+            self.audio.note_split = false;
+        } else {
+            // Stay in edit or split mode; split keeps rendering the live preview.
+            self.audio.note_preview = false;
+        }
     }
 
     pub(super) fn audio_note_docked(&self, window: &Window) -> bool {
@@ -647,16 +653,28 @@ impl AppView {
         }
         let avail =
             f32::from(window.viewport_size().width) - if self.navigation_open { 224. } else { 0. };
-        avail >= 960. && !self.assistant_open
+        if self.audio.note_split {
+            avail >= 1080. && !self.assistant_open
+        } else {
+            avail >= 960. && !self.assistant_open
+        }
     }
 
     pub(super) fn audio_note_column_width(&self, window: &Window) -> f32 {
-        if self.audio_note_docked(window) {
-            let avail = f32::from(window.viewport_size().width)
-                - if self.navigation_open { 224. } else { 0. };
+        let viewport = f32::from(window.viewport_size().width);
+        let avail = viewport - if self.navigation_open { 224. } else { 0. };
+        if !self.audio.note_fullscreen && self.audio.note_split {
+            if self.audio_note_docked(window) {
+                let width = (avail * 0.56).clamp(620., 920.);
+                if avail - width >= 400. {
+                    return width;
+                }
+            }
+            (viewport - 24.).clamp(620., 960.)
+        } else if self.audio_note_docked(window) {
             (avail * 0.45).clamp(440., 680.)
         } else {
-            (f32::from(window.viewport_size().width) - 24.).clamp(360., 580.)
+            (viewport - 24.).clamp(360., 580.)
         }
     }
 
@@ -677,6 +695,7 @@ impl AppView {
         let saved = self.current_audio_saved_note();
         let dirty = draft != saved;
         let preview = self.audio.note_preview;
+        let split = self.audio.note_split && !preview;
         let has_cues = !self.audio.cues.is_empty();
         let header = div()
             .flex_shrink_0()
@@ -774,7 +793,22 @@ impl AppView {
                         )
                         .ghost()
                         .small()
-                        .selected(!preview),
+                        .selected(!preview && !split),
+                    )
+                    .child(
+                        self.button(
+                            "audio-note-mode-split",
+                            ui.text("分栏", "Dividir"),
+                            Action::AudioNoteSplit,
+                            cx,
+                        )
+                        .ghost()
+                        .small()
+                        .selected(!preview && split)
+                        .tooltip(ui.text(
+                            "左编辑、右实时 Markdown 渲染",
+                            "Editar a la izquierda y vista previa Markdown a la derecha",
+                        )),
                     )
                     .child(
                         self.button(
@@ -886,6 +920,95 @@ impl AppView {
                     )
                     .into_any_element()
             }
+        } else if split {
+            let split_width = if fullscreen {
+                f32::from(window.viewport_size().width)
+            } else {
+                width
+            };
+            let split_horizontal = split_width >= 600.;
+            let split_pane_h = if fullscreen {
+                px((f32::from(window.viewport_size().height) - 280.).clamp(420., 720.))
+            } else if split_horizontal {
+                px(420.)
+            } else {
+                px(300.)
+            };
+            let editor_pane = div()
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .flex_col()
+                .gap_1p5()
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(cx.theme().muted_foreground)
+                        .child(ui.text("Markdown 编辑", "Edición Markdown")),
+                )
+                .child(
+                    div().w_full().min_w_0().child(
+                        Textarea::new(self.inputs.textarea(crate::InputKey::AudioNote))
+                            .min_h(split_pane_h)
+                            .text_size(px(note_font)),
+                    ),
+                );
+            let preview_content: AnyElement = if draft.trim().is_empty() {
+                div()
+                    .text_size(px(note_font))
+                    .text_color(cx.theme().muted_foreground)
+                    .child(ui.text(
+                        "支持 # 标题、**加粗**、- 列表、> 引用、代码块等，左侧输入时这里会实时渲染。",
+                        "Admite # títulos, **negrita**, - listas, > citas, bloques de código, etc. Se renderiza en vivo mientras escribes a la izquierda.",
+                    ))
+                    .into_any_element()
+            } else {
+                div()
+                    .w_full()
+                    .min_w_0()
+                    .child(
+                        TextView::markdown("audio-note-markdown-split", draft.clone())
+                            .selectable(true)
+                            .text_size(px(note_font)),
+                    )
+                    .into_any_element()
+            };
+            let preview_pane = div()
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .flex_col()
+                .gap_1p5()
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(cx.theme().muted_foreground)
+                        .child(ui.text("实时预览", "Vista previa")),
+                )
+                .child(
+                    div()
+                        .id("audio-note-split-preview-scroll")
+                        .w_full()
+                        .min_w_0()
+                        .h(split_pane_h)
+                        .overflow_y_scroll()
+                        .px_4()
+                        .py_3()
+                        .rounded_md()
+                        .border_1()
+                        .border_color(cx.theme().border)
+                        .bg(cx.theme().secondary.opacity(0.25))
+                        .child(preview_content),
+                );
+            div()
+                .w_full()
+                .min_w_0()
+                .flex()
+                .when(split_horizontal, |v| v.flex_row().gap_4())
+                .when(!split_horizontal, |v| v.flex_col().gap_3())
+                .child(editor_pane)
+                .child(preview_pane)
+                .into_any_element()
         } else {
             div()
                 .min_h(min_editor_h)
@@ -899,7 +1022,9 @@ impl AppView {
         };
         let scroll_inner = div()
             .w_full()
-            .when(fullscreen, |v| v.max_w(px(860.)).mx_auto())
+            .when(fullscreen, |v| {
+                v.max_w(px(if split { 1480. } else { 860. })).mx_auto()
+            })
             .flex()
             .flex_col()
             .gap_5()

@@ -51,6 +51,7 @@ pub(super) enum Action {
     AudioNote,
     AudioNoteSave,
     AudioNotePreview(bool),
+    AudioNoteSplit,
     AudioNoteFullscreen,
     AudioNoteFontSize(i8),
     AudioNoteInsertTimestamp,
@@ -287,6 +288,8 @@ pub(super) enum Action {
     StatsTrend(u8),
     StatsDay(String),
     StatsSection(u8),
+    BrowserUsageEnabled(bool),
+    BrowserUsageClear,
     FocusStart(u64),
     FocusResume,
     FocusEmergency,
@@ -484,6 +487,7 @@ impl From<Action> for Command {
             Action::AudioNotePreview(preview) => {
                 Routed::Audio(audio::Command::AudioNotePreview(preview))
             }
+            Action::AudioNoteSplit => Routed::Audio(audio::Command::AudioNoteSplit),
             Action::AudioNoteFullscreen => Routed::Audio(audio::Command::AudioNoteFullscreen),
             Action::AudioNoteFontSize(delta) => {
                 Routed::Audio(audio::Command::AudioNoteFontSize(delta))
@@ -814,6 +818,10 @@ impl From<Action> for Command {
             Action::StatsTrend(v0) => Routed::Shell(shell::Command::StatsTrend(v0)),
             Action::StatsDay(v0) => Routed::Shell(shell::Command::StatsDay(v0)),
             Action::StatsSection(v0) => Routed::Shell(shell::Command::StatsSection(v0)),
+            Action::BrowserUsageEnabled(v0) => {
+                Routed::Shell(shell::Command::BrowserUsageEnabled(v0))
+            }
+            Action::BrowserUsageClear => Routed::Shell(shell::Command::BrowserUsageClear),
             Action::FocusStart(v0) => Routed::Focus(focus::Command::FocusStart(v0)),
             Action::FocusResume => Routed::Focus(focus::Command::FocusResume),
             Action::FocusEmergency => Routed::Focus(focus::Command::FocusEmergency),

@@ -21,6 +21,7 @@ pub(super) enum Command {
     AudioNote,
     AudioNoteSave,
     AudioNotePreview(bool),
+    AudioNoteSplit,
     AudioNoteFullscreen,
     AudioNoteFontSize(i8),
     AudioNoteInsertTimestamp,
@@ -309,6 +310,7 @@ impl Command {
                     app.assistant.auto_background = false;
                     app.assistant.pending_auto_background = false;
                     app.assistant.pending = None;
+                    app.assistant.pending_committed = false;
                     app.assistant.offer = None;
                     app.assistant.draft_initialized = false;
                     app.persist_assistant_references()?;
@@ -647,11 +649,13 @@ impl Command {
                     let _ = app.save_audio_note_if_dirty(cx);
                     app.audio.note_open = false;
                     app.audio.note_fullscreen = false;
+                    app.audio.note_split = false;
                 } else {
                     let note = app.current_audio_saved_note();
                     let has_note = !note.trim().is_empty();
                     app.set(crate::InputKey::AudioNote, note, window, cx);
                     app.audio.note_preview = has_note;
+                    app.audio.note_split = false;
                     app.audio.note_open = true;
                 }
             }
@@ -670,11 +674,25 @@ impl Command {
                     let _ = app.save_audio_note_if_dirty(cx);
                 }
                 app.audio.note_preview = preview;
+                app.audio.note_split = false;
+            }
+
+            Command::AudioNoteSplit => {
+                ensure!(!app.audio.current_id.is_empty(), "请先选择音频");
+                app.audio.note_preview = false;
+                app.audio.note_split = true;
             }
 
             Command::AudioNoteFullscreen => {
                 ensure!(app.audio.note_open, "请先打开音频笔记");
-                app.audio.note_fullscreen = !app.audio.note_fullscreen;
+                let entering = !app.audio.note_fullscreen;
+                app.audio.note_fullscreen = entering;
+                if entering
+                    && !app.audio.note_preview
+                    && f32::from(window.viewport_size().width) >= 760.
+                {
+                    app.audio.note_split = true;
+                }
             }
 
             Command::AudioNoteFontSize(delta) => {

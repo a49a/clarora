@@ -450,6 +450,7 @@ pub(super) struct AudioState {
     pub(super) tools_open: bool,
     pub(super) note_open: bool,
     pub(super) note_preview: bool,
+    pub(super) note_split: bool,
     pub(super) note_fullscreen: bool,
     pub(super) note_font_size: u8,
     pub(super) layout: AudioLayout,
@@ -520,6 +521,7 @@ impl AudioState {
             tools_open: false,
             note_open: false,
             note_preview: false,
+            note_split: false,
             note_fullscreen: false,
             note_font_size: lib
                 .setting("audio_note_font_size")
