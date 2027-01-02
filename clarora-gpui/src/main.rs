@@ -81,7 +81,7 @@ use anyhow::{Context as _, Result, ensure};
 use clarora_gpui::playback_session::{Mode as PlaybackMode, Owner as PlaybackOwner};
 use clarora_gpui::task_runtime::{self, Scope as TaskScope};
 use clarora_gpui::{
-    ai, audio_library, backup, bilibili, blind_listening, clip_marks, credentials,
+    ai, audio_library, backup, bilibili, blind_listening, browser_usage, clip_marks, credentials,
     data::{Card, Library, Row, id, now, text},
     documents, ebook, flashcard_resume, focus_notes, focus_timer,
     media::{Playback, Player},
@@ -221,6 +221,8 @@ struct AppView {
     lib: Library,
     telemetry: clarora_gpui::telemetry::Client,
     telemetry_ui: telemetry_ui::State,
+    browser_usage: browser_usage::Tracker,
+    browser_usage_activity: browser_usage::AppNapGuard,
     ui_lang: UiLang,
     data: clarora_gpui::view_data::State,
     loads: data_controller::Loads,
@@ -370,6 +372,9 @@ impl AppView {
         cx: &mut Context<Self>,
     ) -> Self {
         cx.on_release(|this: &mut Self, cx| {
+            if let Err(error) = this.flush_browser_usage() {
+                eprintln!("释放前 Chrome 使用时长保存失败：{error:#}");
+            }
             this.flush_audio_sense_progress_on_release();
             let _ = this.exit_audio_sense_groups(false);
             this.save_media_position();
@@ -384,6 +389,14 @@ impl AppView {
         })
         .detach();
         let ui_lang = UiLang::from_library(&lib);
+        let (loaded_browser_usage, browser_usage_error) =
+            browser_usage::Tracker::load_or_disabled(&lib);
+        if let Some(error) = browser_usage_error {
+            eprintln!("读取 Chrome 使用时长失败，已暂停记录：{error:#}");
+        }
+        let browser_usage_activity =
+            browser_usage::AppNapGuard::new(loaded_browser_usage.enabled());
+        let browser_usage = loaded_browser_usage;
         let inputs = AppInputs::new(ui_lang, window, cx);
         let (timer, timer_warning, timer_completed) =
             match focus_timer::Timer::load(&lib, focus_timer::now_ms()) {
@@ -442,6 +455,8 @@ impl AppView {
             diagnostic: None,
             telemetry,
             telemetry_ui: Default::default(),
+            browser_usage,
+            browser_usage_activity,
             data: Default::default(),
             loads: Default::default(),
             settings: app_state::SettingsState::new(&lib),
@@ -709,6 +724,11 @@ impl AppView {
             this.inputs.textarea(crate::InputKey::Question),
             window,
             |this, input, event, window, cx| {
+                // Keep the active-template highlight in sync as the question
+                // draft is cleared, edited, or replaced.
+                if matches!(event, InputEvent::Change) {
+                    cx.notify();
+                }
                 // Cmd/Ctrl+Enter stays "send question"; AskAi is now scoped to
                 // the Clarora context so inputs can own secondary-enter.
                 if matches!(
@@ -727,6 +747,15 @@ impl AppView {
                 }
             },
         ));
+        cx.subscribe(
+            this.inputs.textarea(crate::InputKey::AudioNote),
+            |this, _, event, cx| {
+                if matches!(event, InputEvent::Change) && this.audio.note_open {
+                    cx.notify();
+                }
+            },
+        )
+        .detach();
         this.sentences.subscription = Some(cx.subscribe_in(
             &this.inputs[crate::InputKey::SentenceQuery],
             window,
@@ -1161,6 +1190,9 @@ impl AppView {
                 .unwrap_or(true)
         });
         cx.on_app_quit(|this, cx| {
+            if let Err(error) = this.flush_browser_usage() {
+                eprintln!("退出前 Chrome 使用时长保存失败：{error:#}");
+            }
             this.telemetry_shutdown();
             this.close_floating_window(false, cx);
             if !this
@@ -2821,6 +2853,9 @@ impl Drop for AppView {
         }
         if let Some(cancel) = &self.audio.waveform_cancel {
             cancel.store(true, Ordering::SeqCst);
+        }
+        if let Err(error) = self.flush_browser_usage() {
+            eprintln!("退出时 Chrome 使用时长保存失败：{error:#}");
         }
         self.save_media_position();
         self.flush_media_stats();

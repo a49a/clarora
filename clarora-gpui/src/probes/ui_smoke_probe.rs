@@ -551,6 +551,34 @@ impl Probe {
             let _ = handle.update(cx, |_, window, cx| window.draw(cx).clear(cx));
         });
     }
+    fn scroll_probe_target_into_view(
+        &self,
+        app: &mut AppView,
+        window: &mut Window,
+        cx: &mut Context<AppView>,
+        key: &str,
+    ) -> Result<bool> {
+        let target = probe_calendar_bounds(key)?;
+        let page_bounds = app.page_scroll.bounds();
+        let page_top = f32::from(page_bounds.origin.y);
+        let page_bottom = page_top + f32::from(page_bounds.size.height);
+        let target_top = f32::from(target.origin.y);
+        let target_bottom = target_top + f32::from(target.size.height);
+        if target_top >= page_top + 4. && target_bottom <= page_bottom - 4. {
+            return Ok(false);
+        }
+        let target_y = (target_top + target_bottom) / 2.;
+        let current_y = f32::from(app.page_scroll.offset().y);
+        let max_y = f32::from(app.page_scroll.max_offset().y);
+        let desired_y = (current_y - (target_y - (page_top + page_bottom) / 2.)).clamp(-max_y, 0.);
+        ensure!(
+            (desired_y - current_y).abs() > 0.5,
+            "probe target {key} could not be scrolled into view: target_y={target_y}, page_top={page_top}, page_bottom={page_bottom}, offset={current_y}, max={max_y}"
+        );
+        app.page_scroll.set_offset(point(px(0.), px(desired_y)));
+        Self::draw(window, cx);
+        Ok(true)
+    }
     fn step(
         &mut self,
         app: &mut AppView,
@@ -743,6 +771,7 @@ impl Probe {
                     kind: ReferenceKind::SelectedSubtitle,
                     source: Some("video:ui-smoke".into()),
                     revision: Some("ui-smoke-revision".into()),
+                    sentence: None,
                 };
                 app.set(crate::InputKey::Question, "keep my draft", window, cx);
                 app.assistant.references = vec![explicit.clone()];
@@ -3122,7 +3151,8 @@ impl Probe {
                     !app.assistant.references.is_empty(),
                     "reference fixture missing before pending-template invalidation checks"
                 );
-                app.assistant.pending_auto_template = Some(stale("stale remove"));
+                app.assistant.pending_auto_template =
+                    Some(("stale-template".into(), stale("stale remove")));
                 app.handle(Action::AssistantRemove(0), window, cx);
                 ensure!(
                     app.assistant.pending_auto_template.is_none(),
@@ -3133,14 +3163,16 @@ impl Probe {
                     kind: ReferenceKind::Plain,
                     ..Default::default()
                 });
-                app.assistant.pending_auto_template = Some(stale("stale clear"));
+                app.assistant.pending_auto_template =
+                    Some(("stale-template".into(), stale("stale clear")));
                 app.handle(Action::AssistantClearReferences, window, cx);
                 ensure!(
                     app.assistant.references.is_empty()
                         && app.assistant.pending_auto_template.is_none(),
                     "AssistantClearReferences kept a deferred auto template"
                 );
-                app.assistant.pending_auto_template = Some(stale("stale default"));
+                app.assistant.pending_auto_template =
+                    Some(("stale-template".into(), stale("stale default")));
                 app.handle(Action::AssistantTemplateSetDefault(None), window, cx);
                 ensure!(
                     app.assistant.templates.default_id.is_none()
@@ -3149,7 +3181,8 @@ impl Probe {
                 );
                 app.set(crate::InputKey::Question, "", window, cx);
                 app.assistant.auto_applied_template = None;
-                app.assistant.pending_auto_template = Some(stale("stale quote"));
+                app.assistant.pending_auto_template =
+                    Some(("stale-template".into(), stale("stale quote")));
                 app.handle(
                     Action::AssistantQuote(Reference {
                         text: "no-default quote".into(),
@@ -3194,7 +3227,8 @@ impl Probe {
                     window,
                     cx,
                 );
-                app.assistant.pending_auto_template = Some(stale("stale save"));
+                app.assistant.pending_auto_template =
+                    Some(("stale-template".into(), stale("stale save")));
                 app.handle(Action::AssistantTemplateSave, window, cx);
                 ensure!(
                     app.assistant.pending_auto_template.is_none()
@@ -3202,7 +3236,8 @@ impl Probe {
                     "saving a template kept a deferred auto template: {}",
                     app.assistant.template_form_error
                 );
-                app.assistant.pending_auto_template = Some(stale("stale restore"));
+                app.assistant.pending_auto_template =
+                    Some(("stale-template".into(), stale("stale restore")));
                 app.handle(Action::AssistantTemplateRestoreDefaults, window, cx);
                 ensure!(
                     app.assistant.pending_auto_template.is_none()
@@ -3214,7 +3249,8 @@ impl Probe {
                     app.status,
                     app.assistant.template_form_error,
                 );
-                app.assistant.pending_auto_template = Some(stale("stale delete"));
+                app.assistant.pending_auto_template =
+                    Some(("stale-template".into(), stale("stale delete")));
                 app.handle(
                     Action::AssistantTemplateDelete(candidate_id.clone()),
                     window,
@@ -3621,6 +3657,24 @@ impl Probe {
                     "focus blocks do not fill and center in their day column: block={block:?}, track={block_track:?}, left_margin={left_margin}, right_margin={right_margin}"
                 );
                 let visible_columns = f32::from(scroll.size.width) / column_width;
+                let day_button = probe_calendar_bounds("cal-days-14")?;
+                let page_bounds = app.page_scroll.bounds();
+                let page_top = f32::from(page_bounds.origin.y);
+                let page_bottom = page_top + f32::from(page_bounds.size.height);
+                let button_y = f32::from(day_button.center().y);
+                if button_y < page_top + 4. || button_y > page_bottom - 4. {
+                    let current_y = f32::from(app.page_scroll.offset().y);
+                    let max_y = f32::from(app.page_scroll.max_offset().y);
+                    let target_y =
+                        (current_y - (button_y - (page_top + page_bottom) / 2.)).clamp(-max_y, 0.);
+                    ensure!(
+                        (target_y - current_y).abs() > 0.5,
+                        "calendar day-range control stayed outside the visible page: button_y={button_y}, page_top={page_top}, page_bottom={page_bottom}, offset={current_y}, max={max_y}"
+                    );
+                    app.page_scroll.set_offset(point(px(0.), px(target_y)));
+                    Self::draw(window, cx);
+                    return Ok(false);
+                }
                 self.calendar_axis_anchor = Some(axis);
                 self.calendar_grid_anchor = Some(grid);
                 self.calendar_date_anchor = Some(date0);
@@ -3642,7 +3696,7 @@ impl Probe {
                         "golden_ratio": column_width / (2. * hour_height)
                     }),
                 )?;
-                let point = probe_calendar_bounds("cal-days-14")?.center();
+                let point = day_button.center();
                 let handle = window.window_handle();
                 cx.defer(move |cx| {
                     let _ = handle.update(cx, move |_, window, cx| {
@@ -3687,8 +3741,10 @@ impl Probe {
                         f32::from(page_bounds.origin.y) + f32::from(page_bounds.size.height) / 2.;
                     let max_page_y = f32::from(app.page_scroll.max_offset().y);
                     let current_header_y = f32::from(probe_calendar_bounds("cal-date-5")?.origin.y);
-                    let target_y = (current_header_y - target_screen_y).clamp(0., max_page_y);
-                    app.page_scroll.set_offset(point(px(0.), px(-target_y)));
+                    let current_offset_y = f32::from(app.page_scroll.offset().y);
+                    let target_y = (current_offset_y - (current_header_y - target_screen_y))
+                        .clamp(-max_page_y, 0.);
+                    app.page_scroll.set_offset(point(px(0.), px(target_y)));
                     self.calendar_page_scrolled = true;
                     Self::draw(window, cx);
                     return Ok(false);
@@ -5266,6 +5322,252 @@ impl Probe {
                     "empty group should offer domestic search"
                 );
                 self.note("video home draws recommendations and switches to domestic sources in an empty group",app)?;
+                self.advance();
+                Self::draw(window, cx);
+            }
+            99 => {
+                app.handle(Action::Page("stats".into()), window, cx);
+                ensure!(
+                    app.page == "stats",
+                    "failed to open stats for browser usage probe"
+                );
+                app.handle(Action::StatsTrend(3), window, cx);
+                ensure!(app.stats.trend == 3, "Chrome trend metric was rejected");
+                let today = clarora_gpui::data::current_study_day();
+                let yesterday = (clarora_gpui::data::current_study_date()
+                    - chrono::Duration::days(1))
+                .format("%Y-%m-%d")
+                .to_string();
+                let older = (clarora_gpui::data::current_study_date() - chrono::Duration::days(9))
+                    .format("%Y-%m-%d")
+                    .to_string();
+                let fixture = json!({
+                    "version": 1,
+                    "days": {
+                        today.clone(): 1500u64,
+                        yesterday.clone(): 900u64,
+                        older.clone(): 300u64,
+                    }
+                });
+                app.lib
+                    .set_setting(clarora_gpui::browser_usage::DAILY_KEY, &fixture.to_string())?;
+                app.browser_usage = clarora_gpui::browser_usage::Tracker::load(&app.lib)?;
+                ensure!(
+                    app.browser_usage.enabled()
+                        && app.browser_usage.seconds_for_day(&today) >= 1500
+                        && app.browser_usage.seconds_for_day(&yesterday) == 900
+                        && app.browser_usage.seconds_for_day(&older) == 300,
+                    "browser usage fixture did not load"
+                );
+                app.stats.range = 0;
+                app.stats.sections[3] = true;
+                reset_calendar_probe_bounds();
+                self.stats_probe_retries = 0;
+                crate::stats_ui::browser_usage_probe_self_check()?;
+                self.advance();
+                Self::draw(window, cx);
+                return Ok(false);
+            }
+            100 => {
+                let ready = app.stats_loaded()
+                    && !app.stats_loading()
+                    && calendar_probe_bounds("stats-browser-usage-card").is_some()
+                    && calendar_probe_bounds("stats-browser-usage-controls").is_some()
+                    && calendar_probe_bounds("stats-browser-usage-switch").is_some()
+                    && calendar_probe_bounds("stats-browser-usage-clear").is_some();
+                if !ready {
+                    if self.stats_probe_retries < 80 {
+                        self.stats_probe_retries += 1;
+                        Self::draw(window, cx);
+                        return Ok(false);
+                    }
+                    anyhow::bail!(
+                        "browser usage stats UI did not render: keys={:?}",
+                        calendar_probe_keys()
+                    );
+                }
+                if self.scroll_probe_target_into_view(
+                    app,
+                    window,
+                    cx,
+                    "stats-browser-usage-switch",
+                )? {
+                    return Ok(false);
+                }
+                let card = probe_calendar_bounds("stats-browser-usage-card")?;
+                let controls = probe_calendar_bounds("stats-browser-usage-controls")?;
+                let switch = probe_calendar_bounds("stats-browser-usage-switch")?;
+                let clear = probe_calendar_bounds("stats-browser-usage-clear")?;
+                ensure!(
+                    card.size.width > px(80.)
+                        && card.size.height > px(30.)
+                        && controls.size.width > px(240.)
+                        && controls.size.height > px(30.)
+                        && switch.size.width > px(80.)
+                        && switch.size.height >= px(18.)
+                        && clear.size.width > px(40.)
+                        && clear.size.height >= px(18.),
+                    "browser usage controls have invalid bounds: card={card:?}, controls={controls:?}, switch={switch:?}, clear={clear:?}"
+                );
+                ensure!(app.stats.trend == 3, "Chrome trend selection drifted");
+                self.note_with_details(
+                    "stats page renders Chrome usage card, trend, toggle and clear action",
+                    app,
+                    json!({
+                        "card": {"width": f32::from(card.size.width), "height": f32::from(card.size.height)},
+                        "controls": {"width": f32::from(controls.size.width), "height": f32::from(controls.size.height)}
+                    }),
+                )?;
+                let handle = window.window_handle();
+                let at = switch.center();
+                cx.defer(move |cx| {
+                    let _ = handle.update(cx, move |_, window, cx| {
+                        probe_mouse_click(window, cx, at);
+                        window.draw(cx).clear(cx);
+                    });
+                });
+                self.advance();
+                return Ok(false);
+            }
+            101 => {
+                ensure!(
+                    !app.browser_usage.enabled(),
+                    "Chrome usage switch click did not pause tracking"
+                );
+                let today = clarora_gpui::data::current_study_day();
+                let yesterday = (clarora_gpui::data::current_study_date()
+                    - chrono::Duration::days(1))
+                .format("%Y-%m-%d")
+                .to_string();
+                let reloaded = clarora_gpui::browser_usage::Tracker::load(&app.lib)?;
+                ensure!(
+                    !reloaded.enabled()
+                        && reloaded.seconds_for_day(&yesterday) == 900
+                        && reloaded.seconds_for_day(&today) >= 1500,
+                    "paused Chrome tracking was not persisted or lost history"
+                );
+                self.note(
+                    "Chrome usage switch pauses tracking and persists without deleting history",
+                    app,
+                )?;
+                if calendar_probe_bounds("stats-browser-usage-switch").is_some()
+                    && self.scroll_probe_target_into_view(
+                        app,
+                        window,
+                        cx,
+                        "stats-browser-usage-switch",
+                    )?
+                {
+                    return Ok(false);
+                }
+                let switch = probe_calendar_bounds("stats-browser-usage-switch")
+                    .context("browser usage switch bounds disappeared")?;
+                let handle = window.window_handle();
+                let at = switch.center();
+                cx.defer(move |cx| {
+                    let _ = handle.update(cx, move |_, window, cx| {
+                        probe_mouse_click(window, cx, at);
+                        window.draw(cx).clear(cx);
+                    });
+                });
+                self.advance();
+                return Ok(false);
+            }
+            102 => {
+                ensure!(
+                    app.browser_usage.enabled(),
+                    "Chrome usage switch click did not resume tracking"
+                );
+                let reloaded = clarora_gpui::browser_usage::Tracker::load(&app.lib)?;
+                ensure!(
+                    reloaded.enabled(),
+                    "resumed Chrome tracking was not persisted"
+                );
+                self.note(
+                    "Chrome usage switch resumes tracking and persists the local setting",
+                    app,
+                )?;
+                if calendar_probe_bounds("stats-browser-usage-clear").is_some()
+                    && self.scroll_probe_target_into_view(
+                        app,
+                        window,
+                        cx,
+                        "stats-browser-usage-clear",
+                    )?
+                {
+                    return Ok(false);
+                }
+                let clear = probe_calendar_bounds("stats-browser-usage-clear")
+                    .context("browser usage clear button bounds disappeared")?;
+                let handle = window.window_handle();
+                let at = clear.center();
+                cx.defer(move |cx| {
+                    let _ = handle.update(cx, move |_, window, cx| {
+                        probe_mouse_click(window, cx, at);
+                        window.draw(cx).clear(cx);
+                    });
+                });
+                self.advance();
+                return Ok(false);
+            }
+            103 => {
+                ensure!(
+                    window.has_active_dialog(cx),
+                    "Chrome usage clear button did not open confirmation"
+                );
+                ensure!(
+                    !app.browser_usage.daily().is_empty(),
+                    "opening clear confirmation deleted Chrome usage before confirmation"
+                );
+                window.close_dialog(cx);
+                ensure!(
+                    !window.has_active_dialog(cx) && !app.browser_usage.daily().is_empty(),
+                    "cancelling clear confirmation changed Chrome usage"
+                );
+                self.note(
+                    "Chrome usage clear action requires confirmation and cancellation keeps history",
+                    app,
+                )?;
+                app.browser_usage.set_enabled(&app.lib, false)?;
+                app.browser_usage.clear(&app.lib)?;
+                ensure!(
+                    app.browser_usage.daily().is_empty()
+                        && app
+                            .lib
+                            .setting(clarora_gpui::browser_usage::DAILY_KEY)?
+                            .is_empty(),
+                    "clearing Chrome usage left daily data behind"
+                );
+                reset_calendar_probe_bounds();
+                self.stats_probe_retries = 0;
+                self.advance();
+                Self::draw(window, cx);
+                return Ok(false);
+            }
+            104 => {
+                if calendar_probe_bounds("stats-browser-usage-card").is_none() {
+                    if self.stats_probe_retries < 80 {
+                        self.stats_probe_retries += 1;
+                        Self::draw(window, cx);
+                        return Ok(false);
+                    }
+                    anyhow::bail!(
+                        "Chrome usage card did not redraw after clearing: keys={:?}",
+                        calendar_probe_keys()
+                    );
+                }
+                ensure!(
+                    calendar_probe_bounds("stats-browser-usage-clear").is_none(),
+                    "clear action remained visible after Chrome usage was cleared"
+                );
+                ensure!(
+                    !app.browser_usage.enabled() && app.browser_usage.daily().is_empty(),
+                    "clearing Chrome usage changed the local toggle or left data"
+                );
+                self.note(
+                    "clearing Chrome usage removes daily data and hides the clear action",
+                    app,
+                )?;
                 self.report(Some(true), None)?;
                 self.finished = true;
                 return Ok(true);

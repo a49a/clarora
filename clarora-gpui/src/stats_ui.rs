@@ -7,6 +7,7 @@ use crate::gpui_component::{
     empty::{Empty, EmptyDescription, EmptyHeader, EmptyTitle},
     live_region::LiveRegion,
     skeleton::Skeleton,
+    switch::Switch,
     table::{Table, TableBody, TableCell, TableHead, TableHeader, TableRow},
     tag::Tag,
 };
@@ -326,6 +327,20 @@ pub(super) fn content(
         .filter(|(day, _)| in_range(day))
         .map(|(_, stat)| stat.pomodoro_count)
         .sum();
+    let browser_daily = app.browser_usage.daily();
+    let browser_enabled = app.browser_usage.enabled();
+    let browser_seconds = browser_daily
+        .iter()
+        .filter_map(|(day, seconds)| in_range(day).then_some(*seconds))
+        .fold(0u64, u64::saturating_add);
+    let browser_note = if browser_enabled {
+        ui.text(
+            "Chrome 前台活跃 · 仅本机",
+            "Chrome en primer plano · Solo local",
+        )
+    } else {
+        ui.text("记录已暂停 · 仅本机", "Registro en pausa · Solo local")
+    };
     let range_label = match range {
         0 => ui.text("今日", "Hoy"),
         1 => ui.text("近 7 天", "Últimos 7 días"),
@@ -424,8 +439,106 @@ pub(super) fn content(
                 format!("{:.0}", pomodoro + 0.0),
                 ui.text("轮", "sesiones").to_string(),
             ),
+            metric_card(
+                cx,
+                format!(
+                    "{} · {}",
+                    range_label,
+                    ui.text("Chrome 使用", "Uso de Chrome")
+                ),
+                format_minutes(ui, browser_seconds as f64 / 60.),
+                browser_note.to_string(),
+            )
+            .relative()
+            .children(calendar_probe_child("stats-browser-usage-card")),
         ]),
     );
+    let browser_has_data = browser_daily.values().any(|seconds| *seconds > 0);
+    let browser_muted = cx.theme().muted_foreground;
+    let browser_panel = div()
+        .relative()
+        .flex()
+        .flex_col()
+        .gap_1p5()
+        .px_3()
+        .py_2()
+        .rounded_lg()
+        .border_1()
+        .border_color(cx.theme().border)
+        .bg(cx.theme().muted.opacity(0.18))
+        .children(calendar_probe_child("stats-browser-usage-controls"))
+        .child(
+            div()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .justify_between()
+                .gap_3()
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap_1()
+                        .flex_1()
+                        .min_w(px(260.))
+                        .child(
+                            div()
+                                .text_sm()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .child(ui.text("Chrome 使用时长", "Tiempo de uso de Chrome")),
+                        )
+                        .child(div().text_xs().text_color(browser_muted).child(ui.text(
+                            "仅统计 Chrome 前台且最近 60 秒内有键鼠活动的时间。每日秒数只保存在本机，不记录网址或页面内容，也不参与云同步和匿名统计。",
+                            "Solo cuenta el tiempo con Chrome en primer plano y actividad de teclado o ratón en los últimos 60 s. Los segundos diarios se guardan solo en este equipo; no se registran URL ni contenido de páginas, ni se envían a la nube o a las estadísticas anónimas.",
+                        ))),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .gap_3()
+                        .child(
+                            div()
+                                .relative()
+                                .children(calendar_probe_child("stats-browser-usage-switch"))
+                                .child(
+                                    Switch::new("browser-usage-enabled")
+                                        .label(ui.text(
+                                            "记录 Chrome 使用时长",
+                                            "Registrar uso de Chrome",
+                                        ))
+                                        .checked(browser_enabled)
+                                        .on_click(cx.listener(|this, checked: &bool, window, cx| {
+                                            this.handle(Action::BrowserUsageEnabled(*checked), window, cx);
+                                        })),
+                                ),
+                        )
+                        .when(browser_has_data, |row| {
+                            row.child(
+                                div()
+                                    .relative()
+                                    .children(calendar_probe_child("stats-browser-usage-clear"))
+                                    .child(
+                                        app.button(
+                                            "browser-usage-clear",
+                                            ui.text("清除记录", "Borrar registros"),
+                                            Action::BrowserUsageClear,
+                                            cx,
+                                        )
+                                        .small()
+                                        .outline(),
+                                    ),
+                            )
+                        }),
+                ),
+        )
+        .when(!browser_enabled, |view| {
+            view.child(div().text_xs().text_color(browser_muted).child(ui.text(
+                "记录已暂停，已保存的历史不会被删除。",
+                "El registro está en pausa; los datos guardados se conservan.",
+            )))
+        });
     let total_records = daily
         .values()
         .map(|s| s.review_count + s.listen_seconds + s.pomodoro_count)
@@ -435,6 +548,7 @@ pub(super) fn content(
         && app.data.focus_sessions.is_empty()
         && app.data.speaking.is_empty()
         && app.data.audio_stats.is_empty()
+        && !browser_has_data
     {
         content = content.child(empty_state(
             ui,
@@ -486,10 +600,20 @@ pub(super) fn content(
             )
         })
         .collect::<Vec<_>>();
+    let browser_days = last14
+        .iter()
+        .map(|(day, _)| {
+            (
+                day.clone(),
+                browser_daily.get(day).copied().unwrap_or(0) as f64 / 60.,
+            )
+        })
+        .collect::<Vec<_>>();
     let metrics = [
         ("focus", ui.text("专注", "Enfoque"), focus_days),
         ("media", ui.text("媒体播放", "Reproducción"), media_days),
         ("review", ui.text("复习卡片", "Repasos"), review_days),
+        ("browser", "Chrome", browser_days),
     ];
     let (key, label, days) = &metrics[usize::from(app.stats.trend)];
     let max = days.iter().map(|(_, v)| *v).fold(1., f64::max);
@@ -546,6 +670,7 @@ pub(super) fn content(
         window,
         cx,
     ));
+    content = content.child(browser_panel);
 
     let heatmap_open = app.stats.sections[0];
     let heatmap_body = heatmap_open.then(|| {
@@ -729,6 +854,7 @@ pub(super) fn content(
             t(ui, "媒体", "Media"),
             t(ui, "专注", "Enfoque"),
             t(ui, "番茄钟", "Pomodoros"),
+            t(ui, "Chrome", "Chrome"),
         ]
         .into_iter()
         .map(|label| TableHead::new().child(label.to_string()))
@@ -776,7 +902,11 @@ pub(super) fn content(
                         TableCell::new()
                             .text_right()
                             .child(format!("{:.0}", stat.pomodoro_count)),
-                    ),
+                    )
+                    .child(TableCell::new().text_right().child(format_minutes_compact(
+                        ui,
+                        browser_daily.get(key).copied().unwrap_or(0) as f64 / 60.,
+                    ))),
             );
         }
         div().w_full().child(
@@ -820,6 +950,19 @@ pub(super) fn content(
         .overflow_hidden(),
     );
     content
+}
+
+#[cfg(feature = "probes")]
+pub(super) fn browser_usage_probe_self_check() -> anyhow::Result<()> {
+    anyhow::ensure!(
+        format_minutes(UiLang::Zh, 25.) == "25 分钟"
+            && format_minutes(UiLang::Es, 25.) == "25 min"
+            && format_minutes_compact(UiLang::Zh, 0.) == "0"
+            && format_minutes_compact(UiLang::Zh, 0.5) == "<1 分"
+            && format_minutes_compact(UiLang::Es, 90.) == "1.5 h",
+        "browser usage duration formatting drifted"
+    );
+    Ok(())
 }
 
 fn shared_trend_chart(
@@ -1922,6 +2065,28 @@ fn focus_calendar_panel(
                     UiLang::Es if selected_legacy.len() == 1 => "1 registro antiguo".to_string(),
                     UiLang::Es => format!("{} registros antiguos", selected_legacy.len()),
                 }),
+        )
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap_1()
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(theme.muted_foreground)
+                        .child(ui.text("Chrome 使用", "Uso de Chrome")),
+                )
+                .child(
+                    div()
+                        .text_xs()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(theme.foreground)
+                        .child(format_minutes(
+                            ui,
+                            app.browser_usage.seconds_for_day(selected_day) as f64 / 60.,
+                        )),
+                ),
         );
 
     let mut feedback_title = ui

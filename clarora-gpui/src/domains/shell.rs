@@ -14,6 +14,8 @@ pub(super) enum Command {
     StatsTrend(u8),
     StatsDay(String),
     StatsSection(u8),
+    BrowserUsageEnabled(bool),
+    BrowserUsageClear,
     Shortcuts,
 }
 impl Command {
@@ -98,7 +100,7 @@ impl Command {
             }
 
             Command::StatsTrend(metric) => {
-                ensure!(metric <= 2, "统计指标无效");
+                ensure!(metric <= 3, "统计指标无效");
                 app.stats.trend = metric;
                 cx.notify();
             }
@@ -124,6 +126,81 @@ impl Command {
                 let index = section as usize;
                 app.stats.sections[index] = !app.stats.sections[index];
                 cx.notify();
+            }
+
+            Command::BrowserUsageEnabled(enabled) => {
+                app.browser_usage.set_enabled(&app.lib, enabled)?;
+                app.browser_usage_activity.set_active(enabled);
+                let ui = app.ui_lang;
+                app.report_status(
+                    FeedbackKind::Info,
+                    ui.text(
+                        if enabled {
+                            "已开启 Chrome 使用时长记录"
+                        } else {
+                            "已暂停 Chrome 使用时长记录，历史数据保留"
+                        },
+                        if enabled {
+                            "Registro de uso de Chrome activado"
+                        } else {
+                            "Registro de uso de Chrome en pausa; se conservan los datos"
+                        },
+                    )
+                    .to_string(),
+                );
+                cx.notify();
+            }
+
+            Command::BrowserUsageClear => {
+                let ui = app.ui_lang;
+                let view = cx.entity().downgrade();
+                window.open_alert_dialog(cx, move |dialog, window, cx| {
+                    let view = view.clone();
+                    dialog
+                        .title(ui.text(
+                            "清除 Chrome 使用记录？",
+                            "¿Borrar el historial de uso de Chrome?",
+                        ))
+                        .confirm()
+                        .w((window.viewport_size().width - px(32.)).min(px(480.)))
+                        .button_props(
+                            DialogButtonProps::default()
+                                .cancel_text(ui.text("取消", "Cancelar"))
+                                .ok_text(ui.text("确认清除", "Borrar"))
+                                .ok_variant(ButtonVariant::Danger),
+                        )
+                        .child(div().text_sm().text_color(cx.theme().muted_foreground).child(ui.text(
+                            "将删除本机保存的所有每日 Chrome 使用时长，无法恢复。学习统计、专注记录和其他资料不会受影响。",
+                            "Se borrarán todos los totales diarios de uso de Chrome guardados en este equipo y no se podrán recuperar. Tus estadísticas de estudio, sesiones de enfoque y demás datos no se modifican.",
+                        )))
+                        .on_ok(move |_, _window, cx| {
+                            let _ = view.update(cx, |this, cx| {
+                                match this.browser_usage.clear(&this.lib) {
+                                    Ok(()) => this.report_status(
+                                        FeedbackKind::Info,
+                                        ui.text(
+                                            "已清除 Chrome 使用记录",
+                                            "Historial de uso de Chrome borrado",
+                                        )
+                                        .to_string(),
+                                    ),
+                                    Err(error) => this.report_status(
+                                        FeedbackKind::Error,
+                                        match ui {
+                                            UiLang::Zh => {
+                                                format!("清除 Chrome 使用记录失败：{error:#}")
+                                            }
+                                            UiLang::Es => format!(
+                                                "No se pudo borrar el historial de uso de Chrome: {error:#}"
+                                            ),
+                                        },
+                                    ),
+                                }
+                                cx.notify();
+                            });
+                            true
+                        })
+                });
             }
 
             Command::Pick(kind) => {

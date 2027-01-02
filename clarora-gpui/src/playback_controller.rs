@@ -41,8 +41,35 @@ impl AppView {
         self.page == "meditation"
     }
 
+    pub(super) fn poll_browser_usage(&mut self, cx: &mut Context<Self>) {
+        let now = Instant::now();
+        match self.browser_usage.poll(
+            &self.lib,
+            now,
+            clarora_gpui::data::current_study_day,
+            browser_usage::chrome_is_active,
+        ) {
+            Ok(true) if self.page == "stats" => cx.notify(),
+            Ok(_) => {}
+            Err(error) => {
+                let message = match self.ui_lang {
+                    UiLang::Zh => format!("Chrome 使用时长保存失败：{error:#}"),
+                    UiLang::Es => {
+                        format!("No se pudo guardar el tiempo de uso de Chrome: {error:#}")
+                    }
+                };
+                self.report_status(FeedbackKind::Error, message);
+            }
+        }
+    }
+
+    pub(super) fn flush_browser_usage(&mut self) -> Result<()> {
+        self.browser_usage.flush(&self.lib)
+    }
+
     pub(super) fn tick(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.telemetry_refresh_preview(window, cx);
+        self.poll_browser_usage(cx);
         let focus_changed = self.poll_focus_mode(window, cx);
         let data_changed = self.poll_data(window, cx);
         self.media.preloader.set_video_target(0, 0, false);

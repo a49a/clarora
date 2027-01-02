@@ -7,6 +7,7 @@ pub mod annotations;
 pub mod assistant;
 pub mod audio_tools;
 pub mod backup;
+pub mod browser_usage;
 pub mod chat_store;
 pub mod chatgpt;
 pub mod data;
